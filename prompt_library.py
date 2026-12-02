@@ -113,6 +113,7 @@ def _prompt_640_to_640png(text: str) -> str:
         return body
     # Drop old /640 TARGET before body rewrites.
     body = _TARGET_640_RE.sub("", body).rstrip()
+    body = re.sub(r"\bFOR /640\b", "FOR /640png", body, flags=re.I)
     # Vector-stroke class: PNG sheets + "Emit <assets>" contradict 2D line
     # art (BATTLE10). Keep strokes; do not rewrite to the sprite TARGET.
     if "wireframe" in body.lower():

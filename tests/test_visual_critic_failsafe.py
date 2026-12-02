@@ -171,14 +171,40 @@ def test_abstain_only_drops_degenerate_verdicts_not_mixed():
 
 # ---- Fix 1b: is_vlm guard --------------------------------------------------
 
-def test_run_visual_critic_has_is_vlm_guard():
-    """A non-vision backend must skip the critic, not hand it an image."""
-    src = inspect.getsource(GameAgent.run_visual_critic)
-    assert "await backend.is_vlm()" in src
-    i = src.index("await backend.is_vlm()")
-    after = src[i:i + 300]
-    assert "visual_critic_skipped" in after
-    assert "return None" in after
+def test_visual_review_prefers_vision_sidecar_and_falls_back_to_coder():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    def backend(name, visual):
+        candidate = Mock()
+        candidate.info = SimpleNamespace(name=name)
+        candidate.is_vlm = AsyncMock(return_value=visual)
+        return candidate
+
+    agent = GameAgent.__new__(GameAgent)
+    agent._backend = backend("mlx", True)
+    agent._backend2 = backend("mlx", True)
+    agent._model2_role = "critic"
+    agent._backend3 = backend("mlx", False)
+    agent._model3_role = "critic"
+    agent._vlm_critique_auto = True
+    agent._use_vlm_critique = False
+    agent._step_mode = True
+
+    assert not agent._visual_review_enabled()
+    agent._step_mode = False
+    assert agent._visual_review_enabled()
+    assert asyncio.run(agent._visual_review_backend()) is agent._backend2
+    agent._backend2 = None
+    assert asyncio.run(agent._visual_review_backend()) is agent._backend
+    agent._backend = backend("openai", True)
+    assert asyncio.run(agent._visual_review_backend()) is None
+
+    agent._use_vlm_critique = True
+    agent._step_mode = True
+    assert agent._visual_review_enabled()
+    assert asyncio.run(agent._visual_review_backend()) is agent._backend
 
 
 # ---- Fix 1: instrumentation (observability only) ---------------------------

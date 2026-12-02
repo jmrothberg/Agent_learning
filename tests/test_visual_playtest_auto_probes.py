@@ -194,11 +194,15 @@ def test_voxel_recipe_has_hotbar_probe() -> None:
 
 def test_auto_probes_are_conservative_default_true() -> None:
     """Every auto-probe expression must contain at least one
-    `return true` so it doesn't fail games that simply don't expose
-    the relevant state shape. Conservative-by-default rule."""
+    `return true` by default. Probes for an explicit state contract
+    must be enabled only by the matching goal wording."""
     recipes = _load_seeded_recipes()
     for r in recipes:
         for ap in (r.recipe.get("auto_probes") or []):
+            name = ap.get("name")
+            if name in {"auto_marked_maze_home_and_routes", "auto_barrel_lands_on_adjacent_floor"}:
+                assert r.recipe["auto_probe_requires_words"][name]
+                continue
             expr = ap.get("expr") or ""
             assert "return true" in expr, (
                 f"{r.id}/{ap.get('name')}: must include `return true` "
@@ -361,3 +365,62 @@ def test_facing_probe_fails_when_both_facing_zero() -> None:
     """Edge: both .facing default to 0 — not a meaningful facing.
     Probe fails so the model gets a signal something's wrong."""
     assert _eval_facing_probe(0, 0) is False
+
+
+def test_named_maze_check_distinguishes_connected_pen_from_broken_layout():
+    import json
+    import re
+    import subprocess
+
+    from prompt_library import get_prompt, effective_prompt
+
+    record = get_prompt(4)
+    layouts = [
+        re.findall(r"^[#.oPDH]{19}$", effective_prompt(record, **mode), re.M)
+        for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True})
+    ]
+    assert len(layouts[0]) == 15 and layouts[0] == layouts[1] == layouts[2]
+    recipe = next(r for r in _load_seeded_recipes() if r.id == "canvas-grid-navigation")
+    probe = next(p for p in recipe.recipe["auto_probes"] if p["name"] == "auto_marked_maze_home_and_routes")
+    valid = layouts[0]
+    missing_door = [row.replace("D", "#") for row in valid]
+    public_opening = valid.copy()
+    public_opening[6] = public_opening[6][:8] + "." + public_opening[6][9:]
+    for rows, expected in ((valid, True), (missing_door, False), (public_opening, False)):
+        source = f"global.window={{state:{{maze:{json.dumps(rows)}}}}};"
+        result = subprocess.run(
+            ["node", "-e", source + f"console.log({probe['expr']});"],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        assert result.stdout.strip() == str(expected).lower()
+
+
+def test_barrel_check_sees_landing_then_rolling_and_rejects_teleport():
+    import json
+    import subprocess
+
+    recipe = next(r for r in _load_seeded_recipes() if r.id == "canvas-vertical-platformer")
+    probe = next(p for p in recipe.recipe["auto_probes"] if p["name"] == "auto_barrel_lands_on_adjacent_floor")
+    valid = [
+        {"mode": "rolling", "floor": 0, "x": 30, "rollFrame": 0, "floorTrail": [0]},
+        {"mode": "falling", "floor": 0, "x": 30, "rollFrame": 0, "floorTrail": [0]},
+        {"mode": "rolling", "floor": 1, "x": 30, "rollFrame": 0, "floorTrail": [0, 1]},
+        {"mode": "rolling", "floor": 1, "x": 20, "rollFrame": 1, "floorTrail": [0, 1]},
+    ]
+    skipped = [dict(row, floor=2, floorTrail=[0, 2]) if row["floor"] else row for row in valid]
+    frozen = [dict(row, rollFrame=0) for row in valid]
+    uphill = valid[:-1] + [dict(valid[-1], x=40)]
+    for sequence, expected in (
+        (valid, True), (valid[:1] + valid[2:], False),
+        (skipped, False), (frozen, False), (uphill, False),
+    ):
+        source = (
+            f"const steps={json.dumps(sequence)};let i=0;const barrel={{...steps[0]}};"
+            "global.window={state:{hazards:[barrel],platforms:[{y0:10,y1:20},{y0:40,y1:30}]}};"
+            "global.setTimeout=(fn)=>{Object.assign(barrel,steps[Math.min(++i,steps.length-1)]);fn();};"
+            f"({probe['expr']}).then(console.log);"
+        )
+        result = subprocess.run(
+            ["node", "-e", source], capture_output=True, text=True, check=True, timeout=5,
+        )
+        assert result.stdout.strip() == str(expected).lower()

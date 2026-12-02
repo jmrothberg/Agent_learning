@@ -590,18 +590,28 @@ _PROBE_HELPER_BUILTINS = frozenset({
 
 
 def _extract_probe_state_paths(expr: str) -> list[str]:
-    """Distinct `state.x.y` / `window.game.foo` paths referenced by a probe."""
+    """State paths referenced directly or through a simple local alias."""
     if not expr:
         return []
-    seen: list[str] = []
-    for m in _PROBE_STATE_PATH_RE.finditer(expr):
-        path = m.group(0)
-        # Normalize leading window. so sampling is consistent.
-        if path.startswith("window."):
-            path = path[len("window."):]
-        if path not in seen:
-            seen.append(path)
-    return seen[:8]
+    aliases = {
+        m[1]: m[2].removeprefix("window.")
+        for m in re.finditer(
+            r"\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*"
+            r"((?:window\.)?(?:state|gameState|game)(?:\.[A-Za-z_][\w]*)*)"
+            r"(?=\s*[;,])",
+            expr,
+        )
+    }
+    # Aliases are hints for telemetry only. Keep original assertion semantics.
+    for alias, path in aliases.items():
+        expr = re.sub(
+            rf"(?<![\w.$]){re.escape(alias)}(?=\.[A-Za-z_])",
+            lambda _: path,
+            expr,
+        )
+    return list(dict.fromkeys(
+        m[0].removeprefix("window.") for m in _PROBE_STATE_PATH_RE.finditer(expr)
+    ))[:8]
 
 
 # Local decls inside the probe IIFE — run_14 Dragon's Lair auto_qte used
@@ -765,8 +775,9 @@ def _format_probe_failure_warning(p: dict[str, Any]) -> str:
         )
     return (
         f"PROBE FAILED [{name}]: `{expr}` — {err}. "
-        "Your Phase A acceptance criterion is unmet; fix the "
-        "game so it evaluates truthy."
+        "Compare the assertion and browser evidence with the required behavior. "
+        "Preserve the requirement when fixing the game or the check. "
+        "Do not add game code solely to make this assertion pass."
     )
 
 
@@ -2906,6 +2917,27 @@ def _inline_script_syntax_error(js: str) -> str | None:
     return (err[0] if err else "SyntaxError")[:160]
 
 
+def _jmr_target_errors(html: str, canvas: dict | None, *, png: bool) -> list[str]:
+    """Check JMR V1 requirements that can be verified without the machine."""
+    errors = []
+    size = ((canvas or {}).get("width"), (canvas or {}).get("height"))
+    if size != (640, 480):
+        errors.append(
+            'JMR V1 requires a 640×480 playfield. Set <canvas width="640" '
+            'height="480"> in the HTML and keep those dimensions.'
+        )
+    if any(re.search(r"(?:^|\s)src\s*=", attrs, re.I) for attrs, _ in _SCRIPT_BLOCK_RE.findall(html)):
+        errors.append("JMR V1 requires inline JavaScript. Put the script in the HTML file.")
+    if png:
+        byte_count = len(html.encode("utf-8"))
+        if byte_count >= 65_536:
+            errors.append(
+                f"JMR V1 PNG target HTML is {byte_count:,} bytes. Keep it below "
+                "65,536 bytes and put sprite art in the packed PNG sheets."
+            )
+    return errors
+
+
 def run_micro_probes(
     html: str, out_path: "Path | None" = None
 ) -> dict[str, Any]:
@@ -4238,7 +4270,19 @@ def format_report_for_model(report: dict[str, Any]) -> str:
             for p in report["probes"]:
                 tag = "ok " if p.get("ok") else "FAIL"
                 err = f"  ({p['err']})" if p.get("err") else ""
-                lines.append(f"  {tag} {p.get('name','probe')}: {p.get('expr','')[:80]}{err}")
+                expr_limit = 80 if p.get("ok") else 600
+                lines.append(f"  {tag} {p.get('name','probe')}: {p.get('expr','')[:expr_limit]}{err}")
+                if not p.get("ok") and p.get("observed_state"):
+                    values = list(p["observed_state"].items())
+                    # Show changed fields first so the output stays short.
+                    values.sort(key=lambda item: item[1]["before"] == item[1]["after"])
+                    observed = ", ".join(
+                        f"{path}: {sample['before']!r} → {sample['after']!r}"
+                        for path, sample in values[:6]
+                    )
+                    lines.append(f"    Observed before → after this probe: {observed}")
+                if not p.get("ok") and p.get("fix_hint"):
+                    lines.append(f"    Check next: {p['fix_hint']}")
     if report.get("opening_book_checks"):
         checks = report["opening_book_checks"]
         n_pass = sum(1 for c in checks if c.get("ok"))
@@ -4498,6 +4542,7 @@ class LiveBrowser:
         visual_recipe_id: str | None = None,
         asset_decode_settle: bool = True,
         simulator_mode: bool = False,
+        jmr_png_mode: bool = False,
         opaque_skip_names: set[str] | frozenset[str] | list[str] | None = None,
     ) -> dict[str, Any]:
         """Navigate to the file, let it run, return the report.
@@ -4761,9 +4806,10 @@ class LiveBrowser:
                 # probe is 740 chars). The old [:600] cap sliced valid JS
                 # mid-statement → SyntaxError → quarantine, so the real gate
                 # never ran. Raise the eval cap to 2000 (report copy below is
-                # still bounded at [:200], so report size is unchanged).
-                pexpr = str(p.get("expr") or "true")[:2000]
-                is_effectful = _probe_has_side_effects(pexpr)
+                # bounded separately, so the report stays smaller).
+                original_expr = str(p.get("expr") or "true")[:2000]
+                pexpr = original_expr
+                is_effectful = _probe_has_side_effects(original_expr)
                 # Board-game probes often dispatch mousedown/click while the
                 # game only listens for pointerdown — patch before eval.
                 if is_effectful and "MouseEvent" in pexpr:
@@ -4811,7 +4857,10 @@ class LiveBrowser:
                             )
                     except Exception:
                         pass
+                state_paths = _extract_probe_state_paths(original_expr) if is_effectful else []
+                before = await self._sample_probe_state(state_paths) if state_paths else {}
                 ok, err, err_kind = await self._run_probe(pexpr)
+                after = await self._sample_probe_state(state_paths) if before and not ok else {}
                 if not ok and not err and not is_effectful:
                     # Falsy read-only probe (no eval error): retry once
                     # after a short delay to absorb a startup timing race
@@ -4824,7 +4873,7 @@ class LiveBrowser:
                 if not ok and not err and not err_kind:
                     try:
                         err = (
-                            await self._diagnose_falsy_probe(pexpr)
+                            await self._diagnose_falsy_probe(original_expr, after or None)
                             or "evaluated falsy"
                         )
                     except Exception:
@@ -4841,11 +4890,21 @@ class LiveBrowser:
                     for s in ("tainted", "cross-origin", "securityerror")
                 ))
                 entry: dict[str, Any] = {
-                    "name": pname, "expr": pexpr[:200], "ok": ok, "err": err,
+                    "name": pname,
+                    "expr": original_expr[:200] if ok else original_expr[:600],
+                    "ok": ok,
+                    "err": err,
                 }
+                if before and after:
+                    entry["observed_state"] = {
+                        path: {"before": before[path], "after": after[path]}
+                        for path in state_paths if path in before and path in after
+                    }
                 if err_kind:
                     entry["kind"] = "eval_error"
                     entry["error_class"] = err_kind
+                elif not ok and p.get("fix_hint"):
+                    entry["fix_hint"] = str(p["fix_hint"])[:240]
                 if taint_signal and not ok:
                     entry["ok"] = True
                     entry["downgraded"] = (
@@ -6084,6 +6143,10 @@ class LiveBrowser:
                     f"Strict outside-agent check unavailable: {summary}"
                 )
         report["strict_file_runtime"] = strict_runtime
+        if simulator_mode or jmr_png_mode:
+            report["soft_warnings"].extend(
+                _jmr_target_errors(html_text, report.get("canvas"), png=jmr_png_mode)
+            )
         # ok must reflect the fresh soft_warnings count after we appended.
         report["ok"] = len(report["errors"]) == 0 and len(report["soft_warnings"]) == 0
         return report
@@ -6630,17 +6693,8 @@ class LiveBrowser:
             err = str(e)[:200]
             return False, err, _classify_probe_eval_error(err)
 
-    async def _diagnose_falsy_probe(self, expr: str) -> str:
-        """Live snapshot of state paths + undefined helpers for a falsy probe.
-
-        run_13: empty `err` on falsy probes left the model guessing for 3+
-        iters (Elite Trader missing simulateClick; Stacking Tower crane
-        paused). Genre-free — only reads paths/idents the probe itself names.
-        """
-        paths = _extract_probe_state_paths(expr)
-        helpers = _extract_probe_helper_idents(expr)
-        path_values: dict[str, Any] = {}
-        undefined: list[str] = []
+    async def _sample_probe_state(self, paths: list[str]) -> dict[str, Any]:
+        """Read a bounded set of state values named in the assertion."""
         if paths:
             try:
                 # Resolve each path from window (state.x → window.state.x).
@@ -6675,9 +6729,19 @@ class LiveBrowser:
                     paths,
                 )
                 if isinstance(snap, dict):
-                    path_values = snap
+                    return snap
             except Exception:
                 pass
+        return {}
+
+    async def _diagnose_falsy_probe(
+        self, expr: str, path_values: dict[str, Any] | None = None,
+    ) -> str:
+        """Explain a falsy assertion using live state and missing helpers."""
+        if path_values is None:
+            path_values = await self._sample_probe_state(_extract_probe_state_paths(expr))
+        helpers = _extract_probe_helper_idents(expr)
+        undefined: list[str] = []
         if helpers:
             try:
                 undef = await self._page.evaluate(

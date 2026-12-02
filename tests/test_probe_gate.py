@@ -670,3 +670,49 @@ def test_board_probe_mouseevent_gets_pointer_patch_before_eval():
     src = inspect.getsource(tools_module.LiveBrowser.load_and_test)
     assert "_patch_probe_pointer_board_clicks" in src
     assert 'is_effectful and "MouseEvent" in pexpr' in src
+
+
+def test_failed_interaction_reports_assertion_and_observed_change(tmp_path):
+    import asyncio
+
+    from tools import LiveBrowser, format_report_for_model
+
+    file = tmp_path / "game.html"
+    file.write_text(
+        "<!doctype html><html><title>Probe test</title><body><canvas></canvas>"
+        "<script>window.state = {steps: 0, score: 0};"
+        "window.addEventListener('keydown', e => { if (e.code === 'F7') state.steps = 1; });"
+        "</script></body></html>",
+        encoding="utf-8",
+    )
+    expr = (
+        "(()=>{const s=window.state;"
+        "window.dispatchEvent(new KeyboardEvent('keydown',{code:'F7'}));"
+        "return s.steps>0 && s.score>0;})()"
+    )
+
+    async def run():
+        browser = LiveBrowser(headless=True, run_seconds=0.1)
+        try:
+            return await browser.load_and_test(file, probes=[{
+                "name": "move_scores", "expr": expr,
+                "fix_hint": "Inspect the scoring handler after movement.",
+            }])
+        finally:
+            await browser.close()
+
+    report = asyncio.run(run())
+    probe = report["probes"][0]
+    assert probe["name"] == "move_scores"
+    assert not probe["ok"]
+    assert probe["expr"] == expr
+    assert probe["observed_state"] == {
+        "state.steps": {"before": 0, "after": 1},
+        "state.score": {"before": 0, "after": 0},
+    }
+    prompt = format_report_for_model(report)
+    assert "return s.steps>0 && s.score>0;" in prompt
+    assert "state.steps: 0 → 1" in prompt
+    assert "state.score: 0 → 0" in prompt
+    assert "Check next: Inspect the scoring handler after movement." in prompt
+    assert "__harnessKeyDispatch" not in prompt

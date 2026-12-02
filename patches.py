@@ -73,6 +73,7 @@ _PATCH_RE = re.compile(
     r"\s*</patch>",
     re.DOTALL | re.IGNORECASE,
 )
+_REPLACE_LINE_RE = re.compile(r"^[ \t]*>{5,}[ \t]*REPLACE[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
 # Detects a SEARCH/REPLACE marker as a STANDALONE LINE (no surrounding
 # code on the same line). Used to reject patches whose body contains
@@ -577,8 +578,7 @@ class Patch:
 
     search: str
     replace: str
-    # Set when `_salvage_contaminated_search` cleaned a nested/diagnose
-    # SEARCH body (DOOM3DFI 20260902 nested-patch turn).
+    # Set when extraction recovers an edit from a noncanonical wrapper.
     salvage_reason: str | None = None
 
     @property
@@ -767,6 +767,26 @@ def extract_patches(reply: str) -> list[Patch]:
     reply = repair_reply(reply)
     out: list[Patch] = []
     for m in _PATCH_RE.finditer(reply):
+        # Models sometimes group several complete edits inside one wrapper.
+        # Only split it when each pair parses cleanly and accounts for all text.
+        body = m[0][len("<patch>"):-len("</patch>")]
+        ends = [marker.end() for marker in _REPLACE_LINE_RE.finditer(body)]
+        if len(ends) > 1 and not body[ends[-1]:].strip():
+            pairs: list[Patch] = []
+            start = 0
+            for end in ends:
+                pair = _PATCH_RE.fullmatch(f"<patch>{body[start:end]}</patch>")
+                if pair is None:
+                    break
+                search = _strip_internal_fences(pair["search"])
+                replace = _strip_internal_fences(pair["replace"])
+                if _has_embedded_marker(search) or _has_embedded_marker(replace):
+                    break
+                pairs.append(Patch(search, replace, salvage_reason="grouped_search_replace"))
+                start = end
+            if len(pairs) == len(ends):
+                out.extend(pairs)
+                continue
         search = _strip_internal_fences(m.group("search"))
         replace = _strip_internal_fences(m.group("replace"))
         search, salvage_reason = _salvage_contaminated_search(search)

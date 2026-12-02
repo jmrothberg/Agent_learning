@@ -21,7 +21,7 @@ ROOT = training_dir("LORA_ROOT", "html_game_sft")
 HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("LORA_PORT", "8766"))
 DB = ROOT / "games.sqlite"
-# Page ships with the code in fine_tunning/, not in the data folder.
+# Page ships with the code in training/, not in the data folder.
 HTML = HERE / "progress.html"
 PY = os.path.expanduser(os.environ.get("LORA_PY", "/Users/jonathanrothberg/Agents/.venv/bin/python"))
 HOLD = ROOT / "logs" / "hold.json"
@@ -47,7 +47,7 @@ def _python_script_pids(script_name: str) -> list[int]:
     # Match the Python process only. A shell whose command line mentions the
     # script path is not the trainer and must not be signaled.
     # The script is its own argv word (.../small/train_small.py). Do not require
-    # it to sit next to this file: train_small.py lives in fine_tunning/small/.
+    # it to sit next to this file: train_small.py lives in training/small/.
     out = subprocess.check_output(["ps", "-ax", "-o", "pid=,command="], text=True, errors="replace")
     found = []
     for line in out.splitlines():
@@ -1090,7 +1090,7 @@ def _quality_modes() -> list[str]:
     out = subprocess.check_output(["ps", "-ax", "-o", "command="], text=True, errors="replace")
     modes = []
     for cmd in out.splitlines():
-        # small/quality_worker.py, or a bare name when started from fine_tunning/small/.
+        # small/quality_worker.py, or a bare name when started from training/small/.
         # Skip the shell wrapper; its command line mentions the script too.
         if "quality_worker.py" not in cmd or "Python" not in cmd or "zsh" in cmd:
             continue

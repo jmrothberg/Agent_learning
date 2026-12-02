@@ -629,6 +629,32 @@ def test_glm53_thinking_default_is_high_not_max(monkeypatch):
     assert backend.chat_template_thinking_kwargs("Qwen3.6-27B") == {}
 
 
+def test_deepseek_v41_thinking_effort_mapping(monkeypatch):
+    """DeepSeek V4.1 encoder defaults to high; harness maps medium→low and supports off."""
+    monkeypatch.delenv("REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("QWEN_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("QWEN_ENABLE_THINKING", raising=False)
+    ds = "DeepSeek-V4.1-Flash-1017-oQ4e-mtp"
+    assert backend._thinking_family(ds) == "deepseek_v41"
+    assert backend._thinking_family("DeepSeek-V4-Flash-0731-MXFP4-MLX") is None
+    assert backend.chat_template_thinking_kwargs(ds) == {
+        "enable_thinking": True,
+        "reasoning_effort": "low",
+    }
+    assert backend.map_think_level_for_model(ds, "medium") == "low"
+    assert backend.map_think_level_for_model(ds, "high") == "high"
+    assert backend.map_think_level_for_model(ds, "max") == "max"
+    monkeypatch.setenv("REASONING_EFFORT", "high")
+    assert backend.chat_template_thinking_kwargs(ds) == {
+        "enable_thinking": True,
+        "reasoning_effort": "high",
+    }
+    monkeypatch.setenv("REASONING_EFFORT", "off")
+    assert backend.chat_template_thinking_kwargs(ds) == {
+        "enable_thinking": False,
+    }
+
+
 def test_qwen38_never_forwards_illegal_effort(monkeypatch):
     """Template: raise_exception if effort not in xhigh|medium|low."""
     for raw in ("high", "max", "ultra", "HIGH", ""):
@@ -840,6 +866,7 @@ def test_omlx_unload_model_posts_basename(monkeypatch):
 
 def test_omlx_unload_loaded_keeps_target(monkeypatch):
     """Switching to GLM must unload the other Flash, not the GLM id."""
+    monkeypatch.setattr(backend, "omlx_serves_model", lambda *_: True)
     monkeypatch.setattr(
         backend,
         "omlx_list_loaded_model_ids",
@@ -866,6 +893,7 @@ def test_omlx_unload_loaded_keeps_target(monkeypatch):
 def test_omlx_unload_loaded_keeps_session_role_models(monkeypatch):
     """Sept 2026: a critic/architect staged on the same oMLX must not be
     evicted by the coder's pre-stream unload (and vice versa)."""
+    monkeypatch.setattr(backend, "omlx_serves_model", lambda *_: True)
     monkeypatch.setattr(
         backend,
         "omlx_list_loaded_model_ids",
@@ -1599,3 +1627,87 @@ def test_omlx_hot_cache_status_reads_local_settings(monkeypatch, tmp_path):
     # Remote oMLX: the local file says nothing about it.
     assert backend.omlx_hot_cache_status("http://studio.local:8000") is None
     assert backend.omlx_hot_cache_status(None) is None
+
+
+def test_disable_thinking_overrides_stage_for_code_critic(monkeypatch):
+    """DONKEYK2 20261128: short code critic disables thinking so 1500-token
+    cap isn't burned inside <think> with 0 visible bullets."""
+    import inspect
+    from agent import GameAgent
+
+    monkeypatch.delenv("REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("QWEN_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("QWEN_ENABLE_THINKING", raising=False)
+    for model in ("DeepSeek-V4.1-Flash-1017-oQ4e-mtp", "Qwen3.8-27B-mxfp8"):
+        kw = backend.chat_template_thinking_kwargs(
+            model, stage="critic", disable_thinking=True,
+        )
+        assert kw == {"enable_thinking": False}
+    src = inspect.getsource(GameAgent.run_code_critic)
+    assert '"_disable_thinking": True' in src
+
+
+def test_cluster_model_uses_configured_endpoint_and_reconnects(monkeypatch):
+    model = "GLM-5.3-MLX-8bit"
+    endpoint = "http://127.0.0.1:8081"
+    monkeypatch.setenv("MLX_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_CLUSTER_URL", endpoint)
+    events = []
+
+    async def ready(selected, **kwargs):
+        events.append(("ready", selected))
+        return True
+
+    async def stream(self, messages, **kwargs):
+        events.append(("request", self.info.endpoint))
+        if len(events) == 2:
+            return backend.StreamResult("", 0, 0.01, False, connection_failed=True)
+        return backend.StreamResult("patch", 1, 0.5, False)
+
+    monkeypatch.setattr(backend, "wait_for_mlx_cluster_server", ready)
+    monkeypatch.setattr(backend.MLXServerBackend, "_stream_once", stream)
+    instance = backend.make_backend(backend.BackendInfo(
+        "mlx", model, "old session", "http://127.0.0.1:8080",
+    ))
+    assert asyncio.run(instance.stream_chat([])).text == "patch"
+    assert events == [
+        ("ready", model), ("request", endpoint),
+        ("ready", model), ("request", endpoint),
+    ]
+
+
+def test_lossless_deepseek_keeps_both_existing_model_routes(monkeypatch, tmp_path):
+    models = {
+        "MLX_CLUSTER": ("GLM-5.3-MLX-8bit", "http://127.0.0.1:8081"),
+        "MLX_DEEPSEEK_CLUSTER": ("DeepSeek-V4.1-Flash-1017-Lossless", "http://127.0.0.1:8082"),
+    }
+    for prefix, (name, url) in models.items():
+        monkeypatch.setenv(f"{prefix}_MODEL", name)
+        monkeypatch.setenv(f"{prefix}_URL", url)
+    lossless, endpoint = models["MLX_DEEPSEEK_CLUSTER"]
+    checkpoint = "DeepSeek-V4.1-Flash-1017-MLX-Serve-Lossless"
+    flash = "DeepSeek-V4.1-Flash-1017-oQ4e-mtp"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", checkpoint)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_READY_FILE", str(tmp_path / "not-ready"))
+    monkeypatch.setattr(backend, "_http_get_json", lambda *_a, **_k: None)
+
+    assert backend.mlx_server_api_model_id(lossless, endpoint) == checkpoint
+    assert backend.mlx_server_api_model_id(*models["MLX_CLUSTER"]) == "default_model"
+    assert backend.requires_omlx_server(flash)
+    with pytest.raises(RuntimeError, match="still downloading or copying"):
+        backend.ensure_mlx_cluster_server(lossless, allow_switch=True)
+
+
+def test_cluster_switch_waits_for_existing_request(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("MLX_CLUSTER_MODEL", "GLM-5.3-MLX-8bit")
+    monkeypatch.setenv("MLX_CLUSTER_URL", "http://127.0.0.1:8081")
+    monkeypatch.setattr(backend, "_tcp_port_open", lambda *_a, **_k: True)
+    monkeypatch.setattr(backend.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout="123\n", stderr="",
+    ))
+    monkeypatch.setattr(backend.os, "killpg", lambda *_a: pytest.fail("stopped an active server"))
+
+    with pytest.raises(backend.MLXClusterBusy, match="active GLM"):
+        backend._stop_idle_mlx_cluster("MLX_CLUSTER", allow_switch=True)

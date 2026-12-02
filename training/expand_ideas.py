@@ -4,7 +4,7 @@ Each title in TOP_GAMES is one complete working version. A line from
 ideas_1000.txt is added only when that game is not already in TOP_GAMES.
 Openings rotate. The same game is not written twice.
 
-    .venv/bin/python fine_tunning/expand_ideas.py
+    .venv/bin/python training/expand_ideas.py
 """
 from __future__ import annotations
 

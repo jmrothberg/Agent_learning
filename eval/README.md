@@ -1,0 +1,23 @@
+# Evaluation runs
+
+Batch runners, comparison tools, and scenarios for evaluating game builds. See [Operations](OPERATIONS.md) before starting a batch.
+
+## Two-Mac GLM correction benchmark
+
+From the repo on the primary Mac:
+
+```sh
+.venv/bin/python eval/eval_seed_edits.py --model GLM-5.3-MLX-8bit --verified-correction --max-iters 1
+```
+
+This uses the same configured MLX backend and edit loop as chat. Chromium places
+towers, checks the price and rendered size, and starts a wave to catch
+regressions. Each run writes a fresh copy and trace under `games/eval_seed_edits/`.
+It reports time to first token, generation time, token counts, and browser time.
+For a speed comparison, use `--repeat 3` on each setup with the same model and
+iteration limit. Compare time and passing checks together.
+
+The two-Mac GLM server keeps up to four prompt-cache entries on each Mac. The benchmark
+reports reused prompt tokens when the server exposes them. Use the existing
+measurements for known improvements. Repeat the benchmark only when comparing
+a change whose effect on this setup is still uncertain.

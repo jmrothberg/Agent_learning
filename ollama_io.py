@@ -935,6 +935,7 @@ class StreamResult:
     # reports it via `usage.prompt_tokens_details.cached_tokens` when
     # available. None = backend gave no signal (Ollama caches silently).
     cached_prompt_tokens: int | None = None
+    connection_failed: bool = False
 
 
 async def stream_chat(

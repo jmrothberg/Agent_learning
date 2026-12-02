@@ -1114,7 +1114,14 @@ def test_diffuser_display_label_follows_backbone(monkeypatch) -> None:
     assert "FLUX2" in assets.diffuser_display_label(None)
     assert "Z-Image" not in assets.diffuser_display_label(None)
     monkeypatch.setenv("DIFFUSER_TXT2IMG_BACKBONE", "")
+    # On Linux (or when mflux FLUX2 is not installed) default is Z-Image-Turbo.
+    monkeypatch.setattr(assets.sys, "platform", "linux")
     assert assets.diffuser_display_label(None) == "Z-Image-Turbo"
+    # On macOS with FLUX2-klein installed, auto-selection reports FLUX2-klein.
+    monkeypatch.setattr(assets.sys, "platform", "darwin")
+    monkeypatch.setattr(assets, "_resolve_flux2_path", lambda: "/tmp/flux2")
+    monkeypatch.setattr(assets, "_resolve_mflux_generate_flux2", lambda: "/usr/bin/mflux")
+    assert assets.diffuser_display_label(None) == "FLUX2-klein (mflux)"
 
 
 def test_pretrained_local_kwargs_for_local_dir(tmp_path: Path) -> None:
@@ -1169,3 +1176,29 @@ def test_construct_generator_skips_hub_zimage_when_flux2_local(
     monkeypatch.delenv("DIFFUSER_TXT2IMG_BACKBONE", raising=False)
     assert assets._construct_generator() is None
 
+
+def test_scan_html_for_asset_refs_flat_dir_paths() -> None:
+    """DONKEYK2 20261128: flat-dir './sprite.png' refs must be detected so
+    mid-session sprites wired in the same turn don't skip browser testing."""
+    from agent import GameAgent
+
+    html = """<script>
+const PATHS = {
+  'ape_idle': './ape_idle.png',
+  'ape_pickup': './ape_pickup.png',
+  'ape_throw': 'ape_throw.png',
+  'legacy': 'game_assets/hero.png',
+};
+</script>"""
+    refs = GameAgent._scan_html_for_asset_refs(html)
+    assert {"ape_idle", "ape_pickup", "ape_throw", "hero"} <= refs
+
+
+def test_deferred_sound_pass_does_not_flag_phantom_asset_format_error() -> None:
+    """DONKEYK2 20261128: phase_a_deferred with media_kinds={'sounds','videos'}
+    must not emit assets_parse_failed when reply has an <assets> tag."""
+    import inspect
+    from agent import GameAgent
+
+    src = inspect.getsource(GameAgent._maybe_generate_assets_and_sounds)
+    assert "if _want_assets and not asset_specs and _ASSETS_OPEN_RE.search" in src

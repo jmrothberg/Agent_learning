@@ -367,6 +367,8 @@ class GateProcessingMixin:
 
             "warnings": list(mp.get("warnings") or []),
 
+            "errors": [],
+
             "page_errors": [],
 
             "console_errors": [],

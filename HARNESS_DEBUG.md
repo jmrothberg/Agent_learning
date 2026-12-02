@@ -59,6 +59,12 @@ prompt.
 | **Micro-probes** | Cheap checks *before* opening the browser: broken/truncated HTML, unbalanced `{` `}`. |
 | **Model probes** | Checks the model wrote at plan time (“does `state.player` exist?”, “did score go up?”). |
 
+When an interaction check fails, the report shows the original check and the game
+values it could read before and after the check ran. This helps the model tell
+whether an input did nothing, changed the wrong thing, or exposed a bad
+assumption in the check. A patch retry shows the code near the failed edit and
+what the model had tried to change.
+
 **Warnings only (do not fail the build):** ugly/dead animation frames that look like copies of idle;
 pointer-lock noise from the test environment.
 

@@ -15,6 +15,7 @@ from typing import Any
 
 
 from agent_feedback import _HARNESS_ADVISORY_SENTINEL, _subsystem_hint
+from backend import mlx_cluster_endpoint
 
 from agent_helpers import (
     _POLISH_TURN_CAP,
@@ -913,11 +914,16 @@ class PromptBuildingMixin:
         for p in (report.get("probes") or []):
             if not p.get("ok"):
                 sig_text_parts.append(str(p.get("expr", "")))
-                sig_text_parts.append(str(p.get("error", "")))
+                sig_text_parts.append(str(p.get("err") or p.get("error") or ""))
         # Criteria identifiers protect against the asteroids regression:
         # `vx = cos(angle)*speed` stays in scope even when the failing
         # probe doesn't mention `vx` directly.
-        keyset = self._identifiers("\n".join(sig_text_parts)) | self._identifiers(criteria or "")
+        internal_feedback = getattr(self, "_internal_feedback_texts", set())
+        feedback = [
+            text for text in getattr(self, "_pending_feedback", ())
+            if text not in internal_feedback
+        ]
+        keyset = self._identifiers("\n".join([*sig_text_parts, criteria or "", *feedback]))
         # Subsystem-hint biasing (DK trace 20260514_104131): when the
         # most-recent mistake_signature implicates a specific code
         # region (input handler, RAF loop, etc.), pull its identifier
@@ -1131,8 +1137,9 @@ class PromptBuildingMixin:
 
         lines = [
             "PATCH-APPLY RECOVERY (previous reply partially applied):",
-            "Send ONE consolidated <patch> that fixes the unresolved region.",
-            "Do NOT scatter multiple overlapping patches for this retry.",
+            "Complete the remaining requested edits against the current file.",
+            "Successful changes are already in the file. Use one <patch> per "
+            "independent region and keep the SEARCH blocks from overlapping.",
         ]
         for (i, p, reason) in partial_failed[:3]:
             lines.append(f"- unresolved patch #{i + 1}: {reason}")
@@ -1144,6 +1151,9 @@ class PromptBuildingMixin:
                 if anchor:
                     lines.append("  nearest current-file anchor:")
                     lines.extend(f"    {ln}" for ln in anchor.splitlines()[:8])
+            replacement = (getattr(p, "replace", "") or "").strip()
+            if replacement:
+                lines.append(f"  intended replacement excerpt: {replacement[:350]!r}")
         if len(partial_failed) > 3:
             lines.append(f"- (+{len(partial_failed) - 3} more unresolved patches)")
         return "\n".join(lines)
@@ -1615,22 +1625,30 @@ class PromptBuildingMixin:
             lines = []
             for p in failing_probes[:4]:
                 name = str(p.get("name") or "probe")
-                lines.append(
-                    f"- {name}: executable probe returned falsy — fix this "
-                    "behavior before cosmetic warnings."
+                reason = (
+                    "the check raised an error; inspect the reported exception"
+                    if p.get("kind") == "eval_error"
+                    else "the assertion failed; compare its expected behavior with the browser observations"
                 )
+                lines.append(f"- {name}: {reason}.")
             fix_kwargs["probe_failure_block"] = "\n".join(lines)
         # Build a focused slice when the file is large; falls back to
         # full-file inject for small files (slice would lose context for
         # marginal gain). The slice protects against context-pollution
         # on long sessions where the file passes 12 KB.
-        try:
-            slice_text = self._focused_slice(
-                self._current_file, report, self._criteria,
-            )
-        except Exception as e:
-            slice_text = None
-            self._trace({"kind": "focused_slice_failed", "err": str(e)})
+        slice_text = None
+        use_full_source = (
+            mlx_cluster_endpoint(self._backend.info.model)
+            and self._has_genuine_user_input()
+            and len(self._current_file or "") <= 60_000
+        )
+        if not use_full_source:
+            try:
+                slice_text = self._focused_slice(
+                    self._current_file, report, self._criteria,
+                )
+            except Exception as e:
+                self._trace({"kind": "focused_slice_failed", "err": str(e)})
         if slice_text:
             fix_kwargs["focused_slice"] = slice_text
             self._trace({

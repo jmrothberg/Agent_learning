@@ -1,4 +1,4 @@
-# fine_tunning — LoRA training system
+# training — LoRA training system
 
 > **Note to the other computers (Sep 30, 2026): remove Vulcan. Do not use it again.**
 > Vulcan (`xlelords/vulcan`, request-to-page lessons) did not help. It is gone from this repo, code included, so nothing blocks it any more: a set that is not in `SET_WEIGHT` trains at weight 1. After `git pull`, press Stop training on the progress page, then run this. Press Resume when step 1 prints nothing.
@@ -20,7 +20,7 @@ rm -f "$SMALL_ROOT/logs/data_vulcan.json"
 > **Synthetic games are in git.** `small/synth_games/synth.jsonl` is the whole set, not a patch: 3,299 games on Oct 4, 2026 (1,520 already shared, plus 1,779 new). Git carries the games, not tokens. After `git pull`, `small-synth` tokenizes with `SMALL_BASE`'s `tokenizer.json` into `sets/synth/original`, `train`, and `tokens`. It adds only games whose `sha` is not already in `tokens/`. The 1B and the 2B share one tokenizer. Training can keep running; the next 30-minute save draws the new games. Weight 2000 made those games most of a pass and the 2B memorized them. The weights in §9b keep synthetic games in the mix and let own games lead. Details in §9b, "Synthetic games from git".
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 
 # This Mac (runs synth_html.py, trains the 1B). Defaults: ~/MLX_Models/html_js_small + MiniCPM5-1B-Base.
 ./start.sh small-synth-share      # tokenize here, then commit + push the games
@@ -35,7 +35,7 @@ export SMALL_BASE=~/MLX_Models/MiniCPM5-2B-Base
 **Other Mac — small HTML/JS model.** One command. Copy `shards/` and `quality.sqlite` into `~/MLX_Models/html_js_small` first (not the raw HTML). If `~/Agents/.venv` or `~/MLX_Models/MiniCPM5-1B-Base` is missing, the command creates them. Jobs stay running if you quit Cursor.
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 ./start.sh small             # page, trainer, file check, code quality, browser. No Stack download.
 ./start.sh small continue    # the same, plus the Stack download (resumes logs/stack_state.json)
 ```
@@ -51,7 +51,7 @@ pkill -f "data.py --source stack"
 On this Mac the sets live in `~/HTML Training/` (`html_js_small` and `html_game_sft`). Another machine that does not have that folder must set `SMALL_ROOT` (and `LORA_ROOT`) to wherever the set was copied. The old `~/MLX_Models/...` path is used only when `~/HTML Training` is absent and the old folder is still there.
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 git pull
 export SMALL_ROOT=~/MLX_Models/html_js_small
 ~/Agents/.venv/bin/python small/quality_worker.py --strip
@@ -75,13 +75,13 @@ Keep a file when the script parses, it is not a repeated or generated dump, its 
 
 This folder has everything needed to train, monitor, and use a LoRA adapter on a local MLX model: the code, the start script, and this guide. The first project is the **HTML-game LoRA** on `Qwen3.8-27B-mxfp8`. The same code trains other LoRAs by pointing it at a different project folder, as described below.
 
-- **Code (in git):** this folder, `Agent_learning/fine_tunning/`.
+- **Code (in git):** this folder, `Agent_learning/training/`.
 - **Data, weights, and logs (not in git, large):** `~/HTML Training/html_game_sft/` on this Mac. Another computer sets `LORA_ROOT` to its own copy.
 - **Base models (never modified):** `~/MLX_Models/<model>/`, e.g. `~/MLX_Models/Qwen3.8-27B-mxfp8/`.
 
 > **Small HTML/JS model** (full fine-tune of a ~1B base, no LoRA): code in `small/`, data in `~/HTML Training/html_js_small/` on this Mac (`SMALL_ROOT` on any other), start with `./start.sh small continue` (top of this file). Everything about it, including moving it to another Mac and trying another base model, is in **§9**.
 
-> `fine_tunning/` is the trainer: it has the HOLD/RESUME dashboard and the env-var settings. The Sep 21–23 run was started from `~/MLX_Models/html_game_sft/scripts/`, which is the same code without the env vars. A restart with `./start.sh` uses this folder.
+> `training/` is the trainer: it has the HOLD/RESUME dashboard and the env-var settings. The Sep 21–23 run was started from `~/MLX_Models/html_game_sft/scripts/`, which is the same code without the env vars. A restart with `./start.sh` uses this folder.
 
 ---
 
@@ -94,7 +94,7 @@ This folder has everything needed to train, monitor, and use a LoRA adapter on a
 Monitor: [http://127.0.0.1:8767/](http://127.0.0.1:8767/) (small HTML/JS model) · [http://127.0.0.1:8766/](http://127.0.0.1:8766/) (27B LoRA).
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 ./start.sh small
 ```
 
@@ -123,8 +123,8 @@ tail -f ~/MLX_Models/html_game_sft/logs/train.log
 **Stop:** press **HOLD** on the progress page. It stops `train_lora.py` and `run_slices.py` and frees the GPU. **RESUME** starts the trainer again, and it continues the saved adapter. Without the page:
 
 ```bash
-pkill -f fine_tunning/run_slices.py; pkill -f fine_tunning/train_lora.py
-pkill -f fine_tunning/serve_progress.py     # the monitor, if wanted
+pkill -f training/run_slices.py; pkill -f training/train_lora.py
+pkill -f training/serve_progress.py     # the monitor, if wanted
 ```
 
 (`pkill -f` stops processes whose command line matches that path. Nothing else is touched.)
@@ -159,7 +159,7 @@ One short prompt in, one HTML file out. `--jobs` is how many streams start. The 
 ```bash
 cd ~/Agent_learning
 MLX_SERVER_URL=http://127.0.0.1:8000 \
-  .venv/bin/python fine_tunning/synth_html.py --jobs 48 --limit 3000
+  .venv/bin/python training/synth_html.py --jobs 48 --limit 3000
 ```
 
 Restart with this. It stops only the generator. The model server on port 8000 keeps running. Saved rows stay. A reply still being written is dropped.
@@ -168,7 +168,7 @@ Restart with this. It stops only the generator. The model server on port 8000 ke
 pkill -f '[f]ine_tunning/synth_html.py'
 cd ~/Agent_learning
 MLX_SERVER_URL=http://127.0.0.1:8000 \
-  .venv/bin/python fine_tunning/synth_html.py --jobs 48 --limit 3000
+  .venv/bin/python training/synth_html.py --jobs 48 --limit 3000
 ```
 
 That command is the start. Run the restart block to load prompt changes. `--jobs 48` is the starting stream count.
@@ -176,7 +176,7 @@ That command is the start. Run the restart block to load prompt changes. `--jobs
 If the model server on port 8000 exits, this starts it again. If something is already listening there, it only watches. Log: `~/MLX_Models/html_game_sft/logs/mlx_server.log`.
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 ./start.sh server
 ```
  It reads the current `ideas_3000.txt` from the top. A game already stored in `synth.jsonl` or `buggy.jsonl` is skipped, including when the wording differs, so the run continues at the next line that is not done. A request timeout is not one of those. It goes back on the queue. The file is ordered with the longest instructions first: three.js, then 8-bit graphics, then Phaser, PixiJS, and Howler.js, then the plain lines.
@@ -285,7 +285,7 @@ Only `messages` is required for training. `sha` deduplicates rows (last write wi
 
 ```bash
 cd ~/MLX_Models/html_game_sft
-~/Agents/.venv/bin/python ~/Agent_learning/fine_tunning/rebuild_corpus.py
+~/Agents/.venv/bin/python ~/Agent_learning/training/rebuild_corpus.py
 # walks storage/, goodgame/, raw/ → jsonl/html_corpus.jsonl (and resets games.sqlite)
 ```
 
@@ -329,7 +329,7 @@ mkdir -p ~/MLX_Models/my_lora/jsonl
 cp my_rows.jsonl ~/MLX_Models/my_lora/jsonl/html_corpus.jsonl
 
 # 2) start it. For non-HTML data turn off the game filter and the HTML-only row changes.
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 LORA_ROOT=~/MLX_Models/my_lora \
 LORA_BASE=~/MLX_Models/Qwen3.8-27B-mxfp8 \
 LORA_PORT=8767 \
@@ -378,7 +378,7 @@ Speed on the 27B (M-series, 192 GB): ~15 s per game with the defaults (was 143 s
 
 ## 7. Using a trained LoRA in the agent (`chat.py`)
 
-`git commit` copies the newest checkpoint of each kind into this repo before the commit, then `git push` puts that pair on GitHub. One LoRA (`fine_tunning/checkpoints/lora/`, the newest `snapshots/<date>/`) and one full finetune (`fine_tunning/checkpoints/small/`, the newest `model.safetensors` under `checkpoints/` or `snapshots/`). A save that is not newer than the copy already in git is left alone. Older snapshots stay in `~/MLX_Models`. The optimizer file is not included. The weight files are Git LFS. GitHub refuses a file over 2 GiB, so a larger weight file is stored as `model.safetensors.part-aa` and `model.safetensors.part-ab`. Join them with `cat model.safetensors.part-aa model.safetensors.part-ab > model.safetensors`. On a Mac that should publish its own newer save, install the hook once: `cp fine_tunning/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`.
+`git commit` copies the newest checkpoint of each kind into this repo before the commit, then `git push` puts that pair on GitHub. One LoRA (`training/checkpoints/lora/`, the newest `snapshots/<date>/`) and one full finetune (`training/checkpoints/small/`, the newest `model.safetensors` under `checkpoints/` or `snapshots/`). A save that is not newer than the copy already in git is left alone. Older snapshots stay in `~/MLX_Models`. The optimizer file is not included. The weight files are Git LFS. GitHub refuses a file over 2 GiB, so a larger weight file is stored as `model.safetensors.part-aa` and `model.safetensors.part-ab`. Join them with `cat model.safetensors.part-aa model.safetensors.part-ab > model.safetensors`. On a Mac that should publish its own newer save, install the hook once: `cp training/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`.
 
 Stop training first (HOLD on the monitor) so the GPU is free. Then in the TUI:
 
@@ -431,7 +431,7 @@ A small model trained only on HTML and JavaScript. **Every weight is trained (no
 | Speed, M2 Ultra 192 GB          | ~2,080 tokens/s, 16× the 27B LoRA (130 tokens/s), peak 57 GB                       |
 | Speed, M3 Ultra 512 GB, 2B base | ~1,120 tokens/s at batch 2, peak 103 GB. Same 2B-token budget ≈ 22 days            |
 | Budget                          | 2B tokens = 61,035 updates ≈ 11 days on the M2 Ultra (1B)                          |
-| Code (git)                      | `fine_tunning/small/` — **no training data in git**                                |
+| Code (git)                      | `training/small/` — **no training data in git**                                |
 | Data + checkpoints (not in git) | `$SMALL_ROOT`, default `~/MLX_Models/html_js_small/`                               |
 
 
@@ -492,7 +492,7 @@ rsync -a --progress /Volumes/DRIVE/html_js_small/shards /Volumes/DRIVE/html_js_s
 #    rsync -a --progress /Volumes/DRIVE/html_js_small/checkpoints ~/MLX_Models/html_js_small/
 
 # 5) start page, trainer, and review. Add `continue` only if you also want the Stack download.
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 chmod +x start.sh          # once, if needed
 ./start.sh small
 # ./start.sh small continue
@@ -544,23 +544,23 @@ SMALL_ROOT=/Volumes/DRIVE/html_js_small ./start.sh small
 Rebuild the synthetic shards after more games land. Rows already tokenized are skipped. The chat tags are removed. Each document is the user prompt, a newline, and the raw page.
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 ./start.sh small-synth
 ```
 
-**Synthetic games from git.** The kept games travel in git as one file, `fine_tunning/small/synth_games/synth.jsonl` (51 MB, 3,299 games on Oct 4, 2026). That file is the whole set each time it is shared. Token files do not go in git: each Mac tokenizes for its own base, and skips a game whose `sha` is already in `tokens/`.
+**Synthetic games from git.** The kept games travel in git as one file, `training/small/synth_games/synth.jsonl` (51 MB, 3,299 games on Oct 4, 2026). That file is the whole set each time it is shared. Token files do not go in git: each Mac tokenizes for its own base, and skips a game whose `sha` is already in `tokens/`.
 
 On the Mac that runs `synth_html.py`, after more games land:
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 ./start.sh small-synth-share    # tokenize here, copy the games into git, commit that file, push
 ```
 
 On any other Mac:
 
 ```bash
-cd ~/Agent_learning && git pull && cd fine_tunning
+cd ~/Agent_learning && git pull && cd training
 ./start.sh small-synth          # reads small/synth_games/synth.jsonl when there is no local generator file
 ```
 
@@ -600,7 +600,7 @@ On each start, and again every 30 minutes, the trainer builds a draw list:
 3. Put that many copies of the document into one long list (weight 40 puts in 40 copies; weight 0.6 puts in one copy on about 60% of passes). Weight 0 is left out.
 4. Shuffle the whole list once, so the copies land in random places and are not shown back to back. Then read token ids from the `.bin` files and pack them into 4,096-token blocks. The loss on each token in the block is the same.
 
-The set weights are in `fine_tunning/small/train_small.py` (`SET_WEIGHT`). They travel with the code, not with the data folder. The per-file quality scores are `~/MLX_Models/html_js_small/quality.sqlite` (a multiplier, often 0 for a near-duplicate). A document's draw rate is those two numbers multiplied.
+The set weights are in `training/small/train_small.py` (`SET_WEIGHT`). They travel with the code, not with the data folder. The per-file quality scores are `~/MLX_Models/html_js_small/quality.sqlite` (a multiplier, often 0 for a near-duplicate). A document's draw rate is those two numbers multiplied.
 
 To train on another machine, copy the code, the base model, `sets/*/tokens/`, and `quality.sqlite`. Copy `checkpoints/latest/` only to continue this run. `train/` is the readable text if you need to tokenize again for a different model.
 
@@ -648,7 +648,7 @@ M=Qwen-X-0.5B-Base                                   # any text model mlx-lm can
 # Smoke-load before spending hours:
 ~/Agents/.venv/bin/python -c "from mlx_lm import load; load('$HOME/MLX_Models/$M')"
 
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 export SMALL_ROOT=~/MLX_Models/html_js_$M SMALL_BASE=~/MLX_Models/$M SMALL_PORT=8768
 ./start.sh small-retok ~/MLX_Models/html_js_small    # log: $SMALL_ROOT/logs/data.out
 cp ~/MLX_Models/html_js_small/quality.sqlite $SMALL_ROOT/
@@ -732,7 +732,7 @@ mv "$SMALL_ROOT/logs/train.log" \
    "$SMALL_ROOT/logs/train_diverged_$(date -u +%Y%m%dT%H%M%SZ).log"
 
 # 5) lower peak. resume=True loads last_good, including its update count.
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 export SMALL_TRAIN_ARGS="--lr 1e-5"   # 2B. Use 3e-6 if 1e-5 already blew up.
 # New shell: also export SMALL_ROOT and SMALL_BASE (§9b, or §9f for the 2B).
 ./start.sh small
@@ -784,7 +784,7 @@ The 2B does not use the default `5e-5` learning rate. That peak wrecked a fresh 
 Stop and Generate are on the page (http://127.0.0.1:8767/). Left Generate runs the comparison model you picked. Right Generate runs the checkpoint you picked. Resume there keeps the `lr=` from `logs/train.log`. `./start.sh small-monitor` reloads the page when the code is newer and does not touch the trainer. While `logs/hold.json` says held, `./start.sh small-train` does not start the trainer.
 
 ```bash
-cd ~/Agent_learning/fine_tunning
+cd ~/Agent_learning/training
 export SMALL_ROOT=/Users/jonathanrothberg/Data/html_js_small
 export SMALL_BASE=~/MLX_Models/MiniCPM5-2B-Base
 export SMALL_TRAIN_ARGS="--lr 1e-5"

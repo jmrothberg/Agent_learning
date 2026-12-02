@@ -514,6 +514,10 @@ def test_image_skipped_not_persisted(tmp_path):
 
 def test_synthetic_report_no_browser():
     report = GameAgent._synthetic_report_no_browser({"warnings": ["x"]})
+    from tools import format_report_for_model
+
+    assert "OK: True" in format_report_for_model(report)
+
     assert report["test_skipped"] == "no_browser"
     assert report["ok"] is True
     assert report["warnings"] == ["x"]

@@ -174,3 +174,18 @@ def test_already_on_vlm_critique_unchanged_when_staging_critic() -> None:
 
     assert app._use_vlm_critique is True
     assert app._vlm_critique_auto is False
+
+
+def test_640_mode_stages_without_retargeting_active_game():
+    from unittest.mock import Mock
+
+    app = _app_stub()
+    app.agent = Mock()
+    app._simulator_mode = False
+    app._jmr_png_mode = False
+    app._cmd_set_media("640png")
+    assert app._simulator_mode and app._jmr_png_mode
+    app.agent.set_simulator_mode.assert_not_called()
+    app.agent.set_jmr_png_mode.assert_not_called()
+    app._cmd_set_media("on")
+    assert not app._simulator_mode and not app._jmr_png_mode

@@ -104,3 +104,22 @@ def test_lint_probes_flags_cross_probe_name_reference():
     ]
     findings = GameAgent._lint_probes(probes)
     assert any(f["kind"] == "cross_probe_name_reference" for f in findings)
+
+
+def test_lint_probes_recognizes_es6_shorthand_properties():
+    """DONKEYK2 20261128: ES6 shorthand `{ platforms, ladders }` must not fire
+    unassigned_property_read on `state.platforms`, while real typos still do."""
+    probes = [
+        {"name": "hero_on_bottom_girder", "expr": "window.state && state.platforms && state.ladders"},
+        {"name": "real_typo", "expr": "window.state && state.nonExistentField"},
+    ]
+    html = """<!doctype html><html><body><script>
+const platforms = [];
+const ladders = [];
+const state = { score: 0, platforms, ladders };
+window.state = state;
+</script></body></html>"""
+    findings = GameAgent._probes_referencing_unassigned_props(probes, html)
+    names = {f["name"] for f in findings}
+    assert "hero_on_bottom_girder" not in names
+    assert "real_typo" in names

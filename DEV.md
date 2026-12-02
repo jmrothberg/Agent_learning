@@ -59,7 +59,7 @@ MLX upgrades: MiniMax-M3 (`minimax_m3.py` copy after mlx-lm upgrade), GLM-5.2
 - `OLLAMA_HOST` — non-default Ollama daemon address
 - `OLLAMA_KEEP_ALIVE` — default `-1` (keep loaded for chat process lifetime)
 - `MLX_MODEL` — explicit MLX model path or HF id (in-process `mlx_lm.load`)
-- `MLX_SERVER_URL` — HTTP base for OpenAI-compatible MLX servers (`mlx_lm.server` **or oMLX**, e.g. `http://127.0.0.1:8000`). Enables `MLXServerBackend` continuous batching — **one model load, N clients**. Set **only for that session** (not in `.env`); see `eval/PARALLEL_MLX_TESTING.md` and README **DeepSeek-V4-Flash / oMLX**.
+- `MLX_SERVER_URL` — HTTP base for OpenAI-compatible MLX servers (`mlx_lm.server` **or oMLX**, e.g. `http://127.0.0.1:8000`). Enables `MLXServerBackend` continuous batching — **one model load, N clients**. Set **only for that session** (not in `.env`); see `eval/PARALLEL_MLX_TESTING.md` and the oMLX section below. For the dedicated two-Mac GLM server, see [GLM cluster operations](scripts/GLM_CLUSTER.md).
 - `MLX_HOST` — legacy alias for `MLX_SERVER_URL` host:port
 - `OMLX_SERVER_URL` — override oMLX base for Flash auto-start (default `http://127.0.0.1:8000`); used by `backend.ensure_omlx_server` / `omlx_default_endpoint`
 - `OMLX_MODEL_DIR` — model scan dir for spawned `omlx serve` (else first existing `MLX_MODELS_DIR` entry, else `~/MLX_Models`)

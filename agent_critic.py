@@ -373,6 +373,39 @@ class CriticMixin:
 
 
 
+    def _visual_review_enabled(self) -> bool:
+        return bool(
+            getattr(self, "_use_vlm_critique", False)
+            or (getattr(self, "_vlm_critique_auto", False) and not self._step_mode)
+        )
+
+    async def _visual_review_backend(self):
+        """Prefer a configured visual reviewer, then the selected coding model."""
+        candidates = [
+            getattr(self, f"_backend{slot}", None)
+            for slot in (3, 2)
+            if getattr(self, f"_model{slot}_role", None) == "critic"
+        ]
+        candidates.append(self.get_backend("coder"))
+        for backend in dict.fromkeys(candidates):
+            if backend is None:
+                continue
+            if not getattr(self, "_use_vlm_critique", False) and backend.info.name in ("openai", "anthropic"):
+                continue
+            try:
+                if await self._backend_supports_vision(backend):
+                    return backend
+            except Exception as exc:
+                self._trace_exception("visual_capability_check_failed", exc)
+        return None
+
+    async def _backend_supports_vision(self, backend) -> bool:
+        if not hasattr(self, "_vlm_cache"):
+            self._vlm_cache = {}
+        if backend not in self._vlm_cache:
+            self._vlm_cache[backend] = await backend.is_vlm()
+        return self._vlm_cache[backend]
+
     async def _detect_vlm(self, role: str = "coder") -> bool:
 
         backend = self.get_backend(role)
@@ -381,23 +414,8 @@ class CriticMixin:
 
             return False
 
-        if not hasattr(self, "_vlm_cache"):
-
-            self._vlm_cache = {}
-
-        if backend in self._vlm_cache:
-
-            val = self._vlm_cache[backend]
-
-            if role == "coder":
-
-                self._is_vlm = val
-
-            return val
-
-        val = await backend.is_vlm()
-
-        self._vlm_cache[backend] = val
+        already_checked = backend in getattr(self, "_vlm_cache", {})
+        val = await self._backend_supports_vision(backend)
 
         # `self._is_vlm` is read by /ref (chat.py) and the fix-prompt
 
@@ -411,7 +429,7 @@ class CriticMixin:
 
             self._is_vlm = val
 
-        if val:
+        if val and not already_checked:
 
             self._trace({"kind": "vlm_detected", "model": backend.info.model, "role": role})
 
@@ -558,7 +576,10 @@ class CriticMixin:
 
                 self._probes = []
 
-            self._probes.append({"name": name, "expr": expr})
+            probe = {"name": name, "expr": expr}
+            if hint := str(ap.get("fix_hint") or "").strip():
+                probe["fix_hint"] = hint
+            self._probes.append(probe)
 
             existing_names.add(name)
 
@@ -1570,59 +1591,9 @@ class CriticMixin:
 
         """
 
-        backend = self.get_backend("critic")
-
+        backend = await self._visual_review_backend()
         if backend is None:
-
             return None
-
-
-
-        # Vision guard (added 2026-06-02, dragons-lair /allroles trace). The
-
-        # visual critic feeds the model screenshots, so the backend MUST
-
-        # actually serve vision. A text-only model handed an image does not
-
-        # error — it HALLUCINATES a confident description of pixels it never
-
-        # saw (verified: DeepSeek-V4-Flash answered a green-on-red circle with
-
-        # "a single solid black circle"). That fabricated critique then gets
-
-        # parsed and fed into the coaching loop as if real. So if the backend
-
-        # can't do vision, skip the visual critic entirely and let the
-
-        # behavioral probes carry verification. Genre-free, model-agnostic.
-
-        try:
-
-            if not await backend.is_vlm():
-
-                self._trace({
-
-                    "kind": "visual_critic_skipped",
-
-                    "reason": "backend_not_vlm",
-
-                    "model": getattr(getattr(backend, "info", None), "model", None),
-
-                })
-
-                return None
-
-        except Exception:
-
-            # is_vlm() probe failed — fail safe by skipping rather than
-
-            # risking a hallucinated critique on an unknown backend.
-
-            self._trace({"kind": "visual_critic_skipped", "reason": "is_vlm_probe_failed"})
-
-            return None
-
-
 
         self._set_role_activity("critic", "Auditing screenshot...")
 
@@ -2929,6 +2900,10 @@ class CriticMixin:
                     "num_ctx": self.num_ctx,
                     "max_tokens": max_tokens,
                     "_stage": "critic",
+                    # Short 5-bullet review: disable thinking so reasoning models
+                    # don't burn all 1500 tokens inside <think> and return empty
+                    # (DONKEYK2 20261128: 3/3 critic calls hit length with 0 bullets).
+                    "_disable_thinking": True,
                 },
                 keep_alive=self._keep_alive_for_backend(backend),
                 stall_seconds=120.0,

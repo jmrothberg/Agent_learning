@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location(
-    "synth_html", ROOT / "fine_tunning" / "synth_html.py",
+    "synth_html", ROOT / "training" / "synth_html.py",
 )
 assert _SPEC and _SPEC.loader
 sh = importlib.util.module_from_spec(_SPEC)
@@ -26,14 +26,14 @@ PROMPT = "Write me a game of hangman."
 
 
 def test_ideas_file_has_1000_unique_prompts() -> None:
-    ideas = sh.load_ideas(ROOT / "fine_tunning" / "ideas_1000.txt")
+    ideas = sh.load_ideas(ROOT / "training" / "ideas_1000.txt")
     assert len(ideas) == 1000
     assert len({sh.normalize_prompt(x) for x in ideas}) == 1000
     assert ideas[0] == PROMPT
 
 
 def test_ideas_3000_one_game_each() -> None:
-    ideas = sh.load_ideas(ROOT / "fine_tunning" / "ideas_3000.txt")
+    ideas = sh.load_ideas(ROOT / "training" / "ideas_3000.txt")
     keys = [sh.subject_key(line) for line in ideas]
     assert len(ideas) > 1000
     assert len(keys) == len(set(keys))

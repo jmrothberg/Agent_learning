@@ -589,3 +589,17 @@ def test_jmr_png_size_floor_reaches_generator_and_traces(tmp_path, monkeypatch):
     assert sizes["frog_up_hop"] == (32, 32)
     assert sizes["car_red"] == (32, 16)
     assert "jmr_size_floor_applied" in a.trace_path.read_text(encoding="utf-8")
+
+
+def test_jmr_target_checks_canvas_inline_script_and_png_byte_budget():
+    from tools import _jmr_target_errors
+
+    canvas = {"width": 640, "height": 480}
+    html = '<canvas width="640" height="480"></canvas><script>let x = 1;</script>'
+    assert _jmr_target_errors(html, canvas, png=True) == []
+    wrong_canvas = _jmr_target_errors(html, {"width": 800, "height": 600}, png=False)
+    assert "640×480 playfield" in wrong_canvas[0]
+    external_script = _jmr_target_errors('<script src="game.js"></script>', canvas, png=False)
+    assert "inline JavaScript" in external_script[0]
+    assert _jmr_target_errors("é" * 32_768, canvas, png=False) == []
+    assert "65,536 bytes" in _jmr_target_errors("é" * 32_768, canvas, png=True)[0]

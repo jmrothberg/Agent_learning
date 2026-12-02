@@ -9,7 +9,7 @@ The script does not start oMLX and does not load a second copy of the model.
 Load and pin Qwen3.8-27B-mxfp8 on the server first, and stop the LoRA trainer
 so the GPU is free.
 
-Rows match fine_tunning/rows.py kind "html": system, the short user line,
+Rows match training/rows.py kind "html": system, the short user line,
 then <think> plus <html_file>.
 """
 from __future__ import annotations

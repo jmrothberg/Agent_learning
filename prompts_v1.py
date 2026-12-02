@@ -886,6 +886,9 @@ CRITERIA-PROBE BINDING: every Basic: line MUST share a word with a probe.
 
 PROBES: include BOTH structural and ≥1 dynamic input→delta probe.
 Expose state on window (e.g. window.state). Keep exprs short; 3–5 total.
+BUILD ORDER: start from the native canvas and keyboard controls. Add the
+playable loop and recognizable inline art, then verify restart and HUD
+on the same 640×480 playfield.
 No <html_file> yet. Phase B art = classic pixel maps / inline sprites
 (not bare geometric placeholders); keep sheets compact.
 """
@@ -921,7 +924,7 @@ CRITERIA-PROBE BINDING: every Basic: line MUST share a word with a probe.
 
 <assets>
 [
-  {"name": "sheet0", "prompt": "pixel-art <entity>, transparent bg", "size": "64x64"}
+  {"name": "hero_idle", "prompt": "pixel-art <entity>, transparent bg", "size": "40x40"}
 ]
 </assets>
 
@@ -935,6 +938,9 @@ frames; it just gets wider). `size` is on-screen px on the 640×480 glass
 characters/tiles 32-48 px (arcade 16 px ≈ 40 px here), never 16-24;
 strip width = cellW × frame count, so a big cell costs on every frame.
 Index N = jmr:spr:N.
+BUILD ORDER: start with the native canvas and shared key/joystick controls.
+Wire the literal sheet IDs into the playable loop. Check the off-screen
+sprite crops and the HTML byte limit before adding more art.
 No <html_file> yet.
 """
 
@@ -2347,9 +2353,12 @@ enemy on crosshair + hp=1, clear serving), then assert.
 
 Probes that reference globals (state, player, etc.) MUST exist on
 window — either expose them (e.g. `window.state = state`) or use DOM /
-canvas-pixel checks instead. Aim for 3 to 5 probes total — mostly
-structural, but at least one input→delta dynamic probe. Keep each expr
-short.
+canvas-pixel checks instead. Aim for 3 to 5 short probes. Use one
+structural smoke check and spend the rest on the most important player
+actions. Give each behavior its own condition. Movement or a higher
+score alone cannot pass a check for a different required behavior.
+Arrange the starting situation, perform the action, then assert its
+specific visible or state effect.
 
 SELF-CONTAINED PROBES — never call bare helpers (`simulateClick`,
 `distTo`) unless attached to `window`. Prefer inline KeyboardEvent /

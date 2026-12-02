@@ -26,6 +26,8 @@ verifies** games. A fresh Cursor agent should follow this path before editing co
 Optional deep dive: one bad trace via `scripts/enrich_trace.py <id> --timeline`, then open the
 matching `.html` and play it — **do not trust TEST OK alone**.
 
+For a correction failure, replay the model’s actual edits through `extract_patches` and `apply_patches` before spending another model turn. GLM can put two complete SEARCH/REPLACE pairs inside one `<patch>` wrapper. The parser accepts the group when every pair parses cleanly. The browser correction eval checks the actual changes and the behavior the user asked to preserve.
+
 ### 2. Harness vs memory — where to put a fix
 
 | Question | Put the fix in… |
@@ -68,6 +70,15 @@ bug in injected `sprite()` token tie-breaking + load-race cache → fixed in **`
 (`versus-fighter-sprite-prefix` playbook bullet).
 
 ### 3. Canonical fix loop (every harness change)
+
+Preserve a canned game’s characters, visual style, and animation when fixing
+mechanics. Check the browser, /640, and /640png versions and the JSON guidance
+they retrieve before changing art direction.
+
+**Use evidence before adding tests.** Apply a proven improvement when it fits this
+setup. Reuse the trace or check that already demonstrates the result. When the
+local setup leaves a real uncertainty, verify only the affected path. Add a
+benchmark only when its result will change a decision about the harness.
 
 ```text
 trace or failing pytest
@@ -350,7 +361,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
   - **Install** into `~/MLX_Models/.omlx-venv` from the release's prebuilt wheel, never from source: `pip install --no-deps --force-reinstall omlx-<ver>-cp312-cp312-macosx_15_0_universal2.whl` (asset on github.com/jundot/omlx/releases; ships `_ext.cpython-312-darwin.so` + `.metallib` for bonsai / decode_fast / glm_moe_dsa / minimax_m3 / qwen35_prefill). Verify sha256 against the release digest. oMLX.app also ships them.
   - **Verify**: `curl -s :8000/api/status | jq .custom_kernels` — every entry `available: true`.
   - **Enforced by the harness**: `backend.ensure_omlx_server()` → `omlx_require_metal_kernels()` raises with the fix text if any kernel is missing; `OMLX_ALLOW_NO_KERNELS=1` downgrades to a stderr warning for deliberate experiments only.
-  - **`:8000` may be mlx_vlm, not oMLX** (ROGUELIK `20261012_180244`). `fine_tunning/start.sh` keeps `mlx_vlm.server` on 8000. It answers `/v1/models` and 400s Flash-Next (tries the folder name as a Hugging Face repo). oMLX is `GET /api/status`. Do **not** kill that watchdog — other machines use it for LoRA. With no `OMLX_SERVER_URL`, chat leaves :8000 alone and uses 8001–8003. An explicit `OMLX_SERVER_URL` is never moved.
+  - **`:8000` may be mlx_vlm, not oMLX** (ROGUELIK `20261012_180244`). `training/start.sh` keeps `mlx_vlm.server` on 8000. It answers `/v1/models` and 400s Flash-Next (tries the folder name as a Hugging Face repo). oMLX is `GET /api/status`. Do **not** kill that watchdog — other machines use it for LoRA. With no `OMLX_SERVER_URL`, chat leaves :8000 alone and uses 8001–8003. An explicit `OMLX_SERVER_URL` is never moved.
   - **First `chat.py` run installs oMLX.** No manual wheel, app, or env var. If PATH / `~/.omlx/bin/omlx` / `~/MLX_Models/.omlx-venv/bin/omlx` is missing, `_install_omlx_cli` downloads the pinned prebuilt `v0.7.0` macOS wheel (sha256-checked) into that venv and `ensure_omlx_server` starts it. A machine that already has a CLI is not reinstalled. Not `pip install git+omlx` (no Metal `_ext`).
   - **What the kernels did NOT fix (measured Sep 11 after install):** GLM-5.3-Flash-MLX-**6bit** (affine, 285 GB, 320B-A18B) still decodes at **5.1 tok/s** (300 tok, prompt 25) and prefills at ~300 tok/s (13.3K prompt, 44 s TTFT). That is the known speed of MLX-affine GLM-5.3 quants under oMLX on M3 Ultra (community: ~6.2 tok/s); oMLX's **oQ4e** conversion of the same model is reported at ~24 tok/s TG / 480 tok/s PP. A raw `gather_qmm` microbench of the 288-expert layers at 6-bit allows ~45 tok/s, so the gap is oMLX's glm5_next affine path, not the quant width. Options: oQ4e GLM-5.3 (~170 GB, 4-bit-class quality), or build with Qwen3.8-Flash-Next 8-bit-MTP (33–40 tok/s measured here).
 
@@ -531,8 +542,7 @@ Per-run scores live in **`eval/OPERATIONS.md`** (run_06 snapshot). Mid-batch har
 
 **New harness agent:** start with **§ “New agent — harness improvement”** at the top of this file,
 then `DEV.md` → **`eval/OPERATIONS.md`** (run batch / pytest) → `TEST.md` (suite map) →
-`tools.py` (`load_and_test`) → trace `.jsonl` → relevant `memory/*.jsonl`. Agent comparison vs
-Cursor/Aider: **`README.md#how-this-compares-to-other-coding-agents`**.
+`tools.py` (`load_and_test`) → trace `.jsonl` → relevant `memory/*.jsonl`. See the [project overview](README.md) for setup and the directory map.
 
 Quick test: `.venv/bin/python -m pytest tests/ -q` (pure-function; no GPU/model). **Full suite must
 pass before push** (~2343 tests / 195 files, ~1 min; see `TEST.md`).

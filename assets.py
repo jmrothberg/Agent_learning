@@ -2477,6 +2477,16 @@ def diffuser_display_label(generator: Any | None = None) -> str:
     backbone = (_os.environ.get("DIFFUSER_TXT2IMG_BACKBONE") or "").strip().lower()
     if backbone in ("flux2", "flux"):
         return "FLUX2-klein (mflux)"
+    if backbone in ("qwen", "qwen21", "qwen-image", "qwen-image-2.1"):
+        return "Qwen-Image-2.1 (mflux)"
+    # Mirror _construct_generator() macOS auto-selection when no generator is
+    # loaded yet so Phase A status logs don't say "loading Z-Image-Turbo" when
+    # FLUX2-klein (mflux) is what actually loads (DONKEYK2 20261128).
+    if sys.platform == "darwin":
+        if _resolve_flux2_path() and _resolve_mflux_generate_flux2():
+            return "FLUX2-klein (mflux)"
+        if _resolve_qwen21_path() and _resolve_mflux_generate_qwen21():
+            return "Qwen-Image-2.1 (mflux)"
     return "Z-Image-Turbo"
 
 

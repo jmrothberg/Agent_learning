@@ -88,6 +88,24 @@ def test_extract_patches_basic():
     assert out[0].replace == "new line"
 
 
+def test_extract_grouped_patches_applies_both_edits_and_rejects_extra_marker():
+    reply = (
+        "<patch>\n"
+        "<<<<<<< SEARCH\nconst price = 20;\n=======\nconst price = 25;\n>>>>>>> REPLACE\n"
+        "<<<<<<< SEARCH\nconst size = 20;\n=======\nconst size = 28;\n>>>>>>> REPLACE\n"
+        "</patch>"
+    )
+    source = "const price = 20;\nconst size = 20;\n"
+    result = apply_patches(source, extract_patches(reply))
+    assert result.applied == 2
+    assert result.text == "const price = 25;\nconst size = 28;\n"
+
+    malformed = reply.replace("const size = 28;\n", "const size = 28;\n=======\nconst stray = 1;\n")
+    result = apply_patches(source, extract_patches(malformed))
+    assert result.applied == 0
+    assert result.text == source
+
+
 def test_extract_patches_strips_internal_fence():
     """Model wrapped its SEARCH/REPLACE body in ```html fences — repair
     layer should strip them so the literal match works."""

@@ -1051,8 +1051,11 @@ class CodingBoxApp(App):
         self._stream_tokens: int = 0          # tokens this stream
         self._stream_think_tokens: int = 0    # hidden CoT chunks this stream
         self._stream_started_at: float = 0.0  # monotonic; for tok/s
+        self._stream_ttft_s: float | None = None  # captured once on first token
+        self._stream_first_output_at = 0.0
         self._last_token_at: float = 0.0      # monotonic; for stall age
         self._is_streaming: bool = False
+        self._completed_stream_timing: dict[int | None, str] = {}
         # Stream-visibility bookkeeping (2026-06-12, trace 20260612_132314):
         # a coder stream ran 24+ min at ~12 tok/s with NOTHING printed to
         # the console for 9+ min (long reasoning, no newline) — the user
@@ -1066,11 +1069,15 @@ class CodingBoxApp(App):
         self._model2_stream_tokens: int = 0
         self._model2_stream_think_tokens: int = 0
         self._model2_stream_started_at: float = 0.0
+        self._model2_stream_ttft_s: float | None = None
+        self._model2_stream_first_output_at = 0.0
         self._model2_last_token_at: float = 0.0
         self._model2_is_streaming: bool = False
         self._model3_stream_tokens: int = 0
         self._model3_stream_think_tokens: int = 0
         self._model3_stream_started_at: float = 0.0
+        self._model3_stream_ttft_s: float | None = None
+        self._model3_stream_first_output_at = 0.0
         self._model3_last_token_at: float = 0.0
         self._model3_is_streaming: bool = False
         # /ask background worker — True while run_ask_turn is in flight.
@@ -1244,6 +1251,7 @@ class CodingBoxApp(App):
         # inspect each iter before the next model call. Override with
         # `/mode local_auto` or `/wait off` for unattended runs.
         self._run_profile: str = "local_manual"
+        self._wait_mode_requested = True
         # Optional reviewer model used by the local_plus_review profile.
         # Explicitly user-configured via /mode local_plus_review with <model>.
         self._profile_review_model: str | None = None
@@ -1294,21 +1302,8 @@ class CodingBoxApp(App):
         # standing rule: the agent must beat zero-shot, not lose value
         # to regex misroutes. Sticky across /new.
         self._use_feedback_directives: bool = False
-        # Remembered vlm-critique state captured when /wait turns ON.
-        # Rationale (2026-05-24 mortal kombat trace): when the user is
-        # actively reviewing each iter and typing their own feedback,
-        # the auto visual critic emits ~400 chars of paraphrased
-        # observations the user already saw — pure prompt noise. On
-        # /wait on we save the current state and force vlm-critique
-        # off; on /wait off we restore it. Explicit /vlm-critique
-        # while in wait mode clears this so the auto-restore doesn't
-        # override the user's deliberate choice.
-        self._vlm_critique_pre_wait: bool | None = None
-        # Auto-staff flags (2026-05-21): True when the matching feature
-        # was flipped by auto-enable (sidecar role or local-VLM detect)
-        # rather than by an explicit toggle. Surfaced in the status panel
-        # so the user sees "[auto]" and knows they can override.
-        self._vlm_critique_auto: bool = False
+        # Automatic visual review is eligible only during unattended runs.
+        self._vlm_critique_auto = True
         self._use_double_screenshot: bool = False
         self._use_architect_split: bool = False
         self._architect_split_auto: bool = False
@@ -1547,6 +1542,19 @@ class CodingBoxApp(App):
             return 3
         return None
 
+    @staticmethod
+    def _estimate_chunk_tokens(piece: str) -> int:
+        """Estimate BPE tokens represented by one SSE stream chunk.
+
+        Standard single-token SSE deltas (<=6 chars) count as 1 token.
+        oMLX MTP batches ~8-10 BPE tokens (~25-40 chars) per SSE chunk,
+        so counting +1/chunk under-reports tok/s by ~10x (DONKEYK2 20261128).
+        """
+        n = len(piece) if piece else 0
+        if n <= 6:
+            return 1
+        return max(1, round(n / 3.5))
+
     def _emit_token(self, piece: str) -> None:
         # Called from inside the agent's async loop (same event loop as the
         # TUI), so this is safe without explicit thread-marshaling.
@@ -1556,22 +1564,36 @@ class CodingBoxApp(App):
             getattr(self.agent, "_last_stream_role", None) if self.agent else None
         ) or "coder"
         slot = self._role_slot_for_stream(role)
+        tok_inc = self._estimate_chunk_tokens(piece)
         # Decode clock starts at first token so tok/s excludes prefill wait.
-        # Streaming-start already stamped *_started_at for the waiting line.
+        # Streaming-start already stamped *_started_at for the waiting line;
+        # capture TTFT once right before resetting the decode clock.
         if slot == 2:
             if self._model2_stream_tokens == 0:
+                self._model2_stream_first_output_at = now
+            if self._model2_stream_tokens == 0 and self._model2_stream_think_tokens == 0:
+                if getattr(self, "_model2_stream_ttft_s", None) is None and self._model2_stream_started_at:
+                    self._model2_stream_ttft_s = max(0.0, now - self._model2_stream_started_at)
                 self._model2_stream_started_at = now
-            self._model2_stream_tokens += 1
+            self._model2_stream_tokens += tok_inc
             self._model2_last_token_at = now
         elif slot == 3:
             if self._model3_stream_tokens == 0:
+                self._model3_stream_first_output_at = now
+            if self._model3_stream_tokens == 0 and self._model3_stream_think_tokens == 0:
+                if getattr(self, "_model3_stream_ttft_s", None) is None and self._model3_stream_started_at:
+                    self._model3_stream_ttft_s = max(0.0, now - self._model3_stream_started_at)
                 self._model3_stream_started_at = now
-            self._model3_stream_tokens += 1
+            self._model3_stream_tokens += tok_inc
             self._model3_last_token_at = now
         else:
             if self._stream_tokens == 0:
+                self._stream_first_output_at = now
+            if self._stream_tokens == 0 and self._stream_think_tokens == 0:
+                if getattr(self, "_stream_ttft_s", None) is None and self._stream_started_at:
+                    self._stream_ttft_s = max(0.0, now - self._stream_started_at)
                 self._stream_started_at = now
-            self._stream_tokens += 1
+            self._stream_tokens += tok_inc
             self._last_token_at = now
             # One-shot console mirror of the agent's trace-only
             # runaway_stream_warning (which never reaches the TUI —
@@ -1622,20 +1644,27 @@ class CodingBoxApp(App):
             getattr(self.agent, "_last_stream_role", None) if self.agent else None
         ) or "coder"
         slot = self._role_slot_for_stream(role)
+        tok_inc = self._estimate_chunk_tokens(piece)
         if slot == 2:
             if self._model2_stream_tokens == 0 and self._model2_stream_think_tokens == 0:
+                if getattr(self, "_model2_stream_ttft_s", None) is None and self._model2_stream_started_at:
+                    self._model2_stream_ttft_s = max(0.0, now - self._model2_stream_started_at)
                 self._model2_stream_started_at = now
-            self._model2_stream_think_tokens += 1
+            self._model2_stream_think_tokens += tok_inc
             self._model2_last_token_at = now
         elif slot == 3:
             if self._model3_stream_tokens == 0 and self._model3_stream_think_tokens == 0:
+                if getattr(self, "_model3_stream_ttft_s", None) is None and self._model3_stream_started_at:
+                    self._model3_stream_ttft_s = max(0.0, now - self._model3_stream_started_at)
                 self._model3_stream_started_at = now
-            self._model3_stream_think_tokens += 1
+            self._model3_stream_think_tokens += tok_inc
             self._model3_last_token_at = now
         else:
             if self._stream_tokens == 0 and self._stream_think_tokens == 0:
+                if getattr(self, "_stream_ttft_s", None) is None and self._stream_started_at:
+                    self._stream_ttft_s = max(0.0, now - self._stream_started_at)
                 self._stream_started_at = now
-            self._stream_think_tokens += 1
+            self._stream_think_tokens += tok_inc
             self._last_token_at = now
         # Opt-in CoT dump (/showthinking). Off by default — GLM thinking
         # can be thousands of chunks; printing them does not slow the
@@ -1786,49 +1815,64 @@ class CodingBoxApp(App):
         last_token_at: float,
         is_streaming: bool,
         think_tokens: int = 0,
+        ttft_s: float | None = None,
+        first_output_at: float = 0.0,
+        finished_at: float | None = None,
     ) -> str:
-        """tok/s line matching the main Activity row (for any model slot)."""
-        if not is_streaming:
+        """Show client-observed timing for one model request."""
+        if not is_streaming and finished_at is None:
             return label
-        elapsed = max(0.001, time.monotonic() - stream_started_at) if stream_started_at else 0.001
-        tok_per_s = tokens / elapsed if elapsed > 0 else 0.0
-        since_last = time.monotonic() - last_token_at if last_token_at else 0.0
-        stalled = tokens > 0 and since_last > 30.0
-        if tokens == 0:
-            wait = time.monotonic() - stream_started_at if stream_started_at else 0.0
-            if think_tokens > 0:
-                think_per_s = think_tokens / elapsed if elapsed > 0 else 0.0
-                think_stalled = since_last > 30.0
-                tag = "[red]STALLED[/red]" if think_stalled else "[green]live[/green]"
-                return (
-                    f"{label} — [magenta]thinking {think_tokens:,} tok[/magenta], "
-                    f"{think_per_s:.1f} tok/s, last {since_last:.1f}s ago {tag}"
-                )
+        now = finished_at if finished_at is not None else time.monotonic()
+        elapsed = max(0.0, now - stream_started_at) if stream_started_at else 0.0
+        since_last = max(0.0, now - last_token_at) if last_token_at else 0.0
+        if not tokens and not think_tokens:
             progress_total = getattr(self.agent, "_stream_progress_total", 0) or 0
             progress_current = getattr(self.agent, "_stream_progress_current", 0) or 0
             progress_stage = getattr(self.agent, "_stream_progress_stage", None)
+            if finished_at is not None:
+                return f"{label} — no tokens · total {elapsed:.1f}s"
             if progress_stage == "mlx_load":
-                return (
-                    f"{label} — [cyan]loading MLX weights[/cyan] "
-                    f"[dim]({wait:.0f}s)[/dim]"
-                )
+                return f"{label} — [cyan]loading MLX weights[/cyan] · wait {elapsed:.1f}s"
             if progress_total > 0:
-                pct = (100.0 * progress_current / progress_total) if progress_total else 0.0
+                pct = 100.0 * progress_current / progress_total
                 return (
                     f"{label} — [cyan]prompt eval {progress_current:,}/"
-                    f"{progress_total:,} ({pct:.0f}%)[/cyan] [dim]{wait:.0f}s[/dim]"
+                    f"{progress_total:,} ({pct:.0f}%)[/cyan] · wait {elapsed:.1f}s"
                 )
-            if wait > 30.0:
-                return f"{label} — [red]waiting {wait:.0f}s for first token[/red]"
-            return f"{label} — [dim]waiting for first token ({wait:.0f}s)[/dim]"
-        tag = "[red]STALLED[/red]" if stalled else "[green]live[/green]"
-        think_note = (
-            f" [dim]+{think_tokens:,} think[/dim]" if think_tokens else ""
-        )
-        return (
-            f"{label} — {tokens:,} tok, {tok_per_s:.1f} tok/s{think_note}, "
-            f"last {since_last:.1f}s ago {tag}"
-        )
+            color = "red" if elapsed > 30.0 else "dim"
+            return f"{label} — [{color}]waiting for first token ({elapsed:.1f}s)[/{color}]"
+
+        # Use token arrival times for decode rates. A pause after the last
+        # chunk is shown separately and does not drag those rates down.
+        decode_end = last_token_at or now
+        output_start = first_output_at or stream_started_at
+        output_s = max(0.0, decode_end - output_start)
+        thinking_s = max(0.0, (first_output_at or decode_end) - stream_started_at)
+        parts = []
+        if ttft_s is not None:
+            parts.append(f"ttft {ttft_s:.1f}s")
+        if think_tokens and first_output_at and ttft_s is not None:
+            parts.append(f"first reply {ttft_s + thinking_s:.1f}s")
+        if think_tokens:
+            if tokens:
+                parts.append(f"+{think_tokens:,} think · {thinking_s:.1f}s before reply")
+            else:
+                rate = f" · ~{think_tokens / thinking_s:.1f} tok/s" if thinking_s > 0 else ""
+                parts.append(f"[magenta]thinking {think_tokens:,} tok[/magenta] · {thinking_s:.1f}s{rate}")
+        if tokens:
+            rate = f" · ~{tokens / output_s:.1f} tok/s" if output_s > 0 else ""
+            parts.append(f"reply {tokens:,} tok · {output_s:.1f}s{rate}")
+        parts.append(f"total {elapsed + (ttft_s or 0.0):.1f}s")
+        if finished_at is None:
+            tag = "[red]STALLED[/red]" if since_last > 30.0 else "[green]live[/green]"
+            parts.append(f"last token {since_last:.1f}s ago {tag}")
+        elif last_token_at and since_last >= 0.1:
+            parts.append(f"finish {since_last:.1f}s")
+        return f"{label} — " + " · ".join(parts)
+
+    def _slot_stream_timing(self, slot: int | None) -> tuple[float | None, float]:
+        prefix = {2: "_model2_stream", 3: "_model3_stream"}.get(slot, "_stream")
+        return getattr(self, f"{prefix}_ttft_s", None), getattr(self, f"{prefix}_first_output_at", 0.0)
 
     def _slot_stream_state(
         self,
@@ -1888,6 +1932,7 @@ class CodingBoxApp(App):
                 label = idle_tag if idle_tag not in ("idle", role) else f"streaming {role}"
             if label in ("idle", role):
                 label = f"streaming {role}"
+            slot_ttft, first_output_at = self._slot_stream_timing(slot)
             body = self._format_stream_activity_detail(
                 label=label,
                 tokens=tokens,
@@ -1895,6 +1940,8 @@ class CodingBoxApp(App):
                 last_token_at=last_tok,
                 is_streaming=True,
                 think_tokens=think_tokens,
+                ttft_s=slot_ttft,
+                first_output_at=first_output_at,
             )
         elif idle_tag and idle_tag != "idle":
             age = (
@@ -1909,6 +1956,8 @@ class CodingBoxApp(App):
                 body = f"{_esc(idle_tag)}{suffix}"
         else:
             body = "[dim]idle[/dim]"
+        if not streaming and (summary := getattr(self, "_completed_stream_timing", {}).get(slot)):
+            body = f"{body} [dim]· {summary}[/dim]"
         model_tag = f" · {_esc(model_name)}" if model_name else ""
         return f"{hdr}{model_tag} {body}\n"
 
@@ -2047,56 +2096,40 @@ class CodingBoxApp(App):
                 f"[dim]review: {_esc(self._profile_review_model)} "
                 f"({apply_hint})[/dim]"
             )
-        # /allroles indicator — when architect-split AND vlm-critique are
-        # both enabled (the /allroles bundle), tell the user the multiplex
-        # is wired so they know the architect + critic ARE running, even
-        # though everything routes through the coder backend. Prefer the
-        # live agent's feature flags when a session is running; fall back
-        # to the chat-level toggle otherwise.
-        if self.agent is not None:
-            arch_on = bool(getattr(self.agent, "_use_architect_split", False))
-            crit_on = bool(getattr(self.agent, "_use_vlm_critique", False))
+        runtime = self.agent if self.agent is not None else self
+        visual_on = getattr(runtime, "_use_vlm_critique", False)
+        visual_auto = getattr(runtime, "_vlm_critique_auto", self._vlm_critique_auto)
+        architect_on = getattr(runtime, "_use_architect_split", False)
+        if architect_on and visual_on:
+            role_detail = (
+                "uses staged slots where assigned"
+                if self._session_backend2 or self._session_backend3
+                else "uses one loaded LLM"
+            )
+            roles_line = f"\n[bold]Roles:[/bold] /allroles ON · {role_detail}"
         else:
-            arch_on = self._use_architect_split
-            crit_on = self._use_vlm_critique
-        roles_line = ""
-        slot2_active = bool(self._session_backend2)
-        slot3_active = bool(self._session_backend3)
-        if arch_on and crit_on:
-            if slot2_active or slot3_active:
-                roles_line = (
-                    "\n[bold]Roles:[/bold] "
-                    "[green]/allroles ON[/green] "
-                    "[dim]— architect + critic enabled (using staged slot 2/3 where assigned, "
-                    "else multiplexed onto the coder backend)[/dim]"
+            if visual_on:
+                visual_status = "vlm-critique ON"
+            elif visual_auto:
+                visual_status = (
+                    "Automatic · paused in WAIT" if self._effective_step_mode()
+                    else "Automatic · local vision"
                 )
             else:
-                roles_line = (
-                    "\n[bold]Roles:[/bold] "
-                    "[green]/allroles ON[/green] "
-                    "[dim]— coder + architect + critic all on the one loaded LLM "
-                    "(slot-1 Activity header reflects which role is streaming)[/dim]"
-                )
-        elif arch_on:
-            roles_line = (
-                "\n[bold]Roles:[/bold] [green]architect-split ON[/green] "
-                "[dim]— architect drives planning (critic off)[/dim]"
-            )
-        elif crit_on:
-            roles_line = (
-                "\n[bold]Roles:[/bold] [green]vlm-critique ON[/green] "
-                "[dim]— critic reviews each clean iter (architect-split off)[/dim]"
-            )
+                visual_status = "Off"
+            roles_line = f"\n[bold]Visual review:[/bold] {visual_status}"
+            if architect_on:
+                roles_line += "\n[bold]Planning:[/bold] architect-split ON"
         media_line = ""
         if getattr(self, "_jmr_png_mode", False):
             media_line = (
-                "\n[bold]Target:[/bold] [yellow]/640png[/yellow] "
+                "\n[bold]Next target:[/bold] [yellow]/640png[/yellow] "
                 "[dim]— 640×480 JMR V1 + generated STEM-N.png sheets "
                 "( /media on to restore full pipeline )[/dim]"
             )
         elif self._simulator_mode:
             media_line = (
-                "\n[bold]Target:[/bold] [yellow]/640 simulator[/yellow] "
+                "\n[bold]Next target:[/bold] [yellow]/640 simulator[/yellow] "
                 "[dim]— 640×480 JMR V1 native, no sidecar media ( /media on to restore )[/dim]"
             )
         return (
@@ -2119,7 +2152,7 @@ class CodingBoxApp(App):
         """UI truth for WAIT mode before and after a GameAgent exists."""
         if self.agent is not None:
             return bool(getattr(self.agent, "_step_mode", False))
-        return self._run_profile == "local_manual"
+        return self._wait_mode_requested
 
     def _wants_three_ollama_slots(self) -> bool:
         """True only when the user explicitly staged slots 2 AND 3.
@@ -3827,15 +3860,13 @@ class CodingBoxApp(App):
             "",
             "[bold cyan]── feature toggles ──[/bold cyan]",
             "  [b]/wait [on|off][/b]             step-mode: pause after each iter; Enter or feedback to continue",
-            "                                  [dim]TUI default ON (local_manual) · auto-disables /vlm-critique; restored on /wait off[/dim]",
+            "                                  [dim]TUI default ON · automatic visual review runs only with /wait off[/dim]",
             "  [b]/showthinking [on|off][/b]    print hidden CoT to the log · default OFF (Activity still counts thinking tok)",
             "                                  [dim]display-only — does not slow the model; long CoT can flood the log pane[/dim]",
             "  [b]/thinking [low|medium|high|max|off][/b]  CoT effort · default [b]medium[/b] · aliases [b]/low /medium /high /max[/b]",
             "                                  [dim]Qwen3.8: low / medium / xhigh (there is no native high) · GLM-5.3: low / high / max (omit=max)[/dim]",
-            "  [b]/vlm-critique [on|off][/b]    review WITH vision: looks at the screen, tells the agent \u00b7 default off",
-            "                                  [dim]aliases: /watch /vision /judge /vc · uses a memory checklist when one fits[/dim]",
-            "                                  [dim]uses model 2 to look when your main model can't see[/dim]",
-            "                                  [dim]RECOMMENDED: OFF when YOU review each iter \u2014 auto review adds paraphrased noise[/dim]",
+            "  [b]/vlm-critique [auto|on|off][/b]  screenshot review · default AUTO during unattended runs",
+            "                                  [dim]ON also reviews in WAIT · /help roles[/dim]",
             "  [b]/bestof [on|off][/b]          auto sample 2 fixes when stuck 2+ iters \u00b7 default off",
             "                                  [dim]aliases: /bon /best-of-n · candidates saved under candidates/iter_NN/[/dim]",
             "  [b]/critic [on|off|auto][/b]     reads the SOURCE after each iter, tells the coder \u00b7 default auto",
@@ -3851,7 +3882,7 @@ class CodingBoxApp(App):
             "  [b]/architect [on|off][/b]       architect/editor split on complex first-builds · default off [dim](alias /arch)[/dim]",
             "                                  [dim]Phase B split — for the slot use /model2 … --role architect instead[/dim]",
             "  [b]/allroles[/b]                  architect + vision + code critic on your one loaded LLM",
-            "                                  [dim]alias /solo · /wait on still turns vision off (you are looking)[/dim]",
+            "                                  [dim]alias /solo · explicitly enables visual review in WAIT[/dim]",
             "  [b]/prefill [on|off][/b]         force assistant prefill tags · default ON [dim](XML syntax compliance)[/dim]",
             "  [b]/double-screenshot [on|off][/b]  capture startup + after-input screenshots · default off [dim](alias /ds)[/dim]",
             "                                  [dim]helps debug movement; needs /vlm-critique on to be useful[/dim]",
@@ -4411,6 +4442,8 @@ class CodingBoxApp(App):
         Flash always does, even after /server off. /server off or
         /model N local keeps a dense model in-process.
         """
+        if backend_mod.mlx_cluster_endpoint(model):
+            return False
         if backend_mod.requires_omlx_server(model or ""):
             return True
         if getattr(self, "_mlx_force_inprocess", False):
@@ -4491,6 +4524,23 @@ class CodingBoxApp(App):
             "[yellow]Escape:[/yellow] [b]/list[/b] then [b]/model <N>[/b] "
             "(works even after the session ends — keeps your game file). "
             "Then type feedback to continue, or [b]/retry[/b] to re-run planning."
+        )
+
+    async def _start_selected_mlx_cluster(self, model: str, *, allow_switch: bool = True) -> None:
+        self._log_info(f"[dim]Connecting to {_esc(model)} across both Macs…[/dim]")
+        try:
+            await asyncio.to_thread(
+                backend_mod.ensure_mlx_cluster_server, model, allow_switch=allow_switch,
+            )
+        except backend_mod.MLXClusterBusy as exc:
+            self._log_info(f"[dim]{_esc(str(exc))}[/dim]")
+            return
+        except RuntimeError as exc:
+            self._log_error(str(exc))
+            return
+        self._log_info(
+            f"[green]{_esc(model)} server connected.[/green] "
+            "[dim]The first request may wait for the weights to load.[/dim]"
         )
 
     def _mlx_endpoint_for_chosen(self, chosen_name: str) -> str:
@@ -4927,8 +4977,11 @@ class CodingBoxApp(App):
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
 
+        if chosen_backend == "mlx" and backend_mod.mlx_cluster_endpoint(chosen_name):
+            self.run_worker(self._start_selected_mlx_cluster(chosen_name, allow_switch=slot == 1))
+
         # Most MLX picks: start oMLX now if it is not already up.
-        if chosen_backend == "mlx" and self._mlx_uses_omlx(chosen_name):
+        if slot == 1 and chosen_backend == "mlx" and self._mlx_uses_omlx(chosen_name):
             try:
                 self._mlx_endpoint_for_chosen(chosen_name)
             except RuntimeError:
@@ -4958,15 +5011,17 @@ class CodingBoxApp(App):
                 chosen_backend, chosen_name, slot, role=role, source=f"/model{slot_str} hot-swap",
             ):
                 return
-            self.agent.set_step_mode(True)
-            self.agent.set_auto_step_on_failure(True)
-            self._run_profile = "local_manual"
+            if slot == 1:
+                self.agent.set_step_mode(True)
+                self.agent.set_auto_step_on_failure(True)
+                self._run_profile = "local_manual"
+                self._wait_mode_requested = True
             if self._is_streaming:
                 self._log_info(
                     f"[green]switched session model{slot_str} to[/green] "
                     f"[b]{backend_label}[/b] · [b]{_esc(chosen_name)}[/b]{role_suffix} "
                     f"[dim](in-flight call finishes on the OLD model; "
-                    f"next LLM call uses the new one; WAIT mode ON)[/dim]"
+                    f"next LLM call uses the new one)[/dim]"
                 )
             elif self._session_done:
                 has_file = (
@@ -4988,19 +5043,23 @@ class CodingBoxApp(App):
                 self._log_info(
                     f"[green]switched session model{slot_str} to[/green] "
                     f"[b]{backend_label}[/b] · [b]{_esc(chosen_name)}[/b]{role_suffix} "
-                    f"[dim](next iter uses it; WAIT mode ON)[/dim]"
+                    f"[dim](next iter uses it)[/dim]"
                 )
             self._update_status()
             return
 
-        self._run_profile = "local_manual"
+        if slot == 1:
+            self._run_profile = "local_manual"
+            self._wait_mode_requested = True
         self._log_info(
             f"staged model{slot_str} [b]{backend_label}[/b] · [b]{_esc(chosen_name)}[/b]{role_suffix} "
-            "for next /new session [dim](WAIT mode ON; no agent yet)[/dim]"
+            "for the next /new session"
         )
 
         if chosen_backend == "mlx":
-            if self._mlx_uses_omlx(chosen_name):
+            if cluster_endpoint := backend_mod.mlx_cluster_endpoint(chosen_name):
+                self._log_info(f"[dim]Routed to the MLX cluster at {_esc(cluster_endpoint)}.[/dim]")
+            elif self._mlx_uses_omlx(chosen_name):
                 self._log_info(
                     f"[dim]routed via oMLX HTTP "
                     f"({backend_mod.omlx_default_endpoint()}) — "
@@ -5592,6 +5651,8 @@ class CodingBoxApp(App):
         currently_loaded = backend_mod.MLXBackend._loaded_path
         self._next_backend = "mlx"
         self._next_model = self._normalize_mlx_model_name(model_name)
+        if backend_mod.mlx_cluster_endpoint(self._next_model):
+            self.run_worker(self._start_selected_mlx_cluster(self._next_model))
         if self._mlx_uses_omlx(self._next_model):
             try:
                 self._mlx_endpoint_for_chosen(self._next_model)
@@ -6532,7 +6593,7 @@ class CodingBoxApp(App):
             f"  Ollama ctx (next):    {self._num_ctx:,}",
             f"  restart-N:            {self._restart_n if self._restart_n > 1 else '1 (off)'}",
             f"  model-class:          {self._model_class or 'auto (= small, lean ~5KB schema)'}",
-            f"  media pipeline:       {self._media_pipeline_status_label()}",
+            f"  target (next game):   {self._media_pipeline_status_label()}",
             f"  video engine:         {self._video_engine_label()}",
             f"  step-mode (/wait):    {step_label}",
             f"  show thinking:        {'ON' if self._show_thinking else 'off'}  [dim](/showthinking — print hidden CoT; default off)[/dim]",
@@ -6540,7 +6601,7 @@ class CodingBoxApp(App):
             f"  prefill:              {'ON' if self._use_prefill else 'off'}",
             f"  architect-split:      {'ON' if eff_arch_split else 'off'}{' [auto]' if eff_arch_auto and eff_arch_split else ''}",
             f"  double-screenshot:    {'ON' if self._use_double_screenshot else 'off'}",
-            f"  vlm-critique (vision):{'ON' if eff_vlm_critique else 'off'}{' [auto]' if eff_vlm_auto and eff_vlm_critique else ''}  [dim](looks at the screen; sends problems to the agent)[/dim]",
+            f"  visual review:         {'AUTO (unattended)' if eff_vlm_auto else 'ON' if eff_vlm_critique else 'off'}  [dim](/vlm-critique auto|on|off)[/dim]",
             f"  stuck best-of-2:      {'ON' if self._stuck_bon_enabled else 'off'}  [dim](/bestof on — auto sample 2 fixes when stuck; candidates/iter_NN/)[/dim]",
             f"  /allroles bundle:     {'ON' if self._all_roles_enabled else 'off'}",
             f"  code critic:          {_esc(self._code_critic_label())}  [dim](/critic on|off|auto — reads the source each iter)[/dim]",
@@ -6653,15 +6714,10 @@ class CodingBoxApp(App):
             self._profile_review_auto_apply = False
 
         self._run_profile = profile
+        self._wait_mode_requested = profile == "local_manual"
         if self.agent is not None:
-            if profile == "local_manual":
-                self.agent.set_step_mode(True)
-                self.agent.set_auto_step_on_failure(True)
-            else:
-                self.agent.set_step_mode(False)
-                # Keep AUTO profiles uninterrupted: no surprise
-                # auto-pause when an iteration fails.
-                self.agent.set_auto_step_on_failure(False)
+            self.agent.set_step_mode(self._wait_mode_requested)
+            self.agent.set_auto_step_on_failure(self._wait_mode_requested)
         mode_bits = [f"profile → [b]{profile}[/b]"]
         if profile == "local_plus_review":
             mode_bits.append(f"review model: [b]{_esc(self._profile_review_model or '')}[/b]")
@@ -6690,66 +6746,23 @@ class CodingBoxApp(App):
         for explicit set. Stop-Losing-To-OneShot todo #1: makes the user
         the verifier between iters, the strongest defense against
         'iter 2 wrecks iter 1' for mid-tier models."""
-        if self.agent is None:
-            self._log_info(
-                "no active session — start one and try /wait again "
-                "(it applies once an agent is running)"
-            )
-            return
         arg_lc = arg.strip().lower()
         if arg_lc in ("on", "true", "1"):
             new_state = True
         elif arg_lc in ("off", "false", "0"):
             new_state = False
         else:
-            new_state = not getattr(self.agent, "_step_mode", False)
+            new_state = not self._effective_step_mode()
         if self._run_profile == "local_manual" and not new_state:
             self._run_profile = "custom"
             self._log_info("[dim]run profile moved to custom (manual /wait override)[/dim]")
         elif self._run_profile == "local_auto" and new_state:
             self._run_profile = "custom"
             self._log_info("[dim]run profile moved to custom (manual /wait override)[/dim]")
-        self.agent.set_step_mode(new_state)
-        # Mirror explicit /wait intent for auto-step behavior: when the
-        # user turns wait OFF, don't auto-re-enable pauses later.
-        self.agent.set_auto_step_on_failure(new_state)
-        # Auto-toggle vlm-critique with wait mode. When the user is
-        # reviewing each iter themselves, the auto critic is pure
-        # noise (mortal-kombat 2026-05-24 trace: 6 paraphrased
-        # complaints in 6 iters about the same visual issue). Save
-        # the current state on /wait on and restore on /wait off.
-        # User can still flip /vlm-critique explicitly mid-wait —
-        # that clears the saved state so the auto-restore doesn't
-        # override their choice.
-        if new_state:
-            # Entering wait mode.
-            if self._vlm_critique_pre_wait is None and self._use_vlm_critique:
-                self._vlm_critique_pre_wait = True
-                self._use_vlm_critique = False
-                self._vlm_critique_auto = False
-                if self.agent is not None:
-                    self.agent._use_vlm_critique = False
-                    self.agent._vlm_critique_auto = False
-                self._log_info(
-                    "[dim]vlm-critique auto-off while in wait mode — "
-                    "you're the visual critic now. Toggle /vlm-critique "
-                    "explicitly if you want the auto critic back; it'll "
-                    "restore to ON when you /wait off.[/dim]"
-                )
-        else:
-            # Leaving wait mode — restore prior vlm-critique state.
-            if self._vlm_critique_pre_wait is not None:
-                prior = self._vlm_critique_pre_wait
-                self._vlm_critique_pre_wait = None
-                if self._use_vlm_critique != prior:
-                    self._use_vlm_critique = prior
-                    if self.agent is not None:
-                        self.agent._use_vlm_critique = prior
-                    state_word = "ON" if prior else "off"
-                    self._log_info(
-                        f"[dim]vlm-critique restored to {state_word} "
-                        "(was saved when you entered wait mode).[/dim]"
-                    )
+        self._wait_mode_requested = new_state
+        if self.agent is not None:
+            self.agent.set_step_mode(new_state)
+            self.agent.set_auto_step_on_failure(new_state)
         if new_state:
             self._log_info(
                 "[yellow]step-mode ON[/yellow] — agent will pause after each "
@@ -7062,49 +7075,28 @@ class CodingBoxApp(App):
         self._update_status()
 
     def _cmd_toggle_vlm_critique(self, arg: str) -> None:
-        """/vlm-critique [on|off] — the review that LOOKS at the screen.
-
-        When ON, after each round a vision model looks at the screenshot,
-        uses a memory checklist when one fits the game, and sends any problems
-        back to the coder so it fixes them next round. Which model looks:
-          • model 2 staged as critic (model2/3 --role critic) — the fallback
-            when your main model can't see
-          • else the main model, if it is a VLM
-          • else skip (a blind model never pretends to see)
-
-        Default OFF. Alias: /judge. Sticky across /new.
-        For the review that does NOT look at the screen, use /critique.
-        """
-        arg_lc = arg.strip().lower()
-        if arg_lc in ("on", "true", "1", "enable"):
-            new_state = True
-        elif arg_lc in ("off", "false", "0", "disable"):
-            new_state = False
-        else:
-            new_state = not self._use_vlm_critique
-        self._use_vlm_critique = new_state
-        # Explicit toggle clears auto-staff so a user "off" sticks even if
-        # _detect_vlm runs again and would otherwise re-enable.
-        self._vlm_critique_auto = False
-        # Explicit toggle while in wait mode clears the auto-restore-on-
-        # wait-off memory. Without this, /vlm-critique on during wait
-        # mode would be overridden when the user later runs /wait off
-        # (we'd restore the saved-at-wait-on state, ignoring the new
-        # explicit one). Same applies to explicit off. getattr() so
-        # test fixtures that use App.__new__ (bypassing __init__) don't
-        # AttributeError when the field hasn't been initialized.
-        if getattr(self, "_vlm_critique_pre_wait", None) is not None:
-            self._vlm_critique_pre_wait = None
+        """/vlm-critique [auto|on|off] — review the game using screenshots."""
+        mode = arg.strip().lower()
+        if not mode:
+            mode = "off" if self._use_vlm_critique else "on"
+        mode = {
+            "true": "on", "1": "on", "enable": "on",
+            "false": "off", "0": "off", "disable": "off",
+        }.get(mode, mode)
+        if mode not in ("auto", "on", "off"):
+            self._log_error("usage: /vlm-critique auto|on|off")
+            return
+        self._use_vlm_critique = mode == "on"
+        self._vlm_critique_auto = mode == "auto"
         if self.agent is not None:
-            self.agent._use_vlm_critique = new_state
-            self.agent._vlm_critique_auto = False
-            self.agent._all_roles_enabled = self._all_roles_enabled
-        status = "[green]ON[/green]" if new_state else "[yellow]OFF[/yellow]"
-        self._log_info(
-            f"vlm-critique (vision) set to {status} "
-            "(looks at the screen, uses a memory checklist when one fits, sends problems "
-            "to the agent; uses model 2 if the main model can't see)"
-        )
+            self.agent._use_vlm_critique = self._use_vlm_critique
+            self.agent._vlm_critique_auto = self._vlm_critique_auto
+        description = {
+            "auto": "uses a configured local vision model during unattended runs",
+            "on": "reviews screenshots even while you use WAIT",
+            "off": "screenshot review is off",
+        }[mode]
+        self._log_info(f"Visual review: [b]{mode.upper()}[/b] — {description}.")
         self._update_status()
 
     def _cmd_toggle_bestof(self, arg: str) -> None:
@@ -7268,10 +7260,7 @@ class CodingBoxApp(App):
                 "usage: /media on|off  (aliases: /640 → off; /640png → PNG sheets)"
             )
             return
-        if self.agent is not None:
-            self.agent.set_simulator_mode(self._simulator_mode)
-            self.agent.set_jmr_png_mode(self._jmr_png_mode)
-        self._log_info(f"/media {label} — takes effect on the next /new session")
+        self._log_info(f"Next game target: {label}. Start with /new.")
         self._update_status()
 
     def _media_pipeline_status_label(self) -> str:
@@ -7284,8 +7273,8 @@ class CodingBoxApp(App):
     def _cmd_toggle_allroles(self, arg: str) -> None:
         """/allroles — architect + vision + code critic on the loaded LLM.
 
-        Alias /solo. Staged /model2 / /model3 slots still win. /wait on still
-        turns vision off (you are looking); /critic stays on.
+        Alias /solo. Staged /model2 / /model3 slots still win.
+        This explicitly enables visual review even in WAIT.
         """
         arg_lc = arg.strip().lower()
         if arg_lc in ("on", "true", "1", "enable"):
@@ -7311,11 +7300,6 @@ class CodingBoxApp(App):
                 "[green]/allroles ON[/green] — architect + vision + code critic "
                 "on the loaded LLM"
             )
-            if self._effective_step_mode():
-                self._log_info(
-                    "[dim]/wait is ON, so vision stays off until /wait off "
-                    "(you are looking). /critic still runs.[/dim]"
-                )
         else:
             self._log_info(
                 "[yellow]/allroles OFF[/yellow] — architect and vision off "
@@ -7438,6 +7422,7 @@ class CodingBoxApp(App):
         if (
             info.name == "mlx"
             and not backend_mod.requires_omlx_server(info.model)
+            and not backend_mod.mlx_cluster_endpoint(info.model)
             and not backend_mod.endpoint_is_omlx(info.endpoint)
         ):
             try:
@@ -7794,6 +7779,7 @@ class CodingBoxApp(App):
         self.agent._use_autonomous_feedback = self._use_autonomous_feedback
         self.agent._use_feedback_directives = self._use_feedback_directives
         self.agent._all_roles_enabled = self._all_roles_enabled
+        self.agent._vlm_critique_auto = self._vlm_critique_auto
         self.agent.set_stuck_bon_enabled(self._stuck_bon_enabled)
         # Code critic sidecar: one line so the user knows whether a
         # reviewer is on this session and why (see /critic).
@@ -7807,15 +7793,9 @@ class CodingBoxApp(App):
             self.agent.set_lean_prompt(self._lean_prompt)
         self.agent.set_simulator_mode(self._simulator_mode)
         self.agent.set_jmr_png_mode(getattr(self, "_jmr_png_mode", False))
-        # Apply run-profile step policy on session start.
-        if self._run_profile == "local_manual":
-            self.agent.set_step_mode(True)
-            self.agent.set_auto_step_on_failure(True)
-        else:
-            self.agent.set_step_mode(False)
-            # Default for non-manual flows: keep running without forced
-            # checkpoints; user can always /wait on when desired.
-            self.agent.set_auto_step_on_failure(False)
+        # The wait preference survives backend changes and fresh game staging.
+        self.agent.set_step_mode(self._wait_mode_requested)
+        self.agent.set_auto_step_on_failure(self._wait_mode_requested)
         self.agent.set_token_callback(
             self._emit_token, thinking_cb=self._emit_thinking_token
         )
@@ -7880,6 +7860,8 @@ class CodingBoxApp(App):
         self._stream_tokens = 0
         self._stream_think_tokens = 0
         self._stream_started_at = 0.0
+        self._stream_ttft_s = None
+        self._stream_first_output_at = 0.0
         self._last_token_at = 0.0
         self._is_streaming = False
         self._think_buf = ""
@@ -7889,11 +7871,15 @@ class CodingBoxApp(App):
         self._model2_stream_tokens = 0
         self._model2_stream_think_tokens = 0
         self._model2_stream_started_at = 0.0
+        self._model2_stream_ttft_s = None
+        self._model2_stream_first_output_at = 0.0
         self._model2_last_token_at = 0.0
         self._model2_is_streaming = False
         self._model3_stream_tokens = 0
         self._model3_stream_think_tokens = 0
         self._model3_stream_started_at = 0.0
+        self._model3_stream_ttft_s = None
+        self._model3_stream_first_output_at = 0.0
         self._model3_last_token_at = 0.0
         self._model3_is_streaming = False
         self._ask_in_flight = False
@@ -7952,21 +7938,21 @@ class CodingBoxApp(App):
         if now - self._last_stream_alive_note_at < self._STREAM_ALIVE_REPEAT_S:
             return
         self._last_stream_alive_note_at = now
-        elapsed = (
-            now - self._stream_started_at if self._stream_started_at else 0.0
-        )
-        tps = self._stream_tokens / elapsed if elapsed > 0 else 0.0
+        output_start = getattr(self, "_stream_first_output_at", 0.0) or self._stream_started_at
+        output_s = max(0.0, self._last_token_at - output_start) if output_start else 0.0
+        tps = self._stream_tokens / output_s if output_s else 0.0
         mins = int(silent_for // 60)
         silent_label = f"{mins}m" if mins else f"{int(silent_for)}s"
         think_n = int(getattr(self, "_stream_think_tokens", 0) or 0)
         if self._stream_tokens == 0 and think_n > 0:
-            think_tps = think_n / elapsed if elapsed > 0 else 0.0
+            think_s = max(0.0, self._last_token_at - self._stream_started_at)
+            think_tps = think_n / think_s if think_s else 0.0
             count_bit = (
-                f"thinking {think_n:,} tok · {think_tps:.0f} tok/s"
+                f"thinking {think_n:,} tok · ~{think_tps:.0f} tok/s"
             )
         else:
             think_bit = f" · {think_n:,} thinking" if think_n else ""
-            count_bit = f"{self._stream_tokens:,} tokens{think_bit} · {tps:.0f} tok/s"
+            count_bit = f"{self._stream_tokens:,} tokens{think_bit} · ~{tps:.0f} tok/s"
         self._log_info(
             f"[dim][stream alive] {count_bit} · "
             f"no printable output for {silent_label} — "
@@ -8451,6 +8437,21 @@ class CodingBoxApp(App):
                     or self._model3_is_streaming
                 )
 
+            if state != "streaming":
+                ending_slots = (None, 2, 3) if state == "idle" and "role" not in data else (slot,)
+                for ending_slot in ending_slots:
+                    active, tokens, started, last, _, think = self._slot_stream_state(ending_slot)
+                    if active and started:
+                        role = {2: self._session_role2, 3: self._session_role3}.get(ending_slot) or "coder"
+                        ttft, first_output = self._slot_stream_timing(ending_slot)
+                        summary = self._format_stream_activity_detail(
+                            label="last response", tokens=tokens, stream_started_at=started,
+                            last_token_at=last, is_streaming=False, think_tokens=think,
+                            ttft_s=ttft, first_output_at=first_output, finished_at=now,
+                        )
+                        self._completed_stream_timing[ending_slot] = summary
+                        self._log_info(f"{role} timing · {summary}")
+
             if state == "idle":
                 if "role" not in data:
                     # Legacy bare idle — end every slot's stream display.
@@ -8485,23 +8486,30 @@ class CodingBoxApp(App):
                     if isinstance(req, int) and req > 0:
                         self._sounds_in_flight_total = req
                 if state == "streaming":
+                    self._completed_stream_timing.pop(slot, None)
                     if slot == 2:
                         self._model2_is_streaming = True
                         self._model2_stream_tokens = 0
                         self._model2_stream_think_tokens = 0
                         self._model2_stream_started_at = now
+                        self._model2_stream_ttft_s = None
+                        self._model2_stream_first_output_at = 0.0
                         self._model2_last_token_at = 0.0
                     elif slot == 3:
                         self._model3_is_streaming = True
                         self._model3_stream_tokens = 0
                         self._model3_stream_think_tokens = 0
                         self._model3_stream_started_at = now
+                        self._model3_stream_ttft_s = None
+                        self._model3_stream_first_output_at = 0.0
                         self._model3_last_token_at = 0.0
                     else:
                         self._is_streaming = True
                         self._stream_tokens = 0
                         self._stream_think_tokens = 0
                         self._stream_started_at = now
+                        self._stream_ttft_s = None
+                        self._stream_first_output_at = 0.0
                         self._last_token_at = 0.0
                         self._think_buf = ""
                         # Per-stream visibility bookkeeping resets.

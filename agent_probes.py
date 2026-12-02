@@ -531,6 +531,24 @@ class ProbeHandlingMixin:
             html,
         ):
             assigned.add(m.group(1))
+        # ES6 object-literal shorthand: `const platforms = []; const state = { ..., platforms, ladders };`
+        # Intersect with declared JS identifiers so genuinely unassigned probe reads
+        # are still flagged while valid shorthand properties stop firing false positives
+        # (DONKEYK2 20261128: `platforms` flagged on every iter).
+        declared = {
+            m.group(1)
+            for m in re.finditer(
+                r"\b(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)\b",
+                html,
+            )
+        }
+        if declared:
+            for m in re.finditer(
+                r"(?:[{,]\s*)([A-Za-z_$][\w$]*)(?=\s*[,}])",
+                html,
+            ):
+                if m.group(1) in declared:
+                    assigned.add(m.group(1))
         for p in probes:
             name = str(p.get("name", "?"))
             # Recipe-injected auto_* probes are alias-tolerant by design

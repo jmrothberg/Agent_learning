@@ -76,7 +76,7 @@ from videos import (
     render_video_paths_block,
     try_load_video_generator,
 )
-from backend import Backend, BackendInfo, detect_backend, make_backend
+from backend import Backend, BackendInfo, detect_backend, make_backend, mlx_cluster_endpoint
 from memory import (
     CANVAS_SKELETON_V2,
     CANVAS_SKELETON_V2_NAME,
@@ -1360,12 +1360,14 @@ class GameAgent(
         self._use_architect_split = bool(use_architect_split)
         # Auto-staff flag for architect split (same shape as above).
         self._architect_split_auto: bool = False
-        # todo #6 — resolve "auto" via simple substring-match. Adding a
-        # name to _MID_MODEL_TAGS is a one-line opt-in for new families.
-        self._model_class: str = (
-            model_class if model_class in ("small", "mid", "large")
-            else self._classify_model(model)
-        )
+        # The two-Mac GLM alias omits the parameter count. Use the large
+        # prompt tier for this deployment unless the user chose a tier.
+        if model_class in ("small", "mid", "large"):
+            self._model_class = model_class
+        elif mlx_cluster_endpoint(self._backend.info.model):
+            self._model_class = "large"
+        else:
+            self._model_class = self._classify_model(model)
         _trace_rec = {
             "kind": "model_class_resolved",
             "model": model,
@@ -2413,6 +2415,9 @@ class GameAgent(
         retained planning turn so first-build / later prefills stay small.
         criteria/probes already live on self._criteria / self._probes.
         Idempotent."""
+        info = getattr(getattr(self, "_backend", None), "info", None)
+        if mlx_cluster_endpoint(getattr(info, "model", "")):
+            return
         for msg in self._messages:
             if msg.get("phase") != "planning":
                 continue
@@ -3826,6 +3831,7 @@ class GameAgent(
                     goal=self._goal or "",
                     visual_recipe_id=getattr(self, "_active_visual_playtest_recipe_id", None),
                     simulator_mode=bool(self._simulator_mode),
+                    jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                     opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
                 )
                 extra["report_ok"] = report.get("ok", False)
@@ -6306,6 +6312,10 @@ class GameAgent(
                 async for ev in self._final_iter_test_if_needed():
                     yield ev
                 self._record_session_outcome(ok=self.best_path.exists())
+                # Mark session complete so run() does not fall through into
+                # _run_exit_and_finalize() and emit a duplicate "Iteration cap
+                # reached" event after a user-requested ship (DONKEYK2 20261128).
+                self._run_session_complete = True
                 yield self._record(AgentEvent(
                     "done",
                     "User-requested ship.",
@@ -8355,6 +8365,7 @@ class GameAgent(
                             goal=self._goal or "",
                             visual_recipe_id=getattr(self, "_active_visual_playtest_recipe_id", None),
                             simulator_mode=bool(self._simulator_mode),
+                            jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                             opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
                         )
                         harness_crash = None
@@ -8405,7 +8416,11 @@ class GameAgent(
                     f"partial patch apply: {len(partial_failed)} patch block(s) "
                     "did not apply; fix not complete."
                 )
-                if self._partial_patch_is_advisory(report):
+                user_feedback_count = (self._last_turn_contract or {}).get(
+                    "user_feedback_count", 0,
+                )
+                # Existing probes may never exercise the change the user asked for.
+                if not user_feedback_count and self._partial_patch_is_advisory(report):
                     w = list(report.get("warnings") or [])
                     w.append(_pp_note)
                     report["warnings"] = w
@@ -8419,6 +8434,8 @@ class GameAgent(
                     sw.append(_pp_note)
                     report["soft_warnings"] = sw
                     report["ok"] = False
+                    if user_feedback_count:
+                        yield self._record(AgentEvent("info", _pp_note))
                     self._trace({
                         "kind": "partial_patch_forced_retry",
                         "failed_count": len(partial_failed),
@@ -8838,8 +8855,7 @@ class GameAgent(
                         for w in (report.get("soft_warnings") or [])
                     )
                     _attach_shot = bool(
-                        getattr(self, "_use_vlm_critique", False)
-                        or (not report.get("ok") and _visual_sw)
+                        not report.get("ok") and _visual_sw
                     )
                     self._last_screenshot_after = after_bytes
                     self._last_screenshot_after_path = after_path if after_bytes else None
@@ -8987,8 +9003,12 @@ class GameAgent(
             # see (VLM), else /allroles coder slot. None → no VLM available, skip
             # (deterministic probes carry it). Cloud review stays explicit via
             # /check in chat.py.
-            if after_bytes is not None and getattr(self, "_use_vlm_critique", False):
-                critic_backend = self.get_backend("critic")
+            if (
+                after_bytes is not None and self._visual_review_enabled()
+                and (self._use_vlm_critique or not report.get("errors"))
+                and (self._critic_task is None or self._critic_task.done())
+            ):
+                critic_backend = await self._visual_review_backend()
                 # Fast-path: if the user has already requested ship (Ctrl+D),
                 # skip the post-iter visual critic. The critic is advisory
                 # — it generates coaching for a hypothetical NEXT iter that
@@ -9008,7 +9028,7 @@ class GameAgent(
                     })
                     critic_backend = None
                 if critic_backend is not None:
-                    critic_bk = self.get_backend("critic")
+                    critic_bk = critic_backend
                     if critic_bk is getattr(self, "_backend3", None):
                         vc_role = getattr(self, "_model3_role", None) or "critic"
                     elif critic_bk is getattr(self, "_backend2", None):
@@ -9067,7 +9087,7 @@ class GameAgent(
                                 action_png=action_bytes,
                             )
                             yield self._record(self._activity_idle_event(vc_role))
-                            if not critique:
+                            if not critique and self._use_vlm_critique:
                                 await self._run_structured_local_vlm_critique(
                                     after_bytes, iteration,
                                 )
@@ -9096,7 +9116,7 @@ class GameAgent(
                 else:
                     # No staged critic slot — fall back to in-process mlx_vlm
                     # checklist when discoverable (e.g. mlx-server strips images).
-                    if not self._user_force_done:
+                    if self._use_vlm_critique and not self._user_force_done:
                         handled = await self._run_structured_local_vlm_critique(
                             after_bytes, iteration,
                         )
@@ -9119,15 +9139,17 @@ class GameAgent(
                         "iteration": iteration,
                         "error": str(exc)[:200],
                     })
-            try:
-                async for _ob_ev in self._run_opening_book_sidecars(report, iteration):
-                    yield _ob_ev
-            except Exception as exc:
-                self._trace({
-                    "kind": "opening_book_sidecars_failed",
-                    "iteration": iteration,
-                    "error": str(exc),
-                })
+            # Extra model calls to learn new recipes are part of /allroles.
+            if self._all_roles_enabled:
+                try:
+                    async for _ob_ev in self._run_opening_book_sidecars(report, iteration):
+                        yield _ob_ev
+                except Exception as exc:
+                    self._trace({
+                        "kind": "opening_book_sidecars_failed",
+                        "iteration": iteration,
+                        "error": str(exc),
+                    })
             # Phase 1.5 — autonomous self-feedback. Only fires on clean
             # iters (probes_ok) and respects the /playtest toggle + the
             # budget governor + the Ctrl+D fast-path. Findings flow into
@@ -10169,6 +10191,10 @@ class GameAgent(
             })
             async for ev in self.run(goal):
                 yield ev
+            if self._user_force_done:
+                # User pressed Ctrl+D / requested ship — never launch another
+                # restart attempt or overwrite their shipped build (DONKEYK2 20261128).
+                break
             score = self._score_attempt()
             attempt_snap = canonical_best.with_name(
                 f"{canonical_best.stem}.attempt_{k}.html"
@@ -10462,6 +10488,7 @@ class GameAgent(
                     goal=self._goal or "",
                     visual_recipe_id=getattr(self, "_active_visual_playtest_recipe_id", None),
                     simulator_mode=bool(self._simulator_mode),
+                    jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                     opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
                 )
                 break

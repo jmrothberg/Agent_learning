@@ -43,7 +43,7 @@ def training_dir(env_var: str, name: str) -> Path:
 ROOT = training_dir("LORA_ROOT", "html_game_sft")
 # Canonical /640png examples (only these get jmr_png_mode in labels).
 JMR_STORAGE = Path("/Users/jonathanrothberg/JMR-JS-CSS-FPGA-COMPUTER/storage")
-# Repo root = parent of fine_tunning/ (prompts_v1.py, prompt_library.py, goodgame/).
+# Repo root = parent of training/ (prompts_v1.py, prompt_library.py, goodgame/).
 AGENT = Path(__file__).resolve().parent.parent
 # Tokenizer for the token budget must be the base being trained.
 MODEL = Path(os.environ.get("LORA_BASE", "/Users/jonathanrothberg/MLX_Models/Qwen3.8-27B-mxfp8")).expanduser()

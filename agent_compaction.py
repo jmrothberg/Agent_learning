@@ -10,6 +10,8 @@ import os
 import re
 from typing import Any
 
+from backend import mlx_cluster_endpoint
+
 
 from agent_helpers import (
 
@@ -149,6 +151,9 @@ class CompactionMixin:
         failure. Only changes what we SEND — never cuts model output.
         Returns True when the reset was applied.
         """
+        info = getattr(getattr(self, "_backend", None), "info", None)
+        if mlx_cluster_endpoint(getattr(info, "model", "")):
+            return False
         if not (
             prior_clean
             and len(self._messages) > 3
@@ -304,6 +309,9 @@ class CompactionMixin:
         # projected prompt is large enough that context budget matters;
         # in between, history is append-only and the whole prefix is a hit.
         if _prefix_cache_friendly(self):
+            info = getattr(getattr(self, "_backend", None), "info", None)
+            if mlx_cluster_endpoint(getattr(info, "model", "")):
+                return
             lazy_ceiling = (
                 _COMPACT_TOKEN_CEILING if _COMPACT_TOKEN_CEILING > 0
                 else int(getattr(self, "num_ctx", 0) or 0) * _COMPACT_PRESSURE

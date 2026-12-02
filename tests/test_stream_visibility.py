@@ -310,7 +310,9 @@ def test_thinking_tokens_do_not_print_cot():
     app._emit_thinking_token("secret chain of thought")
     assert app._raw_lines == []
     assert app._stream_buf == ""
-    assert app._stream_think_tokens == 1
+    # Chunk token estimator counts ~len/3.5 on batched chunks so oMLX MTP tok/s
+    # isn't 10x under-reported; single short chunks still count as 1.
+    assert app._stream_think_tokens >= 1
     assert app._last_token_at > 0.0
     assert app._stream_tokens == 0
 
@@ -319,7 +321,7 @@ def test_showthinking_prints_cot_prefixed():
     app = _app_stub()
     app._show_thinking = True
     app._emit_thinking_token("hello think\n")
-    assert app._stream_think_tokens == 1
+    assert app._stream_think_tokens >= 1
     assert any(l.startswith("[think] ") and "hello think" in l for l in app._raw_lines)
 
 
@@ -424,3 +426,92 @@ def test_delta_thinking_text_openai_and_omlx_keys():
     assert _delta_thinking_text({"reasoning": "plan"}) == "plan"
     assert _delta_thinking_text({"content": "hi"}) == ""
     assert _delta_thinking_text(None) == ""
+
+
+def test_ttft_captured_and_displayed_with_mtp_chunk_tokens():
+    """DONKEYK2 20261128: TTFT must survive token 1 and MTP batches must scale tok/s."""
+    app = _app_stub()
+    app._stream_ttft_s = None
+    app._stream_started_at = time.monotonic() - 4.0
+    # 35-char batched oMLX MTP chunk (~10 BPE tokens), vs short 1-token chunk.
+    assert app._estimate_chunk_tokens("hi") == 1
+    assert app._estimate_chunk_tokens("const player = { x: 100, y: 200 };\n") >= 8
+    app._emit_token("const player = { x: 100, y: 200 };\n")
+    assert app._stream_ttft_s is not None and 3.5 <= app._stream_ttft_s <= 5.0
+    detail = app._format_stream_activity_detail(
+        label="iter 1 reply",
+        tokens=app._stream_tokens,
+        stream_started_at=app._stream_started_at - 1.0,
+        last_token_at=app._last_token_at,
+        is_streaming=True,
+        ttft_s=app._stream_ttft_s,
+    )
+    assert "ttft " in detail
+    assert "tok/s" in detail
+
+
+def test_ctrl_d_force_done_sets_session_complete_and_stops_restarts():
+    """DONKEYK2 20261128: Ctrl+D ship must set _run_session_complete and break
+    out of run_with_restarts instead of launching restart attempt 2/2."""
+    loop_src = inspect.getsource(GameAgent._run_build_iterate_loop)
+    assert "self._run_session_complete = True" in loop_src
+    restart_src = inspect.getsource(GameAgent.run_with_restarts)
+    assert "if self._user_force_done:" in restart_src
+
+def test_stream_timing_separates_thinking_reply_and_finish(monkeypatch):
+    app = _app_stub()
+    clock = iter((105.0, 109.0, 111.0))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    app._stream_started_at = 100.0
+    app._stream_ttft_s = None
+    app._update_status = lambda: None
+
+    app._emit_thinking_token("plan")
+    app._emit_token("first")
+    app._emit_token("second")
+    detail = app._format_stream_activity_detail(
+        label="coder timing",
+        tokens=app._stream_tokens,
+        stream_started_at=app._stream_started_at,
+        last_token_at=app._last_token_at,
+        is_streaming=False,
+        think_tokens=app._stream_think_tokens,
+        ttft_s=app._stream_ttft_s,
+        first_output_at=app._stream_first_output_at,
+        finished_at=114.0,
+    )
+
+    assert "ttft 5.0s" in detail
+    assert "first reply 9.0s" in detail
+    assert "+1 think · 4.0s before reply" in detail
+    assert "reply 2 tok · 2.0s · ~1.0 tok/s" in detail
+    assert "total 14.0s · finish 3.0s" in detail
+
+
+def test_completed_timing_stays_in_activity_until_next_stream(monkeypatch):
+    app = _app_stub()
+    app._completed_stream_timing = {}
+    app._activity_label = "generating"
+    app._activity_role = "coder"
+    app._stream_started_at = 100.0
+    app._stream_first_output_at = 100.0
+    app._stream_ttft_s = 5.0
+    app._stream_tokens = 20
+    app._last_token_at = 102.0
+    app._session_role2 = "critic"
+    app._session_role3 = None
+    app._update_status = lambda: None
+    monkeypatch.setattr(time, "monotonic", lambda: 103.0)
+
+    app._handle_event(AgentEvent("activity", "idle", {"role": "coder"}))
+    completed = app._render_role_activity_line("coder")
+    assert "last response" in completed
+    assert "~10.0 tok/s" in completed
+    assert "total 8.0s" in completed
+
+    monkeypatch.setattr(time, "monotonic", lambda: 130.0)
+    assert app._render_role_activity_line("coder") == completed
+    app._handle_event(AgentEvent("activity", "streaming", {"role": "coder"}))
+    live = app._render_role_activity_line("coder")
+    assert "waiting for first token" in live
+    assert "last response" not in live

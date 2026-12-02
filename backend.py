@@ -52,8 +52,9 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Literal
 
 import ollama
@@ -147,6 +148,7 @@ _VLM_NAME_SUBSTRINGS: tuple[str, ...] = (
     # with vision_config glm5_next_vision. /list showed [text] because no
     # substring matched. Do NOT add bare "glm-5" — GLM-5.2 is text-only.
     "glm-5.3", "glm_5.3", "glm5.3", "glm5_next",
+    "inkling-2-mini", "inkling2_loop",
     # Meta Muse Glimmer (2026-08) — multimodal agentic; mlx-vlm only
     # (model_type muse_glimmer). Without this tag, MLXBackend routes through
     # mlx_lm and fails with "Model type muse_glimmer not supported".
@@ -297,6 +299,15 @@ def _thinking_family(model: str | None) -> str | None:
         or "glm5.3" in low
     ):
         return "glm53"
+    # DeepSeek-V4.1 only — native encoder accepts enable_thinking and
+    # reasoning_effort in ("low", "high", "max"), defaulting to "high".
+    if (
+        "deepseek-v4.1" in low
+        or "deepseek_v4.1" in low
+        or "deepseek_v41" in low
+        or "deepseek-v41" in low
+    ):
+        return "deepseek_v41"
     return None
 
 
@@ -326,6 +337,13 @@ def map_think_level_for_model(model: str | None, level: str | None = None) -> st
         if lvl == "off":
             return "off"
         return {"low": "low", "medium": "medium", "high": "xhigh", "max": "xhigh"}[lvl]
+    if family == "deepseek_v41":
+        if lvl == "off":
+            return "off"
+        # V4.1 native ladder is low(50)/high(75)/max(100) (no "medium"; omitted
+        # defaults to "high", which burned the 12k plan cap). Map harness
+        # default "medium" to "low"; explicit high/max stay native.
+        return {"low": "low", "medium": "low", "high": "high", "max": "max"}[lvl]
     # glm53
     if lvl == "off":
         return "low"  # template always opens <think>; low is the floor
@@ -344,14 +362,15 @@ _QWEN38_STAGE_EFFORT_LOW = ("fix", "patch", "critic")
 def chat_template_thinking_kwargs(
     model: str | None, stage: str | None = None,
     *, thinking_closed_prefill: bool = False,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
-    """apply_chat_template / oMLX kwargs for Qwen3.8 and GLM-5.3.
+    """apply_chat_template / oMLX kwargs for Qwen3.8, GLM-5.3, and DeepSeek-V4.1.
 
     User level (REASONING_EFFORT or QWEN_REASONING_EFFORT, default medium)
     is mapped to a legal native value per family (Qwen3.8 has no `high`;
-    GLM-5.3 omitted = `max`). Must pass enable_thinking=True on the mlx_vlm
-    path — that helper otherwise defaults thinking OFF. Other families
-    return {}.
+    GLM-5.3 omitted = `max`; DeepSeek-V4.1 omitted = `high`). Must pass
+    enable_thinking=True on the mlx_vlm path — that helper otherwise
+    defaults thinking OFF. Other families return {}.
 
     `stage`: "plan" / "first_build" keep the user level (default medium);
     "fix" / "patch" / "critic" drop to low. An explicit env level wins for
@@ -380,11 +399,20 @@ def chat_template_thinking_kwargs(
         and not thinking_closed_prefill
     ):
         level = "low"
-    off = enable_raw in ("0", "false", "no", "off") or level == "off"
+    off = (
+        bool(disable_thinking)
+        or enable_raw in ("0", "false", "no", "off")
+        or level == "off"
+    )
     if family == "qwen38":
         if off:
             return {"enable_thinking": False}
         effort = map_think_level_for_model(model, level) or "medium"
+        return {"enable_thinking": True, "reasoning_effort": effort}
+    if family == "deepseek_v41":
+        if off:
+            return {"enable_thinking": False}
+        effort = map_think_level_for_model(model, level) or "low"
         return {"enable_thinking": True, "reasoning_effort": effort}
     # GLM-5.3: always pass reasoning_effort so jinja does not default to max.
     native = map_think_level_for_model(model, "low" if off else level) or "high"
@@ -434,7 +462,8 @@ def omlx_messages_close_think_prefill(
 
 def apply_chat_template_safe(
     apply_fn, model: str | None, *args, _stage: str | None = None,
-    _thinking_closed_prefill: bool = False, **kwargs,
+    _thinking_closed_prefill: bool = False,
+    _disable_thinking: bool = False, **kwargs,
 ):
     """apply_chat_template with Qwen3.8 think kwargs; never fail the turn.
 
@@ -447,6 +476,7 @@ def apply_chat_template_safe(
     extra = chat_template_thinking_kwargs(
         model, stage=_stage,
         thinking_closed_prefill=_thinking_closed_prefill,
+        disable_thinking=_disable_thinking,
     )
     if extra:
         try:
@@ -1435,6 +1465,7 @@ class MLXBackend(Backend):
         # Harness turn stage (agent_stream._stream) → Qwen reasoning effort.
         turn_stage = opts.get("_stage")
         thinking_closed_prefill = bool(opts.get("_thinking_closed_prefill"))
+        disable_thinking = bool(opts.get("_disable_thinking"))
         # Drop fields that mean nothing to MLX (e.g. num_ctx). Carry
         # only the sampler knobs MLX understands.
         sampler_opts = {k: opts[k] for k in _MLX_OPTION_KEYS if k in opts}
@@ -1666,6 +1697,7 @@ class MLXBackend(Backend):
                         add_generation_prompt=True,
                         _stage=turn_stage,
                         _thinking_closed_prefill=thinking_closed_prefill,
+                        _disable_thinking=disable_thinking,
                     )
                 except Exception:
                     prompt = "\n\n".join(
@@ -1826,6 +1858,7 @@ class MLXBackend(Backend):
                         num_images=len(image_paths),
                         _stage=turn_stage,
                         _thinking_closed_prefill=thinking_closed_prefill,
+                        _disable_thinking=disable_thinking,
                     )
                 except Exception:
                     # Same naive fallback as text-only.
@@ -2151,6 +2184,7 @@ class MLXServerBackend(Backend):
         on_progress: Callable[[str, int, int], None] | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> StreamResult:
+        cluster = mlx_cluster_endpoint(self.info.model)
         last: StreamResult | None = None
         # GLM-5.3 6-bit (~289GB) cannot share Metal with Qwen Flash-Next (~198GB).
         # Pinned models are not LRU-evicted; oMLX returns 507 instead
@@ -2166,16 +2200,37 @@ class MLXServerBackend(Backend):
             except Exception:
                 pass
         for attempt in range(max_retries + 1):
-            result = await self._stream_once(
-                messages,
-                on_token=on_token,
-                options=options,
-                stall_seconds=stall_seconds,
-                overall_seconds=overall_seconds,
-                on_progress=on_progress,
-                cancel_event=cancel_event,
-            )
+            if cluster:
+                started = time.monotonic()
+                try:
+                    ready = await wait_for_mlx_cluster_server(
+                        self.info.model, cancel_event=cancel_event, allow_switch=True,
+                    )
+                    if not ready:
+                        return StreamResult("", 0, time.monotonic() - started, False)
+                except RuntimeError as exc:
+                    return StreamResult(
+                        "", 0, time.monotonic() - started, True,
+                        connection_failed=True, error_message=str(exc),
+                    )
+            async with _mlx_cluster_stream_slot(cluster, cancel_event) as acquired:
+                if not acquired:
+                    return StreamResult("", 0, 0.0, False)
+                result = await self._stream_once(
+                    messages,
+                    on_token=on_token,
+                    options=options,
+                    stall_seconds=stall_seconds,
+                    overall_seconds=overall_seconds,
+                    on_progress=on_progress,
+                    cancel_event=cancel_event,
+                )
             last = result
+            if result.connection_failed:
+                # An unsuccessful TCP connect cannot have submitted the turn.
+                if cluster and attempt < max_retries:
+                    continue
+                return result
             if result.crashed:
                 return result
             if not result.stalled:
@@ -2209,14 +2264,13 @@ class MLXServerBackend(Backend):
         # raw `images` key. Hardcoded is_vlm=False + strip meant /list
         # showed [VLM] (name classifier) while /ref warned text-only and
         # screenshots never left the client (bomberman 20260901 oMLX Flash-Next).
+        wire_messages = _strip_ollama_only_fields(_openai_messages_with_images(messages))
+        cluster = bool(mlx_cluster_endpoint(self.info.model))
+        if not cluster:
+            wire_messages = omlx_messages_close_think_prefill(wire_messages, self.info.model)
         body: dict[str, Any] = {
             "model": mlx_server_api_model_id(self.info.model, self.info.endpoint),
-            "messages": omlx_messages_close_think_prefill(
-                _strip_ollama_only_fields(
-                    _openai_messages_with_images(messages)
-                ),
-                self.info.model,
-            ),
+            "messages": wire_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -2232,14 +2286,22 @@ class MLXServerBackend(Backend):
         # Keep Qwen3.8 thinking ON (medium). oMLX already defaults thinking on;
         # pass kwargs so effort is medium, not native xhigh. `_stage` (harness
         # turn stage, never sent on the wire) drops fix turns to low.
+        stage = opts.get("_stage")
+        if cluster and stage in ("first_build", "plan", "fix", "patch", "user_correction"):
+            # GLM renders this setting before the first message. Preserve the
+            # normal configured effort across coding turns for prefix reuse.
+            stage = None
         think_kw = chat_template_thinking_kwargs(
-            self.info.model, stage=opts.get("_stage"),
+            self.info.model, stage=stage,
             thinking_closed_prefill=bool(opts.get("_thinking_closed_prefill")),
+            disable_thinking=bool(opts.get("_disable_thinking")),
         )
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
             if "reasoning_effort" in think_kw:
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
+            if "enable_thinking" in think_kw and _mlx_cluster_prefix(self.info.model) == "MLX_DEEPSEEK_CLUSTER":
+                body["enable_thinking"] = think_kw["enable_thinking"]
 
         started = time.monotonic()
         parts: list[str] = []
@@ -2277,7 +2339,7 @@ class MLXServerBackend(Backend):
 
         try:
             async with httpx.AsyncClient(
-                base_url=self.info.endpoint, timeout=None,
+                base_url=self.info.endpoint, timeout=httpx.Timeout(None, connect=5.0),
             ) as client:
                 async with client.stream(
                     "POST",
@@ -2467,6 +2529,12 @@ class MLXServerBackend(Backend):
                             looped = True
                             stall_at = n_tokens
                             break
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            return StreamResult(
+                "", 0, time.monotonic() - started, True,
+                connection_failed=True,
+                error_message=f"Could not connect to {self.info.endpoint}: {exc}",
+            )
         except (httpx.HTTPError, OSError) as e:
             stalled = True
             crashed = True
@@ -3154,6 +3222,8 @@ def make_backend(info: BackendInfo) -> Backend:
     if info.name == "ollama":
         return OllamaBackend(info)
     if info.name == "mlx":
+        if cluster_endpoint := mlx_cluster_endpoint(info.model):
+            return MLXServerBackend(replace(info, endpoint=cluster_endpoint))
         # BATTLEZ2 20260904_094928: detect_backend handed GLM-5.3 with
         # endpoint=in-process → mlx_lm "glm5_next not supported", 0 tokens.
         if requires_omlx_server(info.model):
@@ -4064,9 +4134,9 @@ def _try_omlx_already_loaded() -> BackendInfo | None:
 
 def _try_mlx() -> BackendInfo | None:
     """Resolve MLX: explicit env, else oMLX resident, else first local folder."""
-    if _mlx_server_mode_requested():
-        return _try_mlx_server()
     env_model = (os.environ.get("MLX_MODEL") or "").strip()
+    if _mlx_server_mode_requested() and not mlx_cluster_endpoint(env_model):
+        return _try_mlx_server()
     if env_model:
         return _mlx_backend_info_for_model(
             env_model, source=f"MLX_MODEL env: {env_model!r}",
@@ -4197,7 +4267,7 @@ def _try_mlx_server() -> BackendInfo | None:
 _OMLX_ENDPOINT_OVERRIDE: str | None = None
 # Do not kill whatever is on :8000 — other machines use that process for
 # training. These are only tried when the default port is not oMLX.
-_OMLX_FALLBACK_PORTS = (8001, 8002, 8003)
+_OMLX_FALLBACK_PORTS = (8001, 8002, 8003, 8004)
 
 
 def omlx_default_endpoint() -> str:
@@ -4212,6 +4282,252 @@ def omlx_default_endpoint() -> str:
     return "http://127.0.0.1:8000"
 
 
+_MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER")
+
+
+def _mlx_cluster_prefix(model: str) -> str | None:
+    return next((prefix for prefix in _MLX_CLUSTER_PREFIXES
+                 if model and model == os.environ.get(f"{prefix}_MODEL", "").strip()), None)
+
+
+def mlx_cluster_endpoint(model: str) -> str | None:
+    """Return the dedicated HTTP endpoint for a configured cluster model."""
+    prefix = _mlx_cluster_prefix(model)
+    if prefix is None:
+        return None
+    return os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") or None
+
+
+class MLXClusterBusy(RuntimeError):
+    """Another model currently needs the memory required by the cluster."""
+
+
+class _MLXClusterSwitchPending(MLXClusterBusy):
+    """A different cluster stays warm until the selected model receives a turn."""
+
+
+@asynccontextmanager
+async def _mlx_cluster_stream_slot(endpoint: str | None, cancel_event: asyncio.Event | None):
+    lock_path = os.environ.get("MLX_CLUSTER_SWAP_LOCK") if endpoint else None
+    if not lock_path:
+        yield True
+        return
+    import fcntl
+
+    with open(lock_path, "a") as lock:
+        while cancel_event is None or not cancel_event.is_set():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                await asyncio.sleep(0.2)
+            else:
+                yield True
+                return
+        yield False
+
+
+def _stop_idle_mlx_cluster(prefix: str, *, allow_switch: bool) -> None:
+    """Stop only a cluster started by our supervisor, and only between requests."""
+    model = os.environ.get(f"{prefix}_MODEL", "").strip()
+    endpoint = mlx_cluster_endpoint(model)
+    if not endpoint:
+        return
+    host, port = _endpoint_host_port(endpoint)
+    if port is None or not _loopback_host(host) or not _tcp_port_open(host, port):
+        return
+    if not allow_switch:
+        raise _MLXClusterSwitchPending(f"{model} is still in memory. The next generation will switch when it is idle.")
+
+    def sockets(state: str) -> set[str]:
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:" + state],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.stderr or result.returncode not in (0, 1):
+            raise RuntimeError(f"Could not check whether {model} is idle.")
+        return set(result.stdout.split())
+
+    listener_pids = sockets("LISTEN")
+    if not listener_pids or sockets("ESTABLISHED"):
+        raise MLXClusterBusy(f"Waiting for active {model} work to finish.")
+    supervisor = Path(__file__).with_name("mlx_cluster_launcher.py")
+    launcher = os.environ.get(f"{prefix}_LAUNCHER", "").strip()
+    rows = [line.split(None, 2) for line in subprocess.check_output(
+        ["/bin/ps", "-ax", "-o", "pid=,pgid=,args="], text=True, timeout=5,
+    ).splitlines() if line.strip()]
+    owner_groups = {pid for pid, group, command in rows if pid == group and launcher
+                    and command.endswith(f" {supervisor} {launcher}")}
+    port_groups = {group for pid, group, _ in rows if pid in listener_pids}
+    if len(port_groups) != 1 or not port_groups <= owner_groups:
+        raise RuntimeError(f"{model} is running outside chat.py. Close its server before switching models.")
+    os.killpg(int(next(iter(port_groups))), signal.SIGTERM)
+    deadline = time.monotonic() + 20
+    while _tcp_port_open(host, port):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{model} is still releasing both Macs. Try the request again.")
+        time.sleep(0.2)
+
+
+def _make_room_for_mlx_cluster() -> None:
+    """Release idle oMLX weights only when the cluster's memory budget requires it."""
+    raw_budget = os.environ.get("MLX_CLUSTER_MAX_OTHER_MODEL_GIB", "").strip()
+    if not raw_budget.isdigit():
+        return
+    budget = int(raw_budget) * 1024**3
+    endpoints = dict.fromkeys([
+        omlx_default_endpoint(),
+        "http://127.0.0.1:8000",
+        *(f"http://127.0.0.1:{port}" for port in _OMLX_FALLBACK_PORTS),
+    ])
+    servers = []
+    total = 0
+    for endpoint in endpoints:
+        status = _http_get_json(endpoint + "/api/status", timeout=0.5)
+        used = status.get("model_memory_used", 0) if isinstance(status, dict) else 0
+        if isinstance(used, (int, float)) and used > 0:
+            servers.append((used, endpoint, status))
+            total += used
+    for used, endpoint, status in sorted(servers, key=lambda server: server[0], reverse=True):
+        if total <= budget:
+            return
+        if status.get("active_requests") or status.get("waiting_requests") or status.get("models_loading"):
+            continue
+        for model in status.get("loaded_models", []):
+            ok, detail = omlx_unload_model(model, endpoint, timeout=15)
+            if not ok:
+                raise RuntimeError(f"Could not free memory from {model}: {detail}")
+        current = _http_get_json(endpoint + "/api/status", timeout=1.0)
+        if isinstance(current, dict):
+            total += int(current.get("model_memory_used", used)) - used
+    if total > budget:
+        raise MLXClusterBusy("GLM is queued until the active model work finishes.")
+
+
+async def wait_for_mlx_cluster_server(
+    model: str,
+    *,
+    on_wait: Callable[[str], None] | None = None,
+    cancel_event: asyncio.Event | None = None,
+    allow_switch: bool = False,
+) -> bool:
+    """Wait without holding the UI or interrupting requests on another server."""
+    while cancel_event is None or not cancel_event.is_set():
+        try:
+            await asyncio.to_thread(ensure_mlx_cluster_server, model, allow_switch=allow_switch)
+            return True
+        except MLXClusterBusy as exc:
+            if on_wait is not None:
+                on_wait(str(exc))
+                on_wait = None
+            if isinstance(exc, _MLXClusterSwitchPending):
+                return False
+        if cancel_event is None:
+            await asyncio.sleep(5)
+        else:
+            try:
+                await asyncio.wait_for(cancel_event.wait(), timeout=5)
+            except TimeoutError:
+                pass
+    return False
+
+
+def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switch: bool = False) -> None:
+    """Start the configured cluster once, or reuse the matching endpoint."""
+    endpoint = mlx_cluster_endpoint(model)
+    if not endpoint:
+        return
+    prefix = _mlx_cluster_prefix(model)
+    expected = os.environ.get(f"{prefix}_CHECKPOINT", "").strip()
+    launch_path = os.environ.get(f"{prefix}_LAUNCHER", "").strip()
+    ready_path = os.environ.get(f"{prefix}_READY_FILE", "").strip()
+    log_path = Path(os.environ.get(f"{prefix}_STARTUP_LOG") or Path(launch_path or "mlx-cluster").with_suffix(".startup.log"))
+
+    def reachable() -> bool:
+        payload = _http_get_json(endpoint + "/v1/models", timeout=1.0)
+        if payload is None:
+            return False
+        ids = {
+            row.get("id") for row in (payload.get("data") or []) if isinstance(row, dict)
+        } if isinstance(payload, dict) else set()
+        if expected and expected not in ids:
+            raise RuntimeError(f"{endpoint} is occupied by a different model server.")
+        if prefix == "MLX_DEEPSEEK_CLUSTER":
+            # The headless endpoint advertises the model before the worker
+            # has joined and verified that it has the same checkpoint.
+            try:
+                with log_path.open("rb") as log:
+                    for line in log:
+                        if b"[dist] worker: joined, waiting for the host to load a model" in line:
+                            return True
+            except FileNotFoundError:
+                pass
+            return False
+        return True
+
+    if reachable():
+        return
+    if ready_path and not Path(ready_path).is_file():
+        raise RuntimeError(f"{model} is still downloading or copying to the second Mac.")
+    if not launch_path or not Path(launch_path).is_file():
+        raise RuntimeError(f"{model} is offline and its cluster launcher is missing.")
+    import fcntl
+
+    swap_lock = os.environ.get("MLX_CLUSTER_SWAP_LOCK")
+    supervisor = Path(__file__).with_name("mlx_cluster_launcher.py")
+    try:
+        lock_path = Path(swap_lock) if swap_lock else log_path.with_suffix(".lock")
+        with lock_path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if swap_lock else 0))
+            except BlockingIOError as exc:
+                raise MLXClusterBusy("Waiting for the current generation or model startup to finish.") from exc
+            if reachable():
+                return
+            _make_room_for_mlx_cluster()
+            if swap_lock:
+                peer = next(candidate for candidate in _MLX_CLUSTER_PREFIXES if candidate != prefix)
+                _stop_idle_mlx_cluster(peer, allow_switch=allow_switch)
+            with log_path.open("wb") as log:
+                process = subprocess.Popen(
+                    [sys.executable, str(supervisor), launch_path],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    start_new_session=True,
+                )
+            deadline = time.monotonic() + timeout
+            ready = False
+            try:
+                while time.monotonic() < deadline:
+                    ready = reachable()
+                    if ready:
+                        return
+                    if process.poll() is not None:
+                        break
+                    time.sleep(0.4)
+            finally:
+                if not ready and process.poll() is None:
+                    # Stop only our timed-out launch while holding the startup lock.
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        process.wait(timeout=5)
+                    except ProcessLookupError:
+                        pass
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        process.wait()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not start {model}: {exc}") from exc
+    detail = log_path.read_text(errors="replace").strip().splitlines()
+    reason = next(
+        (line for line in reversed(detail) if "RuntimeError:" in line or line.startswith("GLM startup:")
+         or "does not have" in line or "DistWorkerNotJoined" in line),
+        "",
+    )
+    raise RuntimeError(f"{model} did not start. {reason or f'See {log_path}.'}")
+
+
 def requires_omlx_server(model: str) -> bool:
     """True when this MLX id/path needs oMLX (stock mlx-lm cannot load it).
 
@@ -4222,7 +4538,7 @@ def requires_omlx_server(model: str) -> bool:
     GLM-5.2 stays in-process mlx-lm — do not match a bare "glm-5" prefix.
     Dense Qwen3.8-27B stays in-process mlx-vlm — do not match bare "qwen3.8".
     """
-    if not model or not str(model).strip():
+    if not model or not str(model).strip() or mlx_cluster_endpoint(model):
         return False
     text = str(model).strip()
     low = text.lower().replace("\\", "/")
@@ -4241,6 +4557,9 @@ def requires_omlx_server(model: str) -> bool:
     # Vontra's 8bit-MTP card requires oMLX 0.6.3+ with qwen4_exp MTP.
     if "qwen3.8-flash" in low or "qwen4_exp" in low:
         return True
+    # Inkling 2 Mini uses the looped model and tool parser in oMLX.
+    if "inkling-2-mini" in low or "inkling2_loop" in low:
+        return True
     # Local dir with authoritative config.
     cfg_path = os.path.join(text, "config.json") if os.path.isdir(text) else ""
     if cfg_path and os.path.isfile(cfg_path):
@@ -4257,6 +4576,7 @@ def requires_omlx_server(model: str) -> bool:
                 "deepseek_v41_text",
                 "glm5_next",
                 "qwen4_exp",
+                "inkling2_loop",
             ):
                 return True
         except Exception:
@@ -4286,6 +4606,12 @@ def omlx_api_model_id(model: str) -> str:
 
 def mlx_server_api_model_id(model: str, endpoint: str | None = None) -> str:
     """OpenAI `model` field for MLXServerBackend toward oMLX vs mlx_lm.server."""
+    cluster_endpoint = mlx_cluster_endpoint(model)
+    if cluster_endpoint and (endpoint or "").rstrip("/") == cluster_endpoint:
+        if _mlx_cluster_prefix(model) == "MLX_DEEPSEEK_CLUSTER":
+            return os.environ.get("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", "").strip() or model
+        # Each distributed rank has its own local checkpoint path.
+        return "default_model"
     if requires_omlx_server(model):
         return omlx_api_model_id(model)
     ep = (endpoint or "").rstrip("/")
@@ -4477,7 +4803,7 @@ def omlx_reachable(endpoint: str | None = None, *, timeout: float = 1.0) -> bool
     """True when this URL is oMLX (GET /api/status returns JSON).
 
     /v1/models is not enough. mlx_vlm.server and mlx_lm.server answer it
-    too, and the LoRA watchdog (fine_tunning/start.sh) holds :8000 for
+    too, and the LoRA watchdog (training/start.sh) holds :8000 for
     hours. Treating that as oMLX sent Flash-Next to mlx_vlm, which 400'd
     trying to download the local folder name from Hugging Face
     (ROGUELIK 20261012). oMLX 0.6.3+ serves /api/status; those servers 404 it.
@@ -4724,11 +5050,12 @@ def _resolve_omlx_bin() -> str | None:
 # Pinned prebuilt wheels (GitHub release asset digests). Do not follow
 # "latest": a .dev tag has broken Flash loads before. Do not
 # `pip install git+omlx` — that build ships no Metal `_ext`.
-_OMLX_AUTO_VERSION = "0.7.0"
+# 0.8.4 adds DeepSeek V4.1 continue_final_message (`partial: true`) support.
+_OMLX_AUTO_VERSION = "0.8.4"
 _OMLX_WHEEL_SHA256 = {
-    "cp311": "a25b0fbf86579512ced2a45b9aba420a51e6e8f3ee9ea3832ea1b9111d2cc4a7",
-    "cp312": "42ff3d25a40468781110933a64dc7037dcbe8590ab93851db82a12a5df81617b",
-    "cp313": "9231b604b8d8bd2d6c7c598847e01bedb2cedafd5d620c46aab940ddde8452bf",
+    "cp311": "1c0c90b8d3120fe549c5d87dfa9813dce84b9a24741d0a16ffb3e109139e116a",
+    "cp312": "0f1e350de597ce0d9948003d95cd3cec1f3bc38e85c6ec7b9991ca4b51b96ae6",
+    "cp313": "42d5f45c21368d2d1edd5aa843407d545a4188f98dd601284dfe0edca768c230",
 }
 
 
@@ -5266,6 +5593,8 @@ def mlx_endpoint_for_model(model: str) -> str:
     deepseek_v41 / glm5_next / qwen4_exp, else in-process unless the user
     explicitly requested mlx-server via env.
     """
+    if cluster_endpoint := mlx_cluster_endpoint(model):
+        return cluster_endpoint
     if requires_omlx_server(model):
         return omlx_default_endpoint()
     if _mlx_server_mode_requested():
@@ -5453,11 +5782,13 @@ def list_ollama_inventory() -> tuple[list[str], set[str]]:
 
 def list_mlx_inventory() -> tuple[list[str], str | None]:
     """(downloaded_chat_models, active_model_or_None) — for /list display."""
+    cluster_models = [model for prefix in _MLX_CLUSTER_PREFIXES
+                      if mlx_cluster_endpoint(model := os.environ.get(f"{prefix}_MODEL", "").strip())]
     if _mlx_server_mode_requested():
         endpoint = _mlx_server_endpoint_url()
         data = _http_get_json(endpoint.rstrip("/") + "/v1/models", timeout=1.0)
         if data is None:
-            return [], None
+            return cluster_models, None
         all_ids = [
             m["id"] for m in (data.get("data") or [])
             if isinstance(m, dict) and m.get("id")
@@ -5478,7 +5809,7 @@ def list_mlx_inventory() -> tuple[list[str], str | None]:
             and not _is_broken_glm53_6bit(active)
         ):
             downloaded.append(active)
-        return downloaded, active
+        return list(dict.fromkeys([*downloaded, *cluster_models])), active
 
     active = MLXBackend._loaded_path or (os.environ.get("MLX_MODEL") or "").strip() or None
     local_paths = list_local_mlx_models()
@@ -5500,7 +5831,7 @@ def list_mlx_inventory() -> tuple[list[str], str | None]:
         seen.add(base)
     if active and active not in seen and not _is_broken_glm53_6bit(active):
         merged.append(active)
-    return merged, active
+    return list(dict.fromkeys([*merged, *cluster_models])), active
 
 
 def discover_local_vlm() -> str | None:

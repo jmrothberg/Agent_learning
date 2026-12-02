@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -48,6 +50,73 @@ SCENARIOS: list[dict] = [
     {"name": "second_path", "goal": "add a second straight enemy path 64 pixels below the first one and draw it"},
     {"name": "tower_range_ring", "goal": "draw a faint range circle around every placed tower"},
 ]
+
+
+_VERIFIED_CORRECTION = (
+    "Edit the existing game. Make placed towers 28 by 28 pixels, centered "
+    "at the same tile center, and change the tower price from 20 to 25 gold "
+    "including the affordability check. Preserve starting gold, lives, "
+    "the wave controls, and all other gameplay."
+)
+
+
+async def _check_correction(path: Path) -> dict[str, bool]:
+    """Exercise the player controls and check the rendered result."""
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            await page.goto(path.resolve().as_uri())
+            canvas = page.locator("#game")
+            initial = await page.evaluate("({gold:state.gold,lives:state.lives,wave:state.wave})")
+            for x in (48, 80, 112, 144, 176):
+                await canvas.click(position={"x": x, "y": 48})
+            await page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            placed = await page.evaluate("({gold:state.gold,count:state.towers.length})")
+            hud_gold = await page.locator("#gold").inner_text()
+            correct_size = await canvas.evaluate("""c => {
+                const ctx = c.getContext('2d');
+                const pixel = (x,y) => Array.from(ctx.getImageData(x,y,1,1).data).join();
+                const center = pixel(48,48);
+                return [[34,34],[61,61]].every(([x,y]) => pixel(x,y) === center)
+                    && [[33,48],[62,48],[48,33],[48,62]].every(([x,y]) => pixel(x,y) !== center)
+                    && center !== pixel(32,32);
+            }""")
+            # The normal run hits balances of 100, 75, 50, 25 and 0.
+            # Exercise 24 separately to catch a stale 20-gold guard.
+            await page.evaluate("state.gold = 24")
+            await canvas.click(position={"x": 176, "y": 48})
+            below_price = await page.evaluate("({gold:state.gold,count:state.towers.length})")
+            await page.keyboard.press("Space")
+            wave = await page.evaluate("({wave:state.wave,count:state.creeps.length,lives:state.lives})")
+            return {
+                "starting state preserved": initial == {"gold": 100, "lives": 20, "wave": 0},
+                "price and HUD": placed == {"gold": 0, "count": 4} and hud_gold == "0",
+                "24 gold cannot buy a tower": below_price == {"gold": 24, "count": 4},
+                "centered 28×28 tower rendered": correct_size,
+                "Space still starts the wave": wave == {"wave": 1, "count": 6, "lives": 20},
+                "no page errors": not errors,
+            }
+        finally:
+            await browser.close()
+
+
+def _print_generation_timings(trace: Path) -> None:
+    if not trace.is_file():
+        return
+    rows = [json.loads(line) for line in trace.read_text().splitlines()]
+    for i, row in enumerate((row for row in rows if row.get("kind") == "stream_done"), 1):
+        print(
+            f"  Model call {i}: {row.get('duration_s', '?')}s total, "
+            f"{row.get('ttft_s', '?')}s to first token, "
+            f"{row.get('prompt_tokens', '?')} prompt tokens, "
+            f"{row.get('completion_tokens', '?')} generated tokens, "
+            f"{row.get('cached_prompt_tokens')} cached prompt tokens"
+        )
 
 
 def _select(scenarios, args):
@@ -99,19 +168,38 @@ async def main() -> int:
         action="store_true",
         help="skip Phase A planning + phase_a asset generation (canvas seed edits)",
     )
+    ap.add_argument(
+        "--verified-correction", action="store_true",
+        help="one multi-part edit with browser acceptance and regression checks",
+    )
+    ap.add_argument("--repeat", type=int, default=1, help="repeat the verified correction on fresh copies")
     args = ap.parse_args()
+    if args.repeat < 1 or (args.repeat != 1 and not args.verified_correction):
+        ap.error("--repeat must be positive and requires --verified-correction")
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
     if not _FIXTURE.exists():
         print(f"seed fixture missing: {_FIXTURE}", file=sys.stderr)
         return 2
 
-    scenarios = _select(SCENARIOS, args)
+    if args.verified_correction:
+        args.patch_only = True
+        scenarios = [
+            {"name": f"verified_correction_{i + 1}", "goal": _VERIFIED_CORRECTION}
+            for i in range(args.repeat)
+        ]
+    else:
+        scenarios = _select(SCENARIOS, args)
     if not scenarios:
         print("no scenarios selected", file=sys.stderr)
         return 2
 
     try:
-        info = backend_mod.detect_backend(args.backend)
+        if args.model and (endpoint := backend_mod.mlx_cluster_endpoint(args.model)):
+            info = backend_mod.BackendInfo("mlx", args.model, "configured cluster", endpoint)
+        else:
+            info = backend_mod.detect_backend(args.backend)
     except Exception as e:  # noqa: BLE001
         print(f"backend resolution failed: {e}", file=sys.stderr)
         return 2
@@ -125,6 +213,9 @@ async def main() -> int:
           + (" · patch-only" if args.patch_only else ""))
 
     out_root = Path("games") / "eval_seed_edits"
+    if args.verified_correction:
+        out_root.mkdir(parents=True, exist_ok=True)
+        out_root = Path(tempfile.mkdtemp(prefix="verified-", dir=out_root))
     passed = 0
     for i, sc in enumerate(scenarios, 1):
         t0 = time.time()
@@ -133,8 +224,21 @@ async def main() -> int:
             args.max_iters, patch_only=args.patch_only,
         )
         ok = changed
-        passed += int(ok)
         dt = time.time() - t0
+        if args.verified_correction and changed:
+            browser_start = time.monotonic()
+            try:
+                checks = await _check_correction(out_root / sc["name"] / f"{sc['name']}.html")
+                for check, passed_check in checks.items():
+                    print(f"  {'PASS' if passed_check else 'FAIL'} {check}")
+                ok = not err and all(checks.values())
+            except Exception as exc:
+                err = f"Browser verification failed: {exc}"
+                ok = False
+            print(f"  Browser verification: {time.monotonic() - browser_start:.2f}s")
+        if args.verified_correction and trace:
+            _print_generation_timings(trace)
+        passed += int(ok)
         status = "PASS" if ok else "FAIL"
         detail = "changed" if changed else ("materialized-but-identical" if materialized else "no-code")
         print(f"[{status}] {i:>2} {sc['name']:<18} {detail:<26} {dt:6.0f}s"
@@ -142,7 +246,8 @@ async def main() -> int:
         if trace:
             print(f"        trace: {trace}")
 
-    print(f"\n{passed}/{len(scenarios)} scenarios materialized a changed file")
+    measure = "passed browser verification" if args.verified_correction else "materialized a changed file"
+    print(f"\n{passed}/{len(scenarios)} scenarios {measure}")
     return 0 if passed == len(scenarios) else 1
 
 

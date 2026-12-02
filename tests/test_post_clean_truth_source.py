@@ -222,3 +222,68 @@ def test_partial_patch_advisory_only_when_probes_green_and_no_page_errors():
     # Report not ok → force.
     notok = dict(green, ok=False)
     assert GameAgent._partial_patch_is_advisory(notok) is False
+
+
+def test_raw_correction_keeps_all_requests_and_logs_their_origin(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent._use_feedback_directives = False
+    agent._pending_feedback = ["Increase the initial score and rename Start to Play."]
+    agent._internal_feedback_texts = {"Existing animation warning"}
+    agent._pending_feedback.append("Existing animation warning")
+    prompt = agent._flush_user_injections("Fix the game.")
+    assert "Increase the initial score and rename Start to Play." in prompt
+    assert "Address each requested change" in prompt
+    assert "identify any request still unresolved" in prompt
+    assert agent._last_turn_contract["user_feedback_count"] == 1
+
+
+def test_cluster_correction_lets_glm_write_its_own_patch(monkeypatch, tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from backend import BackendInfo, MLXServerBackend, StreamResult
+
+    model = "GLM-5.3-MLX-8bit"
+    endpoint = "http://127.0.0.1:8081"
+    monkeypatch.setenv("MLX_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_CLUSTER_URL", endpoint)
+    coder = MLXServerBackend(BackendInfo("mlx", model, "test", endpoint))
+    captured = {}
+    reply = "<patch>example</patch>"
+
+    async def stream(messages, **kwargs):
+        captured["message"] = messages[-1].copy()
+        captured["options"] = kwargs["options"]
+        return StreamResult(reply, 1, 0.01, False)
+
+    monkeypatch.setattr(coder, "stream_chat", stream)
+    agent = GameAgent(
+        model=model, backend=coder, out_path=tmp_path / "game.html",
+        browser=MagicMock(), memory_root=str(tmp_path / "memory"),
+    )
+    monkeypatch.setattr(agent, "_detect_vlm", AsyncMock(return_value=False))
+    agent._messages = [{"role": "user", "content": "Fix the score."}]
+    agent._last_turn_contract = {"user_feedback_count": 1}
+    actual = asyncio.run(agent._stream(
+        None, prefill="<patch>\n<<<<<<< SEARCH\n", prefill_force=True, stage="fix",
+    ))
+
+    assert agent._model_class == "large"
+    assert actual == reply
+    assert captured["message"]["role"] == "user"
+    assert "Fix the score." in captured["message"]["content"]
+    assert "separate <patch>...</patch> for each SEARCH/REPLACE pair" in captured["message"]["content"]
+    assert captured["options"]["_stage"] == "user_correction"
+    assert agent._messages == [captured["message"]]
+    earlier = agent._messages[0].copy()
+    agent._messages.insert(0, {"role": "system", "content": "Original game requirements."})
+    agent._messages.extend([
+        {"role": "assistant", "content": reply},
+        {"role": "user", "content": "Also fix the color."},
+    ])
+    assert not agent._maybe_reset_continuation_context(True)
+    asyncio.run(agent._stream(
+        None, prefill="<patch>\n<<<<<<< SEARCH\n", prefill_force=True, stage="fix",
+    ))
+    assert agent._messages[0]["content"] == "Original game requirements."
+    assert agent._messages[1] == earlier

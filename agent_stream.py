@@ -839,6 +839,9 @@ class StreamMaterializeMixin:
         active_backend = self.get_backend(role)
         if active_backend is None:
             raise RuntimeError(f"no backend configured for role={role!r}")
+        from backend import mlx_cluster_endpoint
+
+        cluster = bool(mlx_cluster_endpoint(active_backend.info.model))
         is_vlm_active = await self._detect_vlm(role)
 
         self._last_stream_role = role
@@ -925,19 +928,20 @@ class StreamMaterializeMixin:
         # Anthropic exception (MK trace 20260528, iter 2): newer Claude
         # models (Opus 4.7+) hard-reject ANY trailing assistant prefill
         # with a 400 "does not support assistant message prefill" — even
-        # whitespace-stripped. For backend=anthropic we FOLD the tag
-        # opener into the last user message as a format hint instead,
-        # and still prepend it locally to the returned text so the
-        # downstream <plan>/<diagnose> regex parsers see the same shape.
+        # whitespace-stripped. The two-Mac MLX server starts a new
+        # assistant turn after a trailing assistant message. Fold the
+        # format hint into the user message for both. Only Anthropic
+        # keeps the existing local prepend behavior.
         prefill_used = False
-        anthropic_prefill_folded = False
+        prefill_folded_into_user = False
         _orig_last_user_content: str | None = None
         prefill_enabled = bool(prefill) and (self._use_prefill or prefill_force)
         if prefill_enabled:
             is_anthropic = (
                 getattr(getattr(active_backend, "info", None), "name", "") == "anthropic"
             )
-            if is_anthropic:
+            if is_anthropic or cluster:
+                prefill_target = "cluster" if cluster else "anthropic"
                 # Fold: append a hint to the last user message (in place).
                 # If there is no trailing user message we cannot fold —
                 # fall back to skipping prefill on Anthropic entirely
@@ -955,14 +959,26 @@ class StreamMaterializeMixin:
                         + first_line
                         + "` (no prose before it; no extra whitespace)."
                     )
-                    self._messages[-1] = {
-                        **self._messages[-1],
-                        "content": _orig_last_user_content + hint,
-                    }
-                    anthropic_prefill_folded = True
+                    if cluster and first_line in ("<diagnose>", "<patch>"):
+                        if first_line == "<diagnose>":
+                            hint += " Close </diagnose> after at most two sentences."
+                        hint += (
+                            "\nUse a separate <patch>...</patch> for each SEARCH/REPLACE "
+                            "pair. Copy this format with your own source lines. "
+                            "Use exactly one divider per block.\n"
+                            "<patch>\n<<<<<<< SEARCH\nexact current lines\n"
+                            "=======\nreplacement lines\n>>>>>>> REPLACE\n</patch>"
+                        )
+
+                    if not cluster or not _orig_last_user_content.endswith(hint):
+                        self._messages[-1] = {
+                            **self._messages[-1],
+                            "content": _orig_last_user_content + hint,
+                        }
+                    prefill_folded_into_user = True
                     prefill_used = True
                     self._trace({
-                        "kind": "anthropic_prefill_folded",
+                        "kind": f"{prefill_target}_prefill_folded",
                         "tag": first_line[:120],
                         "len": len(prefill),
                         "forced": bool(prefill_force and not self._use_prefill),
@@ -972,7 +988,7 @@ class StreamMaterializeMixin:
                     # turn rather than risk a 400. Local prepend below
                     # is gated by prefill_used so it also does not run.
                     self._trace({
-                        "kind": "anthropic_prefill_skipped",
+                        "kind": f"{prefill_target}_prefill_skipped",
                         "reason": "no trailing user message to fold into",
                         "len": len(prefill),
                     })
@@ -1062,6 +1078,11 @@ class StreamMaterializeMixin:
             "fix_mode": self._fix_mode,
             "keep_alive": self._keep_alive_for_backend(active_backend),
             "turn_input": _turn_input,
+            "user_turn": next(
+                (message.get("content") for message in reversed(self._messages)
+                 if message.get("role") == "user"),
+                None,
+            ) if _turn_input and _turn_input["role"] == "assistant" else None,
         })
 
         # Heartbeat wrapper around the caller's on_token. Every
@@ -1298,12 +1319,16 @@ class StreamMaterializeMixin:
             if stage:
                 # Harness-internal key: backends read it for stage-aware
                 # reasoning effort and strip it before the wire.
-                opts["_stage"] = stage
+                user_correction = (
+                    cluster and role == "coder" and stage in ("fix", "patch")
+                    and bool((self._last_turn_contract or {}).get("user_feedback_count"))
+                )
+                opts["_stage"] = "user_correction" if user_correction else stage
             # DOOM3DF3 20260911: assistant prefill closes think (oMLX
             # partial / in-process append_assistant_prefill) → 0 thinking
             # tokens. Keep effort at plan/first_build level so the system
             # prompt stays cache-identical (medium→low was a free TTFT miss).
-            if prefill_used and not anthropic_prefill_folded:
+            if prefill_used and not prefill_folded_into_user:
                 opts["_thinking_closed_prefill"] = True
                 if stage in ("fix", "patch"):
                     self._trace({
@@ -1346,14 +1371,11 @@ class StreamMaterializeMixin:
             self._set_role_activity(role, f"failed ({type(exc).__name__})")
             raise
         finally:
-            # Always remove our prefill scaffolding before returning so
-            # the message history we save & feed to subsequent turns
-            # contains a single coherent assistant message.
-            if anthropic_prefill_folded and _orig_last_user_content is not None:
-                # Restore the user message we mutated in place so the
-                # saved history doesn't drift with appended format hints
-                # across turns.
-                if self._messages and self._messages[-1].get("role") == "user":
+            # GLM reuses the exact user text it received, including the
+            # format hint. Restore Anthropic's temporary hint and remove
+            # real trailing assistant prefills for other backends.
+            if prefill_folded_into_user:
+                if not cluster and self._messages and self._messages[-1].get("role") == "user":
                     self._messages[-1] = {
                         **self._messages[-1],
                         "content": _orig_last_user_content,
@@ -1389,17 +1411,21 @@ class StreamMaterializeMixin:
         # agent so `iter_summary` is self-contained (one-row diagnosis) without
         # the reviewing LLM joining `stream_done`. tok/s separates a slow LOCAL
         # MODEL (low tok/s) from a HARNESS stall (high tok/s but no output).
-        self._last_stream_tokens = int(result.tokens or 0)
+        # Prefer backend-reported BPE completion_tokens over streaming SSE chunk
+        # count: oMLX MTP batches ~8-10 tokens per SSE chunk, so result.tokens
+        # under-reports real tok/s by ~10x (DONKEYK2 20261128: 8.0 vs 80.0 tok/s).
+        _bpe_tokens = int(result.completion_tokens or 0) or int(result.tokens or 0)
+        self._last_stream_tokens = _bpe_tokens
         self._last_stream_duration_s = round(result.duration_s, 2)
         # tok/s = decode rate (after TTFT), not wall-clock including prefill.
         _ft = hb_state.get("first_token_at")
-        if result.tokens and _ft is not None:
+        if _bpe_tokens and _ft is not None:
             _decode_s = max(0.001, _time.monotonic() - _ft)
-            self._last_stream_tok_per_s = round(result.tokens / _decode_s, 2)
+            self._last_stream_tok_per_s = round(_bpe_tokens / _decode_s, 2)
         else:
             self._last_stream_tok_per_s = (
-                round(result.tokens / result.duration_s, 2)
-                if result.duration_s and result.duration_s > 0 and result.tokens
+                round(_bpe_tokens / result.duration_s, 2)
+                if result.duration_s and result.duration_s > 0 and _bpe_tokens
                 else 0.0
             )
         self._trace({
@@ -1410,6 +1436,8 @@ class StreamMaterializeMixin:
             "looped": result.looped,
             "deliberated": result.deliberated,
             "crashed": result.crashed,
+            "connection_failed": result.connection_failed,
+            "stage": opts.get("_stage"),
             "silent": bool(getattr(result, "silent", False)),
             "len": len(result.text),
             # Backend-reported BPE counts when available. `tokens` above is
@@ -1623,6 +1651,14 @@ class StreamMaterializeMixin:
                 "Do NOT re-emit the same long reply — it will hit the "
                 "same cap and produce another wasted iter."
             )
+        if result.connection_failed:
+            err = result.error_message or "The model server could not be reached."
+            self._queue_stream_ui_event(AgentEvent(
+                "error",
+                f"[red]Model server unavailable[/red] {err}",
+                {"error_message": err, "connection_failed": True},
+            ))
+            raise RuntimeError(f"Model server unavailable. {err}")
         if result.crashed:
             # The backend's generation raised mid-stream. The MLX
             # backend now formats the actual exception at the catch
@@ -1849,6 +1885,8 @@ class StreamMaterializeMixin:
         # finished turn (no continue_final_message), the model re-emits the
         # opener itself; prepending again yields a doubled `<html_file>`.
         # If the reply already starts with the prefill text, return it as-is.
+        if cluster:
+            return result.text
         if prefill_used and prefill:
             _pf = prefill.strip()
             if _pf and result.text.lstrip().startswith(_pf):

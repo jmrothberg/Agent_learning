@@ -80,13 +80,13 @@ class AssetGenerationMixin:
 
     )
 
-    # Loose path pattern: any '<anything>_assets/<name>.png' string
-
-    # literal. Catches inlined paths even without ASSETS[] indirection.
+    # Loose path pattern: matches both legacy '<anything>_assets/<name>.png'
+    # and flat session-dir relative paths ('./<name>.png', '<name>.png')
+    # so mid-session sprites wired in the same turn are detected (DONKEYK2 20261128).
 
     _ASSET_PATH_RE = __import__("re").compile(
 
-        r"""['"][^'"\s]*_assets/([A-Za-z_][A-Za-z0-9_]*)\.png['"]"""
+        r"""['"](?:[^'"\s]*/)?([A-Za-z_][A-Za-z0-9_]*)\.png['"]"""
 
     )
 
@@ -1445,9 +1445,11 @@ class AssetGenerationMixin:
         # build): caller can run assets now and defer sounds/videos as a
         # background task overlapping the first-build stream. Default None
         # = all kinds (mid-session / legacy).
+        _want_assets = True
         if media_kinds is not None:
             _kinds = {str(k) for k in media_kinds}
             if "assets" not in _kinds:
+                _want_assets = False
                 asset_specs = []
                 dropped_asset_names = []
                 dropped_asset_specs = []
@@ -1469,8 +1471,11 @@ class AssetGenerationMixin:
         # Emit a trace + queue a one-turn coaching note naming the exact
 
         # format so the model retries with a valid bare array. Genre-agnostic.
+        # Guard with _want_assets so deferred sound/video passes that
+        # intentionally skip assets never inject a phantom format error
+        # (DONKEYK2 20261128).
 
-        if not asset_specs and _ASSETS_OPEN_RE.search(reply or ""):
+        if _want_assets and not asset_specs and _ASSETS_OPEN_RE.search(reply or ""):
 
             # TD seed trace 20260630_114658: phase_a plan had a malformed
 

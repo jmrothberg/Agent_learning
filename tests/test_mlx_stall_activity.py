@@ -197,6 +197,8 @@ def test_server_generation_kickoff_waits_grace_window_after_prefill():
 class _FakeKeepaliveResponse:
     """SSE stream that only ever sends keepalive comment lines."""
 
+    status_code = 200
+
     def raise_for_status(self) -> None:
         return None
 

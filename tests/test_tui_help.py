@@ -18,7 +18,7 @@ def test_normalize_critique_aliases():
     assert tui_help.normalize_help_topic("topics") == "topics"
     assert tui_help.normalize_help_topic("four-gpu") == "gpu"
     assert tui_help.normalize_help_topic("judge") == "vlm-critique"
-    assert tui_help.normalize_help_topic("640") == "knobs"
+    assert tui_help.normalize_help_topic("640") == "640"
     assert tui_help.normalize_help_topic("leanprompt") == "knobs"
     assert tui_help.normalize_help_topic("edit") == "inspect"
     assert tui_help.normalize_help_topic("roles") == "roles"
@@ -29,8 +29,8 @@ def test_normalize_critique_aliases():
     assert tui_help.normalize_help_topic("critic") == "critic"
     assert tui_help.normalize_help_topic("review") == "critic"
     assert tui_help.normalize_help_topic("codecritic") == "critic"
-    assert tui_help.normalize_help_topic("sim") == "knobs"
-    assert tui_help.normalize_help_topic("640png") == "knobs"
+    assert tui_help.normalize_help_topic("sim") == "640"
+    assert tui_help.normalize_help_topic("640png") == "640"
     assert tui_help.normalize_help_topic("thinking") == "thinking"
     assert tui_help.normalize_help_topic("showthinking") == "showthinking"
 
@@ -168,7 +168,7 @@ def test_cmd_help_overview_includes_topic_index():
 def test_help_roles_recommends_one_vlm():
     lines = tui_help.help_topic_lines("roles") or []
     text = "\n".join(lines).lower()
-    assert "qwen" in text or "27b" in text
+    assert "vision-capable coder" in text
     assert "one" in text
     assert "model2" in text or "/model2" in text
     assert "/look" in text or "/watch" in text

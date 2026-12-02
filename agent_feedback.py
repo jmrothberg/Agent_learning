@@ -1643,7 +1643,7 @@ class FeedbackRoutingMixin:
                 bits.append(f"feedback: {fb[:80]!r}")
         if not bits:
             return None
-        return "→ applying your input to next turn: " + "; ".join(bits)
+        return "→ sending your input to the model: " + "; ".join(bits)
 
     # Phrases that count as a user override of the blocker-first deferral.
     # The narrow explicit forms ("ignore the test", "ship as-is") are joined
@@ -2731,7 +2731,11 @@ class FeedbackRoutingMixin:
                 parts.append(
                     "================ USER FEEDBACK (HIGHEST PRIORITY) ================\n"
                     "The user just typed this while watching your game. It OVERRIDES\n"
-                    "any plan or default behavior. Address it explicitly in this turn:\n"
+                    "any plan or default behavior. Address each requested change in this turn. "
+                    "For code corrections, check each request against the current file "
+                    "and use exact SEARCH text. In <notes>, state what changed and "
+                    "identify any request still unresolved. A passing unrelated probe "
+                    "does not verify a correction.\n"
                     f"\n[USER NOTE]\n{repeat_prefix_raw}- {joined_raw}\n[/USER NOTE]\n"
                     "=================================================================="
                 )
@@ -3620,6 +3624,11 @@ class FeedbackRoutingMixin:
                 "bytes": len(self._current_file),
             })
 
+        internal_feedback = getattr(self, "_internal_feedback_texts", set())
+        self._last_turn_contract["user_feedback_count"] = sum(
+            text not in internal_feedback for text in self._last_drained_feedback
+        )
+
         # Push a confirmation line into the TUI agent log via the token
         # callback. Plain text only — the TUI renders streamed tokens
         # via Rich's Text() (no markup parsing) so any [tag] would
@@ -3630,7 +3639,7 @@ class FeedbackRoutingMixin:
         if consumed_items and self._token_cb is not None:
             try:
                 preview = "; ".join(consumed_items)
-                self._token_cb(f"\n>> APPLIED to this turn: {preview}\n")
+                self._token_cb(f"\n>> Included in the model request: {preview}\n")
             except Exception:
                 pass
 
