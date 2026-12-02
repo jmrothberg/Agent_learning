@@ -185,9 +185,13 @@ def test_missing_file_returns_empty(tmp_path: Path):
 
 
 def test_prompts_use_direct_openers_no_style_hedging():
-    """Library goals open with a direct game name, not '-style' hedging."""
+    """The menu sends a direct build request for each target."""
     hedging_tokens = ("should", "try to", "strongly prefer")
     for g in load_prompt_library(_SHIPPED):
+        for key in ("prompt", "prompt_640"):
+            head = g[key][:120].lower()
+            assert "inspired" not in head, (g["name"], key)
+            assert not head.startswith(("build a original ", "build an original ")), (g["name"], key)
         prompt = g["prompt"]
         assert prompt.startswith(("Build a ", "Build an ")), (
             f"#{g['n']} {g['name']}: prompt must start with 'Build a/an'"
@@ -205,3 +209,19 @@ def test_prompts_use_direct_openers_no_style_hedging():
             assert tok not in head, (
                 f"#{g['n']} {g['name']}: hedging token {tok!r} in first 120 chars"
             )
+
+
+def test_png_conversion_preserves_game_specific_controls_and_rules():
+    from prompt_library import effective_prompt
+
+    for n, requirement in (
+        (3, "Scatter mushrooms across the whole mushroom field"),
+        (7, "each death loses exactly one life"),
+        (12, "2–3 tiles/s"),
+        (25, "left-facing walk frames"),
+        (28, "Space MUST fire"),
+    ):
+        assert requirement in effective_prompt(get_prompt(n), jmr_png_mode=True)
+    qte = effective_prompt(get_prompt(27), jmr_png_mode=True)
+    assert "frame counter" in qte and "data:image" not in qte
+    assert "NO <videos>/<assets>" not in qte
