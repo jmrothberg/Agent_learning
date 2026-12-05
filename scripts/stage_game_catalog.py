@@ -18,7 +18,9 @@ STATIC_SUFFIXES = {
     ".ogg", ".mp3", ".wav", ".m4a", ".mp4", ".webm", ".woff", ".woff2",
 }
 EXCLUDED_DIRS = {"traces", "snapshots", "candidates", "_asset_cache", "_sound_cache"}
-QUOTED_PATH = re.compile(r'''["'`]((?:\./|\.\./)[^\s"'`<>\\]+)["'`]''')
+QUOTED_PATH = re.compile(
+    r'''["'`]((?:\.\.?/|[\w%-][\w.%-]*/)[^\s"'`<>\\]+|[\w%-][\w.%-]*\.[\w]+)["'`]'''
+)
 
 
 def public_path(relative: Path) -> bool:
