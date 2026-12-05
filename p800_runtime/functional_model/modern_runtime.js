@@ -1,0 +1,639 @@
+// Private runtime for explicitly versioned KU5P source. Internal page arrays
+// and records are ordinary VM objects, traced from their live owners.
+var _ku_tdz = {};
+var _ku_pending = false;
+var _ku_error;
+var _ku_byteTop = 0;
+
+function _ku_fail(name) {
+    _ku_error = {
+        name: name
+    };
+    _ku_pending = true;
+    return undefined;
+}
+
+function _ku_read(value) {
+    if (value === _ku_tdz) return _ku_fail("ReferenceError");
+    return value;
+}
+
+function _ku_array() {
+    return {
+        kind: 1,
+        root: {
+            data: [],
+            mask: 0
+        },
+        span: 32,
+        length: 0
+    };
+}
+
+function _ku_object() {
+    return {
+        kind: 2,
+        buckets: []
+    };
+}
+
+function _ku_index(key) {
+    var n = typeof key === "number" ? key : Number(key);
+    if (n < 0 || n >= 4294967295 || Math.floor(n) !== n) return -1;
+    if (typeof key === "string" && String(n) !== key) return -1;
+    return n;
+}
+
+function _ku_page(a, i, write) {
+    var span = a.span,
+        node = a.root,
+        pos;
+    if (!write && i >= span) return undefined;
+    while (i >= span) {
+        node = [node];
+        span = span * 32;
+    }
+    if (write) {
+        a.root = node;
+        a.span = span;
+    }
+    while (span > 32) {
+        span = span / 32;
+        pos = Math.floor(i / span) % 32;
+        if (node[pos] === undefined) {
+            if (!write) return undefined;
+            node[pos] = span === 32 ? {
+                data: [],
+                mask: 0
+            } : [];
+        }
+        node = node[pos];
+    }
+    return node;
+}
+// Compare complete keys in each collision chain. The hash selects a bucket.
+function _ku_entry(o, k, create) {
+    var h = 0,
+        i = 0,
+        e;
+    for (i = 0; i < k.length; i++) h = (h * 31 + _ku_code(k, i)) & 31;
+    e = o.buckets[h];
+    while (e !== undefined) {
+        if (_ku_same(e.key, k)) return e;
+        e = e.next;
+    }
+    if (create) {
+        e = {
+            key: k,
+            next: o.buckets[h],
+            value: undefined
+        };
+        o.buckets[h] = e;
+        _ku_recordInsertion(o, e);
+    }
+    return e;
+}
+
+function _ku_get(o, k) {
+    var i, p;
+    if (o === undefined || o === null) return _ku_fail("TypeError");
+    if (_ku_isText(o)) {
+        if (k === "length") return o.length;
+        i = _ku_index(k);
+        return i >= 0 && i < o.length ? _ku_char(o, i) : undefined;
+    }
+    if (typeof o !== "object") return o[k];
+    if (o.kind === 4) {
+        if (k === "length") return o.length;
+        i = _ku_index(k);
+        if (i < 0) return o.props === undefined ? undefined : _ku_get(o.props,k);
+    if (i >= o.length) return undefined;
+        return (toolbox(13, o.base + (i >>> 1), 0, 0) >>> ((i & 1) * 8)) & 255;
+    }
+    if (o.kind === 2) {
+        p = _ku_entry(o, _ku_text(k), false);
+        return p === undefined ? undefined : p.value;
+    }
+    if (o.kind !== 1) return o[k];
+    if (k === "length") return o.length;
+    i = _ku_index(k);
+    if (i < 0) return o.props === undefined ? undefined : _ku_get(o.props,k);
+    if (i >= o.length) return undefined;
+    p = _ku_page(o, i, false);
+    if (p === undefined || !(p.mask & (1 << (i % 32)))) return undefined;
+    if (p.external & (1 << (i % 32))) {
+        var word = p.base + 2 * (i % 32);
+        return toolbox(13, word, 0, 0) + 65536 * toolbox(13, word+1, 0, 0);
+    }
+    return p.data[i % 32];
+}
+
+function _ku_set(o, k, v) {
+    var i, p;
+    if (o === undefined || o === null) return _ku_fail("TypeError");
+    if (o.kind === 4) {
+        i = _ku_index(k);
+        if (i >= 0 && i < o.length) toolbox(14, o.base + (i >>> 1),
+            (Number(v) & 255) << ((i & 1) * 8), 1 << (i & 1));
+        return v;
+    }
+    if (o.kind === 2) {
+        p = _ku_entry(o, _ku_text(k), true);
+        p.value = v;
+        return v;
+    }
+    if (o.kind !== 1) {
+        o[k] = v;
+        return v;
+    }
+    if (k === "length") {
+        i = Number(v);
+        if (i < 0 || i > 4294967295 || i !== Math.floor(i)) return _ku_fail("RangeError");
+        // Discard truncated elements so extending the array exposes holes.
+        if (i < o.length) _ku_trim(o.root, o.span, i);
+        o.length = i;
+        return v;
+    }
+    i = _ku_index(k);
+    if (i < 0) {
+        if (o.props === undefined) o.props = _ku_object();
+        return _ku_set(o.props,k,v);
+    }
+    p = _ku_page(o, i, true);
+    var lane = 1 << (i % 32);
+    // Keep the first 128 slots and general references on chip. Large numeric
+    // pages use the application's private HyperRAM arena when space permits.
+    if (i >= 128 && typeof v === "number" && (v >>> 0) === v &&
+        (p.base !== undefined || _ku_byteTop <= 16777216 - 64)) {
+        if (p.base === undefined) {
+            p.base = _ku_byteTop;
+            _ku_byteTop = _ku_byteTop + 64;
+        }
+        var word = p.base + 2 * (i % 32);
+        toolbox(14,word,v & 65535,3);
+        toolbox(14,word+1,v >>> 16,3);
+        p.external = (p.external | 0) | lane;
+        p.data[i % 32] = undefined;
+    } else {
+        p.external = (p.external | 0) & ~lane;
+        p.data[i % 32] = v;
+    }
+    p.mask = p.mask | (1 << (i % 32));
+    if (i >= o.length) o.length = i + 1;
+    return v;
+}
+
+function _ku_push(a, v) {
+    _ku_set(a, a.length, v);
+    return a.length;
+}
+
+function _ku_pop(a) {
+    if (a.length === 0) return undefined;
+    var n = a.length - 1,
+        v = _ku_get(a, n);
+    _ku_set(a, "length", n);
+    return v;
+}
+
+function _ku_at(a, i) {
+    i = Math.trunc(Number(i));
+    if (i !== i) i = 0;
+    if (i < 0) i = a.length + i;
+    if (i < 0 || i >= a.length) return undefined;
+    return _ku_isText(a) ? _ku_char(a, i) : _ku_get(a, i);
+}
+
+function _ku_includes(a, v, start) {
+    var i = Math.trunc(Number(start));
+    if (i !== i) i = 0;
+    if (_ku_isText(a)) return _ku_flat(a).includes(_ku_flat(v), i);
+    if (i < 0) i = Math.max(0, a.length + i);
+    for (; i < a.length; i++) {
+        var e = _ku_get(a, i);
+        if (_ku_same(e, v) || (e !== e && v !== v)) return true;
+    }
+    return false;
+}
+
+function _ku_equal(a, b) {
+    if (_ku_same(a, b)) return true;
+    if (a !== null && b !== null && a !== undefined && b !== undefined) {
+        var ao = typeof a === "object" && !_ku_isText(a),
+            bo = typeof b === "object" && !_ku_isText(b);
+        if (ao && bo) return false;
+        if (ao) a = _ku_primitive(a);
+        if (bo) b = _ku_primitive(b);
+    }
+    a = _ku_flat(a);
+    b = _ku_flat(b);
+    if (a === null || a === undefined) return b === null || b === undefined;
+    if (b === null || b === undefined) return false;
+    var ta = typeof a,
+        tb = typeof b;
+    if (ta === tb) return false;
+    if (ta === "boolean") return _ku_equal(a ? 1 : 0, b);
+    if (tb === "boolean") return _ku_equal(a, b ? 1 : 0);
+    if (ta === "number" && tb === "string") return a === Number(b);
+    if (tb === "number" && ta === "string") return Number(a) === b;
+    return false;
+}
+
+// New text is a pair of references to existing text. The native object
+// collector traces both children. Literals remain in the permanent name bank.
+function _ku_isText(x) {
+    return typeof x === "string" || (x !== null && typeof x === "object" && x.kind === 3);
+}
+
+function _ku_type(x) {
+    if (_ku_isText(x)) return "string";
+    return typeof x;
+}
+
+function _ku_concat(a, b) {
+    if (!_ku_isText(a)) a = _ku_text(a);
+    if (!_ku_isText(b)) b = _ku_text(b);
+    if (!a.length) return b;
+    if (!b.length) return a;
+    return {
+        kind: 3,
+        left: a,
+        right: b,
+        length: a.length + b.length
+    };
+}
+
+function _ku_add(a, b) {
+    a = _ku_primitive(a);
+    b = _ku_primitive(b);
+    if (_ku_isText(a) || _ku_isText(b)) return _ku_concat(a, b);
+    return a + b;
+}
+
+function _ku_code(s, i) {
+    while (typeof s !== "string") {
+        if (i < s.left.length) s = s.left;
+        else {
+            i = i - s.left.length;
+            s = s.right;
+        }
+    }
+    return strByte(s, i);
+}
+
+function _ku_char(s, i) {
+    while (typeof s !== "string") {
+        if (i < s.left.length) s = s.left;
+        else {
+            i = i - s.left.length;
+            s = s.right;
+        }
+    }
+    return s.charAt(i);
+}
+
+function _ku_cmp(a, b) {
+    var i, n = Math.min(a.length, b.length),
+        x, y;
+    for (i = 0; i < n; i++) {
+        x = _ku_code(a, i);
+        y = _ku_code(b, i);
+        if (x !== y) return x - y;
+    }
+    return a.length - b.length;
+}
+
+function _ku_same(a, b) {
+    if (a === b) return true;
+    if (_ku_isText(a) && _ku_isText(b)) return a.length === b.length && _ku_cmp(a, b) === 0;
+    return false;
+}
+
+function _ku_flat(a) {
+    if (typeof a === "string" || !_ku_isText(a)) return a;
+    if (a.length > 20480) return _ku_fail("RangeError");
+    for (var i = 0; i < a.length; i++) stgWrite(360448 + i, _ku_code(a, i));
+    return stringFromBytes(360448, a.length, 1);
+}
+// Addresses are words relative to the upper 32 MiB HyperRAM partition.
+
+function _ku_bytes(size) {
+    var n = Math.trunc(Number(size)),
+        start = _ku_byteTop;
+    if (n !== n) n = 0;
+    var words = Math.ceil(n / 2);
+    if (n < 0 || words > 16777216 - start) return _ku_fail("RangeError");
+    if (words && toolbox(15, start, 0, words) !== words) return _ku_fail("RangeError");
+    _ku_byteTop = start + words;
+    return {
+        kind: 4,
+        base: start,
+        length: n
+    };
+}
+
+function _ku_iter(a, fn, mode) {
+    var n = a.length,
+        i, v, answer, output = undefined;
+    if (mode === 0 || mode === 1) output = _ku_array();
+    for (i = 0; i < n; i++) {
+        var p = _ku_page(a, i, false);
+        if (mode < 4 && (p === undefined || !(p.mask & (1 << (i % 32))))) continue;
+        v = _ku_get(a, i);
+        answer = fn(v, i, a);
+        if (_ku_pending) return undefined;
+        if (mode === 0) _ku_set(output, i, answer);
+        if (mode === 1 && answer) _ku_push(output, v);
+        if (mode === 2 && answer) return true;
+        if (mode === 3 && !answer) return false;
+        if (mode === 4 && answer) return i;
+    }
+    if (mode === 0) output.length = n;
+    if (mode < 2) return output;
+    if (mode === 4) return -1;
+    return mode === 3;
+}
+
+function _ku_trim(node, span, keep) {
+    if (node === undefined || keep >= span) return;
+    var k, child;
+    if (span === 32) {
+        for (k = keep; k < 32; k++) {
+            node.data[k] = undefined;
+            node.mask = node.mask & ~(1 << k);
+        }
+    } else {
+        child = span / 32;
+        for (k = Math.floor(keep / child); k < node.length; k++) {
+            if (k * child >= keep) node[k] = undefined;
+            else _ku_trim(node[k], child, keep - k * child);
+        }
+    }
+}
+
+function _ku_isArray(x) {
+    return typeof x === "object" && x !== null && x.kind === 1;
+}
+
+function _ku_join(a, sep) {
+    if (a.joining) return "";
+    a.joining = true;
+    var i, v, out = "";
+    for (i = 0; i < a.length; i++) {
+        if (i) out = _ku_concat(out, sep);
+        v = _ku_get(a, i);
+        if (v !== null && v !== undefined) out = _ku_concat(out, _ku_primitive(v));
+    }
+    a.joining = false;
+    return out;
+}
+
+function _ku_primitive(x) {
+    if (x === null || typeof x !== "object" || _ku_isText(x)) return x;
+    if (x.kind === 1 || x.kind === 4) return _ku_join(x, ",");
+    return "[object Object]";
+}
+
+function _ku_order(a, b, op) {
+    a = _ku_primitive(a);
+    b = _ku_primitive(b);
+    if (_ku_isText(a) && _ku_isText(b)) {
+        a = _ku_cmp(a, b);
+        b = 0;
+    } else {
+        a = Number(_ku_flat(a));
+        b = Number(_ku_flat(b));
+    }
+    if (op === 0) return a < b;
+    if (op === 1) return a > b;
+    if (a !== a || b !== b) return false;
+    if (op === 2) return a <= b;
+    return a >= b;
+}
+
+// Convert common integer keys without interning every formatted value in the
+// permanent name table. The ten digit strings are shared by every number.
+function _ku_text(value) {
+    value=_ku_primitive(value);
+    if(_ku_isText(value))return value;
+    if(typeof value!=="number" || !Number.isSafeInteger(value))return String(value);
+    if(value===0)return "0";
+    var neg=value<0,n=neg?-value:value,text="",digits="0123456789",d;
+    while(n>0){
+        d=n%10;
+        text=_ku_concat(digits.charAt(d),text);
+        n=(n-d)/10;
+    }
+    return neg?_ku_concat("-",text):text;
+}
+function _ku_number(value) {return Number(_ku_flat(_ku_primitive(value)));}
+
+function _ku_present(a, i) {
+    if (a.kind !== 1) return i >= 0 && i < a.length;
+    var p = _ku_page(a, i, false);
+    return p !== undefined && (p.mask & (1 << (i % 32))) !== 0;
+}
+
+function _ku_sequence(a) {
+    if (_ku_isText(a) || _ku_isArray(a)) return a;
+    if (a !== null && a !== undefined && a.kind === 4) return a;
+    if (a !== null && a !== undefined && a.kind === 5) return a.items;
+    return _ku_fail("TypeError");
+}
+
+function _ku_find(a, fn) {
+    var n = a.length, i, v, match;
+    if (typeof fn !== "function") return _ku_fail("TypeError");
+    for (i = 0; i < n; i++) {
+        v = _ku_get(a, i);
+        match = fn(v, i, a);
+        if (_ku_pending) return undefined;
+        if (match) return v;
+    }
+    return undefined;
+}
+
+function _ku_flatMap(a, fn) {
+    var out = _ku_array(), n = a.length, i, j, v;
+    if (typeof fn !== "function") return _ku_fail("TypeError");
+    for (i = 0; i < n; i++) {
+        if (!_ku_present(a, i)) continue;
+        v = fn(_ku_get(a, i), i, a);
+        if (_ku_pending) return undefined;
+        if (_ku_isArray(v)) {
+            for (j = 0; j < v.length; j++) {
+                if (_ku_present(v, j)) _ku_push(out, _ku_get(v, j));
+            }
+        } else _ku_push(out, v);
+    }
+    return out;
+}
+
+function _ku_bound(value, length) {
+    var i = Math.trunc(_ku_number(value));
+    if (i !== i) return 0;
+    return i < 0 ? Math.max(0, length + i) : Math.min(i, length);
+}
+
+function _ku_fill(a, value, start, end) {
+    var n = a.length, i = _ku_bound(start, n);
+    var stop = end === undefined ? n : _ku_bound(end, n);
+    for (; i < stop; i++) _ku_set(a, i, value);
+    return a;
+}
+
+function _ku_sort(a, fn) {
+    if (fn !== undefined && typeof fn !== "function") return _ku_fail("TypeError");
+    var items = _ku_array(), n = a.length, undefs = 0, i, j, v, previous, cmp;
+    for (i = 0; i < n; i++) {
+        if (!_ku_present(a, i)) continue;
+        v = _ku_get(a, i);
+        if (v === undefined) undefs++;
+        else _ku_push(items, v);
+    }
+    // Merge in encounter order. Equal or unordered comparisons retain the left item.
+    // Keep the source untouched until all user callbacks have completed.
+    var scratch = _ku_array(), width, left, right, mid, end, out, second, swap;
+    for (width = 1; width < items.length; width *= 2) {
+        for (left = 0; left < items.length; left += width*2) {
+            mid = Math.min(left + width, items.length);
+            end = Math.min(mid + width, items.length);
+            i = left;
+            right = mid;
+            for (out = left; out < end; out++) {
+                if (i >= mid) v = _ku_get(items, right++);
+                else if (right >= end) v = _ku_get(items, i++);
+                else {
+                    previous = _ku_get(items, i);
+                    second = _ku_get(items, right);
+                    cmp = fn === undefined ? _ku_cmp(_ku_text(previous), _ku_text(second)) : _ku_number(fn(previous, second));
+                    if (_ku_pending) return undefined;
+                    if (cmp > 0) {v = second; right++;}
+                    else {v = previous; i++;}
+                }
+                _ku_set(scratch, out, v);
+            }
+        }
+        swap = items; items = scratch; scratch = swap;
+    }
+    for (i = 0; i < items.length; i++) _ku_set(a, i, _ku_get(items, i));
+    for (j = 0; j < undefs; j++) _ku_set(a, i++, undefined);
+    // Remove the old tail without changing any elements added by a comparator.
+    for (; i < n; i++) {
+        var p = _ku_page(a, i, false);
+        if (p !== undefined) {
+            p.mask = p.mask & ~(1 << (i % 32));
+            p.data[i % 32] = undefined;
+        }
+    }
+    return a;
+}
+
+function _ku_setHas(s, v) {
+    if (s.kind !== 5) return _ku_fail("TypeError");
+    return _ku_includes(s.items, v, 0);
+}
+
+function _ku_setAdd(s, v) {
+    if (!_ku_setHas(s, v) && !_ku_pending) {
+        _ku_push(s.items, v === 0 ? 0 : v);
+        s.size = s.items.length;
+    }
+    return s;
+}
+
+function _ku_newSet(source) {
+    var s = {kind:5, items:_ku_array(), size:0}, i;
+    if (source !== undefined && source !== null) {
+        source = _ku_sequence(source);
+        if (_ku_pending) return undefined;
+        for (i = 0; i < source.length; i++) _ku_setAdd(s, _ku_get(source, i));
+    }
+    return s;
+}
+
+function _ku_from(source, fn, receiver) {
+    if (source === null || source === undefined) return _ku_fail("TypeError");
+    if (fn !== undefined && typeof fn !== "function") return _ku_fail("TypeError");
+    if (source.kind === 5) source = source.items;
+    var result = _ku_array(), n = Math.floor(_ku_number(_ku_get(source, "length"))), i, v;
+    if (n > 4294967295) return _ku_fail("RangeError");
+    for (i = 0; i < n; i++) {
+        v = _ku_get(source, i);
+        if (fn !== undefined) v = fn(v, i);
+        if (_ku_pending) return undefined;
+        _ku_push(result, v);
+    }
+    return result;
+}
+
+function _ku_keys(o, entries) {
+    if (o === null || o === undefined) return _ku_fail("TypeError");
+    var out = _ku_array(), nums = _ku_array(), names = _ku_array();
+    var i, j, k, e, pair, props = o;
+    if (_ku_isText(o) || o.kind === 1 || o.kind === 4) {
+        for (i = 0; i < o.length; i++) {
+            if (_ku_present(o, i)) _ku_push(out, _ku_text(i));
+        }
+        props = o.props;
+    }
+    if (props !== undefined && props.kind === 2) {
+        e = props.first;
+        while (e !== undefined) {
+            k = _ku_index(_ku_flat(e.key));
+            if (k < 0) _ku_push(names, e.key);
+            else {
+                j = nums.length;
+                while (j > 0 && _ku_get(nums, j-1) > k) {
+                    _ku_set(nums, j, _ku_get(nums, j-1));
+                    j--;
+                }
+                _ku_set(nums, j, k);
+            }
+            e = e.after;
+        }
+        for (i = 0; i < nums.length; i++) _ku_push(out, _ku_text(_ku_get(nums, i)));
+        for (i = 0; i < names.length; i++) _ku_push(out, _ku_get(names, i));
+    }
+    if (entries) {
+        for (i = 0; i < out.length; i++) {
+            k = _ku_get(out, i);
+            pair = _ku_array();
+            _ku_push(pair, k);
+            _ku_push(pair, _ku_get(o, _ku_flat(k)));
+            _ku_set(out, i, pair);
+        }
+    }
+    return out;
+}
+
+function _ku_copy(target, source) {
+    if (source === null || source === undefined) return target;
+    var keys = _ku_keys(source, false), i, k;
+    for (i = 0; i < keys.length; i++) {
+        k = _ku_flat(_ku_get(keys, i));
+        _ku_set(target, k, _ku_get(source, k));
+    }
+    return target;
+}
+
+function _ku_arrayRest(source, start) {
+    var result = _ku_array(), i;
+    for (i = start; i < source.length; i++) _ku_push(result, _ku_get(source, i));
+    return result;
+}
+
+function _ku_objectRest(source, excluded) {
+    var target = _ku_object(), keys = _ku_keys(source, false), i, k;
+    for (i = 0; i < keys.length; i++) {
+        k = _ku_get(keys, i);
+        if (!_ku_includes(excluded, k, 0)) _ku_set(target, k, _ku_get(source, _ku_flat(k)));
+    }
+    return target;
+}
+
+function _ku_recordInsertion(object, entry) {
+    if (object.last !== undefined) object.last.after = entry;
+    else object.first = entry;
+    object.last = entry;
+}

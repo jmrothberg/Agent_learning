@@ -34,10 +34,21 @@ Open the accepted `*.best.html` copy in the game’s local `games/` folder and k
 | `/media on` | Browser game with any generated media beside it |
 | `/640` | Single 640×480 HTML file for JMR V1 |
 | `/640png` | JMR V1 HTML file with numbered `STEM-N.png` sprite sheets |
+| `/800png` or `/png800` | KU5P 800×600 preview and microSD game files |
 
-Choose the target before starting a game. Use `/help 640` for details and verify hardware builds on the JMR V1.
+Choose the target before starting a game. For the two JMR V1 targets, use `/help 640` and verify the build on the JMR V1.
 
 For 3D browser games, keep the texture and model pack with the HTML and other media. It lets the browser read the game's art and animated models when you double-click the HTML. The harness uses normal browser file security to check that the world loads.
+
+## P800 games on macOS and Linux
+
+Agent_learning includes the KU5P compiler, hardware model, resident Toolbox and browser player in `p800_runtime/`. You can build and play an 800×600 game on your Mac using this repository alone.
+
+1. From the repository root, run `./scripts/setup.sh` on a fresh install. If Agent_learning is already set up, update the dependencies with `.venv/bin/python -m pip install -r requirements.txt`.
+2. Start `.venv/bin/python chat.py`, enter `/800png` (or `/png800`), then enter `/new <game description>`.
+3. The playable `.p800.html` preview opens after the game compiles and starts. Use `/open` to reopen it. For the physical board, copy the contents of the game’s `for_storage/` folder into the FPGA project’s top-level `storage/`.
+
+For the test command and game-writing guide, see the [P800 runtime README](p800_runtime/README.md).
 
 ## Two-Mac models
 

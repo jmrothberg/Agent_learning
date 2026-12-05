@@ -4553,6 +4553,12 @@ class GameAgent(
         self._crash_traced_this_session = False
         self._stopped_early_reason = None
         try:
+            if getattr(self, "_p800_mode", False):
+                from p800 import run_game
+                async for ev in run_game(self, goal, continuation=continuation,
+                                         plan_only=plan_only, patch_only=patch_only):
+                    yield ev
+                return
             async for ev in self._run_phase_a_and_first_build(
                 goal,
                 continuation=continuation,
@@ -10162,7 +10168,7 @@ class GameAgent(
         also passes through unchanged — restarts only make sense for
         fresh sessions.
         """
-        if continuation or self.restart_n <= 1:
+        if continuation or self.restart_n <= 1 or getattr(self, "_p800_mode", False):
             self._restart_attempt_idx = 0
             self._restart_attempt_seed = None
             async for ev in self.run(goal, continuation=continuation):

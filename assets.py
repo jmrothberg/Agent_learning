@@ -75,7 +75,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # Per-asset default target size, chosen PER PROMPT (2026-05-31): a prompt that
 # asks for high-resolution / detailed art defaults to 768 (the diffuser's
@@ -315,7 +315,7 @@ def _try_repair_truncated_json_list(text: str) -> list[Any]:
         return []
 
 
-def parse_assets_block(reply: str, *, max_assets: int | None = None) -> list[dict]:
+def parse_assets_block(reply: str, *, max_assets: int | Literal["all"] | None = None) -> list[dict]:
     """Extract the JSON list inside <assets>...</assets>.
 
     Tolerant of fenced ```json wrappers (some models love adding them)
@@ -345,7 +345,7 @@ def parse_assets_block(reply: str, *, max_assets: int | None = None) -> list[dic
 
 
 def parse_assets_block_with_meta(
-    reply: str, *, max_assets: int | None = None,
+    reply: str, *, max_assets: int | Literal["all"] | None = None,
 ) -> tuple[list[dict], list[str], list[dict]]:
     """Same as `parse_assets_block` but also returns the names (and full
     specs) of any asset entries parsed-but-dropped due to the per-turn cap.
@@ -365,7 +365,9 @@ def parse_assets_block_with_meta(
     raise lets a user-requested 12 entities × 3 frames = 36 roster
     land in one turn instead of getting silently truncated to 24.
     """
-    effective_cap = _MAX_ASSETS_PER_TURN if max_assets is None else max(1, int(max_assets))
+    effective_cap = _MAX_ASSETS_PER_TURN if max_assets is None else max_assets
+    if effective_cap != "all":
+        effective_cap = max(1, int(effective_cap))
     if not reply:
         return [], [], []
     body = _extract_assets_body(reply)
@@ -450,7 +452,7 @@ def parse_assets_block_with_meta(
                 except (TypeError, ValueError):
                     strength = 0.45
                 spec["strength"] = max(0.05, min(1.0, strength))
-        if len(out) >= effective_cap:
+        if effective_cap != "all" and len(out) >= effective_cap:
             dropped.append(name)
             dropped_specs.append(dict(spec))
             continue

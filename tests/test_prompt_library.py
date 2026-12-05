@@ -9,6 +9,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from prompt_library import load_prompt_library, get_prompt  # noqa: E402
 
+
+def test_p800_picker_uses_native_prompts():
+    from prompt_library import effective_prompt
+
+    for row in load_prompt_library(_SHIPPED):
+        prompt = effective_prompt(row, p800_mode=True)
+        assert prompt == row.get("prompt_800", row["prompt"]).strip()
+        assert "<done/>" not in prompt
+        if row["name"] == "asteroids":
+            assert "Math.random()" in prompt
+
 _REPO = Path(__file__).parent.parent
 _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
 

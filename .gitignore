@@ -38,6 +38,9 @@ memory/*
 !memory/skeletons/
 !memory/skeletons/*
 
+# Local P800 hardware-model traces
+/p800_runtime/traces/
+
 # Editor / OS noise
 .vscode/
 .idea/

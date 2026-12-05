@@ -1623,7 +1623,9 @@ class StreamMaterializeMixin:
             and "</html_file>" not in result.text
             and "<html_file>" in result.text
         )
-        if cap_hit_explicit or cap_hit_heuristic:
+        if (cap_hit_explicit or cap_hit_heuristic) and getattr(self, "_p800_mode", False):
+            self._record(AgentEvent("info", "The model reply ended at its token window. P800 can continue unfinished HTML."))
+        elif cap_hit_explicit or cap_hit_heuristic:
             ct = result.completion_tokens or 0
             self._record(AgentEvent(
                 "info",

@@ -1,0 +1,99 @@
+"""Reference for the KU5P media span and four signed-PCM voices."""
+from dataclasses import dataclass, field
+
+@dataclass
+class Media:
+    registers: list = field(default_factory=lambda: [0]*9)
+    ramp: list = field(default_factory=lambda: [0]*256)
+    samples: bytearray = field(default_factory=lambda: bytearray(65536))
+    voices: list = field(default_factory=lambda: [[0,0,65536,0] for _ in range(4)])
+
+    audio_phase: int = 0
+
+    def video_frame(self):
+        # The reference VM advances one sixtieth of a second per frame.
+        frames, self.audio_phase = divmod(self.audio_phase + 1_000_000_000, 82*256*60)
+        for voice in self.voices:
+            if voice[1]:
+                advance, voice[3] = divmod(voice[3] + frames*voice[2], 65536)
+                voice[0] = (voice[0] + min(voice[1], advance)) & 65535
+                voice[1] = max(0, voice[1] - advance)
+
+    def audio_frame(self):
+        mixed = 0
+        for ch in self.voices:
+            pos, length, step, fraction = ch
+            if length:
+                sample = self.samples[pos]
+                mixed += sample if sample < 128 else sample-256
+                skip, ch[3] = divmod(fraction+step, 65536)
+                ch[0] = (pos+skip)&65535
+                ch[1] = max(0,length-skip)
+        return mixed
+
+    def execute(self, m, op, a, b, c):
+        a,b,c = (x & 0xffffffff for x in (a,b,c))
+        if op==16:
+            return 0x4d454431
+        if op==17 and a<65536:
+            self.samples[a]=b&255
+            return 1
+        if op==18 and a<4 and 0<b<262144:
+            self.voices[a][2]=b
+            return 1
+        if op==19 and a<4 and b<65536 and c<=65536-b:
+            self.voices[a]=[b,c,self.voices[a][2],0]
+            return 1
+        if op==20 and a<9:
+            self.registers[a]=b
+            return 1
+        pal=m.canvas.palette
+        if op==22 and a<256:
+            r,g,blue=pal[a]
+            return (r<<16)|(g<<8)|blue
+        if op==25:
+            return sum(1<<i for i,v in enumerate(self.voices) if v[1])
+        if op==26 and a<256:
+            self.ramp[a]=b
+            return 1
+        if op not in (21,23,24,27):
+            return -1
+        x,y=a&65535,a>>16
+        if y>=600 or x>=800 or b>800-x:
+            return -1
+        def signed(v):
+            return ((v+0x80000000)&0xffffffff)-0x80000000
+        u,v,du,dv,base,stride,height,step,opacity=self.registers
+        wrote = False
+        clip = m.canvas.scissor
+        for dx in range(b):
+            if clip is not None and not (clip[0] <= x+dx < clip[2] and clip[1] <= y < clip[3]):
+                continue
+            out=y*800+x+dx
+            ink=c
+            if op==27:
+                ink=self.ramp[max(0,min(255,signed(c+step*dx)>>16))]
+            alpha=ink>>24
+            if op==27: alpha=(alpha*(opacity&255)+127)//255
+            if not alpha: continue
+            if op in (24,23):
+                index=c&255
+                if op==23:
+                    sx,sy=signed(u+du*dx)>>16,signed(v+dv*dx)>>16
+                    addr=base+sy*stride+sx
+                    if not (0<=sx<stride and 0<=sy<height and 768<=addr<6860800):continue
+                    index=m.sram.mem[addr]
+                    if not index:continue
+                if alpha==255:
+                    m.canvas.back[out]=index
+                    wrote = True
+                    continue
+                rgb=pal[index]
+            else: rgb=((ink>>16)&255,(ink>>8)&255,ink&255)
+            dst=pal[m.canvas.back[out]]
+            target=tuple((p*alpha+q*(255-alpha)+127)//255 for p,q in zip(rgb,dst))
+            m.canvas.back[out]=min(range(256),key=lambda i:sum(abs(n-v) for n,v in zip(pal[i],target)))
+            wrote = True
+        if wrote:
+            m.canvas.dirty = True
+        return b

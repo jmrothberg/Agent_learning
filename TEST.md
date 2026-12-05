@@ -266,6 +266,7 @@ Every `tests/test_*.py` must appear below (enforced by `tests/test_docs_index.py
 | `test_no_active_stream_wallclock_cutoff.py` | `test_no_game_title_literals.py` | `test_num_ctx.py` |
 | `test_ollama_io.py` | `test_ollama_slot_endpoints.py` | `test_one_design_pass_and_intra_loop.py` |
 | `test_open_domain_routing.py` | `test_opening_book_depth.py` | `test_opening_book_memory.py` |
+| `test_p800.py` | | |
 | `test_patch_outcome_trace.py` | `test_patch_replace_repetition.py` | `test_patches.py` |
 | `test_per_action_and_fake_action.py` | `test_phase1_concurrent_critic_and_prewarm.py` | `test_phase1_media_overlap.py` |
 | `test_phase1_write_path.py` | `test_phase2_fanout_and_phase3_iter_summary.py` | `test_phase2_fix_coaching.py` |

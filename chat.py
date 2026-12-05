@@ -1235,6 +1235,7 @@ class CodingBoxApp(App):
         # Default ON (full Z-Image / Stable Audio / Wan pipeline). Sticky across
         # /new until `/media on`. AGENT_SIMULATOR=1 starts in simulator mode.
         # AGENT_JMR_PNG=1 starts in /640png mode (wins over AGENT_SIMULATOR).
+        self._p800_mode = False
         self._simulator_mode: bool = os.environ.get(
             "AGENT_SIMULATOR", "",
         ).strip().lower() in ("1", "true", "yes")
@@ -2113,7 +2114,9 @@ class CodingBoxApp(App):
             if architect_on:
                 roles_line += "\n[bold]Planning:[/bold] separate model if assigned"
         media_line = ""
-        if getattr(self, "_jmr_png_mode", False):
+        if getattr(self, "_p800_mode", False):
+            media_line = "\n[bold]Next target:[/bold] /800png · 800×600 KU5P"
+        elif getattr(self, "_jmr_png_mode", False):
             media_line = (
                 "\n[bold]Next target:[/bold] [yellow]/640png[/yellow] "
                 "[dim]— 640×480 JMR V1 + generated STEM-N.png sheets "
@@ -3685,6 +3688,8 @@ class CodingBoxApp(App):
                 self._cmd_set_code_critic(arg)
             elif cmd in ("leanprompt", "lean-prompt", "lean"):
                 self._cmd_set_leanprompt(arg)
+            elif cmd in ("800png", "png800"):
+                self._cmd_set_media("800png")
             elif cmd in ("media", "640", "sim", "simulator", "640png", "640-png"):
                 self._cmd_set_media(
                     arg if cmd == "media" else (
@@ -3726,6 +3731,7 @@ class CodingBoxApp(App):
             "  [b]/wait[/b] is ON (pause each iter — you look). [b]/wait off[/b] to run unattended.",
             "  [b]/look[/b]  glance at the screenshot once (= /check)   [b]/games[/b]  curated prompts",
             "  [b]/assets[/b]  your PNGs    [b]/seed[/b]  continue an HTML    [b]/sim[/b]  640×480, no art pipeline",
+            "  [b]/800png[/b] or [b]/png800[/b]  800×600 KU5P native Chrome, resident Toolbox and board checks",
             "  [b]/640png[/b]  640×480 + generated STEM-N.png sheets (jmr:spr:N)",
             "  [b]HTML LoRA[/b]  /model Qwen3.8-27B, /server off, /lora latest, then /new <goal>",
             "                                  [dim]/640png stays as you set it. bare /new does not change /model, /lora, or /640png[/dim]",
@@ -5143,6 +5149,8 @@ class CodingBoxApp(App):
                 if getattr(self, "_jmr_png_mode", False)
                 else (" (/640 pixel-map goals)" if self._simulator_mode else "")
             )
+            if getattr(self, "_p800_mode", False):
+                mode = " (/png800 KU5P goals)"
             self._log_info(
                 f"[bold]Curated game prompts{mode}[/bold] — /games <N> to load:"
             )
@@ -5194,6 +5202,7 @@ class CodingBoxApp(App):
             match,
             simulator_mode=bool(self._simulator_mode),
             jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
+            p800_mode=bool(getattr(self, "_p800_mode", False)),
         )
         try:
             inp = self.query_one("#user-input", Input)
@@ -5206,6 +5215,10 @@ class CodingBoxApp(App):
                     else "media"
                 )
             )
+            if getattr(self, "_p800_mode", False):
+                variant = "800png"
+                inp.cursor_position = 0
+                self._log_raw(goal_text)
             inp.placeholder = (
                 f"prompt #{n} ({match['title']}) [{variant}] loaded · press Enter to "
                 "build, or edit first"
@@ -5226,7 +5239,14 @@ class CodingBoxApp(App):
             self._log_error("no game file to open yet")
             return
         import webbrowser
-        url = f"file://{self._out_path.resolve()}"
+        target = self._out_path
+        if getattr(self, "_p800_mode", False):
+            from p800 import preview_path
+            target = preview_path(target)
+            if not target.is_file():
+                self._log_error("P800 preview will be available after the game compiles and starts.")
+                return
+        url = target.resolve().as_uri()
         try:
             webbrowser.open(url)
             self._log_info(f"opened {url}")
@@ -7203,10 +7223,14 @@ class CodingBoxApp(App):
         if not a:
             self._log_info(
                 f"/media {self._media_pipeline_status_label()} — "
-                "use /media on|off, /640, or /640png before /new"
+                "use /media on|off, /640, /640png or /800png before /new"
             )
             return
-        if a in ("on", "full", "pipeline"):
+        if a in ("800png", "png800"):
+            self._simulator_mode = False
+            self._jmr_png_mode = False
+            label = "P800 native Chrome + KU5P resident Toolbox, compiler and model"
+        elif a in ("on", "full", "pipeline"):
             self._simulator_mode = False
             self._jmr_png_mode = False
             label = "on (full media pipeline)"
@@ -7223,13 +7247,16 @@ class CodingBoxApp(App):
             )
         else:
             self._log_info(
-                "usage: /media on|off  (aliases: /640 → off; /640png → PNG sheets)"
+                "usage: /media on|off|800png  (aliases: /640 → off; /640png → PNG sheets)"
             )
             return
+        self._p800_mode = a in ("800png", "png800")
         self._log_info(f"Next game target: {label}. Start with /new.")
         self._update_status()
 
     def _media_pipeline_status_label(self) -> str:
+        if getattr(self, "_p800_mode", False):
+            return "/800png (KU5P resident Toolbox)"
         if getattr(self, "_jmr_png_mode", False):
             return "/640png (JMR + STEM-N.png sheets)"
         if self._simulator_mode:
@@ -7749,6 +7776,7 @@ class CodingBoxApp(App):
             self.agent.set_lean_prompt(self._lean_prompt)
         self.agent.set_simulator_mode(self._simulator_mode)
         self.agent.set_jmr_png_mode(getattr(self, "_jmr_png_mode", False))
+        self.agent._p800_mode = getattr(self, "_p800_mode", False)
         # The wait preference survives backend changes and fresh game staging.
         self.agent.set_step_mode(self._wait_mode_requested)
         self.agent.set_auto_step_on_failure(self._wait_mode_requested)
@@ -8244,6 +8272,9 @@ class CodingBoxApp(App):
                     _entry["iter"] = self._iteration_label
                     _entry["ok"] = ok
             tag = "[green]TEST OK[/green]" if ok else "[red]TEST FAILED[/red]"
+            playable_with_warnings = ok and getattr(self, "_p800_mode", False) and ev.data.get("soft_warnings")
+            if playable_with_warnings:
+                tag = "[yellow]P800 PREVIEW READY WITH WARNINGS[/yellow]"
             n_err = len(ev.data.get("errors", []))
             n_iss = len(ev.data.get("soft_warnings", []))
             self._log(f"{tag} ({n_err} error(s), {n_iss} issue(s))")
@@ -8260,6 +8291,8 @@ class CodingBoxApp(App):
                 probe_text = f"{passed}/{len(probes)}"
             blocker_category, blocker_detail = self._classify_test_blocker(ev.data or {})
             decision = "pass" if ok else "blocked"
+            if playable_with_warnings:
+                decision, blocker_category, blocker_detail = "playable with warnings", "none", ""
             self._log(
                 "[dim]iter decision:[/dim] "
                 f"{decision} · probes {probe_text} · blocker {blocker_category}"

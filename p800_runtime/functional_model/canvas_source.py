@@ -1,0 +1,170 @@
+"""Select native Canvas drawing paths for KU5P game scripts."""
+
+from .compiler import _TOKEN
+
+# Matches the ordinary canvas acquisition used by board programs. A lookahead
+# on tokens keeps literal strings and comments out of the source rewrites.
+def lower_stroke_rect(source):
+    if "strokeRect" not in source:
+        return source
+    tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS", "LINE_COMMENT", "BLOCK_COMMENT")]
+    words = [m.group() for m in tokens]
+    contexts = set()
+    for i, word in enumerate(words):
+        if word != "getContext" or words[i+1:i+3] not in (["(", "'2d'"], ["(", '"2d"']):
+            continue
+        j = i - 1
+        while j >= 0 and words[j] not in (";", "{", "}", "="):
+            j -= 1
+        if j > 0 and words[j] == "=" and tokens[j-1].lastgroup == "ID":
+            contexts.add(words[j-1])
+    edits = [(tokens[i].start(), tokens[i+3].end(), "_ku_strokeRect(" + name + ",")
+             for i, name in enumerate(words) if name in contexts and words[i+1:i+4] == [".", "strokeRect", "("]
+             and (i == 0 or words[i-1] != ".")]
+    if not edits:
+        return source
+    for start, end, replacement in reversed(edits):
+        source = source[:start] + replacement + source[end:]
+    return STROKE_RECT + source
+
+
+STROKE_RECT = """
+function _ku_strokeRect(c,x,y,w,h) {
+    if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h) || (w===0 && h===0)) return;
+    var width=c.lineWidth;
+    if (!(width>0) || !isFinite(width)) width=1;
+    if (w<0) {x+=w;w=-w;}
+    if (h<0) {y+=h;h=-h;}
+    var fill=c.fillStyle, stroke=c.strokeStyle;
+    c.fillStyle=stroke===undefined ? 0 : stroke;
+    var lo=Math.floor(width/2), hi=width-lo;
+    if (w===0 || h===0) {
+        if (w===0) c.fillRect(x-lo,y,width,h);
+        else c.fillRect(x,y-lo,w,width);
+    } else if(w<=width || h<=width) {
+        c.fillRect(x-lo,y-lo,w+width,h+width);
+    } else {
+        c.fillRect(x-lo,y-lo,w+width,width);
+        c.fillRect(x-lo,y+h-lo,w+width,width);
+        c.fillRect(x-lo,y+hi,width,h-width);
+        c.fillRect(x+w-lo,y+hi,width,h-width);
+    }
+    c.fillStyle=fill===undefined ? 0 : fill;
+}
+"""
+
+CANVAS_CALLS = {
+    "setTransform": "matrix", "transform": "transform", "resetTransform": "resetMatrix",
+    "translate": "translate", "scale": "scale", "rotate": "rotate", "save": "save", "restore": "restore",
+    "fillRect": "fillRect", "strokeRect": "strokeBox", "clearRect": "clearRect",
+    "beginPath": "begin", "moveTo": "move", "lineTo": "line", "closePath": "close",
+    "rect": "pathRect", "arc": "arc", "ellipse": "ellipse", "quadraticCurveTo": "quad",
+    "bezierCurveTo": "bezier", "stroke": "stroke", "fill": "fill", "drawImage": "image",
+    "fillText": "textPaint", "createLinearGradient": "gradient",
+}
+
+
+def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
+    """Select the extended renderer only for clients that request its operations."""
+    from pathlib import Path
+    import json
+    from .canvas_engine import CSS_NAMED
+    from .font8 import glyph
+    from .modern_source import helper_declarations, reachable_helpers
+
+    triggers = ("rotate", "scale", "ellipse", "createLinearGradient", "transform", "resetTransform")
+    if not explicit and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
+        return source
+    tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]
+    words = [m.group() for m in tokens]
+    contexts = set()
+    for i, word in enumerate(words):
+        if word == "getContext" and words[i+1:i+3] in (["(", "'2d'"], ["(", '"2d"']):
+            j = i - 1
+            while j >= 0 and words[j] not in (";", "{", "}", "="):
+                j -= 1
+            if j > 0 and words[j] == "=" and tokens[j-1].lastgroup == "ID":
+                contexts.add(words[j-1])
+    if not explicit:
+        depths = {}
+        for i in range(len(words)-3):
+            ctx = words[i]
+            if ctx not in contexts or words[i+1] != ".":
+                continue
+            if not linked and words[i+2] == "globalAlpha":
+                break
+            if words[i+3] != "(":
+                continue
+            method = words[i+2]
+            if method in triggers:
+                break
+            if method == "save":
+                depths[ctx] = depths.get(ctx, 0) + 1
+                if depths[ctx] > 1:
+                    break
+            if method == "restore":
+                depths[ctx] = max(0, depths.get(ctx, 0) - 1)
+            if method == "setTransform":
+                args, current, nesting = [], [], 0
+                for word in words[i+4:]:
+                    if word == ")" and not nesting:
+                        args.append(current)
+                        break
+                    if word == "," and not nesting:
+                        args.append(current)
+                        current = []
+                        continue
+                    current.append(word)
+                    nesting += int(word in ("(", "[", "{")) - int(word in (")", "]", "}"))
+                if len(args) != 6 or args[1] != ["0"] or args[2] != ["0"]:
+                    break
+        else:
+            return source
+    edits = []
+    for i, name in enumerate(words):
+        if name not in contexts or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
+            continue
+        method = words[i+2]
+        if method in CANVAS_CALLS and words[i+3:i+4]==["("]:
+            comma = "" if words[i+4:i+5]==[")"] else ","
+            edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{CANVAS_CALLS[method]}({name}{comma}"))
+        elif method == "globalAlpha":
+            if words[i+3:i+4]==["="]:
+                end=i+4; depth=0
+                while end<len(words):
+                    w=words[end]
+                    if not depth and w in (";",",",")","]","}"):
+                        break
+                    if w in ("(","[","{"): depth+=1
+                    if w in (")","]","}"): depth-=1
+                    end+=1
+                edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_alpha({name},"))
+                edits.append((tokens[end-1].end(), tokens[end-1].end(), ")"))
+            else:
+                edits.append((tokens[i].start(),tokens[i+2].end(),f"_ku_canvas({name}).opacity"))
+    for start,end,value in sorted(edits,reverse=True):
+        source=source[:start]+value+source[end:]
+    _, library=helper_declarations(Path(__file__).with_name("media_canvas.js").read_text())
+    view = ("if(_tbSRole===8 && _tbSViewport===2)return [1.25,tbGameScaleY,0,22];"
+            "if(_tbSRole===8 && _tbSViewport)return [1,1,80,60];"
+            "return [1,1,_tbPortRect[4]||0,_tbPortRect[5]||0];") if linked else "return [1,1,0,0];"
+    library["_ku_view"]="function _ku_view(){"+view+"}\n"
+    # A game's native coordinates include the menu even with the unscaled viewport.
+    min_y = "(_tbSRole===8?22:0)" if linked else "0"
+    library = {name: body.replace("_ku_minY()", min_y) for name, body in library.items()}
+    colors = "".join(f'if(s==={json.dumps(k)})return {4278190080+(r<<16)+(g<<8)+b};'
+                     for k,(r,g,b) in CSS_NAMED.items())
+    library["_ku_namedColor"]="function _ku_namedColor(s){"+colors+"return 4278190080;}\n"
+    offset=768; rows=[]
+    for i,(w,h,_) in enumerate(sprites or []):
+        offset+=(offset&1)
+        rows.append(f"if(i==={i})return [{w},{h},{offset}];")
+        offset+=w*h
+    library["_ku_sheet"]="function _ku_sheet(i){"+''.join(rows)+"return null;}\n"
+    if "_ku_textPaint(" in source:
+        glyphs=[''.join(f'{v:02x}' for v in glyph(chr(code))) for code in range(32,127)]
+        chunks=[json.dumps(''.join(glyphs[i:i+8])) for i in range(0,len(glyphs),8)]
+        library["_ku_glyph"]=("function _ku_glyph(c,r){if(c<32 || c>126)return 255;var data=["+
+            ",".join(chunks)+"];c-=32;var s=data[c>>3],i=(c%8)*16+r*2;return 16*_ku_hex(s,i)+_ku_hex(s,i+1);}\n")
+    reached=reachable_helpers(source, library)
+    return "".join(v for k,v in library.items() if k in reached)+source

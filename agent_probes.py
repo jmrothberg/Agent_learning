@@ -580,7 +580,7 @@ class ProbeHandlingMixin:
         return findings
 
     @staticmethod
-    def _extract_probes(reply: str) -> list[dict]:
+    def _extract_probes(reply: str, *, include_controls: bool = False) -> list[dict]:
         """Pull a JSON list-of-{name,expr} out of <probes>...</probes>.
 
         Tolerant: accepts either a JSON list of objects, or a list of
@@ -608,9 +608,22 @@ class ProbeHandlingMixin:
                         "name": str(item.get("name") or f"probe_{i}")[:60],
                         "expr": str(item["expr"]),
                     })
+                    if include_controls:
+                        if isinstance(item.get("before"), str):
+                            out[-1]["before"] = item["before"]
+                        click = item.get("click")
+                        if (isinstance(click, list) and len(click) == 2 and
+                                all(isinstance(n, (int, float)) for n in click) and
+                                0 <= click[0] < 800 and 0 <= click[1] < 600):
+                            out[-1]["click"] = click
+                        controls = item.get("controls")
+                        if (isinstance(controls, list) and len(controls) == 2
+                                and isinstance(controls[0], str) and 0 < len(controls[0]) <= 32
+                                and type(controls[1]) is int and controls[1] >= 1):
+                            out[-1]["controls"] = controls
                 elif isinstance(item, str):
                     out.append({"name": f"probe_{i}", "expr": item})
-        return out[:8]   # cap so a chatty model can't bloat the verifier
+        return out if include_controls else out[:8]
 
     def _eligible_probe_only_replacements(self, proposed: list[dict]) -> dict[str, dict]:
         if not proposed or not self._current_file:

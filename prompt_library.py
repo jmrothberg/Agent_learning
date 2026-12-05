@@ -141,7 +141,7 @@ def _prompt_640_to_640png(text: str) -> str:
 
 
 def effective_prompt(
-    rec: dict, *, simulator_mode: bool = False, jmr_png_mode: bool = False,
+    rec: dict, *, simulator_mode: bool = False, jmr_png_mode: bool = False, p800_mode: bool = False,
 ) -> str:
     """Goal text for a library entry.
 
@@ -151,6 +151,8 @@ def effective_prompt(
     TARGET/art lines rewritten for STEM-N.png + jmr:spr:N sheets.
     Media mode: always `prompt`.
     """
+    if p800_mode:
+        return (rec.get("prompt_800") or rec["prompt"]).strip()
     if jmr_png_mode:
         alt = rec.get("prompt_640")
         if isinstance(alt, str) and alt.strip():
