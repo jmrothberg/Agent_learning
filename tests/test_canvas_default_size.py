@@ -146,6 +146,23 @@ def test_report_header_normal_size_no_flag():
     assert "800x500" in txt and "BROWSER DEFAULT" not in txt
 
 
+def test_report_distinguishes_skipped_and_source_only_opening_book_checks():
+    report = {
+        "ok": True,
+        "title": "t",
+        "canvas": None,
+        "opening_book_checks": [
+            {"id": "outline", "ok": True, "skipped": True},
+            {"id": "asset-wiring", "ok": True, "type": "asset_usage"},
+        ],
+        **_report_base(),
+    }
+    text = format_report_for_model(report)
+    assert "1/1 run checks passed; 1 skipped" in text
+    assert "asset_usage (source inspection only)" in text
+    assert "ok  outline" not in text
+
+
 # ---------------------------------------------------------------------------
 # 2. Pre-browser micro-probe warning
 # ---------------------------------------------------------------------------

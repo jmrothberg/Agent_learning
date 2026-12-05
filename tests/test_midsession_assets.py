@@ -199,6 +199,8 @@ def test_midsession_same_name_skips_loader_block(tmp_path: Path) -> None:
     assert "MEDIA REGEN COMPLETE" in fb
     assert "player_kick" in fb
     assert "changed" in fb
+    assert "patch any requested behavior" in fb
+    assert "No JS patch is required" not in fb
     assert "ASSETS_LOADER" not in fb
     assert "ULTRA IMPORTANT" not in fb
     assert "async function loadAssets" not in fb

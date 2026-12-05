@@ -197,11 +197,8 @@ class _StubRecipe:
             self.recipe["fix_hint"] = fix_hint
 
 
-def test_fix_hint_renders_when_failures_present():
-    """When the recipe has a fix_hint AND there's at least one FAILED
-    answer, the critique text appends "Minimal fix shape: ..." with the
-    hint contents.
-    """
+def test_visual_failure_reports_observation_without_recipe_implementation_hint():
+    """The coding agent receives the visible failure as player feedback."""
     recipe = _StubRecipe(
         "test",
         ["Is X visible?", "Is Y aligned?"],
@@ -215,8 +212,8 @@ def test_fix_hint_renders_when_failures_present():
     out = GameAgent._format_visual_playtest_critique(parsed, recipe)
     assert out is not None
     assert "FAILED" in out
-    assert "Minimal fix shape:" in out
-    assert "ctx.save/scale/restore" in out
+    assert "X not visible" in out
+    assert "ctx.save/scale/restore" not in out
 
 
 def test_fix_hint_omitted_when_all_pass():

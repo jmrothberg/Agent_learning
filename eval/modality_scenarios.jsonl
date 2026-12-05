@@ -5,3 +5,5 @@
 {"name": "space_starts_wave", "goal": "tower defense; Space starts the next wave, KeyP pauses", "criteria": "Space starts a wave; KeyP pauses the game", "expect": {"beat_em_up": false, "non_combat_keys": ["Space", "KeyP"]}, "note": "flow keys must be excluded from ACTION_DRAWN gate"}
 {"name": "build_sell_keys", "goal": "tower defense build menu", "criteria": "Digit1 places a turret, KeyS sells the selected tower", "expect": {"non_combat_keys": ["Digit1", "KeyS"]}}
 {"name": "real_attack_keys", "goal": "1v1 fighter", "criteria": "KeyF throws a punch; KeyK performs a special attack", "expect": {"non_combat_keys": []}, "note": "genuine attack keys stay in the gate set"}
+{"name": "vertical_platformer_floors", "goal": "Build a barrel-and-ladder game with five sloped floors. Barrels roll downhill and drop to the next girder.", "expect": {"beat_em_up": false}}
+{"name": "brawler_with_ladders", "goal": "Build a side-scrolling brawler with ladders connecting floors and waves of thugs.", "expect": {"beat_em_up": true}}

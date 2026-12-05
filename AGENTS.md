@@ -2,6 +2,16 @@
 
 Map for maintainers and LLMs: **edit source, read artifacts for triage, prefer never committing generated session trees under `games/`.**
 
+## Mandatory rule for local-agent game work
+
+**Only the local coding agent may author or change game code.** Codex works on the harness. Never write, edit, patch, repair, or inject code into a generated game, including a copy made for delivery. Prompts and player feedback use plain language about the desired behavior and what was visible during play. Keep code out of prompts and feedback. Reusable examples may live in the shared JSON libraries when they apply to a class of games or a common need. Keep game-specific fixes out of the harness and those libraries. Read generated source when diagnosing the harness or improving briefs and reusable guidance for a class of games. Ground follow-up feedback to the coding model in what a player can see, do, and reproduce. Keep source inspection and implementation suggestions out of that feedback.
+
+**The harness decides whether a build ships.** Codex may play games, capture screenshots, inspect logs, and fix how the harness measures behavior. Keep failures visible and replay the original controls after a correction. Only the local agent's output that the harness accepts may enter the playable gallery. A manual review can supply observations for another round. It cannot override the shipping gate.
+
+Run benchmarks only at the user's explicit request. To improve the harness, use actual game builds and corrections, inspect the browser and trace evidence, and verify each concrete fix with another example.
+
+For playable games, review the art at normal play size and capture movement in the browser. Check that the intended assets render, character silhouettes read against the scene, and walk, jump, climb, or attack poses stay distinct during real input. Use the first review to describe what a player sees and what needs to improve. Treat a mechanics pass as a separate result from visual quality.
+
 ---
 
 ## 0. Who reads what

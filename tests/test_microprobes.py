@@ -572,3 +572,15 @@ def test_extra_close_paren_promoted_to_error_via_node():
     assert r["stats"]["bracket_imbalance"]["()"] == -1
     assert r["ok"] is False
     assert any("syntax error" in e.lower() for e in r["errors"])
+
+
+def test_url_in_inline_script_does_not_consume_closing_parentheses():
+    html = (
+        "<html><canvas width='640' height='480'></canvas>"
+        "<script>window.THREE || document.write('https://local.test/three.js');</script>"
+        "<script>window.THREE || document.write('https://local.test/fallback.js');</script>"
+        "</html>"
+    )
+    report = run_micro_probes(html)
+    assert report["ok"], report["errors"]
+    assert report["stats"]["bracket_imbalance"]["()"] == 0

@@ -624,6 +624,14 @@ def default_num_ctx() -> int:
     return parse_num_ctx_arg(raw)
 
 
+def resolve_code_critic_mode(mode: str | None = None, *, default: str = "auto") -> str:
+    setting = (mode or "").strip().lower()
+    if not setting:
+        setting = os.environ.get("AGENT_CODE_CRITIC", "").strip().lower()
+        setting = {"1": "on", "true": "on", "0": "off", "false": "off"}.get(setting, setting)
+    return setting if setting in {"auto", "on", "off"} else default
+
+
 def parse_num_ctx_arg(arg: str) -> int:
     """Parse /ctx or env values: 100000, 100k, 262k, full, native, …"""
     s = (arg or "").strip().lower().replace("_", "").replace(",", "")
@@ -791,12 +799,8 @@ class GameAgent(
         # so the model can see motion/state-change for fix turns. Costs
         # one extra Playwright screenshot call per iter.
         use_double_screenshot: bool = False,
-        # On detected complex first-builds, do a 2-call architect/editor
-        # split: model-1 produces an English plan describing data
-        # structures + render layers, model-2 (same Ollama model, fresh
-        # turn) writes the code. Aider's pattern. Doubles wall-clock on
-        # the FIRST iter only — gated on a complexity heuristic so
-        # simple goals stay one-shot.
+        # Let an assigned planning backend handle the same first-turn plan
+        # the coding model would otherwise write.
         use_architect_split: bool = False,
         # Prompt-size + retrieval-budget trim. "auto" (default) maps
         # to "small" — the lean ~5 KB schema biased for mid-size local
@@ -1060,6 +1064,7 @@ class GameAgent(
         self.trace_path: Path = out_dir / "traces" / f"{self._artifact_id}.jsonl"
         self.snapshots_dir: Path = out_dir / "snapshots" / self._artifact_id
         self.best_path: Path = out_dir / f"{basename}.best.html"
+        self._rollback_candidate_html = ""
         self.conversation_path: Path = (
             out_dir / "traces" / f"{self._artifact_id}.conversation.md"
         )
@@ -1566,14 +1571,7 @@ class GameAgent(
         # Code critic sidecar (Sept 2026) — see agent_critic.py
         # `_code_critic_enabled` / `_spawn_code_critic` / `_harvest_code_critic`.
         # Mode resolution: explicit arg > AGENT_CODE_CRITIC env > "auto".
-        _cc_env = (os.environ.get("AGENT_CODE_CRITIC") or "").strip().lower()
-        self._code_critic_mode: str = (
-            (code_critic_mode or "").strip().lower()
-            or {"1": "on", "true": "on", "0": "off", "false": "off"}.get(_cc_env, _cc_env)
-            or "auto"
-        )
-        if self._code_critic_mode not in ("auto", "on", "off"):
-            self._code_critic_mode = "auto"
+        self._code_critic_mode = resolve_code_critic_mode(code_critic_mode)
         self._code_critic_task: "asyncio.Task | None" = None
         # Per spawned review: (iteration, sha256 of the reviewed file) so
         # harvest can tell whether anchors must be re-checked.
@@ -1634,18 +1632,9 @@ class GameAgent(
         return self._backend.info.model
 
     def _planning_role(self) -> str:
-        """Role label for planning / exit-decision turns.
-
-        Returns 'architect' only when planning will actually run on a
-        distinct backend — i.e. the user explicitly staged a slot with
-        role=architect, OR `_use_architect_split` (/allroles bundle)
-        is on. Otherwise returns 'coder' so the UI and trace don't
-        claim a role the user never enabled. (Bug observed 2026-05-23
-        doom run: UI showed "Activity (architect)" when only coder +
-        critic were staged.)
-        """
-        if getattr(self, "_use_architect_split", False):
-            return "architect"
+        """Use the planning role only when it has a separate backend."""
+        if not self._use_architect_split:
+            return "coder"
         arch_backend = self.get_backend("architect")
         if arch_backend is not None and arch_backend is not self._backend:
             return "architect"
@@ -2344,6 +2333,10 @@ class GameAgent(
         `/640png` turns the sprite pipeline back on (sounds/videos still
         skipped in `_maybe_generate_assets_and_sounds`).
         """
+        from prompts_v1 import goal_uses_inline_media
+
+        if goal_uses_inline_media(getattr(self, "_goal", "")):
+            return False
         if bool(getattr(self, "_jmr_png_mode", False)):
             # Vector-stroke class paints with canvas paths, not PNG sheets
             # (BATTLE10: /640png + Battlezone still ran the asset pipeline).
@@ -3525,7 +3518,7 @@ class GameAgent(
                 return self.best_path.read_text(encoding="utf-8")
         except Exception:
             pass
-        return ""
+        return self._rollback_candidate_html
 
     @staticmethod
     def _file_hash16(path: Path | str | None) -> str | None:
@@ -5244,8 +5237,8 @@ class GameAgent(
                     self._stub_incomplete_plan_in_messages()
                     yield self._record(AgentEvent(
                         "info",
-                        "planning reply was incomplete (likely a repetition "
-                        "cut-off) — retrying the plan once.",
+                        "planning reply did not provide both criteria and "
+                        "probes — retrying the plan once.",
                     ))
                     self._messages.append({
                         "role": "user",
@@ -5253,7 +5246,8 @@ class GameAgent(
                             "Your previous reply was cut off before a complete "
                             "plan (missing <criteria> and/or <probes>). Re-emit the "
                             "FULL <plan>, <criteria>, <probes>"
-                            + (", <assets>" if self._animation_expected() else "")
+                            + (", <assets>" if self.media_pipeline_enabled()
+                               and self._animation_expected() else "")
                             + " now, concisely. Do NOT repeat any word or phrase "
                             "more than a few times — write each item exactly once."
                         ),
@@ -5551,13 +5545,12 @@ class GameAgent(
                             "role": "user",
                             "content": (
                                 "Your <probes> block contains JavaScript "
-                                "syntax errors — a malformed probe burns "
-                                "the first build iteration. Fix and re-emit "
-                                "the FULL <probes>...</probes> block now "
-                                "(keep <plan> and <criteria> unchanged):\n"
+                                "syntax errors. Return one <probes> JSON array "
+                                "with replacements for only the named probes. Keep "
+                                "their names and test the same behavior. Leave the "
+                                "other probes, plan, criteria and media as they are.\n"
                                 f"{detail}\n"
-                                "Common trap: missing `)` before `;` inside "
-                                "async KeyboardEvent probes."
+                                "Use short balanced async IIFEs when a probe awaits."
                             ),
                         })
                         _syn_role = self._planning_role()
@@ -5580,7 +5573,10 @@ class GameAgent(
                             self._extract_probes(syn_reply) if syn_reply else None
                         )
                         if _np:
-                            _syn2 = GameAgent._lint_probe_syntax(_np)
+                            bad_names = {finding["name"] for finding in syntax_findings}
+                            repairs = {p["name"]: p for p in _np if p["name"] in bad_names}
+                            merged_probes = [repairs.get(p["name"], p) for p in probes]
+                            _syn2 = GameAgent._lint_probe_syntax(merged_probes)
                             if not _syn2:
                                 self._messages.append({
                                     "role": "assistant",
@@ -5595,12 +5591,12 @@ class GameAgent(
                                 self._capture_todos(syn_reply)
                                 self._dump_conversation()
                                 yield self._record(AgentEvent("plan", syn_reply))
-                                plan_reply = syn_reply
-                                probes = _np
-                                self._probes = _np
+                                probes = merged_probes
+                                self._probes = merged_probes
                                 self._trace({
                                     "kind": "plan_probe_syntax_retry_recovered",
-                                    "probes": len(_np),
+                                    "repaired": sorted(repairs),
+                                    "probes": len(merged_probes),
                                 })
                             else:
                                 self._trace({
@@ -5627,6 +5623,12 @@ class GameAgent(
                 q = self._extract_question(plan_reply)
                 if q is not None:
                     yield self._record(AgentEvent("question", q))
+                    if (not self._auto_step_on_failure and not self._step_mode
+                            and getattr(self.browser, "_headless", False)
+                            and self._pending_answer is None):
+                        self._pending_answer = (
+                            "Use the existing brief and browser observations. No additional player input is available."
+                        )
                     while self._pending_answer is None:
                         await asyncio.sleep(0.1)
                     # Planning phase: the question came BEFORE any build, so
@@ -5760,7 +5762,7 @@ class GameAgent(
 
                 self._pending_media_task = None
                 self._media_paths_pending = False
-                if not self._jmr_png_mode_on():
+                if self.media_pipeline_enabled() and not self._jmr_png_mode_on():
                     _snd_specs = parse_sounds_block(plan_reply)
                     _vid_specs = parse_videos_block(plan_reply)
                     if _snd_specs or _vid_specs:
@@ -5884,6 +5886,28 @@ class GameAgent(
                     goal, stage="plan", extra_tokens=seed_struct_tokens,
                 )
                 self._active_opening_book_recipes = opening_hits
+                seed_test_summary = ""
+                if getattr(self.browser, "require_probe_evidence", False) is True:
+                    yield self._record(AgentEvent("info", "Checking the saved build before applying the repair."))
+                    try:
+                        self._previous_report = await self.browser.load_and_test(
+                            self.out_path,
+                            probes=self._probes or None,
+                            criteria=self._criteria or None,
+                            goal=goal,
+                            opening_book_recipes=opening_hits,
+                            visual_recipe_id=self._active_visual_playtest_recipe_id,
+                            simulator_mode=bool(self._simulator_mode),
+                            jmr_png_mode=bool(self._jmr_png_mode),
+                        )
+                        seed_test_summary = self._format_report_for_model(self._previous_report)
+                        self._trace({
+                            "kind": "seed_repair_baseline_checked",
+                            "ok": bool(self._previous_report.get("ok")),
+                            "soft_warnings": self._previous_report.get("soft_warnings") or [],
+                        })
+                    except Exception as exc:
+                        self._trace_exception("seed_repair_baseline_error", exc)
                 # Component skill library — tested mechanics snippets, same
                 # as the skeleton path. The seed path previously skipped
                 # this, so a seed/continuation build lost the copy-paste-
@@ -5921,6 +5945,11 @@ class GameAgent(
                     seed_html_for_prompt, str(self.seed_file),
                     truncated=seed_truncated, **pb_kwargs,
                 )
+                if seed_test_summary:
+                    build_msg = (
+                        build_msg + "\n\nBrowser results for the saved build before your changes:\n"
+                        + seed_test_summary
+                    )
                 if opening_block:
                     build_msg = (
                         f"{opening_block}\n\n"
@@ -6887,9 +6916,8 @@ class GameAgent(
             #       saw the seed file for the first time and may
             #       want to fix probes authored blind in Phase A.
             #
-            # Defensive: the new probe list must have at least as many
-            # entries as the current set, so the model can't shrink
-            # the probe surface to mask regressions.
+            # During a repair, keep every existing check that the model
+            # didn't update by name. Keep built-in checks separate.
             reply_low = reply.lower()
             has_code = ("<patch>" in reply_low) or ("<html_file>" in reply_low)
             continuation_full_rewrite = bool(
@@ -6897,6 +6925,7 @@ class GameAgent(
                 and "<html_file>" in reply_low
             )
             continuation_probe_refresh_adopted = False
+            probe_only_refresh = False
             prev_report = self._previous_report or {}
             prev_probes = prev_report.get("probes") or []
             prev_probe_failures = sum(
@@ -6913,47 +6942,37 @@ class GameAgent(
             if (
                 allow_probe_reparse
                 and "<probes>" in reply_low
-                and has_code
+                and (has_code or (self._current_file and prev_probe_failures > 0))
             ):
                 scoped_probe_required = bool(
                     (self._scoped_constraints or {}).get("require_scope_probe")
                 )
-                new_probes = self._extract_probes(reply)
-                merged_scoped = False
-                adopted_probes = list(new_probes)
-                if (
-                    scoped_probe_required
-                    and new_probes
-                    and len(new_probes) < len(self._probes)
-                ):
-                    # Scoped-check turns may re-emit a tiny probe set.
-                    # Merge new probes into the current list instead of
-                    # dropping them on the floor due to the length guard.
-                    merged_scoped = True
-                    seen = {
-                        (
-                            str(p.get("name") or "").strip().lower(),
-                            str(p.get("expr") or "").strip().lower(),
-                        )
-                        for p in self._probes
+                protected_names = set(self._active_visual_playtest_auto_probes)
+                protected_names.add("auto_no_missing_asset_placeholders")
+                protected = [
+                    p for p in self._probes
+                    if p.get("name") in protected_names or p.get("harness_authored")
+                ]
+                protected_names.update(str(p.get("name") or "") for p in protected)
+                previous_model_probes = [
+                    p for p in self._probes if p.get("name") not in protected_names
+                ]
+                new_probes = {
+                    p["name"]: p for p in self._extract_probes(reply)
+                    if p["name"] not in protected_names
+                }
+                if not has_code:
+                    new_probes = self._eligible_probe_only_replacements(list(new_probes.values()))
+                    probe_only_refresh = bool(new_probes)
+                if new_probes:
+                    previous_by_name = {} if continuation_full_rewrite else {
+                        p["name"]: p for p in previous_model_probes
                     }
-                    adopted_probes = list(self._probes)
-                    for p in new_probes:
-                        sig = (
-                            str(p.get("name") or "").strip().lower(),
-                            str(p.get("expr") or "").strip().lower(),
-                        )
-                        if sig in seen:
-                            continue
-                        seen.add(sig)
-                        adopted_probes.append(p)
-                if (
-                    adopted_probes
-                    and (
-                        continuation_full_rewrite
-                        or len(adopted_probes) >= len(self._probes)
+                    adopted_probes = list((previous_by_name | new_probes).values())
+                    merged_scoped = scoped_probe_required and bool(
+                        previous_by_name.keys() - new_probes.keys()
                     )
-                ):
+                    adopted_probes.extend(protected)
                     from tools import _criteria_coverage_gaps as _gaps_fn
                     fresh_criteria = self._extract_criteria(reply)
                     if continuation_full_rewrite:
@@ -7087,6 +7106,12 @@ class GameAgent(
                         })
             if q is not None and html_in_reply is None and not patches_in_reply:
                 yield self._record(AgentEvent("question", q))
+                if (not self._auto_step_on_failure and not self._step_mode
+                        and getattr(self.browser, "_headless", False)
+                        and self._pending_answer is None):
+                    self._pending_answer = (
+                        "Use the existing brief and browser observations. No additional player input is available."
+                    )
                 while self._pending_answer is None:
                     await asyncio.sleep(0.1)
                 # Tailor the post-answer prompt to whether there's already
@@ -7281,7 +7306,11 @@ class GameAgent(
 
             # ---- materialize: patches OR full file --------------------
             _pre_materialize_bytes = len(self._current_file or "")
-            new_html, materialize_msg = await self._materialize(reply)
+            if probe_only_refresh:
+                new_html = self._current_file
+                materialize_msg = "corrected failing probes; replaying the existing build"
+            else:
+                new_html, materialize_msg = await self._materialize(reply)
             # Post-clean shrink guard (castle courtyard 20260720_193459 /
             # OutRun). Truncated shrink after a clean iter → REJECT like
             # first_build_stub (keep baseline, no write); a well-formed
@@ -8067,7 +8096,8 @@ class GameAgent(
             # visual/procedural regression can restore the better baseline
             # even when no clean best.html exists yet.
             _pre_iter_html = self._current_file
-            self.out_path.write_text(new_html, encoding="utf-8")
+            if not probe_only_refresh:
+                self.out_path.write_text(new_html, encoding="utf-8")
             self._current_file = new_html
             if self._new_assets_not_in_html:
                 refs = self._scan_html_for_asset_refs(new_html)
@@ -8455,6 +8485,15 @@ class GameAgent(
             # after _handle_probe_eval_errors so eval-error probes are routed
             # to their own quarantine path first.
             self._apply_impossible_probe_downgrade_to_report(report)
+            try:
+                async for playtest_event in self._run_autonomous_playtest(iteration, report):
+                    yield playtest_event
+            except Exception as exc:
+                self._trace({
+                    "kind": "autonomous_playtest_error",
+                    "iteration": iteration,
+                    "error": str(exc)[:240],
+                })
             # Advance the warnings-persistence counter ONCE per iter,
             # before any format_report_for_model rendering. Compaction
             # is then applied uniformly to the test event text and to
@@ -8832,8 +8871,9 @@ class GameAgent(
             # even when the building model is text-only.
             after_bytes: bytes | None = None
             after_path: str | None = None
+            stock_capture = (report.get("strict_file_runtime") or {}).get("screenshot")
             if shot_path is not None and report.get("screenshot"):
-                after_path = str(report["screenshot"])
+                after_path = str(stock_capture or report["screenshot"])
                 try:
                     after_bytes = Path(after_path).read_bytes()
                 except Exception:
@@ -8854,9 +8894,7 @@ class GameAgent(
                         )
                         for w in (report.get("soft_warnings") or [])
                     )
-                    _attach_shot = bool(
-                        not report.get("ok") and _visual_sw
-                    )
+                    _attach_shot = bool(not report.get("ok") and (_visual_sw or stock_capture))
                     self._last_screenshot_after = after_bytes
                     self._last_screenshot_after_path = after_path if after_bytes else None
                     if _attach_shot:
@@ -8876,7 +8914,7 @@ class GameAgent(
 
             before_bytes: bytes | None = None
             before_path: str | None = None
-            if shot_path is not None and report.get("screenshot_before"):
+            if shot_path is not None and not stock_capture and report.get("screenshot_before"):
                 before_path = str(report["screenshot_before"])
                 try:
                     before_bytes = Path(before_path).read_bytes()
@@ -8888,7 +8926,7 @@ class GameAgent(
             # rest). Handed to the visual critic as a 3rd image so it can judge
             # whether a deliberate action animation actually renders.
             action_bytes: bytes | None = None
-            if shot_path is not None and report.get("screenshot_action"):
+            if shot_path is not None and not stock_capture and report.get("screenshot_action"):
                 try:
                     action_bytes = Path(
                         str(report["screenshot_action"])
@@ -8997,12 +9035,8 @@ class GameAgent(
                             f"[yellow]warning[/yellow] (iter {iteration}): "
                             "input changed buffers but no player coordinates"
                         ))
-            # Per-iter screenshot review — one toggle (/vlm-critique), ONE
-            # structured critic path. get_backend('critic') resolves the model:
-            # a staged critic slot (model2/3), else the coder itself when it can
-            # see (VLM), else /allroles coder slot. None → no VLM available, skip
-            # (deterministic probes carry it). Cloud review stays explicit via
-            # /check in chat.py.
+            # One screenshot review per iteration. Prefer a staged vision
+            # reviewer, then use the coding model if it supports images.
             if (
                 after_bytes is not None and self._visual_review_enabled()
                 and (self._use_vlm_critique or not report.get("errors"))
@@ -9087,13 +9121,9 @@ class GameAgent(
                                 action_png=action_bytes,
                             )
                             yield self._record(self._activity_idle_event(vc_role))
-                            if not critique and self._use_vlm_critique:
-                                await self._run_structured_local_vlm_critique(
-                                    after_bytes, iteration,
-                                )
-                            elif critique:
+                            if critique:
                                 cleaned = critique.strip()
-                                if cleaned and "ok" not in cleaned.lower()[:30]:
+                                if cleaned:
                                     queued = self._queue_visual_critic_coaching(
                                         cleaned, iteration=iteration, vc_role=vc_role,
                                     )
@@ -9150,20 +9180,6 @@ class GameAgent(
                         "iteration": iteration,
                         "error": str(exc),
                     })
-            # Phase 1.5 — autonomous self-feedback. Only fires on clean
-            # iters (probes_ok) and respects the /playtest toggle + the
-            # budget governor + the Ctrl+D fast-path. Findings flow into
-            # _pending_feedback so Phase 0.1's partitioner handles them
-            # like real user feedback.
-            try:
-                async for _af_ev in self._run_autonomous_playtest(iteration, report):
-                    yield _af_ev
-            except Exception as exc:
-                self._trace({
-                    "kind": "autonomous_playtest_error",
-                    "iteration": iteration,
-                    "error": str(exc)[:240],
-                })
             if (
                 self._use_double_screenshot
                 and before_path is not None
@@ -9486,27 +9502,6 @@ class GameAgent(
                     yield self._record(AgentEvent(
                         "info", f"saved working version to {best}"
                     ))
-            elif _report_green_except_cosmetic_sprites(report):
-                # Trace 20260612_171752: ok stayed False on cosmetic sprite
-                # findings alone (ACTION_DRAWN_NOT_SPRITED) for an entire
-                # session, so a 7/7-probes playable build was never saved —
-                # best_exists=False and continuation turns had no revert
-                # anchor. Behaviorally green (all probes pass, zero errors)
-                # + only cosmetic-sprite soft_warnings → save best.html
-                # anyway; the warnings still reach the model unchanged.
-                best = self._save_best(new_html)
-                if best is not None:
-                    self._trace({
-                        "kind": "best_saved_cosmetic_only",
-                        "soft_warnings": [
-                            w[:80] for w in report.get("soft_warnings") or []
-                        ],
-                    })
-                    yield self._record(AgentEvent(
-                        "info",
-                        f"saved best.html (all probes pass, zero errors; "
-                        f"only cosmetic sprite warnings gate ok) to {best}",
-                    ))
                 # If the previous turn had a diagnose, we now know that
                 # diagnosis led to a good fix — record it as a winning
                 # mistake/fix pair for next time.
@@ -9516,6 +9511,20 @@ class GameAgent(
                         f"diagnosis worked: {self._last_diagnose[:300]}",
                     )
                     self._last_diagnose = None
+            elif _report_green_except_cosmetic_sprites(report):
+                # Keep a playable rollback candidate without accepting a
+                # build whose required art checks still fail.
+                self._rollback_candidate_html = new_html
+                self._trace({
+                    "kind": "rollback_candidate_saved",
+                    "soft_warnings": [
+                        w[:80] for w in report.get("soft_warnings") or []
+                    ],
+                })
+                yield self._record(AgentEvent(
+                    "info", "Gameplay checks passed. Silhouettes or sprite "
+                    "checks still need attention. Candidate kept for recovery.",
+                ))
 
             # ---- USER force-done shortcut ------------------------------
             # Ctrl+D wins unconditionally: ship the current passing build.
@@ -10337,6 +10346,7 @@ class GameAgent(
         self._last_drained_feedback = []
         self._previous_report_ok = None
         self._previous_report = None
+        self._rollback_candidate_html = ""
         self._iter_budget_bonus = 0
         self._consecutive_clean_iters = 0
         self._snapshot_n = 0
@@ -10516,6 +10526,9 @@ class GameAgent(
             self._trace({
                 "kind": "final_iter_test_passed",
                 "iteration": self._last_materialized_iter,
+                "probes_passed": sum(bool(probe.get("ok")) for probe in report.get("probes") or []),
+                "probes_total": len(report.get("probes") or []),
+                "drawn_asset_check": report.get("drawn_asset_check"),
             })
 
     @staticmethod

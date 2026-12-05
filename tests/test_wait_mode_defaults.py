@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -36,7 +37,7 @@ def test_wait_mode_is_effective_before_agent_exists() -> None:
     assert app._effective_step_mode() is True
 
 
-def test_loading_model_stages_next_session_in_wait_mode(monkeypatch) -> None:
+def test_loading_model_preserves_an_explicit_unattended_setting(monkeypatch) -> None:
     app = _app_stub()
     app._run_profile = "local_auto"
     app._wait_mode_requested = False
@@ -44,8 +45,19 @@ def test_loading_model_stages_next_session_in_wait_mode(monkeypatch) -> None:
 
     app._cmd_set_model("1")
 
-    assert app._run_profile == "local_manual"
-    assert app._effective_step_mode() is True
+    assert app._run_profile == "local_auto"
+    assert app._effective_step_mode() is False
+
+
+def test_wait_changes_only_when_given_a_valid_setting() -> None:
+    app = _app_stub()
+    app.agent = Mock(_step_mode=True)
+    app._cmd_toggle_wait("")
+    app._cmd_toggle_wait("of")
+    app.agent.set_step_mode.assert_not_called()
+    app._cmd_toggle_wait("off")
+    app.agent.set_step_mode.assert_called_once_with(False)
+    app.agent.set_auto_step_on_failure.assert_called_once_with(False)
 
 
 

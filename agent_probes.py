@@ -282,6 +282,8 @@ class ProbeHandlingMixin:
         comparing against x0. The setTimeout callback is empty, so the
         probe provides no behavioral signal.
         """
+        from tools import fragile_collection_growth_probe
+
         findings: list[dict] = []
         probe_names = {
             str(p.get("name", "")).strip()
@@ -361,29 +363,17 @@ class ProbeHandlingMixin:
                         f"probe `{name}` asserts `state.{counter} === 0`, "
                         "but the harness input smoke test fires control keys "
                         "BEFORE probes run — in a timed/QTE game those keys "
-                        "advance the counter, so this probe fails on a working "
-                        "game and cannot be changed once accepted. Either call "
-                        "`window.game.reset()` at the START of the probe so it "
-                        f"samples a fresh state, or assert `typeof state.{counter} "
-                        "=== 'number'` plus a progression check after dispatching "
-                        "input."
+                        "may already have advanced the counter. Put the game in the "
+                        "required starting state through its normal controls, then "
+                        "replay the action and assert its expected result. For restart, "
+                        "first make progress, use the visible restart control, and "
+                        "verify the intended initial state."
                     ),
                 })
             # run_16 bullet-hell: `const b0=state.bullets.length; await 1500ms;
             # return length>b0` fails at steady-state (94 live bullets, cull =
             # spawn). Require length>=N or a totalSpawned/fired counter instead.
-            if (
-                "setTimeout" in expr
-                and ".length" in expr
-                and re.search(
-                    r"(?:const|let|var)\s+(\w+)\s*=\s*[^;]*\.length\b",
-                    expr,
-                )
-                and re.search(
-                    r"\.length\s*>\s*\w+|\w+\s*<\s*[^;]*\.length",
-                    expr,
-                )
-            ):
+            if fragile_collection_growth_probe(expr):
                 findings.append({
                     "name": name,
                     "kind": "fragile_length_growth_probe",
@@ -616,11 +606,48 @@ class ProbeHandlingMixin:
                 if isinstance(item, dict) and item.get("expr"):
                     out.append({
                         "name": str(item.get("name") or f"probe_{i}")[:60],
-                        "expr": str(item["expr"])[:600],
+                        "expr": str(item["expr"]),
                     })
                 elif isinstance(item, str):
-                    out.append({"name": f"probe_{i}", "expr": item[:600]})
+                    out.append({"name": f"probe_{i}", "expr": item})
         return out[:8]   # cap so a chatty model can't bloat the verifier
+
+    def _eligible_probe_only_replacements(self, proposed: list[dict]) -> dict[str, dict]:
+        if not proposed or not self._current_file:
+            return {}
+        protected = {"auto_no_missing_asset_placeholders", *self._active_visual_playtest_auto_probes}
+        model_probes = [
+            probe for probe in self._probes
+            if not probe.get("harness_authored") and probe["name"] not in protected
+        ]
+        return self._probe_only_replacements(
+            {probe["name"]: probe for probe in proposed},
+            model_probes,
+            (self._previous_report or {}).get("probes") or [],
+        )
+
+    @staticmethod
+    def _probe_only_replacements(
+        proposed: dict[str, dict], previous: list[dict], last_report: list[dict],
+    ) -> dict[str, dict]:
+        """Permit edits to failing model probes while keeping the rest of the suite."""
+        from tools import _probe_has_side_effects
+
+        failed = {probe.get("name") for probe in last_report if probe.get("ok") is False}
+        linted = {item["name"] for item in ProbeHandlingMixin._lint_probes(list(proposed.values()))}
+        replacements = {}
+        for old in previous:
+            name = old["name"]
+            if name not in failed or name in linted or name not in proposed:
+                continue
+            candidate = proposed[name]
+            expr = candidate["expr"].strip()
+            if expr == old["expr"].strip() or re.fullmatch(r"(?:true|false|[01])\s*;?", expr):
+                continue
+            if _probe_has_side_effects(old["expr"]) and not _probe_has_side_effects(expr):
+                continue
+            replacements[name] = candidate
+        return replacements
 
     def _apply_impossible_probe_downgrade_to_report(self, report: dict[str, Any]) -> None:
         """Demote STRUCTURALLY-IMPOSSIBLE self-probes to non-gating advisories.
@@ -653,6 +680,8 @@ class ProbeHandlingMixin:
         `console_errors`, and any probe that reads REAL game state. Eval-error
         probes are left to `_handle_probe_eval_errors` (run just before this).
         """
+        if getattr(self.browser, "require_probe_evidence", False) is True:
+            return
         findings = self._probe_lint_findings or []
         flagged = {
             str(f.get("name"))
@@ -864,6 +893,8 @@ class ProbeHandlingMixin:
         name, drop the probe from future iterations so it stops drowning the
         model in stale harness errors.
         """
+        if getattr(self.browser, "require_probe_evidence", False) is True:
+            return
         probes = list(report.get("probes") or [])
         # C2 reconcile: keep any harness-authored self-heal probe advisory, and
         # drop it the moment the model re-emits its own probe (may mutate

@@ -467,6 +467,12 @@ def test_detect_assets_only_intent() -> None:
     assert _detect_seed_media_replace_intent(g)
     assert _detect_seed_media_replace_intent("sprites please, generate them")
     assert not _detect_seed_media_replace_intent("fix the jump collision")
+    assert not _detect_seed_media_replace_intent(
+        "I tried a fresh start. Keep the artwork. Give the player time to read the cue."
+    )
+    assert not _detect_seed_media_replace_intent("I made a fresh start while the artwork was loading.")
+    assert not _detect_seed_media_replace_intent("Do not replace the existing art.")
+    assert _detect_seed_media_replace_intent("Regenerate all 16 new character sprites.")
 
 
 def test_declared_stems_complete_ignores_orphans() -> None:

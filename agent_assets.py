@@ -6,6 +6,7 @@ Moved VERBATIM from `GameAgent` (no behavior change).
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -25,6 +26,7 @@ from assets import (
     JMR_PNG_MAX_FRAMES,
     apply_jmr_size_floor,
     try_load_image_generator,
+    write_browser_texture_pack,
 )
 from sounds import (
     generate_sounds,
@@ -155,12 +157,20 @@ class AssetGenerationMixin:
     def _jmr_png_mode_on(self) -> bool:
         return bool(getattr(self, "_jmr_png_mode", False))
 
+    def _session_uses_webgl(self) -> bool:
+        from modality import detect_fps_navigation_modality
+
+        if self._jmr_png_mode_on() or getattr(self, "_simulator_mode", False):
+            return False
+        return detect_fps_navigation_modality(
+            goal=getattr(self, "_goal", "") or "",
+            code=getattr(self, "_current_file", "") or "",
+        ) == "threejs"
+
     def _render_session_asset_prompt_block(self, paths: dict | None = None) -> str:
         """GENERATED ASSETS / JMR PNG sheet list for the next model turn."""
         if paths is None:
             paths = getattr(self, "_session_assets", None) or {}
-        if not paths:
-            return ""
         if self._jmr_png_mode_on():
             stem = getattr(self, "_jmr_png_stem", "") or jmr_title_stem(
                 getattr(self, "_goal", "") or "GAME"
@@ -168,11 +178,57 @@ class AssetGenerationMixin:
             return render_jmr_png_paths_block(
                 paths, self.out_path, stem=stem,
             )
+        if self._session_uses_webgl():
+            from urllib.parse import quote
+
+            files = re.findall(
+                r"[\w.-]+(?:/[\w.-]+)*\.glb\b",
+                f"{getattr(self, '_goal', '')}\n{getattr(self, '_current_file', '')}",
+                re.I,
+            )
+            roots = [self.out_path.parent.resolve()]
+            seed = getattr(self, "seed_file", None)
+            if seed is not None:
+                roots.append(seed.parent.resolve())
+            models = {}
+            for name in sorted(set(files)):
+                for root in roots:
+                    model_path = (root / name).resolve()
+                    if model_path.is_relative_to(root) and model_path.is_file():
+                        models[name] = model_path
+                        break
+            directory = companion_assets_dir_for_html(self.out_path)
+            bundle = directory / f"{self.out_path.stem}-textures.js"
+            names = write_browser_texture_pack(
+                {**self._session_assets, **paths}, bundle, models=models,
+            )
+            if not names and not models:
+                return ""
+            src = quote(bundle.relative_to(self.out_path.parent).as_posix())
+            instruction = (
+                "WEBGL MEDIA\n"
+                f'Load <script src="./{src}"></script> before your game script.\n'
+                "Keep the pack beside the game so opening the HTML directly works."
+            )
+            if names:
+                instruction += (
+                    "\nRead texture data URLs from window.CODING_BOX_TEXTURES. "
+                    f"Keys: {', '.join(names)}."
+                )
+            if models:
+                instruction += (
+                    "\nGive the GLB loader a data URL from window.CODING_BOX_MODELS "
+                    "instead of fetching a local model file. "
+                    f"Keys: {', '.join(sorted(models))}."
+                )
+            return instruction
         return render_asset_paths_block(paths, self.out_path)
 
     def _session_sprite_draw_contract(self) -> str:
         if self._jmr_png_mode_on():
             return self._p.generated_jmr_png_draw_contract()
+        if self._session_uses_webgl():
+            return self._p.generated_webgl_texture_contract()
         return self._p.generated_sprite_draw_contract()
 
     def _remap_session_assets_to_jmr_png(self, produced: dict) -> dict:
@@ -3296,11 +3352,13 @@ class AssetGenerationMixin:
 
                     "disk have been REPLACED with newly generated content.",
 
-                    "No JS patch is required — the existing drawImage() /",
+                    "Existing drawImage() and Audio() calls load the replacement",
 
-                    "new Audio() calls will pick up the new pixels / audio",
+                    "files on the next Chromium load. Keep those file paths.",
 
-                    "automatically on the next Chromium load.",
+                    "Continue the current correction: patch any requested behavior,",
+
+                    "animation, or layout changes, and wire newly added media below.",
 
                 ]
 

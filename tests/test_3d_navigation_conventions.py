@@ -199,6 +199,22 @@ def test_playbook_suppression_threejs_blocks_wireframe_bullet() -> None:
     assert "wireframe-minimap-radar-yaw-arrow" in suppressed
 
 
+def test_third_person_platforming_excludes_unrelated_view_and_hazard_guidance():
+    import memory
+
+    goal = "3D third-person platformer with a follow camera, moving lift, and timed hazard"
+    assert "pointer-lock-fps-look" in memory.goal_suppressed_nudges(goal)
+    assert "damped-smooth-follow" not in memory.goal_suppressed_nudges(goal)
+    suppressed = GameAgent._playbook_suppressed_bullet_ids(
+        goal=goal, active_skeleton=None, code="",
+    )
+    assert "fps-minimap-radar-yaw-arrow" in suppressed
+    assert "cascading-hazard-spawn-loop" in suppressed
+    assert "cascading-hazard-spawn-loop" not in memory.goal_suppressed_nudges(
+        goal + " with cascading barrels and ladders"
+    )
+
+
 def test_playbook_suppression_640png_blocks_inline_pixel_maps() -> None:
     suppressed = GameAgent._playbook_suppressed_bullet_ids(
         goal="TARGET=/640png JMR native: no three.js. Dig Dug maze.",

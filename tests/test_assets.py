@@ -29,6 +29,42 @@ from assets import (  # noqa: E402
 # Stub generator — writes a tiny PNG without needing torch/diffusers/CUDA
 # ---------------------------------------------------------------------------
 
+def test_browser_texture_pack_uploads_from_a_local_html_file(tmp_path):
+    from PIL import Image
+    from playwright.sync_api import sync_playwright
+    from agent_helpers import _scan_seed_media
+
+    texture = tmp_path / "tile.png"
+    Image.new("RGBA", (2, 2), "teal").save(texture)
+    bundle = tmp_path / "play-textures.js"
+    assert assets.write_browser_texture_pack({"tile": texture}, bundle) == ["tile"]
+    page = tmp_path / "play.html"
+    page.write_text(
+        '<canvas></canvas><script src="./play-textures.js"></script>', encoding="utf-8",
+    )
+    paths, *_ = _scan_seed_media(page.read_text(), tmp_path / "repair.html")
+    assert paths == {"tile": texture}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            tab = browser.new_page()
+            tab.goto(page.as_uri())
+            error = tab.evaluate(
+                """async () => {
+                    const image = new Image();
+                    image.src = window.CODING_BOX_TEXTURES.tile;
+                    await image.decode();
+                    const gl = document.querySelector('canvas').getContext('webgl');
+                    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA,
+                                  gl.RGBA, gl.UNSIGNED_BYTE, image);
+                    return gl.getError();
+                }"""
+            )
+            assert error == 0
+        finally:
+            browser.close()
+
 
 class StubGenerator:
     """Test double for ImageGenerator.
@@ -835,6 +871,41 @@ class Img2ImgStubGenerator:
         return f.name
 
 
+def test_repeating_surface_uses_an_opaque_cache_separate_from_sprite(tmp_path):
+    from PIL import Image, ImageDraw
+
+    source = tmp_path / "source.png"
+    with Image.new("RGB", (64, 64), "#ededed") as image:
+        ImageDraw.Draw(image).rectangle((8, 8, 55, 55), fill="#526449")
+        image.save(source)
+
+    class Generator:
+        def __init__(self):
+            self.prompts = []
+
+        def generate(self, prompt):
+            self.prompts.append(prompt)
+            return str(source)
+
+    generator = Generator()
+    specs = [
+        {"name": "ground", "prompt": "seamless stone tile texture", "size": (64, 64)},
+        {"name": "tree", "prompt": "small tree sprite", "size": (64, 64)},
+    ]
+    for session in ("first", "second"):
+        paths = generate_assets(
+            specs, tmp_path / session, cache_dir=tmp_path / "cache",
+            image_generator=generator,
+        )
+        with Image.open(paths["ground"]) as texture:
+            assert texture.convert("RGBA").getpixel((0, 0)) == (237, 237, 237, 255)
+        with Image.open(paths["tree"]) as sprite:
+            assert sprite.convert("RGBA").getpixel((0, 0))[3] == 0
+    assert len(generator.prompts) == 2
+    assert "opaque texture" in generator.prompts[0]
+    assert "transparent background" in generator.prompts[1]
+
+
 def test_generate_assets_pose_frame_uses_txt2img_merged(tmp_path):
     """A from_image pose frame is rendered as TXT2IMG with the parent's
     character prompt merged with the pose clause — NOT img2img. img2img at
@@ -1202,3 +1273,13 @@ def test_deferred_sound_pass_does_not_flag_phantom_asset_format_error() -> None:
 
     src = inspect.getsource(GameAgent._maybe_generate_assets_and_sounds)
     assert "if _want_assets and not asset_specs and _ASSETS_OPEN_RE.search" in src
+
+
+def test_strip_idle_pose_preserves_character_and_style():
+    from assets import _strip_idle_orientation_locks
+
+    idle = ("illustrated duelist in a jade gi, standing guard stance, "
+            "both feet planted, facing screen right, clean outline")
+    assert _strip_idle_orientation_locks(idle) == (
+        "illustrated duelist in a jade gi, facing screen right, clean outline"
+    )

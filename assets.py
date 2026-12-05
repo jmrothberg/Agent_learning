@@ -1960,11 +1960,24 @@ _IDLE_ORIENTATION_LOCK_RE = re.compile(
 )
 
 
+_IDLE_POSE_CLAUSE_RE = re.compile(
+    r"^(?:standing (?:idle|still|upright|guard stance|at rest)|"
+    r"idle(?: pose| stance| animation)?|neutral (?:pose|stance)|"
+    r"(?:both )?feet planted(?: on the ground)?|"
+    r"(?:both )?arms (?:at (?:their |his |her )?sides|resting at (?:their |his |her )?sides))$",
+    re.IGNORECASE,
+)
+
+
 def _strip_idle_orientation_locks(prompt: str) -> str:
-    """Remove idle orientation clamps so pose clauses can change facing/tilt."""
+    """Remove explicit idle pose clauses that contradict the derived action."""
     if not prompt:
         return prompt
-    cleaned = _IDLE_ORIENTATION_LOCK_RE.sub("", prompt)
+    identity = ", ".join(
+        clause.strip() for clause in prompt.split(",")
+        if not _IDLE_POSE_CLAUSE_RE.fullmatch(clause.strip())
+    )
+    cleaned = _IDLE_ORIENTATION_LOCK_RE.sub("", identity)
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+,", ",", cleaned).strip(" ,")
     return cleaned or prompt
@@ -2108,11 +2121,28 @@ def generate_assets(
         size = spec.get("size") or _parse_size(_default_size_for_prompt(prompt))
         from_image = spec.get("from_image")
         strength = spec.get("strength")
+        repeating_surface = (
+            not from_image
+            and re.search(r"\b(?:tileable|seamless|repeating|edge[- ]to[- ]edge)\b", prompt, re.I)
+            and re.search(r"\b(?:tile|texture|surface|material)\b", prompt, re.I)
+            and not re.search(r"\btransparent background\b", prompt, re.I)
+        )
+        parent_prompt = (
+            prompt_by_name.get(from_image)
+            or prompt_by_name.get(_safe_filename(from_image))
+            or ""
+        ) if from_image else ""
+        parent_identity = _strip_idle_orientation_locks(parent_prompt)
         # Append background suffix for sprite assets (not full-bleed backgrounds).
         # FLUX2 klein: solid white (not "transparent" — it draws checkerboard).
         # Z-Image: transparent hint + chroma-key safety net below.
         gen_prompt = prompt
-        if not _is_full_bleed_asset_name(name):
+        if repeating_surface:
+            gen_prompt = (
+                f"{prompt}, opaque texture fills the entire image, "
+                "no margin, no border or backdrop"
+            )
+        elif not _is_full_bleed_asset_name(name):
             gen_prompt = _ensure_sprite_bg_prompt(gen_prompt, image_generator)
         # Sprite facing/orientation is NOT pinned or rewritten here — that
         # convention now lives in the playbook (directional-art-faces-right),
@@ -2126,10 +2156,10 @@ def generate_assets(
                 parent_sig = f"{parent_path.stat().st_size}:{int(parent_path.stat().st_mtime)}"
             except OSError:
                 parent_sig = "missing"
-            cache_basis = f"{model_id}|img2img|{from_image}|{parent_sig}|{strength}|{prompt}|{size}"
+            cache_basis = f"{model_id}|img2img|{from_image}|{parent_sig}|{strength}|{parent_identity}|{prompt}|{size}"
             key = hashlib.sha256(cache_basis.encode("utf-8")).hexdigest()[:32]
         else:
-            key = _cache_key(model_id, prompt, size)
+            key = _cache_key(model_id, gen_prompt if repeating_surface else prompt, size)
         # Cache filename: human-readable `<name>__<hash6>.png`. The
         # 6-char hash slice keeps the cache deterministic (same prompt
         # + size = same file = cache hit) while letting you scan
@@ -2153,7 +2183,7 @@ def generate_assets(
             # Re-chroma cached sprites so older white/checkerboard caches
             # become RGBA transparent (pipeline upgrade must not require
             # manual cache wipes).
-            if not _is_full_bleed_asset_name(name):
+            if not repeating_surface and not _is_full_bleed_asset_name(name):
                 try:
                     from PIL import Image
                     with Image.open(cache_path) as src_img:
@@ -2188,7 +2218,7 @@ def generate_assets(
         # Cross-session library lookup — only for root assets (img2img
         # children depend on session-local parents). Returns the path
         # of a semantically-similar prior-session asset, or None.
-        if library is not None and not from_image:
+        if library is not None and not from_image and not repeating_surface:
             try:
                 hit = library.retrieve(
                     prompt=prompt,
@@ -2226,11 +2256,6 @@ def generate_assets(
             # frame's pose clause, on the FIXED seed — same character, real
             # pose. parent prompt carries the character + style so the frame
             # matches; this frame's prompt carries the pose.
-            parent_prompt = (
-                prompt_by_name.get(from_image)
-                or prompt_by_name.get(_safe_filename(from_image))
-                or ""
-            )
             # Pose clause FIRST. Prepending parent then pose (old order) left
             # idle orientation locks like "facing straight up" dominating the
             # prompt — 1942 run_13 bank/roll frames came back ~97% identical
@@ -2238,9 +2263,8 @@ def generate_assets(
             # the NEW pose, keep parent as character/style trailing context.
             # Also strip idle orientation phrases from the parent so they
             # cannot cancel bank/tilt/roll wording in the pose clause.
-            if parent_prompt:
-                parent_for_merge = _strip_idle_orientation_locks(parent_prompt)
-                merged = f"{prompt}, {parent_for_merge}" if prompt else parent_for_merge
+            if parent_identity:
+                merged = f"{prompt}, {parent_identity}" if prompt else parent_identity
             else:
                 merged = prompt
             if from_image not in out and from_image not in prompt_by_name:
@@ -2291,27 +2315,23 @@ def generate_assets(
             with Image.open(gen_path) as src_img:
                 src_img.load()
                 stat["native_size"] = [src_img.width, src_img.height]
-                keyed, ck_stats = _resize_and_chroma_sprite(src_img, size)
-                # 1.3: chroma-key → real RGBA alpha (transparent background).
-                stat["bg_color"] = (
-                    list(ck_stats["bg_color"])
-                    if ck_stats["bg_color"] is not None else None
-                )
-                stat["alpha_pixel_ratio"] = ck_stats["alpha_pixel_ratio"]
-                if ck_stats.get("checkerboard_bg"):
-                    stat["checkerboard_bg"] = ck_stats["checkerboard_bg"]
-                if (
-                    not _is_full_bleed_asset_name(name)
-                    and ck_stats["alpha_pixel_ratio"] < 0.15
-                ):
-                    stat["checkerboard_bg_suspect"] = True
-                # run_18: mid-alpha + will be rechecked by tools opaque-edge gate
-                if (
-                    not _is_full_bleed_asset_name(name)
-                    and 0.15 <= float(ck_stats["alpha_pixel_ratio"]) <= 0.85
-                ):
-                    stat["partial_alpha_character_candidate"] = True
-                keyed.save(cache_path, format="PNG")
+                if repeating_surface:
+                    src_img.convert("RGB").resize(size, Image.LANCZOS).save(cache_path, format="PNG")
+                else:
+                    keyed, ck_stats = _resize_and_chroma_sprite(src_img, size)
+                    stat["bg_color"] = (
+                        list(ck_stats["bg_color"])
+                        if ck_stats["bg_color"] is not None else None
+                    )
+                    stat["alpha_pixel_ratio"] = ck_stats["alpha_pixel_ratio"]
+                    if ck_stats.get("checkerboard_bg"):
+                        stat["checkerboard_bg"] = ck_stats["checkerboard_bg"]
+                    if not _is_full_bleed_asset_name(name):
+                        if ck_stats["alpha_pixel_ratio"] < 0.15:
+                            stat["checkerboard_bg_suspect"] = True
+                        elif ck_stats["alpha_pixel_ratio"] <= 0.85:
+                            stat["partial_alpha_character_candidate"] = True
+                    keyed.save(cache_path, format="PNG")
             _link_or_copy(cache_path, target_path)
             out[name] = target_path.resolve()
             # Derived-frame sanity: if this asset was chained from a parent
@@ -2425,7 +2445,7 @@ def generate_assets(
             # Admit root-prompt sprites to the cross-session library.
             # We skip img2img children because their value is tied to a
             # session-specific parent that isn't admitted.
-            if library is not None and not from_image:
+            if library is not None and not from_image and not repeating_surface:
                 try:
                     library.admit(
                         prompt=prompt,
@@ -2905,6 +2925,40 @@ def _filter_existing_assets(
             flush=True,
         )
     return kept
+
+
+def write_browser_texture_pack(
+    asset_paths: dict[str, Path], output: Path, *, models: dict[str, Path] | None = None,
+) -> list[str]:
+    """Package WebGL media as a data-only script for stock file:// browsers."""
+    from base64 import b64encode
+    from os.path import relpath
+
+    textures = {}
+    sources = {}
+    for name, path in _filter_existing_assets(asset_paths).items():
+        if Path(path).suffix.lower() == ".png":
+            encoded = b64encode(Path(path).read_bytes()).decode("ascii")
+            textures[name] = f"data:image/png;base64,{encoded}"
+            sources[name] = Path(relpath(path, output.parent)).as_posix()
+    model_urls = {}
+    for name, path in (models or {}).items():
+        try:
+            encoded = b64encode(path.read_bytes()).decode("ascii")
+        except OSError:
+            continue
+        model_urls[name] = "data:model/gltf-binary;base64," + encoded
+    if textures or model_urls:
+        contents = (
+            "// source-pngs: " + json.dumps(sources) + "\n"
+            "window.CODING_BOX_TEXTURES = " + json.dumps(textures) + ";\n"
+        )
+        if model_urls:
+            contents += "window.CODING_BOX_MODELS = " + json.dumps(model_urls) + ";\n"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if not output.is_file() or output.read_text(encoding="utf-8") != contents:
+            output.write_text(contents, encoding="utf-8")
+    return list(textures)
 
 
 def render_asset_paths_block(

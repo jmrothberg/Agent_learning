@@ -284,7 +284,7 @@ def test_lint_probe_syntax_catches_bracket_imbalance():
 def test_hotspot_alignment_err_includes_viewport_coords():
     src = Path(__file__).parent.parent.joinpath("tools.py").read_text()
     assert "viewport click" in src
-    assert "gbox() mapper" in src
+    assert "produced no scene, inventory, or dialogue change" in src
 
 
 def test_chat_feedback_ledger_is_write_honest():

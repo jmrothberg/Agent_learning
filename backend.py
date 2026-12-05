@@ -2287,7 +2287,8 @@ class MLXServerBackend(Backend):
         # pass kwargs so effort is medium, not native xhigh. `_stage` (harness
         # turn stage, never sent on the wire) drops fix turns to low.
         stage = opts.get("_stage")
-        if cluster and stage in ("first_build", "plan", "fix", "patch", "user_correction"):
+        cluster_prefix = _mlx_cluster_prefix(self.info.model)
+        if cluster_prefix == "MLX_CLUSTER" and stage in ("first_build", "plan", "fix", "patch", "user_correction"):
             # GLM renders this setting before the first message. Preserve the
             # normal configured effort across coding turns for prefix reuse.
             stage = None
@@ -2300,8 +2301,12 @@ class MLXServerBackend(Backend):
             body["chat_template_kwargs"] = dict(think_kw)
             if "reasoning_effort" in think_kw:
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
-            if "enable_thinking" in think_kw and _mlx_cluster_prefix(self.info.model) == "MLX_DEEPSEEK_CLUSTER":
+            if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
                 body["enable_thinking"] = think_kw["enable_thinking"]
+                if stage == "plan" and body["enable_thinking"] and requested_think_level() in ("low", "medium"):
+                    # The short structured plan needs room to reach its tags.
+                    # Reserve that room without capping reasoning on the build.
+                    body["reasoning_budget_tokens"] = 1536
 
         started = time.monotonic()
         parts: list[str] = []
@@ -4043,7 +4048,8 @@ def _mlx_server_endpoint_url() -> str:
         return "http://127.0.0.1:8080"
     if not raw.startswith("http"):
         raw = "http://" + raw
-    return raw
+    # The HTTP client appends /v1 to the server root.
+    return raw.removesuffix("/v1")
 
 
 def _mlx_endpoint() -> str:

@@ -114,12 +114,19 @@ PROBES_FORMAT = FormatSpec(
         "unless your code sets `window.simulateClick = ...`. Prefer "
         "dispatching KeyboardEvent / PointerEvent / clicking a real DOM "
         "button inline inside the probe.",
+        "For a player-facing requirement, enter play as instructed on "
+        "the title screen, use the advertised controls and observe the result. "
+        "A staged setup can isolate a case, but never "
+        "set the value you are asserting or call a shortcut that skips the "
+        "behavior being tested. Describe staged checks as component checks.",
     ],
     guidelines_small=[
         "Probes that reference globals (state, player, etc.) MUST exist on "
         "window — either expose them (e.g. `window.state = state`) or use "
         "DOM / canvas-pixel checks instead. No bare helpers "
         "(`simulateClick`) unless on window.",
+        "Verify player actions through their advertised controls. "
+        "Do not set the result a probe is supposed to verify.",
     ],
 )
 
@@ -286,8 +293,9 @@ ASSETS_FORMAT = FormatSpec(
         "saying photo-real), describe DETAILED high-resolution ILLUSTRATED "
         "2D sprites — crisp shading, clean outline, transparent background "
         "— NOT blocky '8-bit' / 'pixel-art' unless the goal explicitly asks "
-        "for retro / 8-bit / pixel style. Always use transparent backgrounds "
-        "for game sprites.",
+        "for retro / 8-bit / pixel style. A moving sprite should show only "
+        "its subject on a transparent background. Keep roads, floors, skies "
+        "and scenery in the scene artwork so nothing travels with the sprite.",
         "Optional `size` is a string (\"64x64\", \"256x192\") or an int "
         "(square). Media mode default 512 px square — the game downscales "
         "at draw time. In /640png, `size` IS the on-screen size (blitSpr "
@@ -363,6 +371,8 @@ ASSETS_FORMAT = FormatSpec(
         "sprite (npc_*, item_*, prop_*) and a hotspot {art,x,y,w,h}; the "
         "game draws sprite(h.art) at the hotspot rect so clicks match the "
         "picture without measuring the PNG.",
+        "Request seamless, opaque tiles for connected ground and wall surfaces. "
+        "Draw adjoining tiles together at normal play size and look for gaps.",
     ],
     guidelines_small=[
         "EMIT <assets> for any canvas game with visual entities the player "
@@ -374,7 +384,8 @@ ASSETS_FORMAT = FormatSpec(
         "(magenta MISSING box only until the image is ready). three.js must "
         "not TextureLoader a relative file:// PNG — use the harness path "
         "(data-URL or the injected loader). Match the ART STYLE to the goal "
-        "(pixel-art only if the goal asks for retro). Transparent backgrounds. "
+        "(pixel-art only if the goal asks for retro). Transparent sprite backdrops, "
+        "opaque seamless tiles for continuous surfaces. "
         "Same `name` mid-session re-renders in place; do NOT replace a sprite "
         "with procedural drawing on an art-change request.",
         "ANIMATION: seed every motion frame from the idle base with "
@@ -572,40 +583,23 @@ ALL_FORMATS: list[FormatSpec] = [
 # --- cross-cutting rules ---------------------------------------------------
 
 HARD_RULES: list[str] = [
-    "Single-file: HTML + CSS + JavaScript in ONE file. There is only ONE "
-    "file the harness loads.",
-    "Vanilla JS by default. CDN <script src=\"...\"> tags are allowed for "
-    "Phaser, three.js, kontra.js etc. when warranted. NO bundlers, NO "
-    "node_modules.",
-    "For three.js/WebGL, output must run in normal browser file:// "
-    "(no harness-only security flags).",
+    "One file with HTML, CSS, and vanilla JS. CDN scripts may load "
+    "libraries such as Phaser or three.js. No bundlers or node_modules.",
+    "Games using three.js/WebGL must open from file:// with standard browser security.",
     "Drive animation with requestAnimationFrame (RAF), never setInterval.",
-    "Keyboard input: e.code values ('ArrowUp', 'KeyW', 'Space'), NOT "
-    "e.key (layout-dependent), NOT e.keyCode (deprecated). Listen on "
-    "window. Call e.preventDefault() for arrow keys + space.",
-    "Wire mouse / pointer / touch input where it makes sense.",
-    "Always include a visible score, instructions, and a clear way to "
-    "lose AND restart.",
-    "Wrap your frame loop body in try / catch that logs to console.error "
-    "so the harness sees crashes instead of a silently frozen game.",
-    "Never write to localStorage on first load without a feature-detect.",
-    "Use device-pixel-ratio canvas scaling so HiDPI displays aren't blurry.",
-    "Grids, mazes, tilemaps, dungeons, level data: if the layout is larger "
-    "than 16 rows OR 16 columns, write a deterministic seeded generator "
-    "function (e.g. function buildMaze(w, h, seed){...}) instead of inlining "
-    "a literal 2D array. Inlining large literals causes local LLMs to fall "
-    "into token-repetition loops mid-stream — the harness will reject the "
-    "response and the work is wasted. Reset any module-level timer, "
-    "counter, or cooldown variable (e.g. lastFireTime, lastSpawnTime) "
-    "inside reset() so restart actually restarts.",
+    "Listen on window with e.code ('ArrowUp', 'KeyW', 'Space'). Prevent "
+    "default scrolling for game keys. Support pointer/touch where appropriate.",
+    "Show the score and loss condition. Catch frame-loop errors and log them.",
+    "Feature-detect localStorage before use. Scale canvas for devicePixelRatio.",
+    "Generate grids with a deterministic seed when either dimension exceeds 16. "
+    "Reset all timers, counters, and cooldowns in reset().",
     # Added 2026-05-21 — most common probe failure across May 20-21 traces
     # (pac, dk, sf, doom, FPS). Tight phrasing so small-model prompt stays
     # under the 6KB target verified by test_prompt_size.
-    "Expose state on window: `window.state = state` (required — probes "
-    "read `window.state` first); `window.gameState = state` is an accepted "
-    "alias. Also `window.game = { reset }`. Probes call "
-    "`window.state.score`, `window.game.reset()` — un-exposed state fails "
-    "probes even when the game works.",
+    "Expose `window.state = state` (or `window.gameState = state`) "
+    "and `window.game = { reset }` for browser checks.",
+    "For click-only canvas games, expose current visible targets through "
+    "`window.__harnessHotspotCenters()` as `[{id,cx,cy}]` in canvas coordinates.",
     # Added 2026-07-01 — harness asset-settle poll (tools.py) waits on
     # window._assetsReady before sampling drawImage events.
     # 2026-10-12 — qwen3.8 lean prompts used to say only "await img.decode()",
@@ -1055,7 +1049,13 @@ def build_system_prompt(
         _hard = HARD_RULES_SIMULATOR
     else:
         _hard = HARD_RULES
-    hard_rules_block = _bulleted(_hard)
+    hard_rules_block = _bulleted([
+        *_hard,
+        "Show the objective, start action, and controls before play. Keep help available during play.",
+        "Wait for the player's start action before consuming time or lives.",
+        "Show the earned result and how to restart. If the game saves, "
+        "reopen it and verify the change and visible progress both persist.",
+    ])
     anti_patterns_block = _bulleted(ANTI_PATTERNS)
     # Mid-tier trim: drop the <anti-patterns> block entirely. The
     # <hard-rules> block above already covers the highest-priority
@@ -1440,32 +1440,20 @@ def _detect_audio_intent(goal: str) -> list[str]:
 
 
 def _detect_seed_media_replace_intent(goal: str) -> bool:
-    """True when goal asks to create/replace/regenerate media (any wording).
+    """Recognize a request to replace media as part of the same phrase."""
+    import re
 
-    Genre-free media nouns + make/new/regen verbs — NOT a keep-code phrase
-    list. Used with seed declared PATHS coverage; folder may be missing.
-    """
-    if not goal:
-        return False
-    gl = goal.lower()
-    has_media = any(
-        t in gl
-        for t in (
-            "asset", "assets", "sprite", "sprites", "png", "graphics",
-            "art", "image", "images",
-        )
-    )
-    # "creat" catches typo "creat all new assets"; "make new" / "generate"
-    wants = any(
-        t in gl
-        for t in (
-            "creat", "regen", "regenerate", "replace", "generate",
-            "redo", "rebuild", "recreate", "fresh",
-            "new asset", "new assets", "new sprite", "new sprites",
-            "all new", "make new", "make assets", "make sprites",
-        )
-    )
-    return bool(has_media and wants)
+    media = r"(?:assets?|sprites?|pngs?|graphics|art(?:work)?|images?|textures?)"
+    verb = r"(?:create?|regen(?:erate)?|replace|generate|redo|rebuild|recreate|make)"
+    modifiers = r"(?:(?:all|the|some|a|an|of|new|fresh|existing|current|original|missing|better|game|character|player|enemy|background|\d+)\s+){0,5}"
+    for phrase in re.split(r"[.!?\n]+", (goal or "").lower()):
+        if re.search(rf"\b(?:don't|do not|never)\s+{verb}\b", phrase):
+            continue
+        if re.search(rf"\b{verb}\s+{modifiers}{media}\b|\b(?:new|fresh)\s+{media}\b", phrase):
+            return True
+        if re.search(rf"\b{media}(?:\s+please)?\s*,?\s+{verb}\s+(?:it|them|those|these)\b", phrase):
+            return True
+    return False
 
 
 def _detect_assets_only_intent(goal: str) -> bool:
@@ -1544,7 +1532,7 @@ _QTE_KEYWORDS = frozenset({
 _SPATIAL_ALIGNMENT_KEYWORDS = frozenset({
     "hotspot", "hotspots", "point-and-click", "pointclick", "monkey",
     "inventory", "qte", "quick-time", "quicktime", "dragons-lair", "dragon",
-    "lair", "duck", "jump", "sword", "hazard", "telegraph", "clickable",
+    "lair", "telegraph", "clickable",
     "point-and-click", "adventure", "cutscene", "peril",
 })
 
@@ -1918,6 +1906,17 @@ def _detect_multi_frame_intent(goal: str) -> list[str]:
 # memory/prompt_library.jsonl — never a title→hint table here.
 
 
+def goal_uses_inline_media(goal: str) -> bool:
+    """Recognize an explicit request to avoid separate media generation."""
+    import re
+
+    return bool(re.search(
+        r"\b(?:no|without)\b[^.\n;]{0,48}\bseparate "
+        r"(?:asset or sound|asset and sound|media) generation\b",
+        goal or "", re.IGNORECASE,
+    ))
+
+
 def plan_instruction(
     *,
     reference_block: str = "",
@@ -2011,6 +2010,9 @@ def plan_instruction(
         audio_keywords = _detect_audio_intent(goal)
         video_keywords = _detect_video_intent(goal)
         qte_keywords = _detect_qte_intent(goal)
+    inline_media = goal_uses_inline_media(goal)
+    if inline_media:
+        art_keywords = audio_keywords = video_keywords = ()
     art_nudge = ""
     illustrated_sprite_nudge = ""
     if art_keywords:
@@ -2031,6 +2033,7 @@ def plan_instruction(
     if (
         not (simulator_mode and not jmr_png_mode)
         and not from_seed
+        and not inline_media
         and not wireframe_keywords
         and not art_keywords
     ):
@@ -2139,6 +2142,7 @@ def plan_instruction(
     scope_nudge = ""
     if (
         not (simulator_mode and not jmr_png_mode)
+        and not inline_media
         and heavy_logic_keywords
         and (art_keywords or threed_keywords)
     ):
@@ -2163,7 +2167,7 @@ def plan_instruction(
     # heavy-logic keywords match.
     multi_frame_nudge = ""
     if (
-        multi_frame_keywords and not scope_nudge
+        multi_frame_keywords and not scope_nudge and not inline_media
         and not simulator_mode and not jmr_png_mode
     ):
         mf_kws = ", ".join(repr(k) for k in multi_frame_keywords)
@@ -2253,6 +2257,14 @@ def plan_instruction(
         _plan_src = PLAN_INSTRUCTION_SIMULATOR
     else:
         _plan_src = PLAN_INSTRUCTION
+        if inline_media:
+            before_media, _, media = _plan_src.partition("EXPECTED — emit an <assets>")
+            _, _, examples = media.partition("PLAN QUALITY")
+            _plan_src = (
+                before_media.replace("and optional <assets>/<sounds>/<videos>", "and no media tags")
+                + "Create visuals and audio in the game code. Do not request separate media.\n\n"
+                + "PLAN QUALITY" + examples
+            )
     plan_core = _plan_src.replace("{input_moves_player_probe}", movement_probe)
 
     body = (
@@ -2336,6 +2348,9 @@ STRUCTURAL probes check that things EXIST (cheap sanity). Examples:
   - {"name":"ship_visible",   "expr":"window.state && state.player && state.player.x>=0 && state.player.x<=800"}
   - {"name":"non_blank",      "expr":"(()=>{const c=document.querySelector('canvas');if(!c||!c.width||!c.height)return false;try{return c.toDataURL().length>200;}catch(e){return true;}})()"}
 
+Name opening-screen checks with the suffix `_before_play` so the harness
+opens a fresh page for them. Gameplay checks run after the start control.
+
 DYNAMIC probes check that the game actually PLAYS — they simulate an
 input and assert a state DELTA over time. Structural probes alone are
 NOT enough: a game that renders a static HUD and never responds to a
@@ -2343,13 +2358,12 @@ key passes every structural probe. You MUST include at least 1 to 2
 dynamic probes. Copy this template and swap in your real control key
 and state path:
   - {"name":"input_moves_player", "expr":"{input_moves_player_probe}"}
-  - {"name":"score_on_forced_event", "expr":"(async()=>{/* CAUSE the event first — e.g. place food on next cell / enemy on crosshair with hp=1, then key — never idle-wait */ const s0=state.score; /* setup + input here */; await new Promise(r=>setTimeout(r,400)); return state.score>s0;})()"}
 A dynamic probe records a value, dispatches the input (KeyboardEvent
-keydown/keyup with the e.code your game listens for, or calls an
-exposed control like window.game.fire()), `await`s a short timeout so a
-frame advances, then returns whether the value changed. Do NOT bare-
-wait for score/food/kill/collision — FORCE the precondition (food cell,
-enemy on crosshair + hp=1, clear serving), then assert.
+keydown/keyup with the e.code the game advertises, or clicks the visible
+control), waits for the game to react, then checks the specific result.
+Use the real starting scene and route to test player-facing behavior. A
+component probe may arrange a reproducible starting situation, but must
+let the actual game action produce the outcome being asserted.
 
 Probes that reference globals (state, player, etc.) MUST exist on
 window — either expose them (e.g. `window.state = state`) or use DOM /
@@ -2357,8 +2371,11 @@ canvas-pixel checks instead. Aim for 3 to 5 short probes. Use one
 structural smoke check and spend the rest on the most important player
 actions. Give each behavior its own condition. Movement or a higher
 score alone cannot pass a check for a different required behavior.
-Arrange the starting situation, perform the action, then assert its
-specific visible or state effect.
+Observe the starting situation, perform the action, then assert its
+specific visible or state effect. For a preallocated pool, count active
+objects or observe the event itself. The array length is capacity and
+cannot prove an object spawned. For a player-triggered launch or toggle,
+check the idle state first, then apply the actual control and check its effect.
 
 SELF-CONTAINED PROBES — never call bare helpers (`simulateClick`,
 `distTo`) unless attached to `window`. Prefer inline KeyboardEvent /
@@ -2529,6 +2546,17 @@ def generated_jmr_png_draw_contract() -> str:
     )
 
 
+def generated_webgl_texture_contract() -> str:
+    return (
+        "WEBGL ART: bind the generated art to actual meshes, billboards and "
+        "materials. Load each generated texture from its data URL in "
+        "window.CODING_BOX_TEXTURES, as listed with the assets. "
+        "Open the game through its normal start control in a stock browser and "
+        "verify that the textured world is visible. A visible HUD alone is "
+        "insufficient when the ground, walls or objects are black."
+    )
+
+
 def generated_sprite_draw_contract() -> str:
     """Genre-free draw contract injected when session assets exist."""
     return (
@@ -2586,6 +2614,11 @@ def first_build_instruction(
     jmr_png_mode = _effective_jmr_png_mode(goal, jmr_png_mode)
     if _raw_jmr and not jmr_png_mode:
         simulator_mode = True
+    from modality import detect_fps_navigation_modality
+
+    webgl = not (simulator_mode or jmr_png_mode) and (
+        detect_fps_navigation_modality(goal=goal, code=seed_html) == "threejs"
+    )
     seed_html = _scrub_seed_paths(
         seed_html,
         current_asset_dir=current_asset_dir,
@@ -2627,6 +2660,11 @@ def first_build_instruction(
                 "look). Do NOT ship solid colored squares as towers/"
                 "enemies/ships and \"fix art later\" — art and gameplay "
                 "together on turn 1. Keep maps compact (8×8..32×32)."
+            )
+        elif webgl:
+            seed_framing = (
+                "Use the seed only for reusable setup. Render the world with "
+                "the requested 3D view and bind the available art to its surfaces."
             )
         elif has_generated_assets:
             seed_framing = (
@@ -2670,11 +2708,12 @@ def first_build_instruction(
         )
     asset_contract = ""
     if has_generated_assets:
-        _contract = (
-            generated_jmr_png_draw_contract()
-            if jmr_png_mode
-            else generated_sprite_draw_contract()
-        )
+        if jmr_png_mode:
+            _contract = generated_jmr_png_draw_contract()
+        elif webgl:
+            _contract = generated_webgl_texture_contract()
+        else:
+            _contract = generated_sprite_draw_contract()
         asset_contract = _contract + "\n\n"
     canvas_example = (
         '<canvas width="640" height="480">'
@@ -2756,6 +2795,11 @@ def seed_build_instruction(
         "preserve the user's structure. Send a complete <html_file> "
         "ONLY if the goal genuinely requires structural changes patches "
         "can't reasonably express.\n\n"
+        "For a focused player correction, change the behavior the player "
+        "described and preserve the behavior around it. Check the reported "
+        "action in context, including what happens immediately before and "
+        "after it. A passing score or status alone cannot confirm a visual "
+        "or animation correction.\n\n"
         # DK trace 20260514_104131 fix: in /seed sessions the Phase-A
         # probes were authored BEFORE the model could see the file, so
         # 4/5 referenced state property names (`state.grid`,

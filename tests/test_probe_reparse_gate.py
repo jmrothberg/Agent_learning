@@ -178,3 +178,24 @@ def test_seed_build_instruction_preserves_existing_anchors():
     assert "PREFER one or more <patch>" in p
     assert "EXISTING FILE:" in p
     assert "<html>x</html>" in p
+
+
+def test_probe_only_reply_repairs_failed_checks_without_replacing_passing_checks():
+    from agent_probes import ProbeHandlingMixin
+
+    previous = [
+        {"name": "reaction", "expr": "(async()=>{await trigger();return state.score>0;})()"},
+        {"name": "restart", "expr": "state.score===0"},
+    ]
+    result = [{"name": "reaction", "ok": False}, {"name": "restart", "ok": True}]
+    replacement = {
+        "name": "reaction",
+        "expr": "(async()=>{await waitForCue();await trigger();return state.score>0;})()",
+    }
+    changes = {"reaction": replacement, "restart": {"name": "restart", "expr": "false"}}
+    assert ProbeHandlingMixin._probe_only_replacements(changes, previous, result) == {
+        "reaction": replacement,
+    }
+    for weakest in ("true", "state.score>0", previous[0]["expr"]):
+        changes["reaction"] = {"name": "reaction", "expr": weakest}
+        assert ProbeHandlingMixin._probe_only_replacements(changes, previous, result) == {}

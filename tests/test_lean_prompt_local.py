@@ -169,7 +169,7 @@ def test_qwen36_27b_is_detected_as_vlm():
 def test_allroles_help_no_longer_claims_separate_architect_pass():
     import tui_help
     arch = "\n".join(tui_help.help_topic_lines("architect") or [])
-    assert "does NOT add a second planning generation" in arch
+    assert "separate planner still uses that one turn" in arch
     allroles = "\n".join(tui_help.help_topic_lines("allroles") or []).lower()
     assert "/critic" in allroles
     assert "vlm-critique" in allroles or "vision" in allroles

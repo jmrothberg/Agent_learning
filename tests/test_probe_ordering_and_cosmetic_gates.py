@@ -124,7 +124,7 @@ def test_consecutive_side_effecting_probes_reset_between():
     prior side-effecting probe resets the game first (when reset() exists) so
     a leftover mid-animation state can't block the next probe's clicks."""
     src = inspect.getsource(tools_module.LiveBrowser.load_and_test)
-    i = src.index("if is_effectful and effectful_run_so_far:")
+    i = src.index("if is_effectful and (effectful_run_so_far")
     # Window widened (run_10 fix added an explanatory comment + KeyR fallback).
     block = src[i:i + 2000]
     # Calls game.reset()/restart() and waits a beat before running the probe.
@@ -142,7 +142,7 @@ def test_probe_isolation_falls_back_to_keyr_restart():
     restores a clean opening state (cube_recolors was poisoned by
     input_moves_player's earlier hop)."""
     src = inspect.getsource(tools_module.LiveBrowser.load_and_test)
-    i = src.index("if is_effectful and effectful_run_so_far:")
+    i = src.index("if is_effectful and (effectful_run_so_far")
     block = src[i:i + 2000]
     assert "code:'KeyR'" in block
     assert "'keyR'" in block
@@ -279,12 +279,11 @@ def test_no_probes_or_no_softs_disqualify():
     assert _report_green_except_cosmetic_sprites(r) is False
 
 
-def test_agent_save_site_wires_cosmetic_fallback():
+def test_cosmetic_fallback_keeps_rollback_without_accepting():
     src = GameAgent.run_loop_inspect_source()
     assert "elif _report_green_except_cosmetic_sprites(report):" in src
-    # Degraded save is traced so the run jsonl shows WHY best.html exists
-    # despite ok=False.
     i = src.index("elif _report_green_except_cosmetic_sprites(report):")
-    block = src[i:i + 1200]
-    assert "_save_best(new_html)" in block
-    assert "best_saved_cosmetic_only" in block
+    block = src[i:].split("# ---- USER force-done shortcut", 1)[0]
+    assert "self._rollback_candidate_html = new_html" in block
+    assert "rollback_candidate_saved" in block
+    assert "_save_best(" not in block

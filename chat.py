@@ -16,13 +16,13 @@ Layout (Claude-Code-style):
 The actual playable game opens in a real Chromium window beside the terminal
 (LiveBrowser, headless=False). You arrange the windows side by side.
 
-Type /help for slash commands; /help topics for the detail pages (tui_help.py).
+Type /help for the normal workflow and /help commands for the full reference.
 
 Model selection (when you press Enter on your game idea):
   1. backend.detect_backend() defaults to MLX on macOS (Apple GPU) unless
      you set LLM_BACKEND or use /backend. Flash /load auto-starts oMLX.
-     MLX picks load on oMLX so other processes share one weight copy
-     (/critic auto ON). If oMLX is down, chat starts it. /server off or
+     MLX picks load on oMLX so other processes share one weight copy.
+     If oMLX is down, chat starts it. /server off or
      /model <N> local forces in-process.
        Ollama (port 11434) — loaded model from /api/ps, or OLLAMA_MODEL /
        CHAT_OLLAMA_MODEL overrides.
@@ -38,9 +38,9 @@ Workflow:
   1. App launches, asks "What game do you want to build?".
   2. You type a description (or /games N), press Enter.
   3. Agent starts. You see plan + code + test reports in the agent log.
-  4. Default run profile is local_manual: /wait is ON — pause after each
+  4. /wait defaults to ON. Pause after each
      iter to inspect Chromium. Enter continues; typed feedback queues for
-     the next user-turn. /wait off or /mode local_auto for unattended runs.
+     the next user-turn. Use /wait off for unattended runs.
   5. If the model asks a <question>, the input box shows the question and
      waits for your reply.
   6. Press Ctrl+D (or type done / /ship) to ship — finishes the current
@@ -116,6 +116,7 @@ from agent import (
     GameAgent,
     default_num_ctx,
     parse_num_ctx_arg,
+    resolve_code_critic_mode,
 )
 from tools import (
     LiveBrowser,
@@ -1246,10 +1247,8 @@ class CodingBoxApp(App):
         # CLI+weights exist, else Wan). Sticky across /new via VIDEO_ENGINE.
         _ve = (os.environ.get("VIDEO_ENGINE") or "").strip().lower()
         self._video_engine: str | None = _ve if _ve in ("ltx", "wan") else None
-        # Run-profile contract shown in status/mode bar. Default to
-        # local_manual so new sessions start in wait mode: the user can
-        # inspect each iter before the next model call. Override with
-        # `/mode local_auto` or `/wait off` for unattended runs.
+        # One workflow. Wait is a user preference, independent of the
+        # model picker. Legacy /mode presets remain available on request.
         self._run_profile: str = "local_manual"
         self._wait_mode_requested = True
         # Optional reviewer model used by the local_plus_review profile.
@@ -1271,11 +1270,8 @@ class CodingBoxApp(App):
         # failed iters the agent samples two fix attempts and picks the
         # higher Chromium score (cap 2/session). Opt in via /bestof on.
         self._stuck_bon_enabled: bool = False
-        # Code critic sidecar (Sept 2026): "auto" | "on" | "off". auto =
-        # ON when the backend runs streams in parallel (oMLX), off on
-        # serial backends. /critic on|off|auto; env AGENT_CODE_CRITIC.
-        # None = not set here → GameAgent resolves env/"auto" itself.
-        self._code_critic_mode: str | None = None
+        # Source review is opt-in. Chromium and the playtest still run.
+        self._code_critic_mode = resolve_code_critic_mode(default="off")
         # Phase 1.5 — autonomous self-feedback loop. After each clean
         # iter, runs a short scripted playtest, captures multi-window
         # screenshots, evaluates genre-free behavior recipes, and queues
@@ -1304,11 +1300,10 @@ class CodingBoxApp(App):
         self._use_feedback_directives: bool = False
         # Automatic visual review is eligible only during unattended runs.
         self._vlm_critique_auto = True
-        self._use_double_screenshot: bool = False
+        self._use_double_screenshot: bool = True
         self._use_architect_split: bool = False
         self._architect_split_auto: bool = False
-        # Bundle toggle: /allroles = /architect + /vlm-critique + /critic
-        # on the one loaded LLM. Staged /model2 / /model3 still win.
+        # Bundle toggle for screenshot and source review.
         self._all_roles_enabled: bool = False
 
     # ----------------------------- layout ---------------------------------
@@ -1407,8 +1402,7 @@ class CodingBoxApp(App):
             "`reset`.[/dim]"
         )
         self._log_info(
-            "[dim]Slash commands available — type [b]/help[/b] for the full list "
-            "(/list, /model, /new, /open, /clear, /iters, /status, /ship, /quit).[/dim]"
+            "[dim]Type [b]/help[/b] to get started or [b]/help commands[/b] for the full list.[/dim]"
         )
         self._log_info(
             "[dim]Right-click the input for Cut/Copy/Paste; right-click the log "
@@ -2087,20 +2081,18 @@ class CodingBoxApp(App):
         if lora_dir:
             # MULTI-LORA: project/stamp so two LoRA projects are told apart.
             lora_hint = f"  [cyan]+ LoRA {_esc(backend_mod.lora_label(lora_dir.rstrip('/')))}[/cyan]"
-        profile = self._format_run_profile()
         review_hint = ""
         if self._run_profile == "local_plus_review" and self._profile_review_model:
             apply_hint = "auto-apply" if self._profile_review_auto_apply else "manual-apply"
             review_hint = (
-                "  "
-                f"[dim]review: {_esc(self._profile_review_model)} "
-                f"({apply_hint})[/dim]"
+                f"\n[bold]Review model:[/bold] {_esc(self._profile_review_model)} "
+                f"[dim]({apply_hint})[/dim]"
             )
         runtime = self.agent if self.agent is not None else self
         visual_on = getattr(runtime, "_use_vlm_critique", False)
         visual_auto = getattr(runtime, "_vlm_critique_auto", self._vlm_critique_auto)
         architect_on = getattr(runtime, "_use_architect_split", False)
-        if architect_on and visual_on:
+        if getattr(runtime, "_all_roles_enabled", self._all_roles_enabled):
             role_detail = (
                 "uses staged slots where assigned"
                 if self._session_backend2 or self._session_backend3
@@ -2119,7 +2111,7 @@ class CodingBoxApp(App):
                 visual_status = "Off"
             roles_line = f"\n[bold]Visual review:[/bold] {visual_status}"
             if architect_on:
-                roles_line += "\n[bold]Planning:[/bold] architect-split ON"
+                roles_line += "\n[bold]Planning:[/bold] separate model if assigned"
         media_line = ""
         if getattr(self, "_jmr_png_mode", False):
             media_line = (
@@ -2133,9 +2125,8 @@ class CodingBoxApp(App):
                 "[dim]— 640×480 JMR V1 native, no sidecar media ( /media on to restore )[/dim]"
             )
         return (
-            f"[bold]Mode:[/bold] {mode_badge}{vlm_hint}{lora_hint}\n"
-            f"[bold]Profile:[/bold] {profile}{review_hint}"
-            f"{roles_line}{media_line}\n"
+            f"[bold]Mode:[/bold] {mode_badge}{vlm_hint}{lora_hint}"
+            f"{review_hint}{roles_line}{media_line}\n"
         )
 
     def _format_run_profile(self) -> str:
@@ -2216,7 +2207,6 @@ class CodingBoxApp(App):
             out += f"[b]Model 3 Backend:[/b] {self._session_backend_info3.name.upper()} [dim]({self._session_role3})[/dim]\n"
         if self._session_model3:
             out += f"[b]Model 3:[/b] {self._session_model3}\n"
-        out += f"[b]Run profile:[/b] {self._format_run_profile()}\n"
         if self._ollama_placement_status:
             out += f"[b]Ollama placement:[/b] {_esc(self._ollama_placement_status)}\n"
         if self._run_profile == "local_plus_review" and self._profile_review_model:
@@ -2401,9 +2391,6 @@ class CodingBoxApp(App):
             prefix_badges.append("[black on yellow] WAIT MODE [/]")
         else:
             prefix_badges.append("[black on green] AUTO [/]")
-        if self._run_profile != "custom":
-            profile_badge = self._format_run_profile().replace("_", " ").upper()
-            prefix_badges.append(f"[black on blue] {profile_badge} [/]")
         if getattr(self, "_selection_mode_on", False):
             prefix_badges.append("[black on cyan] SELECT [/]")
         if self._ask_in_flight:
@@ -3720,14 +3707,17 @@ class CodingBoxApp(App):
     def _cmd_help(self, arg: str = "") -> None:
         import tui_help as _tui_help
 
-        topic_id = _tui_help.normalize_help_topic(arg)
-        if arg.strip() and topic_id is None:
-            for line in _tui_help.format_unknown_topic_message(arg):
-                self._log_info(line)
+        topic = arg.strip().casefold()
+        if not topic:
+            self._render_help_lines(_tui_help.quick_start_lines())
             return
-        if topic_id is not None:
-            lines = _tui_help.help_topic_lines(topic_id) or []
-            self._render_help_lines(lines)
+        if topic != "commands":
+            topic_id = _tui_help.normalize_help_topic(arg)
+            if topic_id is None:
+                for line in _tui_help.format_unknown_topic_message(arg):
+                    self._log_info(line)
+            else:
+                self._render_help_lines(_tui_help.help_topic_lines(topic_id) or [])
             return
 
         lines = [
@@ -3822,7 +3812,7 @@ class CodingBoxApp(App):
             "[bold cyan]── models ──[/bold cyan]",
             "  [b]/list[/b]                      unified Ollama + MLX (+ cloud if keys set) list with numbers [dim](alias /models)[/dim]",
             "  [b]/load <N|name> [server][/b]    pick model #N from /list; sticky across /new [dim](alias /model)[/dim]",
-            "                                  [dim]add [b]server[/b] to run an MLX model on oMLX (/critic auto ON). Same as /server on then /load[/dim]",
+            "                                  [dim]add [b]server[/b] to run an MLX model on oMLX[/dim]",
             "  [b]/model2 <N|name> [--role critic|architect][/b]   stage sidecar slot 2",
             "                                  [dim]omit N to inherit staged model 1: /model2 --role critic or /model2 --critic[/dim]",
             "  [b]/model3 <N|name> [--role critic|architect][/b]   stage sidecar slot 3",
@@ -3831,7 +3821,7 @@ class CodingBoxApp(App):
             "  [b]/backend <auto|ollama|mlx|openai|anthropic>[/b]  default backend when no specific model is staged",
             "                                  [dim]cloud backends require OPENAI_API_KEY / ANTHROPIC_API_KEY in shell env[/dim]",
             "  [b]/server [on|off][/b]           run MLX on oMLX (parallel) instead of inside this process [dim](alias /omlx)[/dim]",
-            "                                  [dim]ON → /critic auto is free. off → Qwen3.8-27B stays in-process. Sticky. /help server[/dim]",
+            "                                  [dim]The setting carries across games. /help server[/dim]",
             "  [b]/launch <N|name|path> [server][/b]  stage an MLX model for next /new",
             "                                  [dim]in-process unless /server on or you add [b]server[/b] · MLX stalls do not fall back to Ollama[/dim]",
             "  [b]/lora [latest|N|off][/b]     HTML-game LoRA on the Qwen3.8-27B you picked with /model",
@@ -3848,15 +3838,13 @@ class CodingBoxApp(App):
             "                                  [dim]raises KV VRAM; Ollama reloads on next request — preload with[/dim]",
             "                                  [dim]`ollama run --ctx-size N <model>` to avoid a stall[/dim]",
             "  [b]/restarts <N>[/b]              independent full restarts when iter-1 score < 60 · default 2 · 1=off",
-            "  [b]/model-class <auto|small|mid|large>[/b]   prompt-size trim · default 'small' = lean ~5 KB",
+            "  [b]/model-class <auto|small|mid|large>[/b]   prompt detail · auto uses the full prompt on two-Mac models",
             "  [b]/leanprompt [on|off|auto][/b]  compact system prompt · default auto (lean for local backends)",
             "  [b]/media [on|off][/b]            full pipeline vs simulator · default on · [b]/640[/b] / [b]/sim[/b] = off · [b]/640png[/b] = JMR + PNG sheets",
             "                                  [dim]simulator: 640×480 native canvas, no sidecar sprites/sounds/videos[/dim]",
             "                                  [dim]/640png: same JMR walls, packed STEM-N.png strips (≤16, blitSpr / 9-arg crop)[/dim]",
             "  [b]/ltx[/b] / [b]/wan[/b]              pin video engine (sticky) · [dim]/help videos[/dim]",
-            "  [b]/mode <local_manual|local_auto|local_plus_review with <model> [--auto-apply]|custom>[/b]",
-            "                                  run contract preset · default [b]local_manual[/b] (= /wait on)",
-            "                                  [dim]reviewer auto-apply runs only with /wait off[/dim]",
+            "  [b]/help mode[/b]                reference for legacy /mode presets",
             "",
             "[bold cyan]── feature toggles ──[/bold cyan]",
             "  [b]/wait [on|off][/b]             step-mode: pause after each iter; Enter or feedback to continue",
@@ -3869,8 +3857,7 @@ class CodingBoxApp(App):
             "                                  [dim]ON also reviews in WAIT · /help roles[/dim]",
             "  [b]/bestof [on|off][/b]          auto sample 2 fixes when stuck 2+ iters \u00b7 default off",
             "                                  [dim]aliases: /bon /best-of-n · candidates saved under candidates/iter_NN/[/dim]",
-            "  [b]/critic [on|off|auto][/b]     reads the SOURCE after each iter, tells the coder \u00b7 default auto",
-            "                                  [dim]auto ON on oMLX (/server on or Flash) · off in-process / Ollama · /critic on forces it[/dim]",
+            "  [b]/critic [on|off|auto][/b]     optional source review · default OFF",
             "  [b]/critique [on|off][/b]        plays the game + reads the report, tells the coder \u00b7 default ON",
             "                                  [dim]aliases: /play /playtest /feedback · frozen loops / dead controls[/dim]",
             "                                  [dim]harness tests still run when this is off[/dim]",
@@ -3879,13 +3866,11 @@ class CodingBoxApp(App):
             "                                  [dim]machine bug feedback (test reports, console errors, probes) is UNAFFECTED[/dim]",
             "  [b]/playbook [on|off][/b]        playbook bullet injection · default ON [dim](alias /memory)[/dim]",
             "                                  [dim]A/B vs one-shot when iters feel worse than no agent[/dim]",
-            "  [b]/architect [on|off][/b]       architect/editor split on complex first-builds · default off [dim](alias /arch)[/dim]",
-            "                                  [dim]Phase B split — for the slot use /model2 … --role architect instead[/dim]",
-            "  [b]/allroles[/b]                  architect + vision + code critic on your one loaded LLM",
-            "                                  [dim]alias /solo · explicitly enables visual review in WAIT[/dim]",
+            "  [b]/architect [on|off][/b]       use an assigned planner for the first turn [dim](alias /arch)[/dim]",
+            "                                  [dim]assign one with /model2 … --role architect[/dim]",
+            "  [b]/help allroles[/b]             reference for the legacy review bundle",
             "  [b]/prefill [on|off][/b]         force assistant prefill tags · default ON [dim](XML syntax compliance)[/dim]",
-            "  [b]/double-screenshot [on|off][/b]  capture startup + after-input screenshots · default off [dim](alias /ds)[/dim]",
-            "                                  [dim]helps debug movement; needs /vlm-critique on to be useful[/dim]",
+            "  [b]/double-screenshot [on|off][/b]  capture before and after input · default ON",
             "  [b]/iter-detail [on|off][/b]    extra blocker details after each iter decision · default off",
             "",
             "[bold cyan]── inspection ──[/bold cyan]",
@@ -4467,7 +4452,7 @@ class CodingBoxApp(App):
             if forced:
                 state, hint = "off", "in-process until /server on"
             elif on:
-                state, hint = "ON", "/critic auto ON (parallel)"
+                state, hint = "ON", "oMLX available"
             else:
                 state, hint = "ON", "MLX picks start oMLX if it is down"
             self._log_info(
@@ -4495,14 +4480,13 @@ class CodingBoxApp(App):
             self._mlx_via_server = True
             self._log_info(
                 f"MLX via oMLX [b]ON[/b] at [b]{ep}[/b] — "
-                "[dim]/critic auto runs in parallel. /server off to go back "
-                "in-process.[/dim]"
+                "[dim]/server off switches dense models to in-process MLX.[/dim]"
             )
         else:
             self._mlx_via_server = False
             self._log_info(
                 "MLX via oMLX [b]off[/b] — MLX models load "
-                "in-process [dim](/critic auto off unless you /critic on)[/dim]"
+                "in-process."
             )
         name = self._next_model or self._session_model
         bname = self._next_backend or (
@@ -4548,7 +4532,7 @@ class CodingBoxApp(App):
         if self._mlx_uses_omlx(chosen_name):
             try:
                 self._log_info(
-                    "[dim]Loading via oMLX (parallel streams, /critic auto ON) "
+                    "[dim]Loading via oMLX "
                     f"at {backend_mod.omlx_default_endpoint()}…[/dim]"
                 )
                 ep = backend_mod.ensure_omlx_server(
@@ -5011,11 +4995,6 @@ class CodingBoxApp(App):
                 chosen_backend, chosen_name, slot, role=role, source=f"/model{slot_str} hot-swap",
             ):
                 return
-            if slot == 1:
-                self.agent.set_step_mode(True)
-                self.agent.set_auto_step_on_failure(True)
-                self._run_profile = "local_manual"
-                self._wait_mode_requested = True
             if self._is_streaming:
                 self._log_info(
                     f"[green]switched session model{slot_str} to[/green] "
@@ -5048,9 +5027,6 @@ class CodingBoxApp(App):
             self._update_status()
             return
 
-        if slot == 1:
-            self._run_profile = "local_manual"
-            self._wait_mode_requested = True
         self._log_info(
             f"staged model{slot_str} [b]{backend_label}[/b] · [b]{_esc(chosen_name)}[/b]{role_suffix} "
             "for the next /new session"
@@ -5062,8 +5038,7 @@ class CodingBoxApp(App):
             elif self._mlx_uses_omlx(chosen_name):
                 self._log_info(
                     f"[dim]routed via oMLX HTTP "
-                    f"({backend_mod.omlx_default_endpoint()}) — "
-                    f"/critic auto ON (parallel).[/dim]"
+                    f"({backend_mod.omlx_default_endpoint()}).[/dim]"
                 )
             else:
                 mlx_active = backend_mod.MLXBackend._loaded_path
@@ -5073,7 +5048,7 @@ class CodingBoxApp(App):
                         f"[b]{_esc(chosen_name)}[/b] will load on the first "
                         f"request of /new (~30-60s the first time). "
                         f"[b]/model {_esc(chosen_name)} server[/b] or "
-                        f"[b]/server on[/b] for parallel /critic auto.[/dim]"
+                        "[b]/server on[/b] to use oMLX.[/dim]"
                     )
                 elif mlx_active != chosen_name:
                     self._log_info(
@@ -5664,8 +5639,7 @@ class CodingBoxApp(App):
         )
         if self._mlx_uses_omlx(self._next_model):
             msg += (
-                f" · [dim]via oMLX {backend_mod.omlx_default_endpoint()} "
-                "(/critic auto ON)[/dim]"
+                f" · [dim]via oMLX {backend_mod.omlx_default_endpoint()}[/dim]"
             )
         elif currently_loaded and currently_loaded != self._next_model:
             msg += (
@@ -6267,12 +6241,7 @@ class CodingBoxApp(App):
         return True
 
     def _cmd_set_model_class(self, arg: str) -> None:
-        """/model-class auto|small|mid|large — override the system-prompt
-        trim. Default 'auto' = 'small' (lean ~5 KB schema, drops
-        <assets>/<sounds>/<lookup_bullet>) — biased for mid-size local
-        LLMs and one-shot strength. Pass 'large' only when running a
-        frontier-tier model. We never inspect model names.
-        """
+        """/model-class auto|small|mid|large — set prompt detail for the next game."""
         choices = {"auto", "small", "mid", "large"}
         a = (arg or "").strip().lower()
         if a not in choices:
@@ -6456,15 +6425,10 @@ class CodingBoxApp(App):
         self._profile_review_auto_apply = False
         if had_allroles:
             self._all_roles_enabled = False
-            self._use_architect_split = False
-            self._use_vlm_critique = False
-            self._architect_split_auto = False
-            self._vlm_critique_auto = False
             if self.agent is not None:
-                self.agent._use_architect_split = False
-                self.agent._use_vlm_critique = False
-                self.agent._architect_split_auto = False
-                self.agent._vlm_critique_auto = False
+                self.agent._all_roles_enabled = False
+                self.agent._use_vlm_critique = self._use_vlm_critique
+                self.agent._code_critic_mode = self._code_critic_mode
         bits: list[str] = []
         if had_seed is not None:
             bits.append(f"seed={had_seed}")
@@ -6556,13 +6520,9 @@ class CodingBoxApp(App):
         if self.agent is not None:
             eff_vlm_critique = bool(getattr(self.agent, "_use_vlm_critique", self._use_vlm_critique))
             eff_vlm_auto = bool(getattr(self.agent, "_vlm_critique_auto", self._vlm_critique_auto))
-            eff_arch_split = bool(getattr(self.agent, "_use_architect_split", self._use_architect_split))
-            eff_arch_auto = bool(getattr(self.agent, "_architect_split_auto", self._architect_split_auto))
         else:
             eff_vlm_critique = self._use_vlm_critique
             eff_vlm_auto = self._vlm_critique_auto
-            eff_arch_split = self._use_architect_split
-            eff_arch_auto = self._architect_split_auto
         if getattr(self, "_mlx_force_inprocess", False):
             _omlx_status = "off"
         else:
@@ -6585,6 +6545,20 @@ class CodingBoxApp(App):
             lines.append(f"  model3 (active):      {_esc(self._session_model3 or '—')} [dim]({self._session_role3 or 'architect'})[/dim]")
             lines.append(f"  model3 (next /new):   {_esc(self._next_model3 or '—')} [dim]({self._next_role3 or 'architect'})[/dim]")
 
+        planner_label = "same model as coding"
+        prompt_detail = self._model_class or "auto"
+        if self.agent is not None:
+            active_detail = getattr(self.agent, "_model_class", None)
+            if active_detail:
+                prompt_detail = f"{active_detail} (active), {prompt_detail} (next game)"
+        planning_enabled = getattr(self.agent, "_use_architect_split", self._use_architect_split)
+        for model, backend, role in (
+            (self._session_model2, self._session_backend2, self._session_role2),
+            (self._session_model3, self._session_backend3, self._session_role3),
+        ):
+            if planning_enabled and backend is not None and backend is not self._session_backend and role == "architect":
+                planner_label = f"{_esc(model or 'secondary model')} (separate planner)"
+                break
         lines.extend([
             f"  goal:                 {_esc(self._goal or '—')}",
             f"  phase:                {_esc(self._phase_label)}",
@@ -6592,14 +6566,14 @@ class CodingBoxApp(App):
             f"  max iters:            {self._max_iters}",
             f"  Ollama ctx (next):    {self._num_ctx:,}",
             f"  restart-N:            {self._restart_n if self._restart_n > 1 else '1 (off)'}",
-            f"  model-class:          {self._model_class or 'auto (= small, lean ~5KB schema)'}",
+            f"  prompt detail:        {prompt_detail}",
             f"  target (next game):   {self._media_pipeline_status_label()}",
             f"  video engine:         {self._video_engine_label()}",
             f"  step-mode (/wait):    {step_label}",
             f"  show thinking:        {'ON' if self._show_thinking else 'off'}  [dim](/showthinking — print hidden CoT; default off)[/dim]",
             f"  thinking effort:      {self._thinking_status_label()}",
             f"  prefill:              {'ON' if self._use_prefill else 'off'}",
-            f"  architect-split:      {'ON' if eff_arch_split else 'off'}{' [auto]' if eff_arch_auto and eff_arch_split else ''}",
+            f"  planning:             {planner_label}",
             f"  double-screenshot:    {'ON' if self._use_double_screenshot else 'off'}",
             f"  visual review:         {'AUTO (unattended)' if eff_vlm_auto else 'ON' if eff_vlm_critique else 'off'}  [dim](/vlm-critique auto|on|off)[/dim]",
             f"  stuck best-of-2:      {'ON' if self._stuck_bon_enabled else 'off'}  [dim](/bestof on — auto sample 2 fixes when stuck; candidates/iter_NN/)[/dim]",
@@ -6656,12 +6630,8 @@ class CodingBoxApp(App):
         raw = (arg or "").strip()
         if not raw:
             self._log_info(
-                "usage: /mode <local_manual|local_auto|local_plus_review with <model> [--auto-apply]|custom>"
-            )
-            self._log_info(
-                f"current profile: [b]{self._format_run_profile()}[/b] · "
-                f"review model: [b]{_esc(self._profile_review_model or '—')}[/b] · "
-                f"auto-apply: [b]{self._profile_review_auto_apply}[/b]"
+                f"[b]/wait {'on' if self._effective_step_mode() else 'off'}[/b] is active. "
+                "Use /wait to choose when you review a build. /help mode lists legacy presets."
             )
             return
         parts = raw.split()
@@ -6741,24 +6711,23 @@ class CodingBoxApp(App):
         self._update_mode_bar()
 
     def _cmd_toggle_wait(self, arg: str) -> None:
-        """/wait — toggle step-mode (pause after each iter and wait for
-        explicit user input before continuing). /wait on or /wait off
-        for explicit set. Stop-Losing-To-OneShot todo #1: makes the user
-        the verifier between iters, the strongest defense against
-        'iter 2 wrecks iter 1' for mid-tier models."""
+        """Show or set whether the loop pauses after each pass."""
         arg_lc = arg.strip().lower()
         if arg_lc in ("on", "true", "1"):
             new_state = True
         elif arg_lc in ("off", "false", "0"):
             new_state = False
+        elif not arg_lc:
+            current = "on" if self._effective_step_mode() else "off"
+            self._log_info(f"[b]/wait {current}[/b] is active. Set it with /wait on or /wait off.")
+            return
         else:
-            new_state = not self._effective_step_mode()
+            self._log_error("usage: /wait on|off")
+            return
         if self._run_profile == "local_manual" and not new_state:
             self._run_profile = "custom"
-            self._log_info("[dim]run profile moved to custom (manual /wait override)[/dim]")
         elif self._run_profile == "local_auto" and new_state:
             self._run_profile = "custom"
-            self._log_info("[dim]run profile moved to custom (manual /wait override)[/dim]")
         self._wait_mode_requested = new_state
         if self.agent is not None:
             self.agent.set_step_mode(new_state)
@@ -6938,7 +6907,7 @@ class CodingBoxApp(App):
         self._update_status()
 
     def _cmd_toggle_architect(self, arg: str) -> None:
-        """/architect [on|off] — toggle architect/editor split (Aider's 2-call pattern)."""
+        """/architect [on|off] — use the assigned planner for the first turn."""
         arg_lc = arg.strip().lower()
         if arg_lc in ("on", "true", "1", "enable"):
             new_state = True
@@ -6953,7 +6922,7 @@ class CodingBoxApp(App):
             self.agent._use_architect_split = new_state
             self.agent._architect_split_auto = False
         status = "[green]ON[/green]" if new_state else "[yellow]OFF[/yellow]"
-        self._log_info(f"architect split set to {status} (doubles plan-turn time)")
+        self._log_info(f"Separate planner {status}. The plan is generated once.")
         self._update_status()
 
     def _cmd_toggle_double_screenshot(self, arg: str) -> None:
@@ -7089,7 +7058,7 @@ class CodingBoxApp(App):
         self._use_vlm_critique = mode == "on"
         self._vlm_critique_auto = mode == "auto"
         if self.agent is not None:
-            self.agent._use_vlm_critique = self._use_vlm_critique
+            self.agent._use_vlm_critique = self._all_roles_enabled or self._use_vlm_critique
             self.agent._vlm_critique_auto = self._vlm_critique_auto
         description = {
             "auto": "uses a configured local vision model during unattended runs",
@@ -7135,20 +7104,17 @@ class CodingBoxApp(App):
                 return self.agent._code_critic_status_label()
             except Exception:
                 pass
-        mode = self._code_critic_mode or "auto"
-        if mode == "off":
-            return "off"
+        mode = self._code_critic_mode
         if mode == "on" or self._all_roles_enabled:
             return "ON"
-        if getattr(self, "_mlx_force_inprocess", False):
-            return "auto (off — /server off, in-process)"
-        return "auto (ON — MLX on oMLX, starts the server if down)"
+        if mode == "off":
+            return "off"
+        return "auto (depends on the active model server)"
 
     def _cmd_set_code_critic(self, arg: str) -> None:
         """/critic [on|off|auto] — read the game SOURCE after each iter.
 
-        auto (default): ON on oMLX (parallel, free), off on in-process MLX /
-        Ollama. on / off force it. Independent of /wait. Bare `/critic` shows
+        Default off. Auto uses backend concurrency when available. Bare `/critic` shows
         state. Aliases: /codecritic /review. Same switch: AGENT_CODE_CRITIC,
         coder.py --critic.
         """
@@ -7167,7 +7133,7 @@ class CodingBoxApp(App):
             return
         self._code_critic_mode = new_mode
         if self.agent is not None:
-            self.agent._code_critic_mode = new_mode
+            self.agent._code_critic_mode = "on" if self._all_roles_enabled else new_mode
         self._log_info(
             f"code critic: [b]{new_mode}[/b] → {self._code_critic_label()}"
         )
@@ -7271,7 +7237,7 @@ class CodingBoxApp(App):
         return "on (default)"
 
     def _cmd_toggle_allroles(self, arg: str) -> None:
-        """/allroles — architect + vision + code critic on the loaded LLM.
+        """/allroles — enable visual and source review.
 
         Alias /solo. Staged /model2 / /model3 slots still win.
         This explicitly enables visual review even in WAIT.
@@ -7284,27 +7250,17 @@ class CodingBoxApp(App):
         else:
             new_state = not self._all_roles_enabled
         self._all_roles_enabled = new_state
-        self._use_architect_split = new_state
-        self._use_vlm_critique = new_state
-        # Explicit user toggle — clear auto-staff flags so the state sticks.
-        self._architect_split_auto = False
-        self._vlm_critique_auto = False
         if self.agent is not None:
-            self.agent._use_architect_split = new_state
-            self.agent._use_vlm_critique = new_state
-            self.agent._architect_split_auto = False
-            self.agent._vlm_critique_auto = False
+            self.agent._use_vlm_critique = new_state or self._use_vlm_critique
+            self.agent._code_critic_mode = "on" if new_state else self._code_critic_mode
             self.agent._all_roles_enabled = new_state
         if new_state:
             self._log_info(
-                "[green]/allroles ON[/green] — architect + vision + code critic "
-                "on the loaded LLM"
+                "[green]/allroles ON[/green] — visual and source review enabled"
             )
         else:
             self._log_info(
-                "[yellow]/allroles OFF[/yellow] — architect and vision off "
-                f"(code critic back to /critic {self._code_critic_mode or 'auto'}: "
-                f"{self._code_critic_label()})"
+                "[yellow]/allroles OFF[/yellow] — using your individual review settings."
             )
         self._update_status()
 
@@ -7760,8 +7716,8 @@ class CodingBoxApp(App):
             # when bullets actually retrieved.
             playbook_writeback=True,
             use_prefill=self._use_prefill,
-            use_vlm_critique=self._use_vlm_critique,
-            code_critic_mode=self._code_critic_mode,
+            use_vlm_critique=self._all_roles_enabled or self._use_vlm_critique,
+            code_critic_mode="on" if self._all_roles_enabled else self._code_critic_mode,
             use_double_screenshot=self._use_double_screenshot,
             use_architect_split=self._use_architect_split,
             backend2=self._session_backend2,

@@ -321,6 +321,9 @@ def test_most_visual_playtest_recipes_have_auto_probes(tmp_path):
     EXCLUDED = {
         "canvas-vfx-fluid", "generic-canvas-game-baseline",
         "canvas-lit-dungeon", "canvas-mobile-touch",
+        # Pose and ground contact need visual evidence from the performer.
+        # The browser independently exercises the game's advertised inputs.
+        "canvas-single-performer",
     }
     with (PROJECT_ROOT / "memory" / "visual_playtests.jsonl").open() as f:
         for line in f:

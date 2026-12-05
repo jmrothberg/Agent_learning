@@ -344,6 +344,24 @@ def test_probe_quarantine_after_second_eval_error(tmp_path: Path):
     assert "move_right" in a._pending_probe_quarantine_notices[0]
 
 
+def test_unattended_acceptance_keeps_broken_checks_blocking(tmp_path: Path):
+    a = _make_agent(tmp_path)
+    a.browser.require_probe_evidence = True
+    report = _eval_error_report()
+    a._probes = list(report["probes"])
+    a._probe_eval_error_streak["move_right"] = 2
+    a._handle_probe_eval_errors(report, iteration=3)
+    assert report["ok"] is False
+    assert any(probe["name"] == "move_right" for probe in a._probes)
+
+    failed = report["probes"][0]
+    failed.pop("kind")
+    a._probe_lint_findings = [{"name": failed["name"], "kind": "unassigned_property_read"}]
+    a._apply_impossible_probe_downgrade_to_report(report)
+    assert report["ok"] is False
+    assert report["soft_warnings"]
+
+
 def test_probe_eval_error_shape_can_soften_before_quarantine(tmp_path: Path):
     """C1: if the same shape already errored once, a healthy page can
     soften an eval-error-only failure."""

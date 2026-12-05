@@ -201,7 +201,23 @@ def _is_board_navigation_leaf(path: str) -> bool:
 
 def _is_effective_movement_leaf(path: str) -> bool:
     """Position leaf OR board-cursor leaf — both count as the entity moving."""
+    parts = path.lower().split(".")
+    if any(part in {
+        "food", "pickup", "collectible", "goal", "checkpoint", "spawn", "projectile",
+    } for part in parts[:-1]):
+        return False
     return _is_position_leaf(path) or _is_board_navigation_leaf(path)
+
+
+def _direct_collection_position(path: str) -> bool:
+    """Identify coordinates on entities stored directly in an array."""
+    parts = path.split(".")
+    return (
+        len(parts) >= 3
+        and parts[-2].isdigit()
+        and not any(part.isdigit() for part in parts[:-2])
+        and _is_position_leaf(path)
+    )
 
 
 # Pose/animation asset suffixes that legitimately stay undrawn on a static
@@ -288,7 +304,7 @@ def _drawn_blob_contains_asset_fname(drawn_blob: str, fname: str) -> bool:
         stem = fn.rsplit(".", 1)[0] if "." in fn else fn
         fn = f"{stem}.png"
     return bool(re.search(
-        r"(?:^|[/\\?#])" + re.escape(fn) + r"(?:[?#&]|$)",
+        r"(?:^|[/\\?#\n])" + re.escape(fn) + r"(?:[?#&\n]|$)",
         low,
     ))
 
@@ -317,12 +333,11 @@ def _probe_expr_as_async_iife(helper_stmts: str, body_expr: str) -> str:
 
 
 def _patch_probe_keyboard_dispatch(expr: str) -> str:
-    """Dual-dispatch KeyboardEvents to window AND document.
+    """Send one bubbling KeyboardEvent through the focused element.
 
-    run_14 typing-race: model probe used `document.dispatchEvent(new
-    KeyboardEvent(...))` while the game listened on `window` — typed stayed
-    '' for 3 iters with a correct key handler. Genre-free: fire both targets
-    so either listener shape receives the event. Idempotent via helper guard.
+    A probe may dispatch to document while the game listens on window.
+    One bubbling event reaches both targets without toggling twice.
+    A helper guard makes patching idempotent.
 
     run_19: helper must live inside a single async IIFE expression — prepending
     `window.__harnessKeyDispatch=...;` as a bare statement made
@@ -338,8 +353,12 @@ def _patch_probe_keyboard_dispatch(expr: str) -> str:
         return e
     helper = (
         "window.__harnessKeyDispatch=(ev)=>{"
-        "try{window.dispatchEvent(ev);}catch(_e){}"
-        "try{document.dispatchEvent(ev);}catch(_e){}"
+        "const event=ev.bubbles ? ev : new KeyboardEvent(ev.type,{"
+        "key:ev.key,code:ev.code,keyCode:ev.keyCode,which:ev.which,"
+        "location:ev.location,repeat:ev.repeat,isComposing:ev.isComposing,"
+        "shiftKey:ev.shiftKey,ctrlKey:ev.ctrlKey,altKey:ev.altKey,metaKey:ev.metaKey,"
+        "cancelable:ev.cancelable,composed:ev.composed,bubbles:true});"
+        "return (document.activeElement||document).dispatchEvent(event);"
         "};"
     )
     # Replace after building helper so helper's own dispatchEvent calls stay raw.
@@ -521,6 +540,10 @@ def _normalize_probe_expr(expr: str) -> str:
     out = str(expr or "true").strip()
     if out.endswith(";"):
         out = out[:-1].rstrip()
+    # A bare await followed by a return is a function body, not an
+    # expression. Keep both statements and execute them exactly once.
+    if re.match(r"^await\s", out) and re.search(r";\s*return\s+[^{};]+$", out):
+        return f"(async () => {{{out}}})()"
     # Already-invoked IIFEs end with `)()` or `)(...)`; leave them alone.
     already_invoked = bool(re.search(r"\)\s*\([^)]*\)\s*$", out))
     if not already_invoked and (
@@ -559,6 +582,43 @@ def _probe_has_side_effects(expr: str) -> bool:
     """
     e = expr or ""
     return any(n in e for n in _PROBE_SIDE_EFFECT_NEEDLES)
+
+
+def _visual_probe_literal_evidence(expr: str, html: str) -> str:
+    """Flag visual helpers that can pass a measurement with a canned value."""
+    for read in re.finditer(
+        r"\bwindow\.__\w+\(\)\.(\w+)\s*(===|>=|>)\s*(true|false|\d+(?:\.\d+)?)\b",
+        expr,
+    ):
+        prop, comparison, expected = read.groups()
+        if not re.search(r"contrast|outline|readab|visible|pixels", prop, re.I):
+            continue
+        values = re.findall(rf"(?<!\w){re.escape(prop)}\s*(?::|=(?!=))\s*([^;,}}\n]+)", html)
+        values = [value.strip() for value in values]
+        if expected in {"true", "false"}:
+            if values and all(value == expected for value in values):
+                return f"The visual check for {prop} reads a fixed flag. Sample the rendered evidence."
+            continue
+        threshold = float(expected)
+        for value in values:
+            fallback = re.search(r"(?:^|\?)\s*(?:[^:]+:\s*)?(\d+(?:\.\d+)?)$", value)
+            if fallback is None:
+                continue
+            number = float(fallback[1])
+            passes = {"===": number == threshold, ">=": number >= threshold, ">": number > threshold}
+            if passes[comparison]:
+                return f"The visual check for {prop} can pass with a fixed value. Measure the object while it is visible."
+    return ""
+
+
+def fragile_collection_growth_probe(expr: str) -> bool:
+    """A delayed length comparison can miss items that spawn and disappear."""
+    return (
+        "setTimeout" in expr
+        and ".length" in expr
+        and bool(re.search(r"(?:const|let|var)\s+(\w+)\s*=\s*[^;]*\.length\b", expr))
+        and bool(re.search(r"\.length\s*>\s*\w+|\w+\s*<\s*[^;]*\.length", expr))
+    )
 
 
 # run_13: Elite Trader / Stacking Tower burned all iters on falsy probes with
@@ -1284,7 +1344,7 @@ def expects_keyboard_controls(*texts: str) -> bool:
 # won-skeletons instruct models to write `event.code` tokens in <criteria>.
 _KEY_CODE_RE = re.compile(
     r"\b(?:Key[A-Z]|Arrow(?:Up|Down|Left|Right)|Space|Digit[0-9]"
-    r"|Numpad[0-9]|Enter|ShiftLeft|ShiftRight|Tab)\b"
+    r"|Numpad[0-9]|Enter|ShiftLeft|ShiftRight|BracketLeft|BracketRight|Tab)\b"
 )
 
 
@@ -1356,7 +1416,15 @@ _NON_COMBAT_KEY_CONTEXT_RE = re.compile(
 )
 
 
-def _non_combat_action_keys(criteria: str) -> set[str]:
+_PLAY_ENTRY_KEY_CONTEXT_RE = re.compile(
+    r"\b(?:launch(?:es)?|plunger|serve(?:s)?|begin play|start (?:the )?(?:game|round|race|wave))\b",
+    re.I,
+)
+
+
+def _non_combat_action_keys(
+    criteria: str, *, context: re.Pattern[str] = _NON_COMBAT_KEY_CONTEXT_RE,
+) -> set[str]:
     """Key codes whose nearby phrase in the criteria describes a non-combat
     control (start wave / pause / menu / build / place / sell). These must be
     excluded from the ACTION_DRAWN_NOT_SPRITED gate — pressing them is not an
@@ -1369,7 +1437,7 @@ def _non_combat_action_keys(criteria: str) -> set[str]:
     out: set[str] = set()
     for m in _KEY_CODE_RE.finditer(criteria):
         window = criteria[max(0, m.start() - 16): m.end() + 32]
-        if _NON_COMBAT_KEY_CONTEXT_RE.search(window):
+        if context.search(window):
             out.add(m.group(0))
     return out
 
@@ -1607,6 +1675,31 @@ def _truncate(s: str, n: int) -> str:
     return s[:n] + f"...[+{len(s) - n} chars]"
 
 
+def _console_message_text(message) -> str:
+    text = message.text
+    if "Failed to load resource" in text:
+        from urllib.parse import unquote, urlsplit
+
+        url = message.location.get("url") or ""
+        if url.startswith("file://"):
+            path = Path(unquote(urlsplit(url).path))
+            text = f"{text} ({'/'.join(path.parts[-3:])})"
+    return _truncate(text, _MAX_MSG_LEN)
+
+
+_START_BUTTON_NAME = re.compile(r"^(?:start|play|begin|enter|new game)(?:\s|$)", re.I)
+_START_BUTTON_SELECTOR = 'button[data-action="start"], button[id="startBtn" i]'
+_INTRO_MODES = {"intro", "title", "menu", "start", "attract", "splash", "help"}
+_INTRO_MODE_JS = (
+    "(()=>{const s=window.state||window.gameState||{};"
+    "if(s.started===false)return 'start';"
+    "if(s.intro===true||s.intro?.active===true||s.intro?.open===true)return 'intro';"
+    "if(s.help===true&&Array.isArray(s.board?.[0]))return 'help';"
+    "const m=s.phase||s.mode||s.scene||s.screen||'';"
+    "return typeof m==='string'?m.toLowerCase():'';})()"
+)
+
+
 _THREE_RUNTIME_MARKERS = (
     "three.min.js",
     "three.js",
@@ -1633,10 +1726,14 @@ def _classify_strict_file_failure(
     merged = [*(page_errors or []), *(console_errors or [])]
     low = "\n".join(merged).lower()
     first = (merged[0] if merged else "").strip()
-    if any(tok in low for tok in ("securityerror", "cross-origin", "blocked by cors", "cors")):
+    cors_markers = ("securityerror", "cross-origin", "blocked by cors")
+    cors_error = next(
+        (msg for msg in merged if any(tok in msg.lower() for tok in cors_markers)), "",
+    )
+    if cors_error:
         return (
             "cors_blocked",
-            first or "Security/CORS restriction triggered in stock file:// runtime.",
+            cors_error,
             "Use file://-safe texture loading (for example inline/data URL textures), not harness-only security flags.",
         )
     if any(tok in low for tok in ("err_file_not_found", "failed to load resource", "not allowed to load local resource", "404")):
@@ -1687,11 +1784,14 @@ def _asset_load_failed(referenced_assets: bool, error_text: str) -> bool:
     ))
 
 
-def _run_strict_file_runtime_check(path: Path, run_seconds: float = 1.2) -> dict[str, Any]:
+def _run_strict_file_runtime_check(
+    path: Path, run_seconds: float = 1.2, screenshot_path: Path | None = None,
+) -> dict[str, Any]:
     """Second-pass outside-agent check: stock Chromium file:// with no relaxed flags."""
     page_errors: list[str] = []
     console_errors: list[str] = []
     canvas_info: dict[str, Any] | None = None
+    captured: str | None = None
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, args=[])
@@ -1705,7 +1805,7 @@ def _run_strict_file_runtime_check(path: Path, run_seconds: float = 1.2) -> dict
 
                 def on_console(msg):
                     if msg.type == "error":
-                        console_errors.append(_truncate(msg.text, _MAX_MSG_LEN))
+                        console_errors.append(_console_message_text(msg))
 
                 def on_pageerror(exc):
                     page_errors.append(_truncate(f"UNCAUGHT: {exc}", _MAX_MSG_LEN))
@@ -1713,7 +1813,7 @@ def _run_strict_file_runtime_check(path: Path, run_seconds: float = 1.2) -> dict
                 page.on("console", on_console)
                 page.on("pageerror", on_pageerror)
                 try:
-                    page.goto(f"file://{path}", wait_until="load", timeout=8_000)
+                    page.goto(path.resolve().as_uri(), wait_until="load", timeout=8_000)
                 except Exception as e:
                     return {
                         "checked": True,
@@ -1724,11 +1824,35 @@ def _run_strict_file_runtime_check(path: Path, run_seconds: float = 1.2) -> dict
                             "Ensure scripts/assets load under normal file:// browser settings (no special flags).",
                         ],
                     }
-                time.sleep(max(0.8, min(run_seconds, 1.8)))
+                # A renderer may defer binding textures until the player
+                # enters the scene. Exercise the real start control here too.
+                try:
+                    buttons = page.get_by_role("button", name=_START_BUTTON_NAME).or_(
+                        page.locator(_START_BUTTON_SELECTOR)
+                    )
+                    for button in buttons.all():
+                        if button.is_visible() and button.is_enabled():
+                            button.click(timeout=750)
+                            break
+                    else:
+                        for key in ("Enter", "Space"):
+                            if page.evaluate(_INTRO_MODE_JS) not in _INTRO_MODES:
+                                break
+                            page.keyboard.press(key)
+                            page.wait_for_timeout(150)
+                except Exception:
+                    pass
+                page.wait_for_timeout(1000 * max(0.8, min(run_seconds, 1.8)))
                 try:
                     canvas_info = page.evaluate(_CANVAS_PROBE_JS)
                 except Exception:
                     canvas_info = None
+                if screenshot_path and (page_errors or console_errors):
+                    try:
+                        page.screenshot(path=str(screenshot_path))
+                        captured = str(screenshot_path)
+                    except Exception:
+                        pass
             finally:
                 try:
                     context.close()
@@ -1758,6 +1882,7 @@ def _run_strict_file_runtime_check(path: Path, run_seconds: float = 1.2) -> dict
             "failure_type": failure_type,
             "summary": _truncate(summary, _MAX_MSG_LEN),
             "hints": [hint][:1],
+            "screenshot": captured,
         }
     return {
         "checked": True,
@@ -1879,11 +2004,52 @@ if (typeof OscillatorNode !== "undefined" && OscillatorNode.prototype) {
 // against drawn names without re-parsing the file. Mirrors the
 // __audioEvents shape: {t, src, kind} so probes can filter cheaply.
 window.__drawImageEvents = [];
+window.__drawImageCallCount = 0;
+const _seenDrawImageSources = new Map();
+const _packedCanvasImages = new WeakMap();
 if (typeof CanvasRenderingContext2D !== "undefined"
     && CanvasRenderingContext2D.prototype) {
-    const _origDrawImage = CanvasRenderingContext2D.prototype.drawImage;
+    const proto = CanvasRenderingContext2D.prototype;
+    const _patternSources = new WeakMap();
+    const _origCreatePattern = proto.createPattern;
+    if (_origCreatePattern) {
+        proto.createPattern = function(image, ...rest) {
+            const pattern = _origCreatePattern.call(this, image, ...rest);
+            try {
+                const src = image && (image.currentSrc || image.src);
+                if (pattern && typeof src === "string" && src) _patternSources.set(pattern, src);
+            } catch (e) { /* observation must leave the game alone */ }
+            return pattern;
+        };
+    }
+    function _recordCanvasImage(src, kind, visible = true) {
+        const pack = window.CODING_BOX_TEXTURES;
+        if (src.startsWith("data:image/") && pack && typeof pack === "object") {
+            let sources = _packedCanvasImages.get(pack);
+            if (!sources) {
+                sources = new Map(Object.entries(pack).map(
+                    ([name, url]) => [url, "texture-pack/" + name + ".png"]));
+                _packedCanvasImages.set(pack, sources);
+            }
+            src = sources.get(src) || src;
+        }
+        // Repeated background draws must not crowd out a new pose.
+        const key = kind + ":" + visible + ":" + src;
+        const observed = _seenDrawImageSources.get(key);
+        if (observed) {
+            observed.last = Date.now();
+        } else if (window.__drawImageEvents.length < 4000) {
+            const t = Date.now();
+            const event = {t, src, last: t, kind, visible};
+            _seenDrawImageSources.set(key, event);
+            window.__drawImageEvents.push(event);
+        }
+    }
+    const _origDrawImage = proto.drawImage;
     if (_origDrawImage) {
         CanvasRenderingContext2D.prototype.drawImage = function(image, ...rest) {
+            const result = _origDrawImage.call(this, image, ...rest);
+            window.__drawImageCallCount++;
             try {
                 // Best-effort source identifier — full URL preferred,
                 // currentSrc as fallback for HTMLImageElement, "<canvas>"
@@ -1902,18 +2068,17 @@ if (typeof CanvasRenderingContext2D !== "undefined"
                         src = "<" + image.tagName.toLowerCase() + ">";
                     }
                 }
-                // Cap the buffer so a long-running game with many sprite
-                // calls per frame doesn't grow window.__drawImageEvents
-                // unboundedly. The harness only needs to know WHICH
-                // sources have been seen, not the count per source.
-                if (window.__drawImageEvents.length < 4000) {
-                    window.__drawImageEvents.push({
-                        t: Date.now(),
-                        src: src,
-                    });
+                const width = rest.length === 8 ? rest[6] : rest.length === 4 ? rest[2] : image?.width;
+                const height = rest.length === 8 ? rest[7] : rest.length === 4 ? rest[3] : image?.height;
+                let tiny = Math.abs(width) <= 1 && Math.abs(height) <= 1;
+                if (tiny && this.getTransform) {
+                    const transform = this.getTransform();
+                    tiny = Math.hypot(transform.a, transform.b) * Math.abs(width) <= 1
+                        && Math.hypot(transform.c, transform.d) * Math.abs(height) <= 1;
                 }
-            } catch (e) { /* ignore - keep draw call intact */ }
-            return _origDrawImage.call(this, image, ...rest);
+                _recordCanvasImage(src, "image", this.globalAlpha !== 0 && !tiny);
+            } catch (e) { /* observation must leave the game alone */ }
+            return result;
         };
     }
     // fillRect shim — records BIG rectangle draws (≥32x32 in BOTH
@@ -1927,17 +2092,25 @@ if (typeof CanvasRenderingContext2D !== "undefined"
     // instead". Recording size lets us filter UI elements (HUD bars,
     // borders) which are typically thin in one dimension.
     window.__fillRectEvents = [];
+    window.__largeFillRectCallCount = 0;
     const _origFillRect = CanvasRenderingContext2D.prototype.fillRect;
     if (_origFillRect) {
         CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+            const result = _origFillRect.call(this, x, y, w, h);
             try {
                 const aw = Math.abs(+w || 0);
                 const ah = Math.abs(+h || 0);
+                const src = _patternSources.get(this.fillStyle);
+                if (src && aw > 0 && ah > 0 && this.globalAlpha > 0) {
+                    _recordCanvasImage(src, "pattern");
+                    return result;
+                }
                 // 32x32 is the entity-vs-UI threshold. HUD bars
                 // (200x16), score backgrounds (300x30), borders
                 // (Wx2) all stay below it on one axis. A sprite
                 // placeholder is typically a square ≥ player size.
                 // Cap the buffer at 4000 like drawImage's.
+                if (aw >= 32 && ah >= 32) window.__largeFillRectCallCount++;
                 if (aw >= 32 && ah >= 32
                     && window.__fillRectEvents.length < 4000) {
                     window.__fillRectEvents.push({
@@ -1947,7 +2120,7 @@ if (typeof CanvasRenderingContext2D !== "undefined"
                     });
                 }
             } catch (e) { /* ignore - keep draw call intact */ }
-            return _origFillRect.call(this, x, y, w, h);
+            return result;
         };
     }
     // stroke/line shim — records code-drawn line/path calls (lineTo, stroke,
@@ -1961,9 +2134,16 @@ if (typeof CanvasRenderingContext2D !== "undefined"
         const _orig = CanvasRenderingContext2D.prototype[_m];
         if (_orig) {
             CanvasRenderingContext2D.prototype[_m] = function(...a) {
-                try { if (window.__strokeEvents.n < 1000000) window.__strokeEvents.n++; }
+                const result = _orig.apply(this, a);
+                try {
+                    const style = _m === "fill" ? this.fillStyle
+                        : (_m === "stroke" || _m === "strokeRect") ? this.strokeStyle : null;
+                    const src = _patternSources.get(style);
+                    if (src && this.globalAlpha > 0) _recordCanvasImage(src, "pattern");
+                    if (window.__strokeEvents.n < 1000000) window.__strokeEvents.n++;
+                }
                 catch (e) {}
-                return _orig.apply(this, a);
+                return result;
             };
         }
     }
@@ -2552,6 +2732,10 @@ _STRING_LITERAL_RE = re.compile(
     r"|`(?:[^`\\]|\\.)*`",      # template literal (good-enough)
     re.DOTALL,
 )
+_JS_NOISE_RE = re.compile(
+    rf"(?P<string>{_STRING_LITERAL_RE.pattern})|{_BLOCK_COMMENT_RE.pattern}|{_LINE_COMMENT_RE.pattern}",
+    re.DOTALL,
+)
 _SCRIPT_BLOCK_RE = re.compile(
     r"<script\b([^>]*)>(.*?)</script\s*>",
     re.IGNORECASE | re.DOTALL,
@@ -2560,10 +2744,9 @@ _SCRIPT_BLOCK_RE = re.compile(
 
 def _strip_js_noise(js: str) -> str:
     """Remove comments and string literals so brace-counting is reliable."""
-    js = _BLOCK_COMMENT_RE.sub("", js)
-    js = _LINE_COMMENT_RE.sub("", js)
-    js = _STRING_LITERAL_RE.sub("''", js)
-    return js
+    # Consume the earliest string or comment as a whole, including URLs
+    # inside strings and quote marks inside comments.
+    return _JS_NOISE_RE.sub(lambda match: "''" if match.group("string") else " ", js)
 
 
 # Whole-script IIFE openers only (Castlevania 20260720_175910): bare
@@ -2869,7 +3052,9 @@ _BENIGN_REPEAT_LINE_RE = re.compile(
 def _is_benign_script_repeat_line(line: str) -> bool:
     """True when a repeated line is normal control-flow, not a degeneration."""
     s = (line or "").strip()
-    if s in _BENIGN_SCRIPT_REPEAT_LINES:
+    if s in _BENIGN_SCRIPT_REPEAT_LINES or s.startswith("//"):
+        return True
+    if s.startswith("/*") and s.endswith("*/"):
         return True
     return bool(_BENIGN_REPEAT_LINE_RE.match(s))
 
@@ -4285,12 +4470,20 @@ def format_report_for_model(report: dict[str, Any]) -> str:
                     lines.append(f"    Check next: {p['fix_hint']}")
     if report.get("opening_book_checks"):
         checks = report["opening_book_checks"]
-        n_pass = sum(1 for c in checks if c.get("ok"))
-        lines.append(f"Opening-book checks: {n_pass}/{len(checks)} pass")
-        for c in checks[:6]:
-            tag = "ok " if c.get("ok") else "FAIL"
-            err = f"  ({c.get('err','')})" if c.get("err") else ""
-            lines.append(f"  {tag} {c.get('id','recipe')}: {c.get('type','')}{err}")
+        executed = [check for check in checks if not check.get("skipped")]
+        skipped = len(checks) - len(executed)
+        passed = sum(bool(check.get("ok")) for check in executed)
+        summary = f"{passed}/{len(executed)} run checks passed" if executed else "no checks run"
+        if skipped:
+            summary += f"; {skipped} skipped"
+        lines.append(f"Opening-book checks: {summary}")
+        for check in sorted(executed, key=lambda item: bool(item.get("ok")))[:6]:
+            tag = "ok " if check.get("ok") else "FAIL"
+            err = f"  ({check['err']})" if check.get("err") else ""
+            evidence = check.get("type", "")
+            if evidence in {"asset_usage", "asset_stats"}:
+                evidence += " (source inspection only)"
+            lines.append(f"  {tag} {check.get('id', 'recipe')}: {evidence}{err}")
     if report["logs"] and not report["errors"]:
         # Only show logs when there are no errors - otherwise the model focuses
         # on the wrong thing.
@@ -4361,10 +4554,12 @@ class LiveBrowser:
         viewport: tuple[int, int] | None = None,
         run_seconds: float = 3.0,
         headless: bool = False,
+        require_probe_evidence: bool = False,
     ):
         self._viewport = viewport if viewport is not None else _resolve_browser_viewport()
         self._run_seconds = run_seconds
         self._headless = headless
+        self.require_probe_evidence = require_probe_evidence
         # Buffers reset on every load_and_test call.
         # 2.4: split error sources so format_report_for_model can show
         # them differently. _errors is kept as the combined view for
@@ -4436,7 +4631,7 @@ class LiveBrowser:
         self._page.on("pageerror", self._on_pageerror)
 
     def _on_console(self, msg) -> None:
-        text = _truncate(msg.text, _MAX_MSG_LEN)
+        text = _console_message_text(msg)
         t = msg.type
         if t == "error":
             # 2.4: split feed for the report. _errors stays as the
@@ -4528,6 +4723,44 @@ class LiveBrowser:
             pass
         return {"ready": ready, "waited_ms": waited_ms, "raf_ticks": int(raf_ticks)}
 
+    async def _dismiss_probe_intro(self) -> str | None:
+        """Enter play using the same start control available to a player."""
+        import asyncio
+
+        mode = await self._safe_eval(_INTRO_MODE_JS)
+        has_intro_mode = isinstance(mode, str) and mode in _INTRO_MODES
+        try:
+            start = self._page.get_by_role("button", name=_START_BUTTON_NAME).or_(
+                self._page.locator(_START_BUTTON_SELECTOR)
+            )
+            for button in await start.all():
+                if await button.is_visible() and await button.is_enabled():
+                    await button.click(timeout=750)
+                    await asyncio.sleep(0.15)
+                    if not has_intro_mode or await self._safe_eval(_INTRO_MODE_JS) not in _INTRO_MODES:
+                        return mode if has_intro_mode else "start button"
+                    break
+            if not has_intro_mode:
+                return None
+            for key in (("h", "Enter", "Space") if mode == "help" else ("Enter", "Space")):
+                await self._page.keyboard.press(key)
+                await asyncio.sleep(0.15)
+                if await self._safe_eval(_INTRO_MODE_JS) not in _INTRO_MODES:
+                    return mode
+            center = await self._safe_eval(
+                "(()=>{const c=document.querySelector('canvas');"
+                "if(!c)return null;const r=c.getBoundingClientRect();"
+                "return {x:r.left+r.width/2,y:r.top+r.height/2};})()"
+            )
+            if isinstance(center, dict):
+                await self._page.mouse.click(center["x"], center["y"])
+                await asyncio.sleep(0.2)
+        except Exception:
+            pass
+        if has_intro_mode and await self._safe_eval(_INTRO_MODE_JS) not in _INTRO_MODES:
+            return mode
+        return None
+
     async def load_and_test(
         self,
         path: str | Path,
@@ -4584,38 +4817,19 @@ class LiveBrowser:
                 pass
             await self.start()
 
-        # Reset per-test buffers. The handlers stay attached.
-        self._errors.clear()
-        self._console_errors.clear()
-        self._page_errors.clear()
-        self._warnings.clear()
-        self._logs.clear()
-
         path = Path(path).resolve()
         file_url = f"file://{path}"
         try:
+            # Stop the previous build before clearing the buffers. Its game
+            # loop can still log errors while Chromium starts a navigation.
+            if self._page.url != "about:blank":
+                await self._page.goto("about:blank", wait_until="load", timeout=10_000)
+            self._errors.clear()
+            self._console_errors.clear()
+            self._page_errors.clear()
+            self._warnings.clear()
+            self._logs.clear()
             await self._page.goto(file_url, wait_until="load", timeout=10_000)
-            
-            # --- Dynamic Splash-Clicker Start Screen Bypass ---
-            # Automatically detect and click common "Start", "Play", "Enter", "Begin" overlay buttons,
-            # or click the canvas/body so interactive and loop elements start running before we test.
-            try:
-                # Common elements representing start/play overlays or canvas buttons
-                selectors = [
-                    "button", "#startBtn", "#start", "#playBtn", "#play", 
-                    ".start", ".play", "#restartBtn", "#restart", "canvas", "body"
-                ]
-                for sel in selectors:
-                    el = await self._page.query_selector(sel)
-                    if el and await el.is_visible() and await el.is_enabled():
-                        text = (await el.inner_text() or "").lower()
-                        # Match standard terms (like "start", "play", "enter", "begin", "hell")
-                        if any(w in text for w in ("start", "play", "enter", "begin", "hell", "click", "tap")):
-                            await el.click()
-                            await asyncio.sleep(0.5) # Allow 500ms for assets/scene setup
-                            break
-            except Exception:
-                pass
         except Exception as e:
             return _build_report(
                 [f"PAGE FAILED TO LOAD: {e}"], [], [], "", None,
@@ -4683,6 +4897,8 @@ class LiveBrowser:
         # Most small-model bugs we miss are "controls don't work". Fire a few
         # standard inputs and check if pixels change. Captured pre/post
         # snapshots are compared via a key-set hash from the same probe.
+        # Observe the opening above, then enter play before checking controls.
+        report_intro_dismissed = await self._dismiss_probe_intro()
         input_test = await self._input_smoke_test(criteria=criteria, goal=goal)
 
         # ---- action frame (peak input-attributable transient) -------------
@@ -4739,44 +4955,15 @@ class LiveBrowser:
         # game. We run each in the page context. Per-probe results join the
         # report so the model sees its own assertions checked.
         probe_results: list[dict[str, Any]] = []
-        # Intro dismissal (DOOM3DF3 / OutRun): if state is still on
-        # intro/title/menu, probes that expect play state fail. Press
-        # Enter/Space and click canvas once, then re-sample.
+        pre_navigation_draws = []
+        pre_navigation_counts = {}
         if probes:
-            try:
-                _mode = await self._safe_eval(
-                    "(()=>{const s=window.state||window.gameState||{};"
-                    "const m=s.phase||s.mode||s.scene||s.screen||'';"
-                    "return (typeof m==='string')?m.toLowerCase():'';})()"
-                )
-                if isinstance(_mode, str) and _mode in (
-                    "intro", "title", "menu", "start", "attract", "splash",
-                ):
-                    try:
-                        await self._page.keyboard.press("Enter")
-                        await asyncio.sleep(0.15)
-                        await self._page.keyboard.press("Space")
-                        await asyncio.sleep(0.15)
-                        _c = await self._safe_eval(
-                            "(()=>{const c=document.querySelector('canvas');"
-                            "if(!c)return null;const r=c.getBoundingClientRect();"
-                            "return {x:r.left+r.width/2,y:r.top+r.height/2};})()"
-                        )
-                        if isinstance(_c, dict):
-                            await self._page.mouse.click(
-                                float(_c["x"]), float(_c["y"]),
-                            )
-                            await asyncio.sleep(0.2)
-                    except Exception:
-                        pass
-                    # Best-effort: stash for format_report / traces.
-                    report_intro_dismissed = _mode
-                else:
-                    report_intro_dismissed = None
-            except Exception:
-                report_intro_dismissed = None
-        else:
-            report_intro_dismissed = None
+            # The smoke sweep plays the game. Give acceptance checks a clean start.
+            await self._safe_eval(
+                "(()=>{const g=window.game||{};const restart=g.reset||g.restart;"
+                "if(typeof restart==='function')return restart.call(g);})()"
+            )
+            report_intro_dismissed = await self._dismiss_probe_intro() or report_intro_dismissed
         if probes:
             # Probe-ordering fix (trace 20260612_171752): run READ-ONLY
             # probes first so a side-effecting probe (e.g. restart_resets
@@ -4796,26 +4983,68 @@ class LiveBrowser:
             effectful.sort(
                 key=lambda ip: (_effectful_probe_sort_key(ip[1]), ip[0]),
             )
-            ordered = readonly + effectful
+            # Opening-screen checks need a fresh page with the intro still
+            # visible. The movement smoke test may already have entered play.
+            opening_prefixes = (
+                "start_panel_", "start_overlay_", "title_screen_", "opening_screen_",
+            )
+            opening_help_required = bool(re.search(
+                r"\b(?:help|instructions|objective)\b[^.;\n]{0,80}\b(?:at load|at startup|before play)\b"
+                r"|\b(?:at load|at startup|before play)\b[^.;\n]{0,80}\b(?:help|instructions|objective)\b",
+                criteria or "", re.I,
+            ))
+
+            def checks_opening(probe):
+                name = str(probe.get("name") or "").lower()
+                content_check = name.startswith(opening_prefixes) and any(
+                    word in name for word in ("shows", "shown", "visible", "survives", "readable", "available")
+                )
+                preplay_check = name.endswith(("_on_title", "_before_start", "_before_play"))
+                expr = str(probe.get("expr") or "")
+                opening_help = (
+                    name == "help_overlay_visible"
+                    and opening_help_required
+                    and not _probe_has_side_effects(expr)
+                )
+                reads_initial_mode = (
+                    name.endswith("_and_title")
+                    and not _probe_has_side_effects(expr)
+                    and re.search(
+                        r"\b(?:state|gameState)\.(?:mode|phase|screen)\s*={2,3}\s*(['\"])title\1",
+                        expr,
+                    )
+                )
+                return content_check or preplay_check or opening_help or bool(reads_initial_mode)
+
+            opening = [item for item in indexed if checks_opening(item[1])]
+            if opening:
+                pre_navigation_draws = await self._safe_eval("window.__drawImageEvents || []") or []
+                pre_navigation_counts = await self._safe_eval(
+                    "({rects:window.__largeFillRectCallCount,images:window.__drawImageCallCount})"
+                ) or {}
+            ordered = opening + [item for item in readonly + effectful if not checks_opening(item[1])]
+            restore_play_after_opening = bool(opening)
             results_by_idx: dict[int, dict[str, Any]] = {}
             effectful_run_so_far: list[str] = []
             for orig_idx, p in ordered:
                 pname = str(p.get("name") or "probe")[:60]
-                # QTE-gate fix (serial10 game 9): recipe auto_probes are
-                # trusted, can legitimately be long (the QTE window-gating
-                # probe is 740 chars). The old [:600] cap sliced valid JS
-                # mid-statement → SyntaxError → quarantine, so the real gate
-                # never ran. Raise the eval cap to 2000 (report copy below is
-                # bounded separately, so the report stays smaller).
-                original_expr = str(p.get("expr") or "true")[:2000]
+                # Evaluate the full assertion. Only the report preview is
+                # shortened, since slicing the expression can change its result.
+                original_expr = str(p.get("expr") or "true")
                 pexpr = original_expr
                 is_effectful = _probe_has_side_effects(original_expr)
+                opening_probe = checks_opening(p)
+                if opening_probe:
+                    await self._page.goto(file_url, wait_until="load", timeout=10_000)
+                elif restore_play_after_opening:
+                    await self._page.goto(file_url, wait_until="load", timeout=10_000)
+                    report_intro_dismissed = await self._dismiss_probe_intro() or report_intro_dismissed
+                    restore_play_after_opening = False
                 # Board-game probes often dispatch mousedown/click while the
                 # game only listens for pointerdown — patch before eval.
                 if is_effectful and "MouseEvent" in pexpr:
                     pexpr = _patch_probe_pointer_board_clicks(pexpr)
-                # run_14 typing-race: document.dispatchEvent(KeyboardEvent)
-                # while game listens on window — dual-dispatch both targets.
+                # Route one keyboard event through the normal bubbling path.
                 if is_effectful and "KeyboardEvent" in pexpr:
                     pexpr = _patch_probe_keyboard_dispatch(pexpr)
                 # P3 (run_04 holochess iter 1): isolate CONSECUTIVE
@@ -4829,7 +5058,9 @@ class LiveBrowser:
                 # non-animating state first so each self-contained probe starts
                 # fresh. Read-only probes ran earlier (ordering fix above) and
                 # are unaffected. Genre-free: gated only on reset() existing.
-                if is_effectful and effectful_run_so_far:
+                # The input smoke test also mutates state before the first
+                # keyboard probe. Start it from the same clean opening.
+                if is_effectful and (effectful_run_so_far or "KeyboardEvent" in original_expr) and not opening_probe:
                     try:
                         # Probe-isolation fix (run_10 Q*bert): cube_recolors
                         # dispatched its hop AFTER input_moves_player had
@@ -4855,6 +5086,7 @@ class LiveBrowser:
                             await asyncio.sleep(
                                 0.3 if _did_reset == "keyR" else 0.1
                             )
+                            await self._dismiss_probe_intro()
                     except Exception:
                         pass
                 state_paths = _extract_probe_state_paths(original_expr) if is_effectful else []
@@ -4867,6 +5099,8 @@ class LiveBrowser:
                     # (e.g. probe sampled before the first RAF tick).
                     await asyncio.sleep(0.3)
                     ok, err, err_kind = await self._run_probe(pexpr)
+                if ok and (literal_evidence := _visual_probe_literal_evidence(original_expr, _html_for_settle)):
+                    ok, err = False, literal_evidence
                 # run_13: falsy probes with empty err burned Elite Trader /
                 # Stacking Tower — sample referenced state paths + flag
                 # undefined helpers so the model sees WHY, not just "failed".
@@ -4905,7 +5139,13 @@ class LiveBrowser:
                     entry["error_class"] = err_kind
                 elif not ok and p.get("fix_hint"):
                     entry["fix_hint"] = str(p["fix_hint"])[:240]
-                if taint_signal and not ok:
+                elif not ok and fragile_collection_growth_probe(original_expr):
+                    entry["fix_hint"] = (
+                        "The item may have spawned and left the array before sampling. "
+                        "Observe the first item promptly, track its effect, or check a "
+                        "monotonic event counter. Preserve the gameplay behavior."
+                    )
+                if taint_signal and not ok and not self.require_probe_evidence:
                     entry["ok"] = True
                     entry["downgraded"] = (
                         "harness-side CORS/taint (probe relies on "
@@ -5204,8 +5444,11 @@ class LiveBrowser:
             canvas_info=canvas_info, frozen=frozen,
             goal=goal or "",
             visual_recipe_id=visual_recipe_id,
+            hotspot_screenshot_path=screenshot_action_path,
         )
         for chk in report["opening_book_checks"]:
+            if chk.get("hotspot_screenshot"):
+                report["screenshot_action"] = chk["hotspot_screenshot"]
             if chk.get("ok") is False and chk.get("hard"):
                 report["soft_warnings"].append(
                     f"OPENING BOOK CHECK FAILED [{chk.get('id','recipe')}]: "
@@ -5292,12 +5535,14 @@ class LiveBrowser:
             draw_events = None
         if isinstance(draw_events, list):
             drawn_sources = []
-            for ev in draw_events:
+            hidden_sources = []
+            for ev in pre_navigation_draws + draw_events:
                 if isinstance(ev, dict):
                     s = ev.get("src") or ""
                     if isinstance(s, str):
-                        drawn_sources.append(s)
+                        (hidden_sources if ev.get("visible") is False else drawn_sources).append(s)
             drawn_blob = "\n".join(drawn_sources).lower()
+            hidden_blob = "\n".join(hidden_sources).lower()
             # Find every PNG path the HTML references (already on disk,
             # already in the resolved-asset-paths report field if the
             # caller set it). We derive the candidate name list from
@@ -5325,10 +5570,21 @@ class LiveBrowser:
                 if not _drawn_blob_contains_asset_fname(drawn_blob, fname):
                     undrawn.append(stem)
             report["drawn_asset_check"] = {
+                "visible_draws_only": True,
                 "loaded_referenced_count": len(referenced_assets),
                 "drawn_event_count": len(drawn_sources),
                 "undrawn": undrawn,
             }
+            hidden_only = [
+                stem for stem in undrawn
+                if _drawn_blob_contains_asset_fname(hidden_blob, referenced_assets[stem].rsplit("/", 1)[-1].lower())
+            ]
+            if len(hidden_only) >= 3:
+                report["soft_warnings"].append(
+                    f"ART-EVIDENCE-HIDDEN: {len(hidden_only)} assets were drawn only as transparent "
+                    "or one-pixel samples. These do not show artwork during play. Remove the "
+                    "hidden draws and exercise the scenes and actions that use those assets."
+                )
             # Only flag when SOME assets exist AND a significant fraction
             # are unused. Genuine all-undrawn (because the page just
             # loaded and no frames rendered) shouldn't false-alarm — we
@@ -5351,18 +5607,11 @@ class LiveBrowser:
                 _undrawn_text = (
                     f"ASSETS_LOADED_BUT_UNDRAWN [{preview}]: "
                     f"{len(undrawn)}/{len(referenced_assets)} asset PNG(s) "
-                    "loaded but never drawn this run. The usual cause is a "
-                    "SPRITE-KEY MISMATCH: you build a lookup key (e.g. "
-                    "'left_idle' from name+'_'+state) that does NOT equal the "
-                    "generated asset name (e.g. 'left_fighter_idle'), so "
-                    "ASSETS[key] is undefined and you silently fall back to a "
-                    "fillRect block. The generated names are EXACTLY the ones "
-                    "listed in GENERATED ASSETS. Fix: fetch every sprite via the "
-                    "provided `sprite(key)` resolver (it tolerates key drift and "
-                    "draws a loud MISSING marker on a true miss) — do NOT index "
-                    "ASSETS directly, and do NOT draw a plain fillRect for an "
-                    "entity that has a sprite. The undrawn assets above are: "
-                    f"{preview}."
+                    "referenced in the page were not observed in a canvas draw "
+                    "during the sampled gameplay. A pose or scene the playtest "
+                    "did not reach may legitimately be absent. Check the listed "
+                    "art in the moments when it should be visible. Correct any "
+                    "placeholder or missing artwork that is visible during play."
                 )
                 # Fix-round item 2: state-conditional pose sprites
                 # (player_death, cpu_duck, …) structurally CANNOT all draw in
@@ -5613,6 +5862,7 @@ class LiveBrowser:
                 # Phase 0: drop keys the criteria describes as start-wave / pause
                 # / menu / build / sell etc. — they are not faked attacks.
                 - _non_combat_action_keys(criteria or "")
+                - _non_combat_action_keys(criteria or "", context=re.compile(r"\bdifficulty\b", re.I))
                 - _rotation_mechanic_action_keys(criteria or "")
             )
             faked = [
@@ -5723,8 +5973,11 @@ class LiveBrowser:
         except Exception:
             fill_events = None
         if isinstance(fill_events, list) and isinstance(draw_events, list):
-            big_rect_count = len(fill_events)
-            draw_image_count = len(draw_events)
+            counts = await self._safe_eval(
+                "({rects:window.__largeFillRectCallCount,images:window.__drawImageCallCount})"
+            ) or {}
+            big_rect_count = counts.get("rects", 0) + pre_navigation_counts.get("rects", 0)
+            draw_image_count = counts.get("images", 0) + pre_navigation_counts.get("images", 0)
             if (
                 len(referenced_assets) >= 3
                 and big_rect_count >= 30
@@ -6006,71 +6259,19 @@ class LiveBrowser:
                     "as click/pointer-primary, not a broken keyboard control."
                 )
             elif not has_clickable or controls_expected:
+                evidence = (
+                    f"Tried {keys_str}. No input-attributable change was observed "
+                    "in the sampled game state or playfield."
+                )
                 if handler_present_but_no_visible_change:
-                    # Listeners + RAF + non-blank canvas, but keys
-                    # don't move pixels: the wiring exists, the bug
-                    # is in the data flow between handler and draw().
-                    report["soft_warnings"].append(
-                        f"HEURISTIC: pressed {keys_str} - "
-                        f"{listener_info.get('total', 0)} key listener(s) "
-                        "registered on window AND the RAF loop is "
-                        "rendering, but pressing keys did not produce "
-                        "any visible pixel change. The wiring exists "
-                        "but the data flow between your keydown "
-                        "handler and your draw() is broken. CHECK: "
-                        "(1) your keydown handler writes to the SAME "
-                        "`keys` object that updatePlayer/draw() reads "
-                        "from (closure-scope mismatch is the #1 cause "
-                        "on small models); (2) you use `e.code` (not "
-                        "`e.key`) so layout-dependent values like "
-                        "'ArrowLeft' actually match your KEYMAP; "
-                        "(3) RAF is started AFTER the listener is "
-                        "registered so the first frame can read "
-                        "state set by held keys; (4) update() is "
-                        "actually being called (no early-return on "
-                        "state.over=true at startup)."
-                    )
-                else:
-                    # Listeners absent or RAF dead → original message.
-                    report["soft_warnings"].append(
-                        f"HEURISTIC: pressed {keys_str} - canvas pixels never changed. "
-                        "Controls are not wired up (or input handler is broken)."
-                    )
-                # Synthesize an `input_responsive` probe entry so the
-                # failure also surfaces in the per-probe display (model
-                # can't rationalize it as "just a warning"). The
-                # existing probe-failure gate below promotes it to a
-                # second PROBE FAILED soft_warning, which the `ok`
-                # formula already catches. Only fires when controls are
-                # affirmatively expected — for genuinely DOM-driven
-                # pages we still want the lighter signal.
+                    evidence += " The game was drawing frames and had registered input listeners."
+                report["soft_warnings"].append(f"HEURISTIC: {evidence}")
                 if controls_expected:
-                    if handler_present_but_no_visible_change:
-                        probe_err = (
-                            f"pressed {keys_str}; "
-                            f"{listener_info.get('total', 0)} listener(s) "
-                            "registered AND RAF is rendering, but keys "
-                            "do not produce visible state change. "
-                            "Verify your keydown handler writes to the "
-                            "same `keys` object draw() reads (closure-"
-                            "scope mismatch), and that update() runs "
-                            "(no early-return on game-state flags)."
-                        )
-                    else:
-                        probe_err = (
-                            f"pressed {keys_str} and canvas pixels "
-                            f"never changed — controls promised in "
-                            f"<criteria> but not wired. Confirm the "
-                            f"key handler runs and updates state."
-                        )
                     probe_results.append({
                         "name": "input_responsive",
-                        "expr": (
-                            "(harness) keyboard input must produce a "
-                            "visible canvas change"
-                        ),
+                        "expr": "(harness) a sampled player input changes the game",
                         "ok": False,
-                        "err": probe_err,
+                        "err": evidence,
                         "synthetic": True,
                     })
             else:
@@ -6123,8 +6324,15 @@ class LiveBrowser:
         except Exception:
             html_text = ""
         if _is_threejs_candidate_html(html_text):
-            strict_runtime = _run_strict_file_runtime_check(
-                path, run_seconds=min(1.4, max(0.9, self._run_seconds / 2.0))
+            strict_shot = None
+            if screenshot_path is not None:
+                shot = Path(screenshot_path)
+                strict_shot = shot.with_name(f"{shot.stem}-stock.png")
+            strict_runtime = await asyncio.to_thread(
+                _run_strict_file_runtime_check,
+                path,
+                run_seconds=min(1.4, max(0.9, self._run_seconds / 2.0)),
+                screenshot_path=strict_shot,
             )
             status = strict_runtime.get("status")
             if status == "fail":
@@ -6223,6 +6431,8 @@ class LiveBrowser:
             result["errors"].append("no sample_times_s requested")
             return result
 
+        console_start = len(self._console_errors)
+        page_start = len(self._page_errors)
         try:
             await self._page.bring_to_front()
             await self._page.evaluate("if (document.body) document.body.focus();")
@@ -6327,6 +6537,10 @@ class LiveBrowser:
             result["ok"] = True
         except Exception as e:
             result["errors"].append(f"gather:{e}")
+        result["console_errors"] = list(dict.fromkeys(self._console_errors[console_start:]))
+        result["page_errors"] = list(dict.fromkeys(self._page_errors[page_start:]))
+        if result["console_errors"] or result["page_errors"]:
+            result["ok"] = False
         return result
 
     async def _enable_harness_alignment_debug(
@@ -6369,19 +6583,35 @@ class LiveBrowser:
 
         if self._page is None:
             return {"skipped": True}
-        pre = await self._safe_eval(
-            """
+        interaction_state = """
             (() => {
               const s = window.state || window.gameState || {};
-              return JSON.stringify({
+              const d = s.dialog;
+              return {
                 scene: s.scene ?? s.currentScene ?? s.location,
                 invLen: Array.isArray(s.inventory) ? s.inventory.length : -1,
-                dialog: !!(s.dialog && (s.dialog.open || s.dialog.lines || s.dialog.text))
-                  || !!(s.dialogue || s.message || s.caption),
-              });
+                dialogOpen: d?.open === true,
+                text: d?.lines?.[d.idx ?? d.index ?? 0]
+                  ?? d?.text ?? s.dialogue ?? s.message ?? s.caption,
+              };
             })()
             """
-        )
+        pre = await self._safe_eval(interaction_state)
+        if isinstance(pre, dict) and pre.get("dialogOpen"):
+            # Previous probes may leave a conversation open. Clicking it
+            # would only advance the old dialogue, never test the hotspot.
+            await self._safe_eval(
+                "(()=>{const g=window.game||{};const restart=g.reset||g.restart;"
+                "if(typeof restart==='function')return restart.call(g);})()"
+            )
+            await self._dismiss_probe_intro()
+            pre = await self._safe_eval(interaction_state)
+            if isinstance(pre, dict) and pre.get("dialogOpen"):
+                return {
+                    "ok": False,
+                    "hard": False,
+                    "err": "HOTSPOT_ALIGNMENT_MISS: a previous dialogue still covers the scene",
+                }
         centers = await self._safe_eval(
             """
             (() => {
@@ -6436,22 +6666,12 @@ class LiveBrowser:
                 "hard": True,
                 "err": f"HOTSPOT_ALIGNMENT_MISS: click failed ({e})",
             }
-        await asyncio.sleep(0.35)
-        post = await self._safe_eval(
-            """
-            (() => {
-              const s = window.state || window.gameState || {};
-              return JSON.stringify({
-                scene: s.scene ?? s.currentScene ?? s.location,
-                invLen: Array.isArray(s.inventory) ? s.inventory.length : -1,
-                dialog: !!(s.dialog && (s.dialog.open || s.dialog.lines || s.dialog.text))
-                  || !!(s.dialogue || s.message || s.caption),
-              });
-            })()
-            """
-        )
-        if pre != post:
-            return {"ok": True}
+        # Some games walk the character up to the object before interacting.
+        for _ in range(8):
+            await asyncio.sleep(0.2)
+            post = await self._safe_eval(interaction_state)
+            if isinstance(pre, dict) and isinstance(post, dict) and pre != post:
+                return {"ok": True}
         hid = target.get("id") or "hotspot"
         has_helper = await self._safe_eval(
             "typeof window.__harnessHotspotCenters==='function'"
@@ -6462,9 +6682,8 @@ class LiveBrowser:
             "err": (
                 f"HOTSPOT_ALIGNMENT_MISS: hotspot {hid!r} art-center "
                 f"({cx:.0f},{cy:.0f}) → viewport click ({vx:.0f},{vy:.0f}) "
-                f"produced no scene/inventory/dialog change (pre={pre!s}, "
-                f"post={post!s}). Fix: ONE gbox() mapper for drawImage AND "
-                f"hit-test — measure box on source PNG, map art→canvas once."
+                f"produced no scene, inventory, or dialogue change (pre={pre!s}, "
+                f"post={post!s}). Click the pictured object and check the result."
             ),
         }
 
@@ -6478,6 +6697,7 @@ class LiveBrowser:
         frozen: bool | None,
         goal: str = "",
         visual_recipe_id: str | None = None,
+        hotspot_screenshot_path: str | Path | None = None,
     ) -> list[dict[str, Any]]:
         """Execute compact verified-memory recipes against the loaded page.
 
@@ -6535,6 +6755,7 @@ class LiveBrowser:
                 check.update({
                     "ok": ok,
                     "hard": has_assets,
+                    "skipped": not has_assets,
                     "err": "" if ok else "generated assets present but neither a drawImage call nor a WebGL texture binding uses them",
                 })
             elif rtype == "asset_stats":
@@ -6549,6 +6770,7 @@ class LiveBrowser:
                 check.update({
                     "ok": ok,
                     "hard": has_assets,
+                    "skipped": not has_assets,
                     "err": "" if ok else "asset loader does not clearly decode generated images (no decode() or onload handler)",
                 })
             elif rtype in {"before_mid_after", "event_window"}:
@@ -6635,6 +6857,15 @@ class LiveBrowser:
                             check["err"] = str(click_res.get("err") or "HOTSPOT_ALIGNMENT_MISS")
                         else:
                             check["hotspot_click_ok"] = True
+                            if hotspot_screenshot_path:
+                                try:
+                                    await self._page.screenshot(
+                                        path=hotspot_screenshot_path, full_page=False, timeout=750,
+                                    )
+                                except Exception:
+                                    pass
+                                else:
+                                    check["hotspot_screenshot"] = str(hotspot_screenshot_path)
             elif rtype == "state_expr":
                 # Generic ADVISORY runtime check: evaluate a self-contained JS
                 # boolean expression in the page. Never hard-gates (hard=False)
@@ -6850,6 +7081,7 @@ class LiveBrowser:
         line) so smoke and dynamic probes press the same declared keys.
         """
         import asyncio
+        from playwright.async_api import Error as PlaywrightError
 
         has_canvas = await self._safe_eval(
             "!!document.querySelector('canvas')"
@@ -6862,18 +7094,67 @@ class LiveBrowser:
         # (DOOM3DF3: WASD in goal but smoke only pressed arrows → coaching
         # contradicted input_moves_player). Genre-free: press named codes.
         default_keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "KeyW", "KeyA", "KeyS", "KeyD"]
+        visible_controls = await self._safe_eval(
+            """() => Array.from(document.querySelectorAll('kbd, [aria-keyshortcuts], button'))
+                .filter(el => el.getClientRects().length && !el.disabled)
+                .slice(0, 32)
+                .map(el => {
+                    const row = el.parentElement;
+                    let hint = '';
+                    if (el.matches('kbd')) {
+                        if (row?.querySelectorAll('kbd').length === 1) {
+                            hint = row.innerText;
+                        } else {
+                            const before = el.previousSibling?.nodeType === Node.TEXT_NODE
+                                ? el.previousSibling.textContent.split(/[·•|]/).at(-1) : '';
+                            const after = el.nextSibling?.nodeType === Node.TEXT_NODE
+                                ? el.nextSibling.textContent.split(/[·•|]/)[0] : '';
+                            hint = `${before} ${after}`.trim();
+                        }
+                    }
+                    return [el.getAttribute('aria-keyshortcuts') || el.textContent.trim(),
+                            el.getAttribute('aria-label') || el.title || hint];
+                })"""
+        ) or []
+        visible_keys: list[str] = []
+        visible_flow: set[str] = set()
+        for label, description in visible_controls:
+            codes = _parse_action_keys(label)
+            if re.fullmatch(r"[A-Z]", label):
+                codes.append(f"Key{label}")
+            flow_button = re.match(
+                r"^(?:help|pause|resume|restart|reset|menu|controls|new (?:deal|game|run))\b",
+                label, re.I,
+            )
+            if flow_button and (shortcut := re.search(r"\(([A-Z])\)\s*$", label)):
+                codes.append(f"Key{shortcut.group(1)}")
+            visible_keys.extend(codes)
+            if flow_button or re.search(
+                r"\b(?:help|pause|restart|reset|menu|controls|wraparound)\b", description, re.I,
+            ):
+                visible_flow.update(codes)
         keys = list(dict.fromkeys(
-            default_keys + _parse_action_keys(criteria or "", goal or ""),
+            default_keys + _parse_action_keys(criteria or "", goal or "") + visible_keys,
         ))[:16]
         if not keys:
             keys = default_keys
-        # Phase 0: criteria-declared non-combat keys (Space to pause, Enter to
-        # start wave, …) must not be pressed during movement smoke — they toggle
-        # flow state and cause false input_responsive failures (Fieldrunners /
-        # snake batch_parallel 20260627).
-        _non_combat = _non_combat_action_keys(criteria or "")
-        if _non_combat:
-            keys = [k for k in keys if k not in _non_combat]
+        # Keep flow controls out of the normal sweep. If no gameplay key
+        # responds, try an advertised launch/start control as a fallback.
+        # This lets a waiting game show responsiveness without toggling
+        # pause, restart, or menus during otherwise productive play.
+        restart_advertised = "KeyR" in keys
+        _non_combat = _non_combat_action_keys(criteria or "") | visible_flow
+        entry_keys = _non_combat_action_keys(
+            criteria or "", context=_PLAY_ENTRY_KEY_CONTEXT_RE,
+        )
+        flow_fallback = [
+            key for key in keys if key in _non_combat & entry_keys
+            and key not in _RESTART_KEYS
+        ]
+        gameplay_keys = [key for key in keys if key not in _non_combat]
+        # Measure movement before attacks, drops, or other actions can leave
+        # particles, moving objects, or a camera reaction behind.
+        keys = sorted(gameplay_keys, key=lambda key: key not in _MOVEMENT_KEYS) + flow_fallback
         tried: list[str] = []
         any_change = False
         first_responsive_key: str | None = None
@@ -6955,6 +7236,7 @@ class LiveBrowser:
         has_position_state = isinstance(ambient_gs_a, dict) and any(
             _is_movable_position_leaf(leaf) for leaf in ambient_gs_a
         )
+        declared_movement = _criteria_declares_keyboard_player_movement(criteria or "")
 
         # ---- action-frame capture ----------------------------------------
         # Genre-free: capture ONE screenshot at the moment a held key is
@@ -6968,6 +7250,7 @@ class LiveBrowser:
         best_action_delta = 0.0
         best_action_key: str | None = None
         action_frame_png: bytes | None = None
+        tool_play_frame: bytes | None = None
         # Per-key action-frame candidates: key -> (held_dist, screenshot bytes),
         # captured during the hold for any key that beat the ambient floor. The
         # WINNER is chosen AFTER the loop among keys that are both responsive
@@ -7005,18 +7288,22 @@ class LiveBrowser:
         # one (the model scribbles a limb with lines/rects but draws no new
         # sprite). See ACTION_DRAWN_NOT_SPRITED.
         _DRAW_STATE_JS = (
-            "(()=>{const di=window.__drawImageEvents||[];"
-            "const srcs={};for(const e of di){if(e&&e.src)srcs[e.src]=1;}"
-            "return {nSrc:Object.keys(srcs).length,"
+            "((since)=>{const di=window.__drawImageEvents||[];"
+            "const now=Date.now();"
+            "const floor=since??now-150;"
+            "const recent=di.filter(e=>e&&e.src&&e.visible!==false&&e.kind!=='pattern'&&e.last>=floor).map(e=>e.src);"
+            "return {at:now,recentSources:recent,"
             "nFill:(window.__fillRectEvents||[]).length,"
-            "nStroke:(window.__strokeEvents&&window.__strokeEvents.n)||0};})()"
+            "nStroke:(window.__strokeEvents&&window.__strokeEvents.n)||0};})"
         )
         per_key_fake_action: dict[str, dict] = {}
 
         for k in keys:
+            if k in flow_fallback and any_change:
+                continue
             before = await self._safe_eval(_CANVAS_HASH_JS)
             before_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)
-            draw_before = await self._safe_eval(_DRAW_STATE_JS)
+            draw_before = await self._safe_eval(_DRAW_STATE_JS + "()")
             if before is None:
                 return {"ran": False, "reason": "canvas not sampleable", "keys_tried": tried}
             try:
@@ -7046,16 +7333,6 @@ class LiveBrowser:
                 # (responsive AND transient), so restart/persistent keys don't
                 # win just by having the biggest delta.
                 held_dist = _canvas_hash_distance(before, after_held)
-                if (
-                    held_dist is not None
-                    and held_dist > ambient_floor
-                    and len(action_candidates) < _ACTION_FRAME_KEYCAP
-                ):
-                    try:
-                        _png = await self._page.screenshot(full_page=False)
-                        action_candidates[k] = (held_dist, _png)
-                    except Exception:
-                        pass
                 # Fake-action detection: this key visibly changed the canvas
                 # (held_dist > floor) — did it draw a NEW sprite source, or just
                 # code-draw (fillRect/lines) over the existing art? A model that
@@ -7063,9 +7340,13 @@ class LiveBrowser:
                 # new drawImage src. Recorded per key; the gating decision (only
                 # when the game actually uses sprites) is made in load_and_test.
                 if held_dist is not None and held_dist > ambient_floor:
-                    draw_after = await self._safe_eval(_DRAW_STATE_JS)
+                    since = int(draw_before.get("at", 0)) if isinstance(draw_before, dict) else 0
+                    draw_after = await self._safe_eval(_DRAW_STATE_JS + f"({since or 'null'})")
                     if isinstance(draw_before, dict) and isinstance(draw_after, dict):
-                        new_src = int(draw_after.get("nSrc", 0)) > int(draw_before.get("nSrc", 0))
+                        new_src = bool(
+                            set(draw_after.get("recentSources") or ())
+                            - set(draw_before.get("recentSources") or ())
+                        )
                         fill_delta = int(draw_after.get("nFill", 0)) - int(draw_before.get("nFill", 0))
                         stroke_delta = int(draw_after.get("nStroke", 0)) - int(draw_before.get("nStroke", 0))
                         per_key_fake_action[k] = {
@@ -7076,6 +7357,16 @@ class LiveBrowser:
                             # opposed to background fillRects. Per ~3 hold frames.
                             "stroke_delta": int(stroke_delta),
                         }
+                if (
+                    held_dist is not None
+                    and held_dist > ambient_floor
+                    and len(action_candidates) < _ACTION_FRAME_KEYCAP
+                ):
+                    try:
+                        _png = await self._page.screenshot(full_page=False)
+                        action_candidates[k] = (held_dist, _png)
+                    except Exception:
+                        pass
                 await self._page.keyboard.up(k)
             except Exception:
                 continue
@@ -7113,17 +7404,37 @@ class LiveBrowser:
                     leaf for leaf in input_only_leaves
                     if _is_effective_movement_leaf(leaf)
                 ]
+                if not pos_leaves and any(
+                    part.lower() in {"dir", "direction", "nextdir", "heading", "facing"}
+                    for leaf in input_only_leaves for part in leaf.split(".")
+                ):
+                    # A steering input can move an ordered body or a player
+                    # in a collection. Credit the coordinate change only
+                    # when it was absent from the no-input sample.
+                    pos_leaves = [
+                        leaf for leaf in held_changes - ambient_gs_changes
+                        if _direct_collection_position(leaf)
+                    ]
+                    input_only_leaves.update(pos_leaves)
                 if pos_leaves:
                     movement_position_changed = True
+                    # A preceding input can release a physical object that
+                    # continues moving during the next key. An object that
+                    # appeared after the idle sample is not by itself proof
+                    # that this key can steer it or should recover control.
+                    recovery_positions = [
+                        leaf for leaf in pos_leaves
+                        if declared_movement or leaf in (ambient_gs_b or {})
+                    ]
                     # Prefer lateral (player.x) movers for the recovery
                     # re-test — vertical keys (jump) still move y while
                     # a hit-stun lock freezes x; ArrowUp would false-pass.
-                    x_leaves = sorted(l for l in pos_leaves if l.endswith(".x"))
-                    candidate = x_leaves or sorted(pos_leaves)
+                    x_leaves = sorted(l for l in recovery_positions if l.endswith(".x"))
+                    candidate = x_leaves or sorted(recovery_positions)
                     cur_has_x = any(
                         l.endswith(".x") for l in recovery_leaves
                     )
-                    if recovery_key is None or (x_leaves and not cur_has_x):
+                    if candidate and (recovery_key is None or (x_leaves and not cur_has_x)):
                         recovery_key = k
                         recovery_leaves = candidate[:5]
                 elif any(
@@ -7172,8 +7483,17 @@ class LiveBrowser:
                     "(()=>{const c=document.querySelector('canvas');"
                     "if(!c)return null;"
                     "const r=c.getBoundingClientRect();"
+                    "let points=[];"
+                    "try { const targets=window.__harnessHotspotCenters?.();"
+                    "if(Array.isArray(targets)&&c.width&&c.height)points=targets"
+                    ".filter(p=>p&&Number.isFinite(p.cx)&&Number.isFinite(p.cy)"
+                    "&&p.cx>=0&&p.cx<=c.width&&p.cy>=0&&p.cy<=c.height).slice(0,4)"
+                    ".map(p=>[r.left+p.cx*r.width/c.width,r.top+p.cy*r.height/c.height]);"
+                    "} catch {}"
+                    "const state=window.state||window.gameState;"
+                    "const board=Array.isArray(state?.board?.[0]);"
                     "return {w:r.width||c.width||800,h:r.height||c.height||600,"
-                    "l:r.left||0,t:r.top||0};})()"
+                    "l:r.left||0,t:r.top||0,points,board};})()"
                 )
             except Exception:
                 _csize = None
@@ -7182,14 +7502,22 @@ class LiveBrowser:
                 _ch = float(_csize.get("h") or 600)
                 _cl = float(_csize.get("l") or 0)
                 _ct = float(_csize.get("t") or 0)
-                # Center + four quadrant midpoints (client coords).
-                _click_pts = [
+                # Prefer actual visible target centers. Keep the usual
+                # canvas samples for games without exposed targets.
+                _click_pts = (_csize.get("points") or []) + [
                     (_cl + _cw * 0.50, _ct + _ch * 0.50),
                     (_cl + _cw * 0.25, _ct + _ch * 0.25),
                     (_cl + _cw * 0.75, _ct + _ch * 0.25),
                     (_cl + _cw * 0.25, _ct + _ch * 0.75),
                     (_cl + _cw * 0.75, _ct + _ch * 0.75),
                 ]
+                if _csize.get("board"):
+                    # Turn-based boards often start with the middle empty.
+                    # Try the rows where the player's pieces tend to start.
+                    _click_pts.extend(
+                        (_cl + _cw * x, _ct + _ch * y)
+                        for x, y in ((0.27, 0.68), (0.37, 0.68), (0.63, 0.68), (0.63, 0.32))
+                    )
                 for _i, (_cx, _cy) in enumerate(_click_pts):
                     _label = f"Click{_i}"
                     try:
@@ -7227,6 +7555,26 @@ class LiveBrowser:
                         if first_responsive_key is None:
                             first_responsive_key = _label
                         break
+                # Exercise visible tool choices on the playfield. A click with
+                # the default tool alone cannot reveal the other tools' art.
+                try:
+                    tool_buttons = self._page.locator(
+                        'button[data-tool], [role="toolbar"] button[aria-pressed]'
+                    )
+                    tool_used = False
+                    for tool_button, offset in zip(
+                        await tool_buttons.all(), (0.0, -0.06, 0.06, -0.12)
+                    ):
+                        if not await tool_button.is_visible() or not await tool_button.is_enabled():
+                            continue
+                        await tool_button.click(timeout=500)
+                        await self._page.mouse.click(_cl + _cw * (0.5 + offset), _ct + _ch * 0.55)
+                        tool_used = True
+                        await asyncio.sleep(0.15)
+                    if tool_used:
+                        tool_play_frame = await self._page.screenshot(full_page=False, timeout=750)
+                except PlaywrightError:
+                    pass
                 # Pointer-DRAG smoke (DOOM3DF3 20260911: "use the mouse to
                 # turn" failed 4 turns because nothing ever moved the mouse —
                 # the smoke only clicked). Real CDP mouse events: press at the
@@ -7392,7 +7740,7 @@ class LiveBrowser:
                     except Exception:
                         pass
                 a_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)
-                moved = _gs_changed_leaves(b_gs, a_gs)
+                moved = _gs_changed_leaves(b_gs, a_gs) - ambient_gs_changes
                 if any(leaf in moved for leaf in recovery_leaves):
                     return True
                 # FPS yaw fix (trace build-a-first-person-3d-shoote_20260611_
@@ -7402,7 +7750,7 @@ class LiveBrowser:
                 # and the original-leaf-only check reported "frozen" on a
                 # healthy game. Accept ANY position-leaf change as recovery;
                 # the true stun-lock family still trips (nothing moves).
-                return any(_is_position_leaf(leaf) for leaf in moved)
+                return any(_is_effective_movement_leaf(leaf) for leaf in moved)
 
             # run_14 Pong: ArrowUp moved paddle.y early, then paddle sat at
             # the top clamp — re-dispatching ArrowUp cannot move further and
@@ -7425,10 +7773,16 @@ class LiveBrowser:
                     "if (!s) return false;"
                     # run_14 Snake uses gameOver (not over/lives) — without
                     # it, CNR fires after the key sweep kills the snake.
-                    "return !!(s.over || s.gameOver || s.lives === 0);"
+                    "const mode=String(s.mode||s.phase||s.screen||'').toLowerCase();"
+                    "return !!(s.over || s.gameOver || s.lives === 0 || "
+                    "['over','gameover','game_over','won','lost','victory','defeat'].includes(mode));"
                     "})()"
                 )
-                if not _game_over_after_combat:
+                if _game_over_after_combat and restart_advertised:
+                    await self._page.keyboard.press("KeyR")
+                    await asyncio.sleep(0.2)
+                    await self._dismiss_probe_intro()
+                if not _game_over_after_combat or restart_advertised:
                     recheck_moved = await _recovery_leaves_move_again()
                     retry_moved: bool | None = None
                     if not recheck_moved:
@@ -7505,7 +7859,7 @@ class LiveBrowser:
             # Action frame (peak input-attributable transient). Raw bytes are
             # internal — load_and_test writes them to disk and pops the key
             # before assembling the report JSON.
-            "action_frame_png_bytes": action_frame_png,
+            "action_frame_png_bytes": action_frame_png or tool_play_frame,
             "action_key": best_action_key,
             "action_delta": round(best_action_delta, 4),
             # ALL per-action frames (one PNG per key that visibly changed the

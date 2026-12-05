@@ -15,7 +15,7 @@ _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
 
 def test_shipped_library_loads_and_is_numbered_contiguously():
     games = load_prompt_library(_SHIPPED)
-    assert len(games) == 54
+    assert len(games) == 65
     # Numbered 1..N with no gaps, sorted.
     assert [g["n"] for g in games] == list(range(1, len(games) + 1))
 
@@ -225,3 +225,38 @@ def test_png_conversion_preserves_game_specific_controls_and_rules():
     qte = effective_prompt(get_prompt(27), jmr_png_mode=True)
     assert "frame counter" in qte and "data:image" not in qte
     assert "NO <videos>/<assets>" not in qte
+
+
+def test_maze_prompt_has_reachable_pickups_and_one_home_door():
+    from prompt_library import effective_prompt
+
+    record = get_prompt(4)
+    boards = []
+    for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}):
+        goal = effective_prompt(record, **mode)
+        boards.append([line for line in goal.splitlines() if line.startswith("#")])
+    board = boards[0]
+    assert boards[1:] == [board, board]
+    assert len(board) == 15 and all(len(row) == 19 for row in board)
+
+    tiles = {(x, y): tile for y, row in enumerate(board) for x, tile in enumerate(row)}
+    start, = [pos for pos, tile in tiles.items() if tile == "P"]
+    door, = [pos for pos, tile in tiles.items() if tile == "D"]
+    corridors = {pos for pos, tile in tiles.items() if tile in ".oP"}
+    home = {pos for pos, tile in tiles.items() if tile == "H"}
+
+    def neighbors(pos):
+        x, y = pos
+        return {(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)}
+
+    assert len(home) >= 4
+    assert neighbors(door) & home and neighbors(door) & corridors
+    pen_boundary = set().union(*(neighbors(pos) for pos in home)) - home
+    assert {pos for pos in pen_boundary if tiles.get(pos) != "#"} == {door}
+    reached = {start}
+    pending = [start]
+    while pending:
+        more = (neighbors(pending.pop()) & corridors) - reached
+        reached.update(more)
+        pending.extend(more)
+    assert reached == corridors

@@ -28,6 +28,7 @@ import json
 from memory import (
     BulletHit,
     OpeningBookHit,
+    goal_suppressed_nudges,
     lookup_bullet,
     render_components_block,
     render_opening_book_block,
@@ -120,7 +121,7 @@ class MemoryRetrievalMixin:
             code=code or "",
             active_skeleton=active_skeleton,
         )
-        suppressed: set[str] = set()
+        suppressed = goal_suppressed_nudges(goal)
         if mod == "wireframe":
             suppressed.update({
                 "fps-camera-and-movement-vectors",
@@ -785,7 +786,11 @@ class MemoryRetrievalMixin:
                 or getattr(self, "_jmr_png_mode", False)
             )
             fetch_k = max(k * 8, k) if jmr_target else k
-            hits = self._memory.retrieve_components(query, mod_toks, k=fetch_k)
+            suppressed = goal_suppressed_nudges(query)
+            hits = self._memory.retrieve_components(
+                query, mod_toks, k=fetch_k + len(suppressed),
+            )
+            hits = [h for h in hits if h.item.id not in suppressed][:fetch_k]
             if jmr_target:
                 hits = [h for h in hits if not _jmr_component_illegal(h)][:k]
             # Universal-fallback pinning: guarantee the engine-skeleton snippets
@@ -799,6 +804,8 @@ class MemoryRetrievalMixin:
                 by_id = {h.item.id: h for h in hits}
                 pinned: list[OpeningBookHit] = []
                 for cid in ensure_ids:
+                    if cid in suppressed:
+                        continue
                     if cid in by_id:
                         pinned.append(by_id.pop(cid))
                     else:

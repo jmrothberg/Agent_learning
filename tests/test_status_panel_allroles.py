@@ -133,7 +133,7 @@ def test_mode_line_shows_allroles_on_single_backend() -> None:
     is staged, the Mode area should show the /allroles indicator with
     the multiplex explanation."""
     app = CodingBoxApp()
-    app._use_architect_split = True
+    app._all_roles_enabled = True
     app._use_vlm_critique = True
 
     line = app._render_mode_row()
@@ -148,7 +148,7 @@ def test_mode_line_shows_allroles_with_staged_slots() -> None:
     the indicator phrasing should reflect the mixed setup (not pretend
     everything multiplexes onto slot 1)."""
     app = CodingBoxApp()
-    app._use_architect_split = True
+    app._all_roles_enabled = True
     app._use_vlm_critique = True
     app._session_backend2 = object()
     app._session_role2 = "critic"
@@ -174,7 +174,7 @@ def test_mode_line_partial_features_shown_separately() -> None:
     toggled vlm-critique), surface that fact rather than implying
     /allroles is active."""
     app = CodingBoxApp()
-    app._use_architect_split = False
+    app._use_architect_split = True
     app._use_vlm_critique = True
 
     line = app._render_mode_row()
@@ -192,7 +192,7 @@ def test_mode_line_prefers_agent_state_when_session_running() -> None:
     app._use_vlm_critique = False
 
     class _Stub:
-        _use_architect_split = True
+        _all_roles_enabled = True
         _use_vlm_critique = True
         _is_vlm = None
     app.agent = _Stub()
@@ -204,19 +204,26 @@ def test_mode_line_prefers_agent_state_when_session_running() -> None:
 # --- Sept 2026: /critic command + status line ----------------------------
 
 
-def test_critic_command_sets_mode_and_status_line_explains_it() -> None:
+def test_critic_command_sets_mode_and_status_line_explains_it(monkeypatch) -> None:
     """`/critic on|off|auto` must be a one-word switch, and /status must say
     what the critic WILL do and why (the user asked for "easy and clear")."""
+    monkeypatch.delenv("AGENT_CODE_CRITIC", raising=False)
     app = CodingBoxApp()
     logged: list[str] = []
     app._log_info = logged.append  # type: ignore[method-assign]  # no Textual screen in tests
     app._update_status = lambda: None  # type: ignore[method-assign]
-    assert app._code_critic_mode is None  # not set → agent resolves env/auto
-    assert "auto" in app._code_critic_label()
+    assert app._code_critic_mode == "off"
+    assert app._code_critic_label() == "off"
     app._cmd_set_code_critic("on")
     assert app._code_critic_mode == "on" and app._code_critic_label() == "ON"
     app._cmd_set_code_critic("off")
     assert app._code_critic_mode == "off" and app._code_critic_label() == "off"
+    app._cmd_toggle_allroles("on")
+    assert app._code_critic_label() == "ON"
+    app._cmd_toggle_allroles("off")
+    assert app._code_critic_label() == "off"
+    assert app._vlm_critique_auto is True
+    assert app._use_vlm_critique is False
     app._cmd_set_code_critic("auto")
     assert app._code_critic_mode == "auto"
     # /allroles counts as on.
@@ -233,3 +240,9 @@ def test_critic_command_sets_mode_and_status_line_explains_it() -> None:
     assert app._code_critic_label() == "ON (parallel)"
     app._cmd_set_code_critic("off")
     assert app.agent._code_critic_mode == "off"
+    app._cmd_toggle_allroles("on")
+    assert app.agent._code_critic_mode == "on"
+    assert app.agent._use_vlm_critique is True
+    app._cmd_toggle_allroles("off")
+    assert app.agent._code_critic_mode == "off"
+    assert app.agent._use_vlm_critique is False

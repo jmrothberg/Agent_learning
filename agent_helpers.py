@@ -6,9 +6,11 @@ related pure functions. Moved VERBATIM from `agent.py` (no behavior change).
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 from tools import (
     html_owns_its_folder,
@@ -71,6 +73,10 @@ _SEED_LOCAL_IMAGE_RE = re.compile(
 )
 _SEED_LOCAL_SOUND_RE = re.compile(
     r"""['"](?:\./)([A-Za-z0-9_\-]+\.(?:ogg|mp3|wav|m4a))['"]""",
+    re.IGNORECASE,
+)
+_SEED_TEXTURE_PACK_RE = re.compile(
+    r"""<script\b[^>]*\bsrc=["']\./([^"']+-textures\.js)["']""",
     re.IGNORECASE,
 )
 
@@ -184,6 +190,25 @@ def _scan_seed_media(
 
     # Pass 1 — HTML refs. These are what the seed code IS LOADING
     # right now; the model should treat them as "currently wired up".
+    for match in _SEED_TEXTURE_PACK_RE.finditer(seed_html):
+        bundle = (seed_dir / unquote(match.group(1))).resolve()
+        if not bundle.is_relative_to(seed_dir) or not bundle.is_file():
+            continue
+        try:
+            with bundle.open(encoding="utf-8") as file:
+                header = file.readline(16384)
+            prefix = "// source-pngs: "
+            sources = json.loads(header[len(prefix):]) if header.startswith(prefix) else {}
+        except (OSError, ValueError):
+            continue
+        if not isinstance(sources, dict):
+            continue
+        for name, rel in sources.items():
+            if not isinstance(rel, str):
+                continue
+            png = (bundle.parent / rel).resolve()
+            if png.is_relative_to(seed_dir) and png.suffix.lower() == ".png" and png.is_file():
+                asset_paths[name] = png
     for m in _SEED_ASSET_RE.finditer(seed_html):
         prefix, fname = m.group(1), m.group(2)
         adir = seed_dir / f"{prefix}_assets"

@@ -234,6 +234,38 @@ class _FakeAsyncClient:
         return _FakeStreamCtx(_FakeKeepaliveResponse())
 
 
+def test_deepseek_cluster_limits_only_default_planning_reasoning(monkeypatch):
+    import asyncio
+    import httpx
+    import backend
+
+    class CompletedResponse(_FakeKeepaliveResponse):
+        async def aiter_lines(self):
+            yield "data: [DONE]"
+
+    requests = []
+
+    class CaptureClient(_FakeAsyncClient):
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs["json"])
+            return _FakeStreamCtx(CompletedResponse())
+
+    model = "DeepSeek-V4.1-Flash-1017-Lossless"
+    endpoint = "http://127.0.0.1:8082"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("QWEN_ENABLE_THINKING", "1")
+    monkeypatch.setattr(httpx, "AsyncClient", CaptureClient)
+    be = backend.MLXServerBackend(backend.BackendInfo("mlx", model, "test", endpoint))
+    for stage, effort in (("plan", "medium"), ("first_build", "medium"), ("plan", "max")):
+        monkeypatch.setenv("REASONING_EFFORT", effort)
+        asyncio.run(be._stream_once(
+            [{"role": "user", "content": "Build a game"}], on_token=None,
+            options={"_stage": stage}, stall_seconds=2, overall_seconds=2,
+        ))
+    assert [r.get("reasoning_budget_tokens") for r in requests] == [1536, None, None]
+
+
 def _run_server_stream(monkeypatch, *, loaded: bool, overall: float):
     import asyncio
     import httpx

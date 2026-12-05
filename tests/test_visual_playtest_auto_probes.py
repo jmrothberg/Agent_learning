@@ -94,7 +94,7 @@ def test_seeded_recipes_with_auto_probes_are_balanced() -> None:
                 f"recipe {r.id} probe {ap.get('name')}: braces unbalanced"
             )
             # Must be an IIFE so it works as a standalone probe expression.
-            assert expr.startswith("(()=>{"), (
+            assert expr.startswith(("(()=>{", "(async()=>{")), (
                 f"recipe {r.id} probe {ap.get('name')}: not an IIFE"
             )
             assert expr.endswith("})()"), (
@@ -410,8 +410,9 @@ def test_barrel_check_sees_landing_then_rolling_and_rejects_teleport():
     skipped = [dict(row, floor=2, floorTrail=[0, 2]) if row["floor"] else row for row in valid]
     frozen = [dict(row, rollFrame=0) for row in valid]
     uphill = valid[:-1] + [dict(valid[-1], x=40)]
+    short_modes = [dict(row, mode={"rolling": "roll", "falling": "fall"}[row["mode"]]) for row in valid]
     for sequence, expected in (
-        (valid, True), (valid[:1] + valid[2:], False),
+        (valid, True), (short_modes, True), (valid[:1] + valid[2:], False),
         (skipped, False), (frozen, False), (uphill, False),
     ):
         source = (

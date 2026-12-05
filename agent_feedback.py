@@ -170,6 +170,11 @@ def _feedback_vocab(category: str, base: tuple[str, ...]) -> tuple[str, ...]:
 # route to a ONE-PATCH behavior fix path (not media-only regen). Added for
 # Mortal Kombat trace where "turn around / facing / CPU behavior" got
 # misrouted into art regeneration.
+_SAVE_SCOPE_RE = re.compile(
+    r"\b(?:reopen(?:s|ed|ing)?|reload(?:s|ed|ing)?|"
+    r"persist(?:s|ed|ing|ence)?|sav(?:e[ds]?|ing))\b",
+    re.I,
+)
 _SCOPED_BEHAVIOR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bturn(?:\s*-\s*|\s+)around\b", re.I),
     re.compile(r"\bfac(?:e|es|ing)\b", re.I),
@@ -181,6 +186,7 @@ _SCOPED_BEHAVIOR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:punch|punches|punching)\b", re.I),
     re.compile(r"\b(?:attack|attacks|attacking)\b", re.I),
     re.compile(r"\banimation\s+for\b", re.I),
+    _SAVE_SCOPE_RE,
 )
 _SCOPED_SIZE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
@@ -987,16 +993,29 @@ def _scoped_probe_keywords(text: str, limit: int = 3) -> list[str]:
         "facing",
         "cpu",
         "ai",
-        "behavior",
-        "action",
         "kick",
         "punch",
         "jump",
         "attack",
+        "save",
+        "crash",
+        "roll",
+        "fire",
+        "dodge",
+        "wave",
+        "hop",
+        "thrust",
+        "capture",
+        "contrast",
+        "outline",
     )
     out: list[str] = []
     for key in ordered:
-        if key in lo:
+        if key == "save":
+            match = _SAVE_SCOPE_RE.search(lo)
+        else:
+            match = re.search(rf"\b{re.escape(key)}(?:s|es|ed|ing)?\b", lo)
+        if match:
             out.append(key)
         if len(out) >= limit:
             break
@@ -1190,6 +1209,21 @@ class FeedbackRoutingMixin:
         """
         if not goal:
             return build_msg
+        if self.seed_file is not None:
+            brief, separator, feedback = goal.partition("\n\n")
+            # A replay can carry the original brief as context and then
+            # describe the current attempt. Scope the edit to the replay.
+            if separator and (
+                feedback.startswith("Player feedback:\n")
+                or (
+                    re.match(r"^(?:make|build|create)\b", brief, re.I)
+                    and re.match(
+                        r"^I (?:opened|played|pressed|clicked|tried|started|tested|walked|could)\b",
+                        feedback, re.I,
+                    )
+                )
+            ):
+                goal = feedback.removeprefix("Player feedback:\n")
         # Seed-only widening (2026-06-25 trace 161300_697573): a SEED edit
         # whose goal is a localized tweak (move/resize/rotate/recolor) but
         # carries no explicit "only/just/nothing else" phrase still must be
@@ -1503,6 +1537,13 @@ class FeedbackRoutingMixin:
         patches = extract_patches(reply)
         patch_count = len(patches)
         has_html = self._extract_html(reply) is not None
+        mode = str(cfg.get("mode") or "single_patch")
+        probes = None
+        corrects_failed_probes = False
+        if mode == "single_patch" and not (patch_count or has_assets or has_sounds or has_html):
+            probes = self._extract_probes(reply)
+            probes = list(self._eligible_probe_only_replacements(probes).values())
+            corrects_failed_probes = bool(probes)
         # A prose preamble or leading <think> block is COSMETIC, not a scope
         # violation: extract_patches()/_extract_html() locate blocks ANYWHERE
         # in the reply, so a valid fix must NOT be discarded just because the
@@ -1512,12 +1553,11 @@ class FeedbackRoutingMixin:
         # thrown away over the leading-character check → "it won't even do a
         # simple FIX". Only reject for preamble/<think> when there is NO
         # usable patch/media/html to extract (a genuine non-answer).
-        if not (patch_count or has_assets or has_sounds or has_html):
+        if not (patch_count or has_assets or has_sounds or has_html or corrects_failed_probes):
             if low.startswith("<think"):
                 return "SCOPED FORMAT: do not emit <think>; start with required tag."
             if not stripped.startswith("<"):
                 return "SCOPED FORMAT: no prose preamble; start with required tag."
-        mode = str(cfg.get("mode") or "single_patch")
         # Be permissive about which tag the model chose. The classifier
         # that picked `media_only` vs `single_patch` reads the user's
         # English feedback through a regex pattern — it's necessarily
@@ -1535,7 +1575,7 @@ class FeedbackRoutingMixin:
         # is hard to misjudge in a way auto-revert can't catch).
         if has_html:
             return "SCOPED: full <html_file> rewrite blocked; send one <patch>."
-        if not (patch_count or has_assets or has_sounds):
+        if not (patch_count or has_assets or has_sounds or corrects_failed_probes):
             return "SCOPED: emit one <patch>, or <assets>/<sounds> with existing names."
         max_patch = int(cfg.get("max_patch_count") or 1)
         # Fix A: a seed-edit lock (allow_multi_patch) never rejects on count —
@@ -1561,7 +1601,8 @@ class FeedbackRoutingMixin:
                 feedback_preview=str(cfg.get("feedback_preview") or "")[:200],
             )
         if bool(cfg.get("require_scope_probe")):
-            probes = self._extract_probes(reply)
+            if probes is None:
+                probes = self._extract_probes(reply)
             if not probes:
                 return "SCOPED CHECK: include one compact <probes> check for requested behavior."
             keys = [str(k).lower() for k in (cfg.get("probe_keywords") or []) if k]

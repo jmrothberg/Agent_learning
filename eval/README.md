@@ -2,6 +2,8 @@
 
 Batch runners, comparison tools, and scenarios for evaluating game builds. See [Operations](OPERATIONS.md) before starting a batch.
 
+From the repo root, run `.venv/bin/python eval/eval_arcade_contracts.py barrels path/to/game.html` to follow the same barrel through a fall and landing in Chromium. Use `maze` to check the board and the four ghosts' starting tiles, or `first-person` to check movement, strafing, and turning with real keyboard input. These checks run independently of the probes the model wrote.
+
 ## Two-Mac GLM correction benchmark
 
 From the repo on the primary Mac:

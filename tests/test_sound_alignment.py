@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 from agent import GameAgent
-from backend import BackendInfo, make_backend
+from backend import BackendInfo
 from memory import SkeletonHit
 from patches import FormatRejection
 
@@ -17,7 +18,7 @@ def _make_agent(tmp_path: Path, *, backend_name: str) -> GameAgent:
         source="test",
         endpoint="http://127.0.0.1:0",
     )
-    backend = make_backend(info)
+    backend = Mock(info=info)
     return GameAgent(
         backend=backend,
         out_path=tmp_path / "game.html",

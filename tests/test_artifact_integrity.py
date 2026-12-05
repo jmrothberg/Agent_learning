@@ -8,10 +8,12 @@ not reuse that bare basename, or a later seed edit can overwrite .log /
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
 from agent import GameAgent
+from scripts.build_game_index import catalog_build_verified
 
 
 def _make_agent(tmp_path: Path, name: str = "game.html") -> GameAgent:
@@ -51,6 +53,35 @@ def test_same_game_basename_gets_distinct_artifact_paths(tmp_path: Path) -> None
     # But they still share the same live game/best paths.
     assert a1.out_path == a2.out_path
     assert a1.best_path == a2.best_path
+
+
+def test_catalog_uses_snapshot_recorded_for_the_passing_iteration(tmp_path):
+    trace_dir = tmp_path / "traces"
+    snapshot_dir = tmp_path / "snapshots" / "game__run_1"
+    trace_dir.mkdir()
+    snapshot_dir.mkdir(parents=True)
+    accepted = tmp_path / "game.best.html"
+    snapshot = snapshot_dir / "iter_01.html"
+    accepted.write_text("<html>Accepted</html>")
+    snapshot.write_bytes(accepted.read_bytes())
+    events = [
+        {"kind": "code_snapshot", "iteration": 2, "snapshot": str(snapshot)},
+        {"kind": "iter_summary", "iteration": 2, "ok": True},
+    ]
+    trace = trace_dir / "game__run_1.jsonl"
+    trace.write_text("\n".join(map(json.dumps, events)))
+    assert catalog_build_verified(accepted)
+    events[-1]["ok"] = False
+    trace.write_text("\n".join(map(json.dumps, events)))
+    assert not catalog_build_verified(accepted)
+
+    (tmp_path / ".require-probe-evidence").touch()
+    events[-1].update(ok=True, probes_passed=1, probes_total=2)
+    trace.write_text("\n".join(map(json.dumps, events)))
+    assert not catalog_build_verified(accepted)
+    events[-1]["probes_passed"] = 2
+    trace.write_text("\n".join(map(json.dumps, events)))
+    assert catalog_build_verified(accepted)
 
 
 def test_conversation_dump_is_retired_no_op(tmp_path: Path) -> None:

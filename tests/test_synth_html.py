@@ -25,11 +25,10 @@ PAGE = (
 PROMPT = "Write me a game of hangman."
 
 
-def test_ideas_file_has_1000_unique_prompts() -> None:
-    ideas = sh.load_ideas(ROOT / "training" / "ideas_1000.txt")
-    assert len(ideas) == 1000
-    assert len({sh.normalize_prompt(x) for x in ideas}) == 1000
-    assert ideas[0] == PROMPT
+def test_default_ideas_file_has_at_least_3000_unique_prompts() -> None:
+    ideas = sh.load_ideas(ROOT / "training" / "ideas_3000.txt")
+    assert len(ideas) >= 3000
+    assert len({sh.normalize_prompt(prompt) for prompt in ideas}) == len(ideas)
 
 
 def test_ideas_3000_one_game_each() -> None:

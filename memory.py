@@ -141,6 +141,7 @@ _RECIPE_TO_OUTLINE: dict[str, str] = {
     "canvas-city-builder": "outline-city-builder",
     "canvas-space-trading": "outline-space-trading",
     "canvas-vertical-platformer": "outline-vertical-platformer",
+    "canvas-third-person-platformer": "outline-third-person-platformer",
     "canvas-single-fighter": "outline-single-fighter",  # dedicated 1-actor showcase outline (was borrowing outline-asset-backed-animation)
     "canvas-cutscene-qte": "outline-cutscene-qte",
     "canvas-card-tabletop": "outline-card-tabletop",
@@ -172,9 +173,8 @@ _DUEL_FIGHTER_SIGNALS: frozenset[str] = frozenset({
 })
 # Voxel sandbox vs FPS shooter disambiguation (minecraft trace run_08).
 _VOXEL_SANDBOX_SIGNALS: frozenset[str] = frozenset({
-    "voxel", "voxels", "minecraft", "sandbox", "block", "blocks",
-    "place", "break", "hotbar", "chunk", "chunks", "terrain",
-    "cube", "cubes", "mine", "mining", "build",
+    "voxel", "voxels", "minecraft", "hotbar", "block-building",
+    "place-blocks", "break-blocks", "chunked-terrain",
 })
 # Phase 3: FPS / wireframe / puzzle title+class signals load from recipe
 # disambiguation_signals (canvas-3d-first-person / canvas-vector-wireframe /
@@ -2846,23 +2846,20 @@ def _goal_contains_any(gl: str, gl_dash: str, tokens) -> bool:
     )
 
 
-def goal_suppresses_nudge(goal: str, nudge: str) -> bool:
-    """True when `goal` matches a recipe spec that suppresses `nudge`: a
-    `when_any` token is present AND no `unless_any` token is present. Genre-free
-    — the tokens describe rendering/mechanic shape, not subject matter.
-    """
-    nudge = (nudge or "").lower()
+def goal_suppressed_nudges(goal: str) -> set[str]:
+    """Return guidance IDs excluded by the goal's rendering or mechanic intent."""
     gl = (goal or "").lower()
     gl_dash = gl.replace("_", "-")
-    for spec in _load_nudge_suppressors():
-        if spec["nudge"] != nudge:
-            continue
-        if not _goal_contains_any(gl, gl_dash, spec["when_any"]):
-            continue
-        if _goal_contains_any(gl, gl_dash, spec["unless_any"]):
-            continue
-        return True
-    return False
+    return {
+        spec["nudge"]
+        for spec in _load_nudge_suppressors()
+        if _goal_contains_any(gl, gl_dash, spec["when_any"])
+        and not _goal_contains_any(gl, gl_dash, spec["unless_any"])
+    }
+
+
+def goal_suppresses_nudge(goal: str, nudge: str) -> bool:
+    return (nudge or "").lower() in goal_suppressed_nudges(goal)
 
 
 # ---------------------------------------------------------------------------
@@ -3319,11 +3316,17 @@ def find_best_visual_playtest(
     # the token "invaders", which strong-hook-bypassed canvas-fixed-shooter
     # for Roguelike/Pinball and injected wrong auto_probes. Strip known
     # eval appendices before matching so only the real goal/plan decide.
-    context = " ".join([
-        _strip_goal_appendices_for_match(goal or ""),
-        plan_text or "",
-        " ".join(asset_names),
-    ])
+    goal_context = _strip_goal_appendices_for_match(goal or "").lower()
+    interaction_context = f"{goal_context} {plan_text or ''}".lower()
+    recipes = [
+        recipe for recipe in recipes
+        if not _goal_contains_any(
+            goal_context, goal_context.replace("_", "-"),
+            recipe.recipe.get("interaction_excludes_any") or []
+            if isinstance(recipe.recipe, dict) else (),
+        )
+    ]
+    context = f"{interaction_context} {' '.join(asset_names)}"
     ctx_toks = _visual_match_tokens(context)
     diag: dict = {
         "top_candidates": [],
@@ -3336,6 +3339,11 @@ def find_best_visual_playtest(
     scored: list[tuple[float, int, VisualPlaytestRecipe, str]] = []
     for r in recipes:
         rec_dict = r.recipe if isinstance(r.recipe, dict) else {}
+        required = rec_dict.get("interaction_requires_any") or []
+        if required and not _goal_contains_any(
+            interaction_context, interaction_context.replace("_", "-"), required,
+        ):
+            continue
         kws = rec_dict.get("applies_keywords") or []
         strong = set(str(x).lower() for x in (rec_dict.get("strong_hooks") or []))
         min_matches = int(
@@ -3477,8 +3485,7 @@ def _disambiguate_fps_vs_voxel_sandbox(
                 return r
     if recipe.id == "canvas-voxel-sandbox" and not has_voxel:
         has_fps = bool(_fps_shooter_signals() & ctx_toks)
-        has_place_break = bool({"place", "break", "hotbar", "sandbox"} & ctx_toks)
-        if has_fps and not has_place_break:
+        if has_fps:
             for r in recipes:
                 if r.id == "canvas-3d-first-person":
                     return r
@@ -4458,8 +4465,13 @@ class GameMemory:
         q = _tokenize(goal) + _tokenize(mod_text)
         if not q:
             return []
+        goal_text = goal.lower()
+        goal_dashes = goal_text.replace("_", "-")
         hits: list[OpeningBookHit] = []
         for item in self._load_opening_book(filename, cls=cls):
+            required = (item.recipe or {}).get("goal_requires_any", ())
+            if required and not _goal_contains_any(goal_text, goal_dashes, required):
+                continue
             sim = self._opening_book_similarity(item, q)
             if sim <= 0:
                 continue
@@ -4630,8 +4642,7 @@ class GameMemory:
                 return voxel_hit
         if winner.item.id == "outline-voxel-sandbox" and not (_VOXEL_SANDBOX_SIGNALS & ctx_toks):
             has_fps = bool(_fps_shooter_signals() & ctx_toks)
-            has_place_break = bool({"place", "break", "hotbar", "sandbox"} & ctx_toks)
-            if has_fps and not has_place_break:
+            if has_fps:
                 fps_hit = self._outline_item_by_id("outline-3d-first-person")
                 if fps_hit is not None:
                     return fps_hit

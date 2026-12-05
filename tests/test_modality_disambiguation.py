@@ -15,7 +15,24 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import prompts_v1  # noqa: E402
 import memory as memory_module  # noqa: E402
+from modality import detect_fps_navigation_modality  # noqa: E402
 from prompts_v1 import _detect_beat_em_up_intent  # noqa: E402
+
+
+def test_three_as_a_count_does_not_request_webgl():
+    feedback = "I placed all three zone types along the road."
+    assert detect_fps_navigation_modality(goal=feedback) == ""
+    assert detect_fps_navigation_modality(goal="Build it with three.js") == "threejs"
+
+
+def test_perspective_alone_does_not_request_webgl():
+    assert detect_fps_navigation_modality(goal="Drive a fast perspective racer.") == ""
+    assert detect_fps_navigation_modality(goal="Drive a 3D perspective racer.") == "threejs"
+
+
+def test_platform_jump_does_not_get_hotspot_or_qte_instructions():
+    goal = "Climb ladders between sloped floors and jump over rolling hazards."
+    assert prompts_v1._detect_spatial_alignment_intent(goal) == []
 
 
 def test_suppression_comes_from_data_not_hardcode(monkeypatch):

@@ -304,6 +304,13 @@ def test_mlx_local_filters_non_chat(monkeypatch):
     assert info.model == "/m/Qwen3.6-27B-mxfp8"
 
 
+def test_mlx_server_accepts_openai_base_url(monkeypatch):
+    import backend
+
+    monkeypatch.setenv("MLX_SERVER_URL", "http://127.0.0.1:8082/v1/")
+    assert backend._mlx_server_endpoint_url() == "http://127.0.0.1:8082"
+
+
 def test_mlx_server_url_forces_server_backend(monkeypatch):
     monkeypatch.setenv("MLX_SERVER_URL", "http://127.0.0.1:8080")
     monkeypatch.setattr(

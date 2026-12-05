@@ -26,6 +26,25 @@ from tools import (  # noqa: E402
 )
 
 
+def test_visual_probe_requires_measured_evidence():
+    measured = "const enemyContrast = difference(readPixels());"
+    outline = "window.__visual().planeOutline === true"
+    contrast = "window.__visual().enemyContrast >= 3"
+    assert "fixed flag" in tools_module._visual_probe_literal_evidence(
+        outline, "window.__visual = () => ({ planeOutline: true });",
+    )
+    assert "fixed value" in tools_module._visual_probe_literal_evidence(
+        contrast, "const enemyContrast = hasBullet ? difference(readPixels()) : 190;",
+    )
+    assert not tools_module._visual_probe_literal_evidence(contrast, measured)
+    assert not tools_module._visual_probe_literal_evidence(
+        contrast, "const enemyContrast = hasBullet ? difference(readPixels()) : 0;",
+    )
+    assert not tools_module._visual_probe_literal_evidence(
+        outline, "const planeOutline = detectOutline(readPixels());",
+    )
+
+
 # ---------------------------------------------------------------------------
 # A1 — probe failures must surface as soft_warnings (gating ok=True via
 # the existing formula). We exercise the exact code shape the harness
@@ -184,9 +203,9 @@ def test_extract_probe_helpers_skips_local_arrow_decls():
     assert "simulateClick" not in helpers  # sanity: not a false positive list
 
 
-def test_patch_probe_keyboard_dual_dispatches_document_and_window():
-    """run_14 typing-race: document.dispatchEvent(KeyboardEvent) missed
-    window listeners — harness dual-dispatches both targets."""
+def test_patch_probe_keyboard_bubbles_once_through_document_and_window():
+    """One bubbling key event reaches both listener targets."""
+
     from tools import _patch_probe_keyboard_dispatch
 
     expr = (
@@ -198,6 +217,8 @@ def test_patch_probe_keyboard_dual_dispatches_document_and_window():
     out = _patch_probe_keyboard_dispatch(expr)
     assert "__harnessKeyDispatch" in out
     assert "document.dispatchEvent(new KeyboardEvent" not in out
+    assert "bubbles:true" in out
+    assert out.count(".dispatchEvent(") == 1
     # Idempotent
     assert _patch_probe_keyboard_dispatch(out) == out
 
@@ -716,3 +737,41 @@ def test_failed_interaction_reports_assertion_and_observed_change(tmp_path):
     assert "state.score: 0 → 0" in prompt
     assert "Check next: Inspect the scoring handler after movement." in prompt
     assert "__harnessKeyDispatch" not in prompt
+
+
+def test_long_acceptance_probe_is_evaluated_in_full(tmp_path):
+    import asyncio
+    import json
+
+    from tools import LiveBrowser
+
+    page = tmp_path / "probe.html"
+    page.write_text("<title>Probe test</title><p>Ready</p>", encoding="utf-8")
+    setup = "const element = document.querySelector('p');" + " " * 2100
+    emitted = [
+        {"name": "visible_text", "expr": f"(()=>{{{setup}return element.textContent === 'Ready';}})()"},
+        {"name": "missing_text", "expr": f"(()=>{{{setup}return element.textContent === 'Missing';}})()"},
+    ]
+    parsed = GameAgent._extract_probes(f"<probes>{json.dumps(emitted)}</probes>")
+    assert parsed == emitted
+    assert GameAgent._lint_probe_syntax(parsed) == []
+
+    async def run():
+        browser = LiveBrowser(headless=True, run_seconds=0.1)
+        try:
+            return await browser.load_and_test(page, probes=parsed)
+        finally:
+            await browser.close()
+
+    report = asyncio.run(run())
+    assert [(p["name"], p["ok"]) for p in report["probes"]] == [
+        ("visible_text", True), ("missing_text", False),
+    ]
+    assert report["ok"] is False
+
+
+def test_probe_normalizes_bare_await_and_return_body():
+    body = "await new Promise(r=>setTimeout(r,500)); return window.state.frame > 30"
+    assert _normalize_probe_expr(body + ";") == f"(async () => {{{body}}})()"
+    expr = "await checkFrame()"
+    assert _normalize_probe_expr(expr) == expr

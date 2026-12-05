@@ -3,6 +3,12 @@
 **Start here** when the user asks to run tests, triage a tune batch, or kick off N games.
 Human onboarding → `README.md`. Commands/env → `DEV.md`. Harness traps → `HARNESS_TUNING.md`.
 
+Game creation and correction follow the mandatory rule in [AGENTS.md](../AGENTS.md). Codex changes the harness. Only the local coding agent changes game code. Give the local agent player-facing feedback in plain language. Publish its verified output byte-for-byte.
+
+Run benchmarks only when the user explicitly asks for a benchmark. For harness
+improvement work, run real game builds and corrections, inspect the traces and
+browser results, fix a concrete failure, and verify the fix on another example.
+
 ---
 
 ## HARD RULES — overnight batch (never violate)

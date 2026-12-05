@@ -497,9 +497,8 @@ class PromptBuildingMixin:
                 "number with YES, NO, or UNCLEAR. ONE LINE per question, in "
                 "order. Judge ACTION / ANIMATION / attack questions against "
                 "Image 3; judge LAYOUT / HUD / resting-position questions "
-                "against Image 2. Image 3 IS the active-input frame, so for "
-                "'is the action visible' questions, commit to YES or NO rather "
-                "than UNCLEAR. Stop after the last question.\n\n"
+                "against Image 2. If Image 3 shows a different action from the "
+                "one asked about, use UNCLEAR. Stop after the last question.\n\n"
             )
         elif before_png is not None:
             intro = (
@@ -508,8 +507,9 @@ class PromptBuildingMixin:
                 "Image 1: BEFORE simulated input. Image 2: AFTER.\n\n"
                 "Answer each numbered question by RE-EMITTING the "
                 "question's number with YES, NO, or UNCLEAR. ONE "
-                "LINE per question, in order. Refer to Image 2 (the "
-                "AFTER image) for each answer. Stop after the last "
+                "LINE per question, in order. Start with Image 2 (the "
+                "AFTER image) and use Image 1 when it shows the requested "
+                "moment. Stop after the last "
                 "question.\n\n"
             )
         elif action_png is not None:
@@ -521,7 +521,7 @@ class PromptBuildingMixin:
                 "Answer each numbered question by RE-EMITTING the question's "
                 "number with YES, NO, or UNCLEAR. ONE LINE per question, in "
                 "order. Judge ACTION / ANIMATION / attack questions against "
-                "Image 2 and commit to YES or NO rather than UNCLEAR. Stop "
+                "Image 2. Use UNCLEAR if it shows a different action. Stop "
                 "after the last question.\n\n"
             )
         # Anti-rubber-stamp: when NO mid-action frame was captured but the
@@ -549,14 +549,12 @@ class PromptBuildingMixin:
                 "not move, so the character would slide as a static image. "
                 "Weigh that when judging any animation question.\n\n"
             )
-        example = (
-            "Example response shape:\n"
-            "Q1: yes\n"
-            "Q2: no — player overlaps the right wall\n"
-            "Q3: unclear\n"
-            "...\n\n"
+        response_format = (
+            "Response format: Q<number>: <yes, no, or unclear>\n"
+            "After a NO, briefly name the evidence visible in the images. "
+            "Use UNCLEAR when the images do not show the moment needed to judge."
         )
-        return intro + numbered + "\n\n" + example
+        return intro + numbered + "\n\n" + response_format
 
     # Phrases a VLM uses when it did NOT actually receive/see an image. When
     # any of these appear, the critique is an ABSTAIN, not a judgement — its
@@ -1730,6 +1728,15 @@ class PromptBuildingMixin:
                 "You may emit `<probes>[...]</probes>` alongside your patch "
                 "this turn to replace them; the harness will adopt the new set."
             )
+        if any(not probe.get("ok") for probe in report.get("probes") or []):
+            fix += (
+                "\n\nIf a failed check uses the wrong timing, controls, or state, "
+                "re-emit that check under its exact existing name. Carry out the "
+                "same player action and verify the same required outcome. Do not "
+                "add a differently named duplicate. If only the check needs a fix, "
+                "you can emit `<probes>` without a patch. The full browser suite "
+                "will run again on the unchanged build."
+            )
         if self._is_vlm and self._next_image_bytes:
             fix += "\n\n" + self._p.VLM_REVIEW_NOTE
         if repeat_fastpath:
@@ -1740,7 +1747,8 @@ class PromptBuildingMixin:
             "  1. <diagnose>EXACTLY ONE root cause in ≤2 sentences. Name the "
             "function or variable. Required. Do NOT enumerate hypotheses; "
             "do NOT emit a numbered or bulleted list.</diagnose>\n"
-            "  2. ONE <patch>...SEARCH/REPLACE...</patch> block against the "
+            "  2. For a probe-only fix, emit <probes> with the corrected named check. "
+            "For a game fix, emit ONE <patch>...SEARCH/REPLACE...</patch> block against the "
             "current file (or, only if patches truly cannot express the "
             "change AND a baseline does not yet exist OR you are explicitly "
             "permitted, a single <html_file>...</html_file>). Multiple "

@@ -1117,8 +1117,6 @@ class CriticMixin:
 
         unclears: list[str] = []
 
-        failed_idxs: list[int] = []
-
         for i, q in enumerate(checklist, start=1):
 
             entry = answers.get(i)
@@ -1136,8 +1134,6 @@ class CriticMixin:
                 tail = f" — {remark}" if remark else ""
 
                 failures.append(f"{line_intro} FAILED{tail}")
-
-                failed_idxs.append(i)
 
             elif ans == "unclear":
 
@@ -1163,92 +1159,7 @@ class CriticMixin:
 
         body = "\n".join(failures + unclears)
 
-        # Playbook cross-links for failed checklist items.
-
-        playbook_refs = recipe.recipe.get("playbook_refs") or {}
-
-        ref_ids: list[str] = []
-
-        if isinstance(playbook_refs, dict):
-
-            for idx in failed_idxs:
-
-                for bid in playbook_refs.get(str(idx)) or playbook_refs.get(idx) or []:
-
-                    s = str(bid).strip()
-
-                    if s and s not in ref_ids:
-
-                        ref_ids.append(s)
-
-        playbook_tail = ""
-
-        if ref_ids:
-
-            playbook_tail = (
-
-                "\n\nPlaybook: "
-
-                + ", ".join(ref_ids)
-
-                + " (use <lookup_bullet>id</lookup_bullet> to fetch bodies)"
-
-            )
-
-        # Fix-hint. Prefer a PER-QUESTION map (`fix_hints`: {q_index: hint}) so
-
-        # we surface ONLY the advice for checks that actually FAILED. The old
-
-        # behavior dumped the whole blob `fix_hint` on any failure — which made
-
-        # the model apply facing-flip advice (ctx.scale(-1,1)) even when facing
-
-        # PASSED and only Q4/Q5 failed, breaking correct facing (the iter1✓→
-
-        # iter2✗→iter3✓ oscillation observed 2026-06-03 on the two-kickers run).
-
-        # Falls back to the blob `fix_hint` when no per-question map exists.
-
-        if failures:
-
-            per_q = recipe.recipe.get("fix_hints")
-
-            if isinstance(per_q, dict) and per_q:
-
-                hints = []
-
-                for i in failed_idxs:
-
-                    h = (per_q.get(str(i)) or per_q.get(i) or "").strip()
-
-                    if h and h not in hints:
-
-                        hints.append(h)
-
-                if hints:
-
-                    return (
-
-                        head + "\n" + body + "\n\nMinimal fix shape:\n"
-
-                        + "\n".join(
-
-                            f"  - (Q{idx}) {h}" for idx, h in zip(failed_idxs, hints)
-
-                        )
-
-                        + playbook_tail
-
-                    )
-
-            fix_hint = (recipe.recipe.get("fix_hint") or "").strip()
-
-            if fix_hint:
-
-                return head + "\n" + body + "\n\nMinimal fix shape: " + fix_hint + playbook_tail
-
-        return head + "\n" + body + playbook_tail
-
+        return head + "\n" + body
 
 
     # Patterns stripped from /ask replies — read-only turn must never
@@ -1581,13 +1492,9 @@ class CriticMixin:
 
         `action_png`, when present, is the frame the harness captured at the
 
-        moment a held control produced its largest canvas change — the game
+        moment a held control produced its largest canvas change. It provides
 
-        mid-ACTION rather than at rest. It is supplied as a 3rd image so the
-
-        critic can judge whether a deliberate action animation actually
-
-        renders, instead of forever returning UNCLEAR on a resting frame.
+        more evidence about the action when the captured change is relevant.
 
         """
 
@@ -1751,13 +1658,11 @@ class CriticMixin:
 
                     if action_png is None else
 
-                    "3. Image 3 is captured at the moment of PEAK on-screen "
+                    "3. Image 3 shows an additional moment during play. "
 
-                    "change while a control was held — it shows the game "
+                    "It may show movement, a held action, or the results of "
 
-                    "mid-ACTION (e.g. an attack, jump, or ability animation), "
-
-                    "NOT a resting pose.\n"
+                    "using a visible tool.\n"
 
                 )
 
@@ -1767,19 +1672,15 @@ class CriticMixin:
 
                     if action_png is None else
 
-                    "  - Action visibility: use Image 3 to judge whether a "
+                    "  - Action visibility: describe the visible pose and "
 
-                    "deliberate action animation actually renders. Image 3 IS "
+                    "compare with the surrounding frames. Mark the action "
 
-                    "the active-input frame, so do not answer 'unclear' on "
+                    "unclear if the sequence did not show an identifiable "
 
-                    "whether an action is visible — commit. If the goal implies "
+                    "action. Report an absent animation only when the relevant "
 
-                    "attacks/abilities and Image 3 shows no distinct action "
-
-                    "pose (e.g. no extended arm / raised leg / projectile), "
-
-                    "that absence is itself the finding.\n"
+                    "action is visible and its expected pose is missing.\n"
 
                 )
 
@@ -1831,9 +1732,9 @@ class CriticMixin:
 
                     "critique. Keep it objective, name the specific visual "
 
-                    "evidence, and state what likely needs adjusting. Do NOT "
-
-                    "output code or patches."
+                    "evidence and what the player should see instead. "
+                    "Do not suggest code, tools or an implementation. "
+                    "If the images do not show the action, say it is unclear."
 
                 )
 
@@ -1863,11 +1764,11 @@ class CriticMixin:
 
                     "is captured at the moment of PEAK on-screen change while a "
 
-                    "control was held (the game mid-ACTION). Use Image 2 to "
+                    "control was held. Use Image 2 to judge whether an "
 
-                    "judge whether a deliberate action animation actually "
+                    "identifiable deliberate action animation "
 
-                    "renders — commit, do not answer 'unclear'.\n\n"
+                    "renders. Mark anything the frames do not show as unclear.\n\n"
 
                 )
 
@@ -1895,7 +1796,7 @@ class CriticMixin:
 
                     "Keep it objective, name the specific visual evidence (e.g., 'character facing right but attack rendering to the left'), "
 
-                    "and state what likely needs adjusting. Do NOT output code or patches."
+                    "and say what the player should see instead. Do not suggest code, tools or an implementation."
 
                 )
 
@@ -2452,6 +2353,9 @@ class CriticMixin:
 
             self._trace({"kind": "visual_critic_end", "critique": critique_raw})
 
+            if re.fullmatch(r"(?:visual critic:\s*)?ok[.!]?", critique_raw, re.I):
+                return None
+
             return critique_raw
 
         except Exception as e:
@@ -2800,7 +2704,7 @@ class CriticMixin:
 
         cleaned = critique.strip()
 
-        if not cleaned or "ok" in cleaned.lower()[:30]:
+        if not cleaned:
 
             return
 
@@ -2847,6 +2751,13 @@ class CriticMixin:
             return False
         if mode == "on" or getattr(self, "_all_roles_enabled", False):
             return True
+        # Use one automatic reviewer when the model can inspect play.
+        # An explicit /critic on still enables a separate source review.
+        if self._visual_review_enabled() and (
+            getattr(self, "_is_vlm", False)
+            or getattr(self, "_vlm_cache", {}).get(self.get_backend("critic"), False)
+        ):
+            return False
         bk = self.get_backend("critic") or self._backend
         return bool(self._backend_supports_concurrency(bk))
 
@@ -2854,7 +2765,7 @@ class CriticMixin:
         """One short phrase for /status and the session-start info line."""
         if not self._code_critic_enabled():
             if getattr(self, "_code_critic_mode", "auto") == "auto":
-                return "off (serial backend; /critic on to force)"
+                return "off (automatic; /critic on to enable source review)"
             return "off"
         bk = self.get_backend("critic") or self._backend
         par = self._backend_supports_concurrency(bk)
@@ -3739,6 +3650,21 @@ class CriticMixin:
                 sample_times_s=r.get("sample_times_s") or [0.0],
 
             )
+
+            console_errors = timeline.get("console_errors") or []
+            page_errors = timeline.get("page_errors") or []
+            if console_errors or page_errors:
+                report.setdefault("console_errors", []).extend(console_errors)
+                report.setdefault("page_errors", []).extend(page_errors)
+                report.setdefault("errors", []).extend(console_errors + page_errors)
+                report["ok"] = False
+                self._trace({
+                    "kind": "autonomous_runtime_failure",
+                    "iteration": iteration,
+                    "recipe_id": _rec_id,
+                    "error_count": len(console_errors) + len(page_errors),
+                })
+                return
 
             self._trace({
 

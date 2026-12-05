@@ -70,6 +70,17 @@ def test_complete_plan_does_not_retry(tmp_path):
     assert [e.kind for e in events].count("plan") == 1
 
 
+def test_inline_pixel_plan_retry_does_not_request_sidecar_assets(tmp_path):
+    a = _agent(tmp_path)
+    a.set_simulator_mode(True)
+    a._animation_expected = lambda: True
+    _drive(a, [_INCOMPLETE, _COMPLETE])
+    retry = next(m["content"] for m in a._messages
+                 if m.get("role") == "user" and "previous reply was cut off" in m.get("content", ""))
+    assert "<probes>" in retry
+    assert "<assets>" not in retry
+
+
 def test_retry_is_bounded_to_once(tmp_path):
     a = _agent(tmp_path)
     # Both attempts incomplete -> retry fires once, then proceeds (no loop).
@@ -175,3 +186,33 @@ def test_probe_quality_retry_keeps_original_when_no_improvement(tmp_path):
     assert len(a._probes) == 4
     # Only the first plan was yielded; the non-improving retry was not.
     assert [e.kind for e in events].count("plan") == 1
+
+
+def test_offline_3d_plan_keeps_webgl_with_inline_media():
+    from prompts_v1 import plan_instruction
+
+    msg = plan_instruction(goal=(
+        "Build a 3D Three.js voxel sandbox with colorful textures and save. "
+        "Use original procedural assets with no CDN, modules, separate asset or sound generation."
+    ))
+    assert "three.js library path supplied" in msg
+    assert "Create visuals and audio in the game code" in msg
+    assert "<assets>" not in msg
+    assert "<sounds>" not in msg
+
+
+def test_syntax_retry_replaces_only_named_bad_probe_and_keeps_plan(tmp_path):
+    a = _agent(tmp_path)
+    plan = _WITH_DYNAMIC.replace(
+        '"name":"canvas","expr":"!!document.querySelector(\'canvas\')"',
+        '"name":"canvas","expr":"!!document.querySelector(\'canvas\'"',
+    )
+    repair = (
+        '<probes>[{"name":"canvas","expr":"!!window.document"},'
+        '{"name":"input_moves_player","expr":"false"}]</probes>'
+    )
+    _drive(a, [plan, repair])
+    probes = {p["name"]: p["expr"] for p in a._probes}
+    assert probes["canvas"] == "!!window.document"
+    assert "KeyboardEvent" in probes["input_moves_player"]
+    assert "Player visible" in a._criteria

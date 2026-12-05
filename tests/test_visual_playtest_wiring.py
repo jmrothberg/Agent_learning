@@ -87,13 +87,13 @@ def test_prompt_enforces_stop_after_list(tmp_path: Path) -> None:
     assert "Stop after" in prompt
 
 
-def test_prompt_example_response_present(tmp_path: Path) -> None:
-    """Example response shape primes the VLM toward the right format."""
+def test_prompt_requests_evidence_without_supplying_checklist_answers(tmp_path: Path) -> None:
     a = _make_agent(tmp_path)
     prompt = a._build_visual_playtest_prompt(_stub_recipe(), before_png=None)
-    assert "Example response" in prompt
-    assert "Q1: yes" in prompt
-    assert "Q2: no" in prompt
+    assert "Q<number>: <yes, no, or unclear>" in prompt
+    assert "evidence visible in the images" in prompt
+    assert "Q1: yes" not in prompt
+    assert "Q2: no" not in prompt
 
 
 # ----------------------------------------------------------------------
@@ -250,7 +250,7 @@ def test_format_no_answers_returns_none() -> None:
     assert out is None
 
 
-def test_format_failures_include_playbook_refs() -> None:
+def test_format_failures_keep_player_observations_without_code_guidance() -> None:
     recipe = memory_mod.VisualPlaytestRecipe(
         id="facing-recipe",
         kind="visual_playtest",
@@ -278,8 +278,9 @@ def test_format_failures_include_playbook_refs() -> None:
     out = GameAgent._format_visual_playtest_critique(parsed, recipe)
     assert out is not None
     assert "[VLM-CRITIQUE — facing-recipe]" in out
-    assert "Playbook: directional-sprite-facing" in out
-    assert "lookup_bullet" in out
+    assert "faces away" in out
+    assert "directional-sprite-facing" not in out
+    assert "flip the sprite" not in out
 
 
 def test_queue_visual_critic_coaching_uses_vlm_critique_prefix(tmp_path: Path) -> None:

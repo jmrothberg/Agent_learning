@@ -1417,8 +1417,9 @@ class StreamMaterializeMixin:
         _bpe_tokens = int(result.completion_tokens or 0) or int(result.tokens or 0)
         self._last_stream_tokens = _bpe_tokens
         self._last_stream_duration_s = round(result.duration_s, 2)
-        # tok/s = decode rate (after TTFT), not wall-clock including prefill.
-        _ft = hb_state.get("first_token_at")
+        # Completion usage includes reasoning. Start the decode window at
+        # the first reasoning or reply chunk so both use the same clock.
+        _ft = hb_state.get("first_activity_at")
         if _bpe_tokens and _ft is not None:
             _decode_s = max(0.001, _time.monotonic() - _ft)
             self._last_stream_tok_per_s = round(_bpe_tokens / _decode_s, 2)

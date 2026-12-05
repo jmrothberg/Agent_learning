@@ -92,7 +92,7 @@ def test_modelall_works_by_index_from_list():
 
 
 def test_modelall_help_text_lists_the_command():
-    """/help must surface /modelall so the user can discover it."""
+    """The full command reference lists the optional model slots."""
     app = _bare_app()
     # _cmd_help writes via self._log(...) which is itself a no-op stub
     # path. We just need to ensure the help-line table includes the
@@ -104,7 +104,7 @@ def test_modelall_help_text_lists_the_command():
     app._status_manual_body = None
     # _cmd_help also sets _status_manual_body and calls _update_status;
     # both are safe with the stubs above.
-    app._cmd_help()
+    app._cmd_help("commands")
     assert any("/modelall" in line for line in rendered), (
-        "/help output must mention /modelall"
+        "the full command reference must mention /modelall"
     )

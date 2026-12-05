@@ -298,7 +298,7 @@ def test_heartbeat_tok_per_s_uses_decode_clock():
     src = inspect.getsource(asm)
     assert '"first_token_at": None' in src
     assert "decode_elapsed" in src
-    assert "hb_state.get(\"first_token_at\")" in src or "hb_state['first_token_at']" in src
+    assert '_ft = hb_state.get("first_activity_at")' in src
     assert "think_tokens" in src
     assert "on_thinking" in src
     assert "thinking_tokens" in src

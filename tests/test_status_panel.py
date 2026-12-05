@@ -78,9 +78,15 @@ def test_estimate_ctx_fill_skips_non_string_content(tmp_path: Path) -> None:
     assert a._estimate_ctx_fill() == 10
 
 
-def test_tui_defaults_to_wait_mode_profile() -> None:
+def test_tui_defaults_to_one_model_with_manual_review() -> None:
     app = CodingBoxApp()
-    assert app._run_profile == "local_manual"
+    assert app._effective_step_mode() is True
+    assert app._use_architect_split is False
+    assert app._next_model2 is None
+    assert app._next_model3 is None
+    assert app._use_double_screenshot is True
+    assert app._vlm_critique_auto is True
+    assert app._use_vlm_critique is False
 
 
 def test_chat_process_gpu_vram() -> None:

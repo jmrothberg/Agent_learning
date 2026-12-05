@@ -434,3 +434,33 @@ def test_game_memory_load_method_present() -> None:
     """GameMemory must expose load_visual_playtests + find method."""
     assert hasattr(memory_mod.GameMemory, "load_visual_playtests")
     assert hasattr(memory_mod.GameMemory, "find_visual_playtest_for")
+
+
+def test_walls_that_block_shots_do_not_imply_voxel_editing():
+    recipe, _ = find_best_visual_playtest(
+        [_fps_recipe(), _voxel_recipe()],
+        goal="Build a Doom-style first-person shooter in an industrial foundry.",
+        plan_text="Wall blocks stop shots. Cover uses blocks, chunks of rock, and rough terrain.",
+    )
+    assert recipe is not None
+    assert recipe.id == "canvas-3d-first-person"
+
+
+def test_interaction_requirement_cannot_be_satisfied_by_asset_names():
+    recipe = _recipe(
+        "canvas-point-and-click",
+        applies_keywords=["scene", "character", "inventory"],
+        strong_hooks=["point-and-click"],
+    )
+    recipe.recipe["interaction_requires_any"] = ["point-and-click", "clickable objects"]
+    selected, _ = find_best_visual_playtest(
+        [recipe],
+        goal="Climb ladders and jump over rolling hazards.",
+        asset_names=["scene", "character", "inventory", "point-and-click"],
+    )
+    assert selected is None
+    selected, _ = find_best_visual_playtest(
+        [recipe],
+        goal="A room with clickable objects, a character and inventory.",
+    )
+    assert selected is recipe

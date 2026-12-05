@@ -28,6 +28,7 @@ from agent import (
     _feedback_mentions_scoped_behavior_change,
     _feedback_is_sound_change,
     _feedback_locks_code,
+    _scoped_probe_keywords,
 )
 
 
@@ -347,6 +348,30 @@ def test_apply_scoped_check_marks_report_fail_when_probe_not_passing(
     assert any("SCOPED CHECK FAILED" in w for w in report["soft_warnings"])
 
 
+def test_scoped_probe_keywords_use_player_actions_instead_of_boilerplate():
+    feedback = "The plane crashes when I roll during the fifth wave. Verify the action and behavior."
+    assert _scoped_probe_keywords(feedback) == ["crash", "roll", "wave"]
+
+
+def test_scoped_probe_only_repair_respects_the_existing_checks(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent._current_file = tmp_path / "current.html"
+    agent._scoped_constraints = {
+        "mode": "single_patch", "require_scope_probe": True, "probe_keywords": ["jump"],
+    }
+    agent._probes = [{"name": "jump_lands", "expr": "window.jumpHeight() > 0"}]
+    agent._previous_report = {"probes": [{"name": "jump_lands", "ok": False}]}
+    assert agent._scoped_reply_violation(
+        '<probes>[{"name":"jump_lands","expr":"window.jumpHeight() > 0.1"}]</probes>'
+    ) is None
+    assert agent._scoped_reply_violation(
+        '<probes>[{"name":"jump_lands","expr":"true"}]</probes>'
+    ) is not None
+    assert agent._scoped_reply_violation(
+        '<probes>[{"name":"an_unrelated_check","expr":"window.jumpHeight() > 0.1"}]</probes>'
+    ) is not None
+
+
 # ----------------------------------------------------------------------
 # Tier 1.1: sound classifier must NOT fire on graphics-only feedback
 # that happens to mention combat action words (MK trace
@@ -509,6 +534,25 @@ def test_unscoped_initial_goal_passes_through(tmp_path: Path) -> None:
     augmented = a._apply_initial_goal_scoping(goal, "<base>")
     assert augmented == "<base>"
     assert a._scoped_constraints is None
+
+
+def test_seed_repair_uses_the_played_feedback_for_its_behavior_check(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent.seed_file = tmp_path / "seed.html"
+    agent._current_file = "<html></html>"
+    goal = (
+        "Make an exploration game with terrain and jumping.\n\n"
+        "I opened my saved game and the progress counter reset. "
+        "Keep the progress when I reopen the game."
+    )
+    agent._apply_initial_goal_scoping(goal, "<base>")
+    assert agent._pending_scoped_check_keywords == ["save"]
+    unrelated = {"probes": [{"name": "jumping_works", "ok": True}]}
+    agent._apply_scoped_check_to_report(unrelated)
+    assert unrelated["scoped_check"]["pass"] is False
+    verified = {"probes": [{"name": "save_progress_survives_reopen", "ok": True}]}
+    agent._apply_scoped_check_to_report(verified)
+    assert verified["scoped_check"]["pass"] is True
 
 
 def test_seed_preserve_floor_ceil_goal_locks_patch_only(tmp_path: Path) -> None:

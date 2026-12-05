@@ -79,3 +79,5 @@ def test_cmd_set_model_swaps_when_session_done() -> None:
         app._cmd_set_model("1")
     swap.assert_called_once_with("ollama", "good-model:27b", source="/model hot-swap")
     assert app._next_model == "good-model:27b"
+    app.agent.set_step_mode.assert_not_called()
+    app.agent.set_auto_step_on_failure.assert_not_called()

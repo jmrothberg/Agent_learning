@@ -308,7 +308,8 @@ def test_recovery_recheck_accepts_any_position_leaf():
     start = src.index("async def _recovery_leaves_move_again")
     end = src.index("await _induce_combat_before_recovery()")
     block = src[start:end]
-    assert "_is_position_leaf" in block
+    assert "_is_effective_movement_leaf" in block
+    assert "- ambient_gs_changes" in block
     # Original-leaf match is still checked first (cheapest, most specific).
     assert "leaf in moved for leaf in recovery_leaves" in block
 

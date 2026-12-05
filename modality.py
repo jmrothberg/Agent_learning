@@ -87,6 +87,8 @@ def detect_3d_intent(goal: str) -> list[str]:
     for i, w in enumerate(words):
         if i in negated:
             continue
+        if w == "three" and (i + 1 == len(words) or words[i + 1] != "js"):
+            continue
         if w in THREE_D_KEYWORDS and w not in seen:
             seen.add(w)
             out.append(w)
@@ -169,7 +171,8 @@ def detect_fps_navigation_modality(
     ):
         return "threejs"
 
-    if detect_3d_intent(goal) and not detect_wireframe_navigation_intent(goal):
+    # A flat renderer can project a road, a board, or an arena in perspective.
+    if set(detect_3d_intent(goal)) - {"perspective"}:
         return "threejs"
 
     return ""

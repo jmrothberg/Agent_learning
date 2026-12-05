@@ -309,6 +309,24 @@ def test_autonomous_loop_queues_feedback_when_finding_fires():
     )
 
 
+def test_runtime_error_in_additional_play_blocks_acceptance():
+    agent = _agent_stub()
+    agent.browser = _MockBrowser(
+        applies_when_returns=True,
+        timeline={"console_errors": ["game crashed after the next wave"]},
+    )
+    report = {"ok": True, "errors": [], "probes": [{"ok": True}]}
+
+    async def drive():
+        async for _ in agent._run_autonomous_playtest(iteration=1, report=report):
+            pass
+
+    asyncio.run(drive())
+    assert report["ok"] is False
+    assert report["probes"] == [{"ok": True}]
+    assert report["errors"] == ["game crashed after the next wave"]
+
+
 def test_autonomous_loop_increments_no_finding_streak_when_clean():
     a = _agent_stub()
     # This test exercises the no-findings STREAK gate across multiple

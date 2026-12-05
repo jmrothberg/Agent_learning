@@ -224,7 +224,7 @@ async def _run(
         except Exception:
             pass
 
-    browser = LiveBrowser(run_seconds=3.0, headless=headless)
+    browser = LiveBrowser(run_seconds=3.0, headless=headless, require_probe_evidence=headless)
     try:
         await browser.start()
     except Exception as e:
@@ -291,6 +291,26 @@ async def _run(
     try:
         async for ev in agent.run_with_restarts(goal):
             _print_event(ev)
+            if ev.kind == "question" and headless and not step and use_vlm_critique:
+                from player_review import answer_from_play
+
+                current = out_path if out_path.is_file() else seed_file
+                try:
+                    reviewer = await agent._visual_review_backend()
+                    answer = await asyncio.wait_for(
+                        answer_from_play(
+                            reviewer, browser, agent.snapshots_dir, current, goal, ev.text,
+                        ),
+                        timeout=150,
+                    )
+                except Exception as exc:
+                    _stdout_print(f"Player review could not answer: {exc}")
+                    answer = (
+                        "I could not verify this in the browser. Keep the original brief "
+                        "and replay the requested action using the visible controls."
+                    )
+                agent.add_user_answer(answer)
+                _stdout_print(f"Player review: {answer}")
             # Step-mode: when the agent emits await_user it has parked
             # in an asyncio.sleep loop waiting for either
             # signal_step_continue() or new feedback. Read one line
@@ -331,8 +351,10 @@ async def _run(
     shipped = best_path.is_file() and best_path.stat().st_size > 500
     if rc == 0 and not shipped:
         rc = 1
-    if shipped or out_path.is_file():
-        _stdout_print(f"\nFinal game saved to: {out_path}", flush=True)
+    if shipped:
+        _stdout_print(f"\nAccepted game saved to: {best_path}", flush=True)
+    elif out_path.is_file():
+        _stdout_print(f"\nCandidate saved to: {out_path}. Checks have not passed.", flush=True)
     else:
         _stdout_print(
             f"\nNo game shipped (missing {best_path.name})", flush=True
@@ -485,11 +507,8 @@ def main() -> int:
         "--model-class",
         choices=["auto", "small", "mid", "large"],
         default="auto",
-        help="System-prompt trim. 'auto' (default) = 'small': lean "
-             "~5 KB schema, drops <assets>/<sounds>/<lookup_bullet> — "
-             "biased for mid-size local LLMs and one-shot strength. "
-             "Pass 'large' only when running a frontier-tier model. "
-             "Model names are NEVER inspected.",
+        help="Prompt detail. Auto uses the full prompt for two-Mac models "
+             "and chooses a tier for other models.",
     )
     # Restart-N (Stop-Losing-To-OneShot Track A): when iter 1 ends with
     # a low score, restart from scratch instead of polishing a stinker.

@@ -88,11 +88,12 @@ def test_feedback_flows_explains_three_reviews():
     assert "vision" in text
 
 
-def test_critic_topic_explains_auto_default():
+def test_critic_topic_explains_opt_in_review():
     lines = tui_help.help_topic_lines("critic") or []
     text = "\n".join(lines).lower()
     assert "source" in text
     assert "auto" in text
+    assert "default off" in text
     assert "omlx" in text
     assert "/wait" in text
     assert "allroles" in text
@@ -157,12 +158,14 @@ def test_cmd_help_overview_includes_topic_index():
     assert any("/help topics" in line for line in rendered)
     text = "\n".join(rendered)
     assert "/games" in text
-    assert "/media" in text
-    assert "/leanprompt" in text
-    assert "TUI default ON" in text
+    assert "/model" in text
+    assert "/wait on" in text
+    assert "/wait off" in text
     assert "/look" in text
     assert "/help roles" in text
-    assert "/critic" in text
+    assert "/help commands" in text
+    assert "The model plans and builds it" in text
+    assert "/modelall" not in text
 
 
 def test_help_roles_recommends_one_vlm():

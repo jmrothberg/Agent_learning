@@ -21,6 +21,57 @@ from memory import (  # noqa: E402
 from tools import LiveBrowser, pointclick_opening_book_applicable  # noqa: E402
 
 
+def test_browser_tracks_new_startup_errors_without_carrying_over_old_errors(tmp_path):
+    import asyncio
+
+    from tools import LiveBrowser
+
+    old = tmp_path / "previous.html"
+    old.write_text("<script>setInterval(() => console.error('previous build'), 1)</script>")
+    new = tmp_path / "current.html"
+    new.write_text("<script>console.error('current build startup')</script>")
+
+    async def verify():
+        browser = LiveBrowser(headless=True, run_seconds=0)
+        await browser.start()
+        try:
+            await browser.open_url(old.as_uri())
+            await asyncio.sleep(0.05)
+            assert any("previous build" in error for error in browser._console_errors)
+            report = await browser.load_and_test(new)
+            assert any("current build startup" in error for error in report["console_errors"])
+            assert all("previous build" not in error for error in report["console_errors"])
+        finally:
+            await browser.close()
+
+    asyncio.run(verify())
+
+
+def test_browser_uses_the_public_start_control(tmp_path):
+    page = tmp_path / "start.html"
+    page.write_text(
+        """<button data-action="start">Launch</button><script>
+        window.state = {intro: {active: true}};
+        document.querySelector('button').onclick = () => {
+          state.intro.active = false;
+        };
+        </script>""",
+        encoding="utf-8",
+    )
+
+    async def run():
+        browser = LiveBrowser(headless=True)
+        try:
+            await browser.start()
+            await browser.open_url(page.as_uri())
+            assert await browser._dismiss_probe_intro() == "intro"
+            assert await browser._safe_eval("state.intro.active") is False
+        finally:
+            await browser.close()
+
+    asyncio.run(run())
+
+
 def test_visual_playtest_rows_carry_outline_id() -> None:
     """Phase 4 (4A): every recipe→outline link is now on the data ROW
     (recipe.outline_id), consistent with the _RECIPE_TO_OUTLINE fallback."""
@@ -47,6 +98,15 @@ def test_outline_routing_uses_row_outline_id_not_just_dict(monkeypatch) -> None:
     )
     assert hit is not None
     assert hit.item.id == "outline-tower-defense"
+
+
+def test_countdown_recipe_requires_a_player_facing_deadline():
+    mem = GameMemory(root="memory")
+    timer = "timer-counts-down"
+    release = "Ghosts leave their home on staggered timers. Expose state."
+    countdown = "Show seconds remaining on the HUD and end when time runs out."
+    assert timer not in {hit.item.id for hit in mem.retrieve_playtests(release, k=20)}
+    assert timer in {hit.item.id for hit in mem.retrieve_playtests(countdown, k=20)}
 
 
 def test_opening_book_retrieval_caps_and_prefers_root(tmp_path: Path) -> None:
@@ -378,3 +438,13 @@ def test_chess_animation_audit_retrieved_for_holochess_goal() -> None:
     )
     ids = {h.item.id for h in hits}
     assert "chess-path-walk-no-teleport" in ids
+
+
+def test_follow_camera_platformer_retrieves_3d_landing_guidance():
+    mem = GameMemory(root="memory")
+    hit = mem.retrieve_implementation_outline(
+        "Build a 3D third-person platformer through floating ruins with a moving lift."
+    )
+    assert hit is not None
+    assert hit.item.id == "outline-third-person-platformer"
+    assert "platform's frame delta" in hit.item.content

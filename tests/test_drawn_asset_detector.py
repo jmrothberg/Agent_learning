@@ -82,6 +82,84 @@ def test_harness_emits_assets_loaded_but_undrawn_warning():
     assert "ctx.drawImage" in src
 
 
+def test_only_painted_canvas_pattern_counts_as_drawn(tmp_path):
+    import asyncio
+
+    from PIL import Image
+
+    assets = tmp_path / "sample_assets"
+    assets.mkdir()
+    tile = Image.new("RGB", (4, 4), "teal")
+    tile.putpixel((0, 0), (255, 255, 255))
+    for name in ("painted", "unused"):
+        tile.save(assets / f"{name}.png")
+    page = tmp_path / "pattern.html"
+    page.write_text(
+        """<canvas width="120" height="120"></canvas><script>
+        (async () => {
+          const ctx = document.querySelector('canvas').getContext('2d');
+          const painted = new Image(), unused = new Image();
+          painted.src = './sample_assets/painted.png';
+          unused.src = './sample_assets/unused.png';
+          await Promise.all([painted.decode(), unused.decode()]);
+          ctx.createPattern(unused, 'repeat');
+          ctx.fillStyle = ctx.createPattern(painted, 'repeat');
+          requestAnimationFrame(() => ctx.fillRect(0, 0, 120, 120));
+        })();
+        </script>""",
+        encoding="utf-8",
+    )
+
+    async def run():
+        browser = tools_module.LiveBrowser(headless=True, run_seconds=0.1)
+        try:
+            return await browser.load_and_test(page)
+        finally:
+            await browser.close()
+
+    report = asyncio.run(run())
+    assert report["drawn_asset_check"]["loaded_referenced_count"] == 2
+    assert report["drawn_asset_check"]["undrawn"] == ["unused"]
+
+
+def test_only_drawn_packed_sprites_count_as_used(tmp_path):
+    import asyncio
+
+    from PIL import Image
+    from assets import write_browser_texture_pack
+
+    media = tmp_path / "sample_assets"
+    media.mkdir()
+    files = {name: media / f"{name}.png" for name in ("painted", "unused")}
+    for name, color in (("painted", "teal"), ("unused", "red")):
+        Image.new("RGB", (4, 4), color).save(files[name])
+    write_browser_texture_pack(files, media / "pack.js")
+    page = tmp_path / "packed.html"
+    page.write_text(
+        """<canvas width="120" height="120"></canvas>
+        <script src="./sample_assets/pack.js"></script><script>
+        const paths = ['./sample_assets/painted.png', './sample_assets/unused.png'];
+        const ctx = document.querySelector('canvas').getContext('2d');
+        const painted = new Image(), unused = new Image();
+        painted.src = window.CODING_BOX_TEXTURES.painted;
+        unused.src = window.CODING_BOX_TEXTURES.unused;
+        painted.onload = () => requestAnimationFrame(() => ctx.drawImage(painted, 0, 0, 120, 120));
+        </script>""",
+        encoding="utf-8",
+    )
+
+    async def run():
+        browser = tools_module.LiveBrowser(headless=True, run_seconds=0.1)
+        try:
+            return await browser.load_and_test(page)
+        finally:
+            await browser.close()
+
+    report = asyncio.run(run())
+    assert report["drawn_asset_check"]["loaded_referenced_count"] == 2
+    assert report["drawn_asset_check"]["undrawn"] == ["unused"]
+
+
 def test_assets_loaded_but_undrawn_threshold_requires_significant_gap():
     """The check must avoid false-firing when most assets ARE drawn
     and a small minority happens to be unused — that's normal for
@@ -227,3 +305,52 @@ def test_drawn_asset_check_is_genre_free():
             f"ASSETS_LOADED_BUT_UNDRAWN emission text mentions {term!r} — "
             "the detector must stay genre-free."
         )
+
+
+def test_busy_canvas_keeps_first_draw_of_later_pose():
+    """A frequently tiled background must not exhaust the pose evidence."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("Node is required to execute the browser instrumentation")
+
+    instrumentation = tools_module._INSTRUMENTATION_JS
+    start = instrumentation.index("window.__drawImageEvents = [];")
+    stop = instrumentation.index("    // fillRect shim", start)
+    script = """
+const assert = require('node:assert/strict');
+global.window = {};
+global.CanvasRenderingContext2D = class {
+    drawImage(image) {
+        if (!image.ready) throw Error('image is unavailable');
+    }
+};
+""" + instrumentation[start:stop] + """
+}
+const ctx = new CanvasRenderingContext2D();
+for (let i = 0; i < 4500; i++) ctx.drawImage({src: 'background.png', ready: true});
+assert.throws(() => ctx.drawImage({src: 'never-rendered.png'}));
+ctx.drawImage({src: 'jump.png', ready: true});
+ctx.drawImage({src: 'pixel.png', ready: true}, 0, 0, 1, 1);
+ctx.globalAlpha = 0;
+ctx.drawImage({src: 'transparent.png', ready: true}, 0, 0, 20, 20);
+assert.equal(window.__drawImageCallCount, 4503);
+assert.deepEqual(window.__drawImageEvents.filter(event => event.visible).map(event => event.src), [
+    'background.png', 'jump.png',
+]);
+assert.deepEqual(window.__drawImageEvents.filter(event => !event.visible).map(event => event.src), [
+    'pixel.png', 'transparent.png',
+]);
+"""
+    subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+
+
+
+def test_asset_matcher_checks_all_draw_sources():
+    sources = "file:///game/hero.png\nfile:///game/tile.png\nfile:///game/foe.png"
+    for sprite in ("hero.png", "tile.png", "foe.png"):
+        assert tools_module._drawn_blob_contains_asset_fname(sources, sprite)
+    assert not tools_module._drawn_blob_contains_asset_fname(sources, "ero.png")
