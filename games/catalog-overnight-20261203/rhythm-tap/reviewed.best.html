@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rhythm Tap</title>
+<style>
+  html,body{margin:0;background:#05030f;overflow:hidden;font-family:system-ui,sans-serif;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{display:block;border-radius:12px;max-width:98vw;max-height:96vh;
+    box-shadow:0 20px 80px rgba(0,0,0,.85),0 0 0 1px #2a1b4a,0 0 70px rgba(120,80,255,.14);}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="760" height="560"></canvas></div>
+<script>
+(function(){
+"use strict";
+
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 760, H = 560;
+
+/* ================= AUDIO ================= */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['hit','./game_sounds/hit.ogg',false],
+    ['perfect','./game_sounds/perfect.ogg',false],
+    ['miss','./game_sounds/miss.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    try{
+      var a = new Audio(entries[i][1]);
+      a.loop = entries[i][2];
+      a.preload = 'auto';
+      SOUNDS[entries[i][0]] = a;
+    }catch(e){}
+  }
+}
+loadSounds();
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.55;
+    inst.play().catch(function(){});
+  }catch(e){}
+}
+var _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try{ SOUNDS.music.volume = 0.32; SOUNDS.music.play().catch(function(){}); }catch(e){} }
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ================= SPRITES ================= */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  'bg_stage': './game_assets/bg_stage.png',
+  'note_gem': './game_assets/note_gem.png',
+  'note_gem_gold': './game_assets/note_gem_gold.png',
+  'hit_spark': './game_assets/hit_spark.png',
+  'lane_glow': './game_assets/lane_glow.png'
+};
+var _spriteCache = {};
+function loadAssets(){
+  var names = Object.keys(PATHS);
+  var pending = names.length;
+  if(pending === 0){ _assetsReady = true; window._assetsReady = true; return; }
+  names.forEach(function(name){
+    var img = new Image();
+    img.onload = function(){ pending--; if(pending<=0){ _assetsReady = true; window._assetsReady = true; } };
+    img.onerror = function(){ pending--; if(pending<=0){ _assetsReady = true; window._assetsReady = true; } };
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+  });
+}
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key);
+    var names = Object.keys(ASSETS);
+    var hit = null;
+    for(var i=0;i<names.length;i++){ if(norm(names[i]) === want){ hit = names[i]; break; } }
+    if(!hit){
+      for(var j=0;j<names.length;j++){
+        var nn = norm(names[j]);
+        if(nn.indexOf(want) >= 0 || want.indexOf(nn) >= 0){ hit = names[j]; break; }
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img){ _spriteCache[key] = img; }
+  else if(_assetsReady){
+    window.__assetMisses = window.__assetMisses || {};
+    window.__assetMisses[key] = 1;
+    _spriteCache[key] = null;
+  }
+  return img || null;
+}
+function drawEntity(key, cx, cy, w, h){
+  var img = sprite(key);
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+  }else{
+    ctx.fillStyle = 'rgba(255,0,255,0.55)';
+    ctx.fillRect(cx - w/2, cy - h/2, w, h);
+  }
+}
+
+/* ================= LAYOUT ================= */
+var HIT_Y = 470;
+var LANE_W = 96;
+var LANE_X = [236, 332, 428, 524];
+var SCROLL = 340;          /* px per second */
+var PERFECT_MS = 55;
+var GOOD_MS = 130;
+var MISS_MS = 165;
+
+var LANE_KEYS = {
+  KeyD:0, ArrowLeft:0,
+  KeyF:1, ArrowDown:1,
+  KeyJ:2, ArrowUp:2,
+  KeyK:3, ArrowRight:3
+};
+
+/* Contact geometry: a gem's BOTTOM EDGE is what meets the pad, not its center. */
+var NOTE_SZ = 62;
+var PAD_RX = 40;
+var PAD_RY = 15;
+
+function noteBottomY(n){
+  return HIT_Y - (n.timeMs - state.songTime) * SCROLL / 1000;
+}
+
+/* ================= STATE ================= */
+var state = {
+  scene: 'title',
+  songTime: 0,
+  chartEnd: 0,
+  notes: [],
+  score: 0,
+  combo: 0,
+  maxCombo: 0,
+  judgments: { perfect:0, good:0, miss:0 },
+  judgmentText: '',
+  judgmentColor: '#ffffff',
+  judgmentTimer: 0,
+  sparks: [],
+  laneFlash: [0,0,0,0],
+  showHelp: false,
+  time: 0,
+  started: false,
+  hits: 0,
+  taps: 0,
+  hitLineY: HIT_Y,
+  noteH: NOTE_SZ,
+  pads: [
+    { lane:0, x:LANE_X[0], w:LANE_W, contactY:HIT_Y },
+    { lane:1, x:LANE_X[1], w:LANE_W, contactY:HIT_Y },
+    { lane:2, x:LANE_X[2], w:LANE_W, contactY:HIT_Y },
+    { lane:3, x:LANE_X[3], w:LANE_W, contactY:HIT_Y }
+  ]
+};
+window.state = state;
+
+/* Smallest gap between a live gem's bottom edge and the pad contact line. */
+window.__contactGap = function(){
+  var best = null;
+  for(var i=0;i<state.notes.length;i++){
+    var n = state.notes[i];
+    if(n.hit || n.missed) continue;
+    var d = Math.abs((typeof n.y === 'number' ? n.y : noteBottomY(n)) - HIT_Y);
+    if(best === null || d < best) best = d;
+  }
+  return best;
+};
+
+/* ================= CHART ================= */
+function buildChart(){
+  var notes = [];
+  var beat = 60000/128;
+  var start = 2000;
+  var bars = 24;
+  for(var b=0;b<bars;b++){
+    var base = start + b*4*beat;
+    var pat = b % 4;
+    var i;
+    if(pat===0){
+      for(i=0;i<4;i++) notes.push({lane:(i%2===0)?0:3, timeMs:base+i*beat, hit:false, missed:false, gold:(i===0)});
+    }else if(pat===1){
+      for(i=0;i<4;i++) notes.push({lane:(i%2===0)?1:2, timeMs:base+i*beat, hit:false, missed:false, gold:(i===0)});
+    }else if(pat===2){
+      var seq = [0,1,2,3,3,2,1,0];
+      for(i=0;i<8;i++) notes.push({lane:seq[i], timeMs:base+i*beat/2, hit:false, missed:false, gold:(i===0)});
+    }else{
+      notes.push({lane:0, timeMs:base,            hit:false, missed:false, gold:true});
+      notes.push({lane:1, timeMs:base+beat,       hit:false, missed:false, gold:false});
+      notes.push({lane:2, timeMs:base+beat,       hit:false, missed:false, gold:false});
+      notes.push({lane:3, timeMs:base+2*beat,     hit:false, missed:false, gold:false});
+      notes.push({lane:1, timeMs:base+3*beat,     hit:false, missed:false, gold:false});
+      notes.push({lane:2, timeMs:base+3*beat,     hit:false, missed:false, gold:false});
+    }
+  }
+  notes.sort(function(a,b){ return a.timeMs - b.timeMs; });
+  return notes;
+}
+
+function resetChart(){
+  state.notes = buildChart();
+  state.songTime = 0;
+  state.chartEnd = state.notes.length ? state.notes[state.notes.length-1].timeMs : 0;
+  for(var i=0;i<state.notes.length;i++){
+    state.notes[i].y = noteBottomY(state.notes[i]);
+  }
+}
+
+/* ================= FLOW ================= */
+function startGame(){
+  state.scene = 'play';
+  resetChart();
+  state.score = 0;
+  state.combo = 0;
+  state.maxCombo = 0;
+  state.judgments = { perfect:0, good:0, miss:0 };
+  state.judgmentText = '';
+  state.judgmentTimer = 0;
+  state.sparks.length = 0;
+  state.laneFlash = [0,0,0,0];
+  state.showHelp = false;
+  state.time = 0;
+  state.started = true;
+  state.hits = 0;
+  state.taps = 0;
+}
+window.game = { reset: startGame };
+window.startGame = startGame;
+
+/* ================= JUDGING ================= */
+function judgeLane(lane){
+  var best = null, bestErr = 1e9;
+  for(var i=0;i<state.notes.length;i++){
+    var n = state.notes[i];
+    if(n.hit || n.missed || n.lane !== lane) continue;
+    var err = Math.abs(n.timeMs - state.songTime);
+    if(err < bestErr){ bestErr = err; best = n; }
+  }
+  if(best && bestErr <= GOOD_MS){
+    best.hit = true;
+    state.hits++;
+    var q = (bestErr <= PERFECT_MS) ? 'perfect' : 'good';
+    applyHit(q, best);
+    return q;
+  }
+  return null;
+}
+
+function registerTap(lane){
+  state.taps++;
+  return judgeLane(lane);
+}
+window.registerTap = registerTap;
+
+function applyHit(q, note){
+  state.combo++;
+  if(state.combo > state.maxCombo) state.maxCombo = state.combo;
+  var base = (q === 'perfect') ? 100 : 60;
+  var mult = 1 + Math.min(state.combo, 50) * 0.02;
+  state.score += Math.round(base * mult);
+  state.judgments[q]++;
+  state.judgmentText = (q === 'perfect') ? 'PERFECT' : 'GOOD';
+  state.judgmentColor = (q === 'perfect') ? '#8ff0ff' : '#ffd166';
+  state.judgmentTimer = 0.62;
+  state.laneFlash[note.lane] = 1;
+  state.sparks.push({ lane: note.lane, t: 0, dur: 0.36, gold: (q === 'perfect') });
+  play(q === 'perfect' ? 'perfect' : 'hit');
+}
+
+function processMisses(silent){
+  for(var i=0;i<state.notes.length;i++){
+    var n = state.notes[i];
+    if(n.hit || n.missed) continue;
+    if(state.songTime - n.timeMs > MISS_MS){
+      n.missed = true;
+      state.judgments.miss++;
+      state.combo = 0;
+      if(!silent){
+        state.judgmentText = 'MISS';
+        state.judgmentColor = '#ff6b8a';
+        state.judgmentTimer = 0.5;
+        play('miss');
+      }
+    }
+  }
+}
+
+/* ================= UPDATE ================= */
+function update(dt){
+  state.time += dt;
+  state.songTime += dt * 1000;
+
+  for(var ni=0; ni<state.notes.length; ni++){
+    state.notes[ni].y = noteBottomY(state.notes[ni]);
+  }
+
+  for(var i=0;i<4;i++){
+    if(state.laneFlash[i] > 0) state.laneFlash[i] = Math.max(0, state.laneFlash[i] - dt*4.2);
+  }
+  if(state.judgmentTimer > 0) state.judgmentTimer -= dt;
+  for(var s=state.sparks.length-1;s>=0;s--){
+    state.sparks[s].t += dt;
+    if(state.sparks[s].t >= state.sparks[s].dur) state.sparks.splice(s,1);
+  }
+
+  if(state.scene === 'title'){
+    processMisses(true);
+    if(state.songTime > state.chartEnd + 1200) resetChart();
+    return;
+  }
+  if(state.scene === 'results'){
+    return;
+  }
+  processMisses(false);
+  if(state.songTime > state.chartEnd + 1600){
+    state.scene = 'results';
+    state.judgmentTimer = 0;
+  }
+}
+
+/* ================= DRAW HELPERS ================= */
+function roundRect(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+  ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+  ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+  ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y);
+  ctx.closePath();
+}
+
+/* ================= DRAW: BACKGROUND ================= */
+function drawBackground(){
+  var img = sprite('bg_stage');
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, 0, 0, W, H);
+  }else{
+    var g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#0a0a26');
+    g.addColorStop(0.55,'#1a0d38');
+    g.addColorStop(1,'#0b0620');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  }
+  ctx.fillStyle = 'rgba(6,4,22,0.58)';
+  ctx.fillRect(0,0,W,H);
+}
+
+/* ================= DRAW: LANES ================= */
+function drawLanes(){
+  var img = sprite('lane_glow');
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for(var i=0;i<4;i++){
+    var x = LANE_X[i];
+    var a = 0.10 + 0.26 * state.laneFlash[i];
+    ctx.globalAlpha = a;
+    if(img && img.complete && img.naturalWidth > 0){
+      ctx.drawImage(img, x - LANE_W/2, 48, LANE_W, (HIT_Y + 34) - 48);
+    }
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(150,130,255,0.22)';
+  ctx.lineWidth = 1;
+  for(var k=0;k<=4;k++){
+    var lx = LANE_X[0] - LANE_W/2 + k*LANE_W;
+    ctx.beginPath(); ctx.moveTo(lx, 48); ctx.lineTo(lx, HIT_Y + 34); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* ================= DRAW: HIT LINE ================= */
+function drawHitLine(){
+  var x0 = LANE_X[0] - LANE_W/2;
+  var x1 = LANE_X[3] + LANE_W/2;
+
+  /* Floor pads: the solid surface each gem lands on, so contact reads clearly. */
+  for(var pi=0; pi<4; pi++){
+    var px = LANE_X[pi];
+    var plit = state.laneFlash[pi];
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.26 + 0.55*plit;
+    var pg = ctx.createRadialGradient(px, HIT_Y, 2, px, HIT_Y, PAD_RX*1.6);
+    pg.addColorStop(0, 'rgba(255,228,150,0.80)');
+    pg.addColorStop(1, 'rgba(255,190,60,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath(); ctx.ellipse(px, HIT_Y, PAD_RX*1.6, PAD_RY*1.9, 0, 0, 6.2832); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,238,180,' + (0.28 + 0.42*plit) + ')';
+    ctx.beginPath(); ctx.ellipse(px, HIT_Y, PAD_RX, PAD_RY, 0, 0, 6.2832); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,225,' + (0.55 + 0.40*plit) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(px, HIT_Y, PAD_RX, PAD_RY, 0, 0, 6.2832); ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var g = ctx.createLinearGradient(0, HIT_Y-16, 0, HIT_Y+16);
+  g.addColorStop(0,'rgba(255,210,90,0)');
+  g.addColorStop(0.5,'rgba(255,225,130,0.50)');
+  g.addColorStop(1,'rgba(255,210,90,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x0-12, HIT_Y-16, (x1-x0)+24, 32);
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,238,170,0.95)';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x0, HIT_Y); ctx.lineTo(x1, HIT_Y); ctx.stroke();
+  ctx.restore();
+
+  var labels = ['D','F','J','K'];
+  for(var i=0;i<4;i++){
+    var x = LANE_X[i];
+    var lit = state.laneFlash[i] > 0.05;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = lit ? 'rgba(255,255,255,0.95)' : 'rgba(180,205,255,0.42)';
+    ctx.lineWidth = lit ? 3 : 2;
+    ctx.beginPath(); ctx.arc(x, HIT_Y, 31, 0, 6.2832); ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 20px ui-monospace,Menlo,Consolas,monospace';
+    ctx.fillStyle = lit ? '#ffffff' : 'rgba(205,220,255,0.78)';
+    ctx.fillText(labels[i], x, HIT_Y + 52);
+    ctx.restore();
+  }
+}
+
+/* ================= DRAW: NOTES ================= */
+function drawNotes(){
+  for(var i=0;i<state.notes.length;i++){
+    var n = state.notes[i];
+    if(n.hit || n.missed) continue;
+
+    /* bottomY is the gem's point of contact — it meets the pad at HIT_Y. */
+    var bottomY = (typeof n.y === 'number') ? n.y : noteBottomY(n);
+    if(bottomY < 24 || bottomY > HIT_Y + 130) continue;
+
+    var x = LANE_X[n.lane];
+    var sz = NOTE_SZ;
+    var cy = bottomY - sz/2;
+
+    /* Contact shadow cast onto the pad. It tightens and darkens as the gem
+       descends, so the gem visibly settles onto the floor instead of floating. */
+    var dist = Math.max(0, bottomY - HIT_Y);
+    var k = Math.min(1, dist / 300);          /* 0 = touching, 1 = far above */
+    var near = 1 - k;
+    var shW = PAD_RX * (0.55 + 0.45*near);
+    var shH = PAD_RY * (0.55 + 0.45*near);
+    var shA = 0.10 + 0.55*near;
+
+    ctx.save();
+    ctx.globalAlpha = shA;
+    ctx.fillStyle = n.gold ? 'rgba(255,205,95,1)' : 'rgba(95,205,255,1)';
+    ctx.beginPath();
+    ctx.ellipse(x, HIT_Y, shW, shH, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.42;
+    var g = ctx.createRadialGradient(x, cy, 0, x, cy, sz*0.72);
+    g.addColorStop(0, n.gold ? 'rgba(255,222,120,0.55)' : 'rgba(90,230,255,0.55)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, cy, sz*0.72, 0, 6.2832); ctx.fill();
+    ctx.restore();
+
+    drawEntity(n.gold ? 'note_gem_gold' : 'note_gem', x, cy, sz, sz);
+  }
+}
+
+/* ================= DRAW: SPARKS ================= */
+function drawSparks(){
+  for(var i=0;i<state.sparks.length;i++){
+    var s = state.sparks[i];
+    var k = s.t / s.dur;
+    var x = LANE_X[s.lane];
+    var sz = 44 + 96*k;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = Math.max(0, 1-k);
+    drawEntity('hit_spark', x, HIT_Y, sz, sz);
+    ctx.restore();
+  }
+}
+
+/* ================= DRAW: JUDGMENT + COMBO ================= */
+function drawJudgment(){
+  if(state.judgmentTimer <= 0) return;
+  var a = Math.min(1, state.judgmentTimer / 0.32);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.globalAlpha = a;
+  ctx.font = 'bold 42px ui-monospace,Menlo,Consolas,monospace';
+  ctx.shadowColor = state.judgmentColor;
+  ctx.shadowBlur = 20;
+  ctx.fillStyle = state.judgmentColor;
+  ctx.fillText(state.judgmentText, W/2, 336);
+  ctx.restore();
+}
+
+function drawCombo(){
+  if(state.combo < 2) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 40px ui-monospace,Menlo,Consolas,monospace';
+  ctx.shadowColor = 'rgba(130,205,255,0.95)';
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fillText(String(state.combo), W/2, 206);
+  ctx.font = 'bold 13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = 'rgba(185,222,255,0.9)';
+  ctx.fillText('COMBO', W/2, 234);
+  ctx.restore();
+}
+
+/* ================= DRAW: HUD ================= */
+function drawHUD(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,6,26,0.84)';
+  ctx.fillRect(0,0,W,56);
+  ctx.strokeStyle = 'rgba(150,130,255,0.36)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0,56.5); ctx.lineTo(W,56.5); ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#8ff0ff';
+  ctx.fillText('SCORE', 18, 18);
+  ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(state.score), 18, 40);
+
+  ctx.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('COMBO', 200, 18);
+  ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(state.combo), 200, 40);
+
+  ctx.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ff9ad6';
+  ctx.fillText('MAX', 330, 18);
+  ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(state.maxCombo), 330, 40);
+
+  var tot = state.judgments.perfect + state.judgments.good + state.judgments.miss;
+  var acc = tot > 0 ? Math.round((state.judgments.perfect*100 + state.judgments.good*60) / tot) : 100;
+  ctx.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#a0ffd0';
+  ctx.fillText('ACCURACY', 450, 18);
+  ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(acc + '%', 450, 40);
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '11px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = 'rgba(195,210,255,0.85)';
+  ctx.fillText('D F J K  or  \u2190 \u2193 \u2191 \u2192   \u00b7   R RESTART   \u00b7   H HELP', W/2, 548);
+  ctx.restore();
+}
+
+/* ================= DRAW: TITLE ================= */
+function drawTitle(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,4,22,0.74)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle = 'rgba(12,8,34,0.96)';
+  ctx.strokeStyle = 'rgba(150,130,255,0.62)';
+  ctx.lineWidth = 2;
+  roundRect(70, 40, W-140, H-80, 14);
+  ctx.fill(); ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,210,120,0.30)';
+  ctx.lineWidth = 1;
+  roundRect(77, 47, W-154, H-94, 10);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(120,220,255,0.9)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#b6f4ff';
+  ctx.font = 'bold 46px Georgia,serif';
+  ctx.fillText('RHYTHM TAP', W/2, 104);
+  ctx.restore();
+
+  ctx.fillStyle = '#a98bff';
+  ctx.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('N E O N   N I G H T   F O U R - L A N E   T A P', W/2, 138);
+
+  ctx.fillStyle = '#8ff0ff';
+  ctx.font = 'bold 14px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('OBJECTIVE', W/2, 180);
+
+  ctx.fillStyle = '#cfd9f5';
+  ctx.font = '13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('Tap each note exactly as it crosses the gold hit line.', W/2, 206);
+  ctx.fillText('Perfect and Good hits build your combo and multiply your score.', W/2, 228);
+  ctx.fillText('Missed notes break the combo. Ride the song to the end!', W/2, 250);
+
+  ctx.fillStyle = '#8ff0ff';
+  ctx.font = 'bold 14px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('CONTROLS', W/2, 290);
+
+  ctx.font = '13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#cfd9f5';
+  ctx.fillText('D   F   J   K        four lanes, left to right', W/2, 316);
+  ctx.fillText('or  \u2190  \u2193  \u2191  \u2192     the same four lanes', W/2, 338);
+  ctx.fillText('H  help during play      R  restart the song', W/2, 360);
+
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '12px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('PERFECT \u00b155ms   \u00b7   GOOD \u00b1130ms   \u00b7   MISS breaks combo', W/2, 392);
+
+  var a = 0.55 + 0.45*Math.sin(state.time*3.4);
+  ctx.fillStyle = 'rgba(255,232,150,' + a + ')';
+  ctx.font = 'bold 18px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('PRESS SPACE OR ENTER TO START', W/2, 442);
+  ctx.restore();
+}
+
+/* ================= DRAW: RESULTS ================= */
+function drawResults(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,4,22,0.86)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle = 'rgba(12,8,34,0.96)';
+  ctx.strokeStyle = 'rgba(140,255,200,0.62)';
+  ctx.lineWidth = 2;
+  roundRect(120, 86, W-240, H-172, 14);
+  ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(120,255,200,0.9)';
+  ctx.shadowBlur = 20;
+  ctx.fillStyle = '#9dffd4';
+  ctx.font = 'bold 38px Georgia,serif';
+  ctx.fillText('SONG COMPLETE', W/2, 152);
+  ctx.restore();
+
+  var tot = state.judgments.perfect + state.judgments.good + state.judgments.miss;
+  var acc = tot > 0 ? Math.round((state.judgments.perfect*100 + state.judgments.good*60) / tot) : 100;
+
+  ctx.font = 'bold 13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#8ff0ff';
+  ctx.fillText('FINAL SCORE', W/2, 206);
+  ctx.font = 'bold 36px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(state.score), W/2, 244);
+
+  ctx.font = '13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#cfd9f5';
+  ctx.fillText('ACCURACY   ' + acc + '%', W/2, 292);
+  ctx.fillText('MAX COMBO   ' + state.maxCombo, W/2, 316);
+  ctx.fillText('PERFECT ' + state.judgments.perfect + '    GOOD ' + state.judgments.good + '    MISS ' + state.judgments.miss, W/2, 340);
+
+  var a = 0.55 + 0.45*Math.sin(state.time*3.4);
+  ctx.fillStyle = 'rgba(255,232,150,' + a + ')';
+  ctx.font = 'bold 17px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('PRESS R OR ENTER TO PLAY AGAIN', W/2, 400);
+  ctx.restore();
+}
+
+/* ================= DRAW: HELP ================= */
+function drawHelp(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(4,3,16,0.90)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle = 'rgba(12,8,34,0.97)';
+  ctx.strokeStyle = 'rgba(150,130,255,0.66)';
+  ctx.lineWidth = 2;
+  roundRect(110, 66, W-220, H-132, 14);
+  ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = '#8ff0ff';
+  ctx.font = 'bold 22px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('HOW TO PLAY', W/2, 106);
+
+  var lines = [
+    ['OBJECTIVE', true],
+    ['Notes fall down four lanes. Tap the lane key the instant a note', false],
+    ['crosses the gold hit line at the bottom.', false],
+    ['', false],
+    ['CONTROLS', true],
+    ['D  \u00b7  F  \u00b7  J  \u00b7  K        lanes 1 to 4, left to right', false],
+    ['\u2190  \u00b7  \u2193  \u00b7  \u2191  \u00b7  \u2192        the same four lanes', false],
+    ['R                        restart the song', false],
+    ['H                        close this panel', false],
+    ['', false],
+    ['JUDGMENTS', true],
+    ['PERFECT  within 55ms   \u2014  100 pts, big combo boost', false],
+    ['GOOD     within 130ms  \u2014  60 pts, keeps the combo', false],
+    ['MISS     a note slips past the line  \u2014  combo resets to 0', false]
+  ];
+  for(var i=0;i<lines.length;i++){
+    var bold = lines[i][1];
+    ctx.font = bold ? 'bold 13px ui-monospace,Menlo,Consolas,monospace'
+                    : '12px ui-monospace,Menlo,Consolas,monospace';
+    ctx.fillStyle = bold ? '#8ff0ff' : '#cfd9f5';
+    ctx.fillText(lines[i][0], W/2, 148 + i*21);
+  }
+
+  var a = 0.55 + 0.45*Math.sin(state.time*3.4);
+  ctx.fillStyle = 'rgba(255,232,150,' + a + ')';
+  ctx.font = 'bold 14px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('PRESS H TO RESUME', W/2, 470);
+  ctx.restore();
+}
+
+/* ================= MAIN DRAW ================= */
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  drawLanes();
+  drawHitLine();
+  drawNotes();
+  drawSparks();
+  drawJudgment();
+  drawCombo();
+  drawHUD();
+
+  if(state.scene === 'title') drawTitle();
+  else if(state.scene === 'results') drawResults();
+
+  if(state.showHelp) drawHelp();
+}
+
+/* ================= INPUT ================= */
+window.addEventListener('keydown', function(e){
+  var c = e.code;
+  if(c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' || c === 'ArrowRight' || c === 'Space'){
+    if(e.preventDefault) e.preventDefault();
+  }
+  if(e.repeat) return;
+
+  if(c === 'KeyH'){
+    if(state.scene !== 'title') state.showHelp = !state.showHelp;
+    return;
+  }
+  if(c === 'KeyR'){ startGame(); return; }
+
+  if(state.showHelp){ state.showHelp = false; return; }
+
+  if(state.scene === 'title'){ startGame(); return; }
+  if(state.scene === 'results'){
+    if(c === 'Enter' || c === 'NumpadEnter' || c === 'Space') startGame();
+    return;
+  }
+
+  var lane = LANE_KEYS[c];
+  if(lane !== undefined) registerTap(lane);
+});
+window.addEventListener('keyup', function(){});
+window.addEventListener('blur', function(){});
+
+cvs.addEventListener('pointerdown', function(e){
+  _startAudio();
+  if(state.showHelp){ state.showHelp = false; return; }
+  if(state.scene === 'title' || state.scene === 'results'){ startGame(); return; }
+
+  var r = cvs.getBoundingClientRect();
+  var x = (e.clientX - r.left) * (W / (r.width || W));
+  var lane = -1;
+  for(var i=0;i<4;i++){
+    if(Math.abs(x - LANE_X[i]) <= LANE_W/2){ lane = i; break; }
+  }
+  if(lane < 0) lane = (x < LANE_X[1]) ? 0 : (x < LANE_X[2] ? 1 : (x < LANE_X[3] ? 2 : 3));
+  registerTap(lane);
+});
+
+/* ================= SIZING ================= */
+function fit(){
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W*dpr);
+  cvs.height = Math.round(H*dpr);
+  cvs.style.width = W + 'px';
+  cvs.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ================= LOOP ================= */
+var last = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  try{
+    if(!last) last = now;
+    var dt = (now - last) / 1000;
+    last = now;
+    if(!isFinite(dt) || dt < 0) dt = 0;
+    if(dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+  }catch(err){
+    console.error(err);
+  }
+}
+
+resetChart();
+requestAnimationFrame(loop);
+loadAssets();
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Barrel Climb</title>
+<style>html,body{margin:0;background:#000}canvas{background:#0a0a18;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas=document.getElementById("c");
+var ctx=canvas.getContext("2d");
+ctx.imageSmoothingEnabled=false;
+var W=640,H=480;
+var keys={l:0,r:0,u:0,d:0,f:0};
+var frameN=0;
+
+var PAL=["#000000","#1a1020","#e8b830","#f0b088","#2a5ad8","#6a3a18","#ffffff","#e04030","#b06020","#f0d0a0"];
+
+var IDLE1=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","000033330000","007777777000","057744477500","057744477500","000044440000","000044440000","000044440000","000440440000","000440440000","005550555000"];
+var IDLE2=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","000033330000","007777777000","005744475500","005744475500","000044440000","000044440000","000044440000","000440440000","000440440000","005550555000"];
+var RUN1=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","000033330000","007777777000","057744477500","057744477500","000044440000","000044440000","000044440000","000440440000","000440440000","005500555000"];
+var RUN2=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","000033330000","007777777000","057744477500","057744477500","000044440000","000044440000","000044440000","000044440000","000440440000","005555550000"];
+var CLIMB1=["500022220005","500222222005","500222222005","500033330005","000336333000","000033330000","000033330000","007777777000","007744477000","007744477000","000044440000","000044440000","000044440000","000440440000","000440440000","005550555000"];
+var CLIMB2=["000022220000","000222222000","000222222000","000033330000","500336333005","500033330005","500033330005","007777777000","007744477000","007744477000","000044440000","000044440000","000044440000","000440440000","000440440000","005550555000"];
+var JUMP1=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","500033330005","507777777005","507744477005","007744477000","000044440000","000044440000","000440440000","000440440000","000000000000","005500555000"];
+var JUMP2=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","500033330005","507777777005","507744477005","007744477000","000044440000","000044440000","000044440000","000440440000","000440440000","005500555000"];
+var HIT1=["000022220000","000222222000","000222222000","000033330000","000363363000","000033330000","000033330000","557777777500","557744477500","007744477000","000044440000","000044440000","000440440000","000440440000","000440440000","005500555000"];
+var HIT2=["000022220000","000222222000","000222222000","000033330000","000336333000","000033330000","000033330000","007777777000","057744477500","057744477500","000044440000","000044440000","000044440000","000044440000","000440440000","005555550000"];
+
+var APE_IDLE=["0000088888800000","0008888888880000","0088888888888000","0088111111888000","0088161161888000","0088111111888000","0088111111888000","0088888888888000","0008888888880000","0088888888888000","0888888888888880","0888888888888880","0088888888888800","0008888888880000","0008800000880000","0008800000880000"];
+var APE_LIFT=["0880000000008800","0880088888000880","0888888888888880","0088111111888000","0088161161888000","0088111111888000","0088111111888000","0088888888888000","0008888888880000","0088888888888000","0888888888888880","0888888888888880","0088888888888800","0008888888880000","0008800000880000","0008800000880000"];
+var APE_REL=["0000088888800000","0008888888880000","0088888888888000","0088111111888000","0088161161888000","0088111111888000","0088111111888000","0088888888888000","0008888888880000","0088888888888000","0888888888888880","0888888888888880","0088888888888800","0008888888880000","0008800000880000","0008800000880000"];
+
+var COMP1=["000011111000","000111111100","000122222100","000123333210","000123333210","000122222100","000011111000","000011111000","001111111100","001111111100","000111111000","000111111000","000011110000","000011110000","000001100000","000011110000"];
+var COMP2=["000011111000","000111111100","000122222100","000123333210","000123333210","000122222100","000011111000","000011111000","001111111100","001111111100","000111111000","000111111000","000011110000","000011110000","000011110000","000001100000"];
+
+var PILE=["0015151515151500","0151515151515150","1515915159151515","1515151515151515","0151515151515150","0015151515151500","0000151515150000","0000001515000000"];
+
+var BARREL=[
+["00111100","01555510","15595551","15595551","15555551","15555551","01555510","00111100"],
+["00111100","01559510","15555551","15555551","15555551","15555551","01559510","00111100"],
+["00111100","01555510","15555551","15555551","15595551","15595551","01555510","00111100"],
+["00111100","01555510","15555551","15559551","15559551","15555551","01555510","00111100"]
+];
+
+function blit(map,x,y,s){
+  var r,c,row,v;
+  for(r=0;r<map.length;r++){
+    row=map[r];
+    for(c=0;c<row.length;c++){
+      v=row.charCodeAt(c)-48;
+      if(v>0){ctx.fillStyle=PAL[v];ctx.fillRect(x+c*s,y+r*s,s,s);}
+    }
+  }
+}
+
+var FLOOR_DEF=[[0.16,0.84,0.23,1],[0.10,0.90,0.37,-1],[0.06,0.94,0.51,1],[0.03,0.97,0.65,-1],[0.02,0.98,0.80,1]];
+var LOW=0.035*480;
+var platforms=[];
+var fi;
+for(fi=0;fi<5;fi++){
+  var d=FLOOR_DEF[fi];
+  var px0=d[0]*640, px1=d[1]*640, hy=d[2]*480, dr=d[3];
+  platforms.push({x0:px0,x1:px1,y0:(dr>0?hy:hy+LOW),y1:(dr>0?hy+LOW:hy),dir:dr});
+}
+function surfY(f,x){
+  var p=platforms[f];
+  var t=(x-p.x0)/(p.x1-p.x0);
+  if(t<0)t=0; if(t>1)t=1;
+  return p.y0+(p.y1-p.y0)*t;
+}
+var LADX=[120,520,150,480];
+var ladders=[];
+for(fi=0;fi<4;fi++){
+  var lx=LADX[fi];
+  var fB=4-fi, fT=3-fi;
+  ladders.push({x:lx,yTop:surfY(fT,lx),yBot:surfY(fB,lx),fTop:fT,fBot:fB});
+}
+
+var player={x:320,y:0,vy:0,floor:4,onLadder:0,li:0,face:1,air:0,state:"idle",anim:0,inv:0};
+player.y=surfY(4,320);
+
+var state={player:player,platforms:platforms,ladders:ladders,hazards:[],score:0,lives:3,mode:"play",spawnT:0,totalSpawned:0};
+window.state=state;
+
+function reset(){
+  state.score=0;state.lives=3;state.mode="play";
+  state.hazards.length=0;state.spawnT=0;state.totalSpawned=0;
+  player.x=320;player.floor=4;player.y=surfY(4,320);player.vy=0;
+  player.air=0;player.onLadder=0;player.inv=0;player.anim=0;player.state="idle";player.face=1;
+}
+window.game={reset:reset};
+
+function onKey(e,down){
+  var k=e.keyCode||0;
+  if(k===27)return;
+  if(k===37||e.key==="ArrowLeft")keys.l=down;
+  if(k===39||e.key==="ArrowRight")keys.r=down;
+  if(k===38||e.key==="ArrowUp")keys.u=down;
+  if(k===40||e.key==="ArrowDown")keys.d=down;
+  if(k===32||e.key===" "){keys.f=down;if(e.preventDefault)e.preventDefault();}
+  if(down&&(k===82||e.key==="r"||e.key==="R"))reset();
+}
+window.addEventListener("keydown",function(e){onKey(e,1);});
+window.addEventListener("keyup",function(e){onKey(e,0);});
+
+function spawnBarrel(){
+  var p0=platforms[0];
+  var bx=p0.dir>0?(p0.x0+30):(p0.x1-30);
+  var b={x:bx,y:surfY(0,bx)-12,floor:0,mode:"rolling",vy:0,dist:0,rollFrame:0,floorTrail:[0],scored:0,dir:p0.dir};
+  state.hazards.push(b);
+  state.totalSpawned++;
+}
+
+function updateBarrels(dt){
+  var R=12,SPD=180,G=900;
+  var hz=state.hazards;
+  var w=0,i,b,pl,nf,sy;
+  for(i=0;i<hz.length;i++){
+    b=hz[i];
+    if(b.mode==="rolling"){
+      pl=platforms[b.floor];
+      b.x+=b.dir*SPD*dt;
+      b.dist+=SPD*dt;
+      b.rollFrame=Math.floor(b.dist/R)%4;
+      if(b.dir>0&&b.x>=pl.x1){b.x=pl.x1;b.mode="falling";b.vy=0;}
+      else if(b.dir<0&&b.x<=pl.x0){b.x=pl.x0;b.mode="falling";b.vy=0;}
+      else b.y=surfY(b.floor,b.x)-R;
+    }
+    if(b.mode==="falling"){
+      b.vy+=G*dt;
+      b.y+=b.vy*dt;
+      nf=b.floor+1;
+      if(nf<5){
+        sy=surfY(nf,b.x);
+        if(b.y+R>=sy){
+          b.floor=nf;
+          b.y=sy-R;
+          b.mode="rolling";
+          b.vy=0;
+          b.dir=platforms[nf].dir;
+          b.floorTrail.push(nf);
+        }
+      }
+    }
+    if(b.y>H+40)continue;
+    hz[w]=b;w++;
+  }
+  hz.length=w;
+}
+
+function update(dt){
+  if(state.mode!=="play")return;
+  var p=player;
+  var i,L,pl,gy;
+  if(p.inv>0)p.inv-=dt;
+  if(p.onLadder){
+    p.vy=0;
+    L=ladders[p.li];
+    if(keys.u){p.y-=110*dt;p.anim+=dt*8;}
+    else if(keys.d){p.y+=110*dt;p.anim+=dt*8;}
+    else p.anim=0;
+    p.state="climb";
+    if(p.y<=L.yTop){p.y=L.yTop;p.floor=L.fTop;p.onLadder=0;p.anim=0;}
+    else if(p.y>=L.yBot){p.y=L.yBot;p.floor=L.fBot;p.onLadder=0;p.anim=0;}
+  } else {
+    var sp=120;
+    if(keys.l){p.x-=sp*dt;p.face=-1;p.anim+=dt*10;p.state="run";}
+    else if(keys.r){p.x+=sp*dt;p.face=1;p.anim+=dt*10;p.state="run";}
+    else {p.state="idle";p.anim+=dt*3;}
+    pl=platforms[p.floor];
+    if(p.x<pl.x0+18)p.x=pl.x0+18;
+    if(p.x>pl.x1-18)p.x=pl.x1-18;
+    if(keys.f&&!p.air){p.air=1;p.vy=-330;p.state="jump";}
+    if(p.air){
+      p.vy+=1200*dt;
+      p.y+=p.vy*dt;
+      gy=surfY(p.floor,p.x);
+      if(p.y>=gy&&p.vy>0){p.y=gy;p.air=0;p.vy=0;}
+    } else {
+      p.y=surfY(p.floor,p.x);
+    }
+    if(keys.u&&!p.air){
+      for(i=0;i<4;i++){
+        L=ladders[i];
+        if(L.fBot===p.floor&&Math.abs(p.x-L.x)<22&&Math.abs(p.y-L.yBot)<12){
+          p.onLadder=1;p.li=i;p.x=L.x;p.y=L.yBot-1;p.vy=0;
+        }
+      }
+    }
+    if(keys.d&&!p.air){
+      for(i=0;i<4;i++){
+        L=ladders[i];
+        if(L.fTop===p.floor&&Math.abs(p.x-L.x)<22&&Math.abs(p.y-L.yTop)<12){
+          p.onLadder=1;p.li=i;p.x=L.x;p.y=L.yTop+1;p.vy=0;
+        }
+      }
+    }
+  }
+
+  state.spawnT-=dt;
+  if(state.spawnT<=0){
+    state.spawnT=2+Math.random();
+    spawnBarrel();
+  }
+  updateBarrels(dt);
+
+  var hz=state.hazards;
+  for(i=0;i<hz.length;i++){
+    var b=hz[i];
+    var dx=Math.abs(b.x-p.x);
+    var dy=Math.abs(b.y-(p.y-24));
+    if(dx<26&&dy<28){
+      if(p.air&&p.y<b.y-2){
+        if(!b.scored){b.scored=1;state.score+=100;}
+      } else if(p.inv<=0){
+        state.lives--;
+        p.inv=1.6;
+        p.x=320;p.floor=4;p.y=surfY(4,320);p.air=0;p.onLadder=0;p.vy=0;
+        if(state.lives<=0){state.lives=0;state.mode="over";}
+      }
+    }
+  }
+
+  if(p.floor===0&&!p.onLadder&&Math.abs(p.x-500)<34){
+    state.mode="win";
+  }
+}
+
+function drawBG(){
+  ctx.fillStyle="#0a0a18";
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="#1a1a3a";
+  var i,sx,sy;
+  for(i=0;i<50;i++){
+    sx=(i*137+frameN)%640;
+    sy=(i*89)%420;
+    ctx.fillRect(sx,sy,2,2);
+  }
+}
+
+function drawFloors(){
+  var f,p,x;
+  for(f=0;f<5;f++){
+    p=platforms[f];
+    ctx.fillStyle="#c02020";
+    ctx.beginPath();
+    ctx.moveTo(p.x0,p.y0);
+    ctx.lineTo(p.x1,p.y1);
+    ctx.lineTo(p.x1,p.y1+12);
+    ctx.lineTo(p.x0,p.y0+12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle="#701010";
+    ctx.beginPath();
+    ctx.moveTo(p.x0,p.y0+8);
+    ctx.lineTo(p.x1,p.y1+8);
+    ctx.lineTo(p.x1,p.y1+12);
+    ctx.lineTo(p.x0,p.y0+12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle="#f0d020";
+    for(x=p.x0+8;x<p.x1-4;x+=24){
+      ctx.fillRect(x,surfY(f,x)+2,3,3);
+    }
+  }
+}
+
+function drawLadders(){
+  var i,L,y;
+  for(i=0;i<4;i++){
+    L=ladders[i];
+    ctx.fillStyle="#f0d020";
+    ctx.fillRect(L.x-9,L.yTop,4,L.yBot-L.yTop);
+    ctx.fillRect(L.x+5,L.yTop,4,L.yBot-L.yTop);
+    for(y=L.yTop+6;y<L.yBot;y+=12){
+      ctx.fillRect(L.x-9,y,18,3);
+    }
+  }
+}
+
+function drawApe(){
+  var ax=210;
+  var ay=surfY(0,ax)-80;
+  var m;
+  if(state.spawnT>1.6)m=APE_IDLE;
+  else if(state.spawnT>0.8)m=APE_LIFT;
+  else m=APE_REL;
+  blit(m,ax-40,ay,5);
+}
+
+function drawPile(){
+  var px=100;
+  blit(PILE,px,surfY(0,px+32)-32,4);
+}
+
+function drawComp(){
+  var cx=500;
+  var fr=Math.floor(frameN/20)%2;
+  blit(fr?COMP2:COMP1,cx-18,surfY(0,cx)-48,3);
+}
+
+function drawHero(){
+  var p=player;
+  var fr=Math.floor(p.anim)%2;
+  var m;
+  if(p.inv>0&&Math.floor(frameN/4)%2===0)m=(fr?HIT2:HIT1);
+  else if(p.state==="climb")m=(fr?CLIMB2:CLIMB1);
+  else if(p.state==="jump"||p.air)m=(fr?JUMP2:JUMP1);
+  else if(p.state==="run")m=(fr?RUN2:RUN1);
+  else m=(fr?IDLE2:IDLE1);
+  blit(m,p.x-18,p.y-48,3);
+}
+
+function drawBarrels(){
+  var i,b;
+  for(i=0;i<state.hazards.length;i++){
+    b=state.hazards[i];
+    blit(BARREL[b.rollFrame],b.x-12,b.y-12,3);
+  }
+}
+
+function drawHUD(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.textAlign="left";
+  ctx.font="16px monospace";
+  ctx.fillStyle="#ffffff";
+  ctx.fillText("SCORE",8,20);
+  ctx.fillText(String(state.score),8+6*16,20);
+  ctx.fillText("LIVES",300,20);
+  var i;
+  ctx.fillStyle="#e8b830";
+  for(i=0;i<state.lives;i++){
+    ctx.fillRect(300+6*16+i*14,8,10,10);
+  }
+  if(state.mode==="over"){
+    ctx.fillStyle="#e04030";
+    ctx.fillText("GAME OVER - PRESS R",150,240);
+  }
+  if(state.mode==="win"){
+    ctx.fillStyle="#f0d020";
+    ctx.fillText("YOU WIN - PRESS R",170,240);
+  }
+}
+
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);
+  drawBG();
+  drawFloors();
+  drawLadders();
+  drawPile();
+  drawApe();
+  drawComp();
+  drawBarrels();
+  drawHero();
+  drawHUD();
+}
+
+var lastT=Date.now();
+function loop(){
+  var now=Date.now();
+  var dt=(now-lastT)/1000;
+  if(dt>0.05)dt=0.05;
+  if(dt<0)dt=0;
+  lastT=now;
+  frameN++;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body></html>

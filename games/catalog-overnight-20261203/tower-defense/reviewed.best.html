@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tower Defense</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#0b1020; color:#e7ecff;
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#10162e; border-radius:12px; box-shadow:0 10px 40px #0008;
+    max-width:96vw; max-height:94vh; touch-action:none; cursor:pointer; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<script>
+(function(){
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 800, H = 600;
+
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  cvs.width = W*dpr; cvs.height = H*dpr;
+  cvs.style.width = W+"px"; cvs.style.height = H+"px";
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+fit();
+addEventListener("resize", fit);
+
+/* ---------- ASSETS ---------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'turret_arrow': './game_assets/turret_arrow.png',
+  'turret_cannon': './game_assets/turret_cannon.png',
+  'turret_frost': './game_assets/turret_frost.png',
+  'turret_tesla': './game_assets/turret_tesla.png',
+  'enemy_goblin': './game_assets/enemy_goblin.png',
+  'enemy_orc': './game_assets/enemy_orc.png',
+  'enemy_bat': './game_assets/enemy_bat.png',
+  'enemy_ogre': './game_assets/enemy_ogre.png',
+  'proj_arrow': './game_assets/proj_arrow.png',
+  'proj_cannonball': './game_assets/proj_cannonball.png',
+  'proj_ice': './game_assets/proj_ice.png',
+  'bg_meadow': './game_assets/bg_meadow.png',
+  'path_tile': './game_assets/path_tile.png',
+  'portal_entrance': './game_assets/portal_entrance.png',
+  'castle_gate': './game_assets/castle_gate.png'
+};
+async function loadAssets(){
+  for (const [name, src] of Object.entries(PATHS)){
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+const _spriteCache = {};
+function sprite(key){
+  if (_spriteCache[key] !== undefined){
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want) || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit){
+      const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0; let ties = [];
+      for (const n of names){ const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best){ best = sc; ties = [n]; } else if (sc === best && sc > 0) ties.push(n); }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1){
+        const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || []; let tb = -1, tbHit = ties[0];
+        for (const n of ties){ const nn = norm(n); let sc2 = 0;
+          for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+          if (sc2 > tb){ tb = sc2; tbHit = n; } }
+        hit = tbHit;
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady){ (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+function drawSprite(key, x, y, w, h, rot){
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    if (rot){
+      ctx.save(); ctx.translate(x,y); ctx.rotate(rot);
+      ctx.drawImage(img, -w/2, -h/2, w, h); ctx.restore();
+    } else {
+      ctx.drawImage(img, x-w/2, y-h/2, w, h);
+    }
+  } else {
+    ctx.fillStyle = '#f0f'; ctx.fillRect(x-w/2, y-h/2, w, h);
+    ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+    ctx.fillText('MISSING ' + key, x-w/2+2, y-h/2+12);
+  }
+}
+
+/* ---------- SOUNDS ---------- */
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ['shoot','./game_sounds/shoot.ogg'],
+    ['cannon','./game_sounds/cannon.ogg'],
+    ['ice','./game_sounds/ice.ogg'],
+    ['tesla','./game_sounds/tesla.ogg'],
+    ['hit','./game_sounds/hit.ogg'],
+    ['kill','./game_sounds/kill.ogg'],
+    ['leak','./game_sounds/leak.ogg'],
+    ['place','./game_sounds/place.ogg']
+  ];
+  for (const [name, src] of entries){
+    const a = new Audio(src);
+    a.preload = 'auto';
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+let _audioStarted = false;
+function _startAudio(){ if(_audioStarted) return; _audioStarted = true; }
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+function play(name){
+  const base = SOUNDS[name]; if (!base) return;
+  try {
+    const inst = base.cloneNode();
+    inst.volume = 0.55;
+    const p = inst.play();
+    if (p && p.catch) p.catch(()=>{});
+  } catch(e){}
+}
+
+/* ---------- GRID / PATH ---------- */
+const TILE = 40, COLS = 20, ROWS = 12, FIELD_Y = 40;
+
+const cornerCells = [
+  {x:0,y:6},{x:4,y:6},{x:4,y:2},{x:10,y:2},
+  {x:10,y:9},{x:16,y:9},{x:16,y:4},{x:19,y:4}
+];
+const pathCells = [];
+for (let i=0;i<cornerCells.length-1;i++){
+  const a = cornerCells[i], b = cornerCells[i+1];
+  const dx = Math.sign(b.x-a.x), dy = Math.sign(b.y-a.y);
+  let cx = a.x, cy = a.y;
+  while (cx !== b.x || cy !== b.y){ pathCells.push({x:cx,y:cy}); cx += dx; cy += dy; }
+}
+pathCells.push({x:cornerCells[cornerCells.length-1].x, y:cornerCells[cornerCells.length-1].y});
+
+const pathSet = new Set(pathCells.map(c => c.x+','+c.y));
+const waypoints = cornerCells.map(c => ({ x: c.x*TILE+20, y: FIELD_Y + c.y*TILE + 20 }));
+
+function cellCenter(col,row){ return { x: col*TILE+20, y: FIELD_Y + row*TILE + 20 }; }
+
+const towerSpots = [];
+for (let row=0; row<ROWS; row++){
+  for (let col=0; col<COLS; col++){
+    if (pathSet.has(col+','+row)) continue;
+    const c = cellCenter(col,row);
+    towerSpots.push({ x:c.x, y:c.y, col, row, occupied:false, _d:0 });
+  }
+}
+function nearestPathDist(col,row){
+  let best = Infinity;
+  for (const c of pathCells){
+    const d = Math.abs(c.x-col) + Math.abs(c.y-row);
+    if (d < best) best = d;
+  }
+  return best;
+}
+for (const s of towerSpots) s._d = nearestPathDist(s.col, s.row);
+towerSpots.sort((a,b)=>a._d-b._d);
+
+/* ---------- CONFIG ---------- */
+const TOWER_TYPES = {
+  arrow:  { name:'Archer',  cost:50,  range:115, fireInterval:0.55, damage:12, projSpeed:420, sprite:'turret_arrow',  proj:'proj_arrow',     sound:'shoot' },
+  cannon: { name:'Cannon',  cost:100, range:135, fireInterval:1.35, damage:42, projSpeed:300, sprite:'turret_cannon', proj:'proj_cannonball',sound:'cannon', splash:52 },
+  frost:  { name:'Frost',   cost:75,  range:105, fireInterval:0.95, damage:9,  projSpeed:360, sprite:'turret_frost',  proj:'proj_ice',       sound:'ice',    slow:0.45, slowDur:1.6 },
+  tesla:  { name:'Tesla',   cost:150, range:125, fireInterval:0.85, damage:26, sprite:'turret_tesla',  sound:'tesla', beam:true }
+};
+const ENEMY_TYPES = {
+  goblin: { sprite:'enemy_goblin', hp:32,  speed:58, reward:8,  size:34 },
+  orc:    { sprite:'enemy_orc',    hp:95,  speed:42, reward:16, size:40 },
+  bat:    { sprite:'enemy_bat',    hp:22,  speed:98, reward:10, size:32 },
+  ogre:   { sprite:'enemy_ogre',   hp:320, speed:30, reward:45, size:52 }
+};
+const TOWER_ORDER = ['arrow','cannon','frost','tesla'];
+
+/* ---------- STATE ---------- */
+const state = {
+  money: 150, lives: 20, wave: 1, maxWave: 15,
+  towers: [], enemies: [], projectiles: [], particles: [], beams: [],
+  shotsFired: 0, kills: 0,
+  spawnQueue: [], spawnTimer: 0, spawnInterval: 0.9,
+  betweenWaves: false, waveCooldown: 0,
+  selected: 'arrow',
+  over: false, won: false, paused: false, started: false, showHelp: true,
+  towerSpots: towerSpots,
+  mouse: null, time: 0
+};
+window.state = state;
+
+/* ---------- WAVE LOGIC ---------- */
+function buildWave(n){
+  const list = [];
+  const count = 5 + Math.floor(n*1.8);
+  for (let i=0;i<count;i++){
+    let type = 'goblin';
+    if (n>=3 && i%4===0) type = 'bat';
+    if (n>=5 && i%5===0) type = 'orc';
+    if (n>=8 && i%9===0) type = 'ogre';
+    list.push(type);
+  }
+  return list;
+}
+function startWave(n){
+  state.wave = n;
+  state.spawnQueue = buildWave(n);
+  state.spawnTimer = 0.2;
+  state.spawnInterval = Math.max(0.35, 0.9 - n*0.04);
+  state.betweenWaves = false;
+}
+function startGame(){
+  if (state.started) return;
+  state.started = true;
+  state.showHelp = false;
+  startWave(1);
+}
+function reset(){
+  state.money = 150; state.lives = 20; state.wave = 1;
+  state.towers = []; state.enemies = []; state.projectiles = []; state.particles = []; state.beams = [];
+  state.shotsFired = 0; state.kills = 0;
+  state.spawnQueue = []; state.spawnTimer = 0; state.spawnInterval = 0.9;
+  state.betweenWaves = false; state.waveCooldown = 0;
+  state.selected = 'arrow';
+  state.over = false; state.won = false; state.paused = false;
+  state.started = true; state.showHelp = false;
+  for (const s of state.towerSpots) s.occupied = false;
+  startWave(1);
+}
+window.game = { reset };
+
+/* ---------- SPAWN / MOVE ---------- */
+function spawnEnemy(type){
+  const cfg = ENEMY_TYPES[type];
+  const hpMul = 1 + 0.15*(state.wave-1);
+  const spdMul = 1 + 0.03*(state.wave-1);
+  const hp = cfg.hp * hpMul;
+  state.enemies.push({
+    type, sprite: cfg.sprite,
+    x: waypoints[0].x, y: waypoints[0].y,
+    pathIdx: 0, t: 0, size: cfg.size,
+    hp, maxHp: hp, speed: cfg.speed*spdMul, reward: cfg.reward,
+    dead: false, hitFlash: 0, slowTimer: 0, slowFactor: 1
+  });
+}
+function moveEnemy(e, dist){
+  let remaining = dist;
+  while (remaining > 0 && e.pathIdx < waypoints.length-1){
+    const a = waypoints[e.pathIdx], b = waypoints[e.pathIdx+1];
+    const segLen = Math.hypot(b.x-a.x, b.y-a.y) || 1;
+    const distLeft = segLen * (1 - e.t);
+    if (remaining < distLeft){ e.t += remaining/segLen; remaining = 0; }
+    else { remaining -= distLeft; e.pathIdx++; e.t = 0; }
+  }
+  const a = waypoints[Math.min(e.pathIdx, waypoints.length-1)];
+  const b = waypoints[Math.min(e.pathIdx+1, waypoints.length-1)];
+  e.x = a.x + (b.x-a.x)*e.t;
+  e.y = a.y + (b.y-a.y)*e.t;
+}
+
+/* ---------- COMBAT ---------- */
+function damageEnemy(e, dmg){
+  if (e.dead) return;
+  e.hp -= dmg;
+  e.hitFlash = 0.12;
+  if (e.hp <= 0){
+    e.dead = true;
+    state.money += e.reward;
+    state.kills++;
+    play('kill');
+    spawnParticles(e.x, e.y, '#ffd166', 8, 140, 4, 0.4);
+    spawnParticles(e.x, e.y, '#e5484d', 6, 110, 5, 0.5);
+  }
+}
+function fire(t, target){
+  state.shotsFired++;
+  t.recoil = 1;
+  const cfg = t.cfg;
+  spawnParticles(t.x + Math.cos(t.angle)*18, t.y - 8 + Math.sin(t.angle)*18, '#ffe08a', 5, 130, 4, 0.22);
+  if (cfg.beam){
+    damageEnemy(target, cfg.damage);
+    state.beams.push({ x1: t.x, y1: t.y-16, x2: target.x, y2: target.y, life: 0.16, maxLife: 0.16 });
+    play(cfg.sound);
+  } else {
+    const ang = Math.atan2(target.y - (t.y-8), target.x - t.x);
+    state.projectiles.push({
+      x: t.x, y: t.y-8,
+      vx: Math.cos(ang)*cfg.projSpeed, vy: Math.sin(ang)*cfg.projSpeed,
+      speed: cfg.projSpeed, ang, target,
+      damage: cfg.damage, sprite: cfg.proj, life: 2.6,
+      splash: cfg.splash||0, slow: cfg.slow||0, slowDur: cfg.slowDur||0
+    });
+    play(cfg.sound);
+  }
+}
+function placeTowerAt(px, py){
+  const spot = state.towerSpots.find(s => Math.abs(s.x-px) < 1 && Math.abs(s.y-py) < 1);
+  if (!spot || spot.occupied) return false;
+  const cfg = TOWER_TYPES[state.selected];
+  if (state.money < cfg.cost) return false;
+  state.money -= cfg.cost;
+  spot.occupied = true;
+  state.towers.push({
+    x: spot.x, y: spot.y, col: spot.col, row: spot.row,
+    type: state.selected, cfg, cooldown: 0, angle: 0, recoil: 0
+  });
+  play('place');
+  return true;
+}
+window.placeTowerAt = placeTowerAt;
+
+/* ---------- PARTICLES ---------- */
+function spawnParticles(x, y, color, count, speed, size, life){
+  for (let i=0;i<count;i++){
+    const a = Math.random()*Math.PI*2;
+    const sp = speed*(0.4+Math.random()*0.6);
+    state.particles.push({ x, y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp, life, maxLife: life, color, size });
+  }
+}
+
+/* ---------- UPDATE ---------- */
+function updateWaves(dt){
+  if (state.over) return;
+  if (state.spawnQueue.length > 0){
+    state.spawnTimer -= dt;
+    if (state.spawnTimer <= 0){
+      spawnEnemy(state.spawnQueue.shift());
+      state.spawnTimer = state.spawnInterval;
+    }
+  } else if (state.enemies.length === 0){
+    if (!state.betweenWaves){ state.betweenWaves = true; state.waveCooldown = 3.0; }
+    state.waveCooldown -= dt;
+    if (state.waveCooldown <= 0){
+      const next = state.wave + 1;
+      if (next > state.maxWave){ gameOver(true); return; }
+      startWave(next);
+    }
+  }
+}
+function updateEnemies(dt){
+  for (let i=state.enemies.length-1;i>=0;i--){
+    const e = state.enemies[i];
+    if (e.dead){ state.enemies.splice(i,1); continue; }
+    if (e.hitFlash > 0) e.hitFlash -= dt;
+    let spd = e.speed;
+    if (e.slowTimer > 0){ e.slowTimer -= dt; spd *= e.slowFactor; }
+    moveEnemy(e, spd*dt);
+    if (e.pathIdx >= waypoints.length-1){
+      state.lives--;
+      play('leak');
+      spawnParticles(e.x, e.y, '#ff5a5a', 10, 150, 5, 0.5);
+      state.enemies.splice(i,1);
+      if (state.lives <= 0){ state.lives = 0; gameOver(false); return; }
+    }
+  }
+}
+function updateTowers(dt){
+  for (const t of state.towers){
+    t.cooldown -= dt;
+    if (t.cooldown < -0.2) t.cooldown = -0.2;
+    if (t.recoil > 0) t.recoil -= dt*4;
+    let target = null, bestDist = Infinity;
+    for (const e of state.enemies){
+      if (e.dead) continue;
+      const d = Math.hypot(e.x-t.x, e.y-t.y);
+      if (d <= t.cfg.range && d < bestDist){ bestDist = d; target = e; }
+    }
+    if (target){
+      t.angle = Math.atan2(target.y-(t.y-8), target.x-t.x);
+      if (t.cooldown <= 0){
+        fire(t, target);
+        t.cooldown = t.cfg.fireInterval;
+      }
+    }
+  }
+}
+function updateProjectiles(dt){
+  for (let i=state.projectiles.length-1;i>=0;i--){
+    const p = state.projectiles[i];
+    p.life -= dt;
+    if (p.target && !p.target.dead){
+      const ang = Math.atan2(p.target.y-p.y, p.target.x-p.x);
+      p.vx = Math.cos(ang)*p.speed; p.vy = Math.sin(ang)*p.speed; p.ang = ang;
+    }
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    let hit = false;
+    for (const e of state.enemies){
+      if (e.dead) continue;
+      if (Math.hypot(e.x-p.x, e.y-p.y) < e.size*0.5 + 6){
+        damageEnemy(e, p.damage);
+        if (p.slow){ e.slowTimer = p.slowDur; e.slowFactor = p.slow; }
+        if (p.splash){
+          for (const e2 of state.enemies){
+            if (e2 !== e && !e2.dead && Math.hypot(e2.x-p.x, e2.y-p.y) < p.splash) damageEnemy(e2, p.damage*0.5);
+          }
+          spawnParticles(p.x, p.y, '#ff9a3c', 10, 160, 5, 0.4);
+        }
+        spawnParticles(p.x, p.y, '#ffffff', 4, 90, 3, 0.2);
+        play('hit');
+        hit = true; break;
+      }
+    }
+    if (hit || p.life <= 0 || p.x < -30 || p.x > W+30 || p.y < 10 || p.y > H+30){
+      state.projectiles.splice(i,1);
+    }
+  }
+}
+function updateParticles(dt){
+  for (let i=state.particles.length-1;i>=0;i--){
+    const p = state.particles[i];
+    p.life -= dt;
+    if (p.life <= 0){ state.particles.splice(i,1); continue; }
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    p.vx *= 0.93; p.vy *= 0.93;
+  }
+}
+function updateBeams(dt){
+  for (let i=state.beams.length-1;i>=0;i--){
+    state.beams[i].life -= dt;
+    if (state.beams[i].life <= 0) state.beams.splice(i,1);
+  }
+}
+function gameOver(won){
+  if (state.over) return;
+  state.over = true; state.won = won;
+}
+
+function update(dt){
+  state.time += dt;
+  if (!state.started) return;
+  if (state.paused || state.over || state.showHelp) return;
+  updateWaves(dt);
+  updateEnemies(dt);
+  updateTowers(dt);
+  updateProjectiles(dt);
+  updateParticles(dt);
+  updateBeams(dt);
+}
+
+/* ---------- DRAW ---------- */
+const _bgStats = window.__bgStats = { frames:0, bgDraws:0, pathSeams:0 };
+let _pathTileCanvas = null, _pathPattern = null;
+function _getPathPattern(){
+  const img = sprite('path_tile');
+  if (!img || !img.complete || img.naturalWidth <= 0) return null;
+  if (_pathPattern) return _pathPattern;
+  const tc = document.createElement('canvas');
+  tc.width = TILE; tc.height = TILE;
+  const tctx = tc.getContext('2d');
+  tctx.drawImage(img, 0, 0, TILE, TILE);
+  _pathTileCanvas = tc;
+  _pathPattern = ctx.createPattern(tc, 'repeat');
+  return _pathPattern;
+}
+function drawBackground(){
+  // ONE continuous cover-fit painting of the meadow — no repeating tile grid,
+  // so there is no visible cut where the scenery restarts.
+  const img = sprite('bg_meadow');
+  _bgStats.bgDraws = 1;
+  if (img && img.complete && img.naturalWidth > 0){
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    const s = Math.max(W/iw, H/ih);
+    const dw = iw*s, dh = ih*s;
+    ctx.drawImage(img, (W-dw)/2, (H-dh)/2, dw, dh);
+  } else {
+    ctx.fillStyle = '#4a7c3f'; ctx.fillRect(0,0,W,H);
+  }
+  const g = ctx.createRadialGradient(400,300,120,400,300,520);
+  g.addColorStop(0,'rgba(255,240,180,0.06)');
+  g.addColorStop(1,'rgba(0,25,0,0.34)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+}
+function drawPath(){
+  // ONE continuous ribbon stroked along the exact waypoint polyline the
+  // enemies walk — round joins/caps, pattern-filled, zero tile seams.
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(waypoints[0].x, waypoints[0].y);
+  for (let i=1;i<waypoints.length;i++) ctx.lineTo(waypoints[i].x, waypoints[i].y);
+  // soft dirt shoulder
+  ctx.strokeStyle = 'rgba(70,50,28,0.30)';
+  ctx.lineWidth = TILE + 12;
+  ctx.stroke();
+  // road surface
+  const pat = _getPathPattern();
+  ctx.strokeStyle = pat || '#c9a86a';
+  ctx.lineWidth = TILE;
+  ctx.stroke();
+  // subtle inner highlight so the ribbon reads as one worn track
+  ctx.strokeStyle = 'rgba(255,240,200,0.10)';
+  ctx.lineWidth = TILE * 0.42;
+  ctx.stroke();
+  ctx.restore();
+  _bgStats.pathSeams = 0;
+}
+function drawTower(t){
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.beginPath(); ctx.ellipse(t.x, t.y+16, 22, 10, 0, 0, Math.PI*2); ctx.fill();
+  const r = t.recoil > 0 ? Math.sin(t.recoil*Math.PI)*3 : 0;
+  const dx = Math.cos(t.angle)*r, dy = Math.sin(t.angle)*r;
+  drawSprite(t.cfg.sprite, t.x - dx, t.y - dy, 64, 64);
+}
+function drawEnemy(e){
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath(); ctx.ellipse(e.x, e.y+e.size*0.42, e.size*0.42, e.size*0.2, 0, 0, Math.PI*2); ctx.fill();
+  if (e.hitFlash > 0){
+    ctx.save(); ctx.globalAlpha = 0.55 + Math.sin(e.hitFlash*60)*0.2;
+    drawSprite(e.sprite, e.x, e.y, e.size, e.size);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.size*0.5, 0, Math.PI*2); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.restore();
+  } else {
+    drawSprite(e.sprite, e.x, e.y, e.size, e.size);
+  }
+  if (e.slowTimer > 0){
+    ctx.fillStyle = 'rgba(120,200,255,0.28)';
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.size*0.5, 0, Math.PI*2); ctx.fill();
+  }
+  const bw = e.size*0.9;
+  const pct = Math.max(0, e.hp/e.maxHp);
+  const by = e.y - e.size*0.62;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(e.x-bw/2, by, bw, 5);
+  ctx.fillStyle = pct>0.5 ? '#5fdc5f' : pct>0.25 ? '#f5c542' : '#e5484d';
+  ctx.fillRect(e.x-bw/2, by, bw*pct, 5);
+}
+function drawProjectile(p){
+  drawSprite(p.sprite, p.x, p.y, 20, 20, p.ang);
+}
+function drawBeams(){
+  for (const b of state.beams){
+    const a = b.life/b.maxLife;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(150,220,255,'+a+')';
+    ctx.lineWidth = 3;
+    ctx.shadowColor = '#8fd8ff'; ctx.shadowBlur = 14;
+    ctx.beginPath();
+    const segs = 7;
+    for (let i=0;i<=segs;i++){
+      const t = i/segs;
+      const jx = (i>0 && i<segs) ? (Math.random()-0.5)*12 : 0;
+      const jy = (i>0 && i<segs) ? (Math.random()-0.5)*12 : 0;
+      const x = b.x1 + (b.x2-b.x1)*t + jx;
+      const y = b.y1 + (b.y2-b.y1)*t + jy;
+      if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+function drawParticles(){
+  for (const p of state.particles){
+    const a = Math.max(0, p.life/p.maxLife);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.5, p.size*a), 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawHeart(x,y,s){
+  ctx.beginPath();
+  ctx.moveTo(x, y+s*0.3);
+  ctx.bezierCurveTo(x, y-s*0.4, x-s, y-s*0.4, x-s, y+s*0.1);
+  ctx.bezierCurveTo(x-s, y+s*0.6, x, y+s, x, y+s*1.1);
+  ctx.bezierCurveTo(x, y+s, x+s, y+s*0.6, x+s, y+s*0.1);
+  ctx.bezierCurveTo(x+s, y-s*0.4, x, y-s*0.4, x, y+s*0.3);
+  ctx.closePath(); ctx.fill();
+}
+function drawHUD(){
+  ctx.fillStyle = 'rgba(18,14,28,0.88)';
+  ctx.fillRect(0,0,W,FIELD_Y);
+  ctx.textBaseline = 'middle';
+  // money
+  ctx.fillStyle = '#f5c542';
+  ctx.beginPath(); ctx.arc(24,20,9,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#8a6b12'; ctx.font = 'bold 12px system-ui'; ctx.textAlign='center';
+  ctx.fillText('$', 24, 21);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui'; ctx.textAlign='left';
+  ctx.fillText(''+state.money, 40, 21);
+  // lives
+  ctx.fillStyle = '#e5484d'; drawHeart(150, 13, 9);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui';
+  ctx.fillText(''+state.lives, 168, 21);
+  // kills
+  ctx.fillStyle = '#9aa4c0'; ctx.font = '14px system-ui';
+  ctx.fillText('Kills '+state.kills, 240, 21);
+  // wave
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui';
+  ctx.fillText('WAVE '+state.wave+' / '+state.maxWave, 430, 21);
+  // threats legend
+  const ets = ['goblin','orc','bat','ogre'];
+  for (let i=0;i<4;i++){
+    drawSprite(ENEMY_TYPES[ets[i]].sprite, 640 + i*38, 20, 28, 28);
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+}
+const BTN_W = 128, BTN_H = 62, BTN_GAP = 6, BTN_Y = 528;
+function btnX(i){ return 12 + i*(BTN_W+BTN_GAP); }
+function drawBuildBar(){
+  ctx.fillStyle = 'rgba(18,14,28,0.92)';
+  ctx.fillRect(0,520,W,80);
+  for (let i=0;i<TOWER_ORDER.length;i++){
+    const type = TOWER_ORDER[i];
+    const cfg = TOWER_TYPES[type];
+    const x = btnX(i), y = BTN_Y, w = BTN_W, h = BTN_H;
+    const sel = state.selected === type;
+    const afford = state.money >= cfg.cost;
+    ctx.fillStyle = sel ? 'rgba(90,140,255,0.32)' : 'rgba(255,255,255,0.05)';
+    ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle = sel ? '#6f9bff' : 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = sel ? 2 : 1;
+    ctx.strokeRect(x+0.5,y+0.5,w-1,h-1);
+    drawSprite(cfg.sprite, x+30, y+h/2, 46, 46);
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    ctx.fillStyle = afford ? '#fff' : '#ff8a8a';
+    ctx.font = 'bold 14px system-ui';
+    ctx.fillText(cfg.name, x+56, y+20);
+    ctx.fillStyle = '#f5c542'; ctx.font = '13px system-ui';
+    ctx.fillText('$'+cfg.cost, x+56, y+40);
+    // projectile icon
+    if (cfg.proj) drawSprite(cfg.proj, x+w-16, y+h-16, 16, 16);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.font = '11px system-ui';
+    ctx.fillText('['+(i+1)+']', x+w-28, y+12);
+  }
+  ctx.textBaseline = 'alphabetic';
+}
+function drawHover(){
+  if (!state.mouse || !state.started || state.over || state.showHelp) return;
+  const { mx, my } = state.mouse;
+  if (my < FIELD_Y || my >= 520) return;
+  const col = Math.floor(mx/TILE), row = Math.floor((my-FIELD_Y)/TILE);
+  if (col<0||col>=COLS||row<0||row>=ROWS) return;
+  const c = cellCenter(col,row);
+  const spot = state.towerSpots.find(s => Math.abs(s.x-c.x)<1 && Math.abs(s.y-c.y)<1);
+  if (!spot) return;
+  const cfg = TOWER_TYPES[state.selected];
+  const valid = !spot.occupied && state.money >= cfg.cost;
+  ctx.fillStyle = valid ? 'rgba(90,200,120,0.12)' : 'rgba(230,70,70,0.12)';
+  ctx.beginPath(); ctx.arc(c.x, c.y, cfg.range, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = valid ? 'rgba(90,200,120,0.55)' : 'rgba(230,70,70,0.55)';
+  ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.globalAlpha = 0.55;
+  drawSprite(cfg.sprite, c.x, c.y, 64, 64);
+  ctx.globalAlpha = 1;
+}
+function drawHelp(){
+  ctx.fillStyle = 'rgba(10,8,20,0.9)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#f5c542'; ctx.font = 'bold 40px system-ui';
+  ctx.fillText('TOWER DEFENSE', 400, 78);
+  ctx.fillStyle = '#fff'; ctx.font = '17px system-ui';
+  ctx.fillText('Defend the castle! Enemies march from the portal to the gate.', 400, 118);
+  ctx.fillText('Build turrets on the grass beside the path. Kills earn gold; leaks cost lives.', 400, 144);
+  ctx.fillText('Survive 15 waves to win. If lives reach 0, you lose.', 400, 170);
+  ctx.fillStyle = '#9fd0ff'; ctx.font = 'bold 19px system-ui';
+  ctx.fillText('CONTROLS', 400, 214);
+  ctx.fillStyle = '#fff'; ctx.font = '16px system-ui';
+  ctx.fillText('Click a grass tile to build  •  Keys 1-4 select turret', 400, 240);
+  ctx.fillText('H = Help    P = Pause    R = Restart', 400, 264);
+  ctx.fillStyle = '#9fd0ff'; ctx.font = 'bold 17px system-ui';
+  ctx.fillText('TURRETS', 400, 306);
+  for (let i=0;i<4;i++){
+    const x = 130 + i*180;
+    const cfg = TOWER_TYPES[TOWER_ORDER[i]];
+    drawSprite(cfg.sprite, x, 352, 54, 54);
+    ctx.fillStyle = '#fff'; ctx.font = '13px system-ui';
+    ctx.fillText(cfg.name+'  $'+cfg.cost, x, 392);
+  }
+  ctx.fillStyle = '#ff9f9f'; ctx.font = 'bold 17px system-ui';
+  ctx.fillText('ENEMIES', 400, 434);
+  const ets = ['goblin','orc','bat','ogre'];
+  for (let i=0;i<4;i++){
+    const x = 130 + i*180;
+    drawSprite(ENEMY_TYPES[ets[i]].sprite, x, 478, 46, 46);
+  }
+  ctx.fillStyle = '#f5c542'; ctx.font = 'bold 22px system-ui';
+  ctx.fillText(state.started ? 'Press H to close' : 'Click or press any key to start', 400, 566);
+  ctx.textAlign = 'left';
+}
+function drawOverlay(){
+  if (state.paused && state.started && !state.over){
+    ctx.fillStyle = 'rgba(10,8,20,0.6)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 42px system-ui';
+    ctx.fillText('PAUSED', 400, 290);
+    ctx.font = '18px system-ui';
+    ctx.fillText('Press P to resume', 400, 330);
+    ctx.textAlign = 'left';
+  }
+  if (state.over){
+    ctx.fillStyle = 'rgba(10,8,20,0.82)'; ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = state.won ? '#7bf07b' : '#ff6b6b';
+    ctx.font = 'bold 52px system-ui';
+    ctx.fillText(state.won ? 'VICTORY!' : 'DEFEAT', 400, 240);
+    ctx.fillStyle = '#fff'; ctx.font = '22px system-ui';
+    ctx.fillText(state.won ? 'You defended the castle!' : 'The castle has fallen.', 400, 292);
+    ctx.fillText('Waves survived: '+(state.won ? state.maxWave : Math.max(0,state.wave-1))+'   •   Kills: '+state.kills, 400, 332);
+    ctx.fillStyle = '#f5c542'; ctx.font = 'bold 26px system-ui';
+    ctx.fillText('Press R to restart', 400, 404);
+    ctx.textAlign = 'left';
+  }
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  drawPath();
+  drawSprite('portal_entrance', waypoints[0].x, waypoints[0].y, 58, 58);
+  drawSprite('castle_gate', waypoints[waypoints.length-1].x, waypoints[waypoints.length-1].y, 62, 62);
+  drawHover();
+  for (const t of state.towers) drawTower(t);
+  drawBeams();
+  for (const e of state.enemies) drawEnemy(e);
+  for (const p of state.projectiles) drawProjectile(p);
+  drawParticles();
+  drawHUD();
+  drawBuildBar();
+  if (state.showHelp) drawHelp();
+  drawOverlay();
+}
+
+/* ---------- INPUT ---------- */
+function getMouse(e){
+  const rect = cvs.getBoundingClientRect();
+  return {
+    mx: (e.clientX - rect.left) * (W/rect.width),
+    my: (e.clientY - rect.top) * (H/rect.height)
+  };
+}
+cvs.addEventListener('pointermove', e => { state.mouse = getMouse(e); });
+cvs.addEventListener('pointerleave', () => { state.mouse = null; });
+cvs.addEventListener('pointerdown', e => {
+  const { mx, my } = getMouse(e);
+  if (!state.started){ startGame(); return; }
+  if (state.over) return;
+  if (state.showHelp){ state.showHelp = false; return; }
+  if (my >= 520){
+    for (let i=0;i<TOWER_ORDER.length;i++){
+      if (mx >= btnX(i) && mx <= btnX(i)+BTN_W && my >= BTN_Y && my <= BTN_Y+BTN_H){
+        state.selected = TOWER_ORDER[i];
+        return;
+      }
+    }
+    return;
+  }
+  if (my < FIELD_Y) return;
+  const col = Math.floor(mx/TILE), row = Math.floor((my-FIELD_Y)/TILE);
+  if (col<0||col>=COLS||row<0||row>=ROWS) return;
+  const c = cellCenter(col,row);
+  placeTowerAt(c.x, c.y);
+});
+window.addEventListener('keydown', e => {
+  if (e.code === 'KeyR'){ reset(); e.preventDefault(); return; }
+  if (e.code === 'KeyH'){ state.showHelp = !state.showHelp; e.preventDefault(); return; }
+  if (e.code === 'KeyP' || e.code === 'Escape'){
+    if (state.started && !state.over) state.paused = !state.paused;
+    e.preventDefault(); return;
+  }
+  if (e.code === 'Digit1') state.selected = 'arrow';
+  if (e.code === 'Digit2') state.selected = 'cannon';
+  if (e.code === 'Digit3') state.selected = 'frost';
+  if (e.code === 'Digit4') state.selected = 'tesla';
+  if (!state.started) startGame();
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+}, { passive:false });
+
+/* ---------- LOOP ---------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now-last)/1000);
+  last = now;
+  try {
+    _bgStats.frames++;
+    update(dt);
+    draw();
+  } catch(err){
+    console.error('game crashed:', err);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+loadAssets();
+setTimeout(() => { if (!state.started) startGame(); }, 1500);
+
+})();
+</script>
+</body></html>

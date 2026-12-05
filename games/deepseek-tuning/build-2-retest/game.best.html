@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Barrel Climb</title>
+<style>html,body{margin:0;background:#000}canvas{background:#0a0a18;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+var PAL = ["#000000","#1a1a2a","#f0b080","#e0a020","#3050c0","#6a3a10","#ffffff","#1a2a70","#b85a20","#e8c090","#f0e0a0","#3a1e08","#20c0b0","#e03030","#c0c0c0","#d08a40"];
+
+/* ---------- pixel maps (hex chars: 0-9 then a-f) ---------- */
+var HERO_IDLE1 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"004444444000","054444444500","054444444500","004444444000","004444444000","004400440000",
+"004400440000","005500550000","055500555000","000000000000"];
+var HERO_IDLE2 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"004444444000","004444444000","054444444500","054444444500","004444444000","004400440000",
+"004400440000","005500550000","055500555000","000000000000"];
+var HERO_RUN1 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"004444444000","054444444500","054444444000","004444444500","004444444000","044004400000",
+"440000440000","550000550000","550000550000","000000000000"];
+var HERO_RUN2 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"004444444000","004444444500","054444444000","004444444000","004444444000","004400440000",
+"004400440000","005500550000","005500550000","000000000000"];
+var HERO_CLIMB1 = [
+"000333330000","003333333000","000111110000","000111110000","000111110000","000011100000",
+"554444444550","004444444000","004444444000","004444444000","004400440000","004400440000",
+"005500550000","055500555000","000000000000","000000000000"];
+var HERO_CLIMB2 = [
+"000333330000","003333333000","000111110000","000111110000","000111110000","000011100000",
+"554444444550","004444444000","004444444000","004444444000","044000440000","440000440000",
+"550000550000","550000550000","000000000000","000000000000"];
+var HERO_JUMP1 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"554444444550","004444444000","004444444000","004444444000","004400440000","005500550000",
+"000000000000","000000000000","000000000000","000000000000"];
+var HERO_JUMP2 = [
+"000333330000","003333333000","000222220000","000262620000","000222220000","000022200000",
+"054444444500","054444444500","004444444000","004444444000","044004400000","550000550000",
+"000000000000","000000000000","000000000000","000000000000"];
+var HERO_HIT1 = [
+"000333330000","003333333000","000222220000","000266620000","000222220000","000022200000",
+"554444444550","004444444000","004444444000","004444444000","044004400000","440000440000",
+"550000550000","000000000000","000000000000","000000000000"];
+var HERO_HIT2 = [
+"000333330000","003333333000","000222220000","000266620000","000222220000","000022200000",
+"054444444500","054444444500","004444444000","004444444000","004400440000","005500550000",
+"055500555000","000000000000","000000000000","000000000000"];
+
+var APE_IDLE = [
+"0000088888888000000","0000888888888800000","0008888888888888000","0088899999999888000",
+"0088996996999888000","0088999999999888000","0088899999999888000","0888888888888888800",
+"8888888888888888888","8888888888888888888","8888888888888888888","0888888888888888800",
+"0088888888888888000","0088888888888888000","0008888888888800000","0000888000888000000",
+"0000888000888000000","0008888000888800000","0000000000000000000"];
+var APE_LIFT = [
+"0800088888888000800","0800888888888800800","0808888888888888080","0888899999999888800",
+"0088996996999888000","0088999999999888000","0088899999999888000","0888888888888888800",
+"8888888888888888888","8888888888888888888","0888888888888888800","0088888888888888000",
+"0088888888888888000","0008888888888800000","0000888888888800000","0000888000888000000",
+"0000888000888000000","0008888000888800000","0000000000000000000"];
+var APE_RELEASE = [
+"0000088888888000000","0000888888888800000","0008888888888888000","0088899999999888000",
+"0088996996999888000","0088999999999888000","0088899999999888000","0888888888888888800",
+"8888888888888888888","8888888888888888888","0888888888888888888","0088888888888888000",
+"0088888888888888000","0008888888888800000","0000888888888800000","0000888000888000000",
+"0000888000888000000","0008888000888800000","0000000000000000000"];
+
+var COMPANION = [
+"000111110000","001111111100","000222220000","000262620000","000222220000","000022200000",
+"00dddddddd00","021cccccc120","021cccccc120","001cccccc100","001cccccc100","001100110000",
+"001100110000","005500550000","055500555000","000000000000"];
+
+var PILE = [
+"000000000000","001110011100","01b8b11b8b10","011111111110","001110011100","111111111111",
+"1b8b8b8b8b81","011111111110"];
+
+var BARREL_BODY = [
+"000111100000","001bbbb10000","01bffffb1000","1bffffffb100","1bff88ffb100","1bf8888fb100",
+"1bf8888fb100","1bff88ffb100","01bffffb1000","001bbbb10000","000111100000","000000000000"];
+
+var MARK = [[5,1],[7,3],[7,5],[5,7],[3,7],[1,5],[1,3],[3,1]];
+
+/* ---------- blit ---------- */
+function blit(map, x, y, s, flip) {
+  var r, c, row, v, w;
+  for (r = 0; r < map.length; r++) {
+    row = map[r];
+    w = row.length;
+    for (c = 0; c < w; c++) {
+      v = row.charCodeAt(c);
+      if (v === 48) continue;
+      if (v > 57) v = v - 87; else v = v - 48;
+      ctx.fillStyle = PAL[v];
+      if (flip) ctx.fillRect(x + (w - 1 - c) * s, y + r * s, s, s);
+      else ctx.fillRect(x + c * s, y + r * s, s, s);
+    }
+  }
+}
+
+/* ---------- stage ---------- */
+var PLAT_FRAC = [
+  [0.16, 0.84, 0.23, 1],
+  [0.10, 0.90, 0.37, -1],
+  [0.06, 0.94, 0.51, 1],
+  [0.03, 0.97, 0.65, -1],
+  [0.02, 0.98, 0.80, 1]
+];
+var platforms = [];
+var i, f, x0, x1, hi, lo, dir, yL, yR;
+for (i = 0; i < 5; i++) {
+  f = PLAT_FRAC[i];
+  x0 = f[0] * 640; x1 = f[1] * 640;
+  hi = f[2] * 480; lo = hi + 0.035 * 480;
+  dir = f[3];
+  if (dir > 0) { yL = hi; yR = lo; } else { yL = lo; yR = hi; }
+  platforms.push({x0: x0, x1: x1, y0: yL, y1: yR, dir: dir});
+}
+
+function py(pl, x) {
+  return pl.y0 + (x - pl.x0) / (pl.x1 - pl.x0) * (pl.y1 - pl.y0);
+}
+function floorY(fi, x) { return py(platforms[fi], x); }
+
+var LAD_X = [200, 470, 210, 470];
+var ladders = [];
+for (i = 0; i < 4; i++) {
+  ladders.push({
+    x: LAD_X[i],
+    upper: i,
+    lower: i + 1,
+    yTop: floorY(i, LAD_X[i]),
+    yBot: floorY(i + 1, LAD_X[i])
+  });
+}
+
+var RELEASE_X = 175;
+var COMP_X = 420;
+var BARREL_SPEED = 2.6;
+
+/* ---------- state ---------- */
+var hazards = [];
+for (i = 0; i < 12; i++) {
+  hazards.push({x: 0, y: 0, floor: 0, mode: 0, vy: 0, rollFrame: 0, dist: 0,
+                floorTrail: [0], dead: 1, scored: 0});
+}
+
+var state = {
+  mode: 1,
+  score: 0,
+  lives: 3,
+  spawnT: 1,
+  rivalPhase: 0,
+  rivalT: 0,
+  jumpPrev: 0,
+  platforms: platforms,
+  hazards: hazards,
+  player: {
+    x: 320, y: 0, vy: 0, floor: 4, onLadder: 0, ladder: -1,
+    jumping: 0, facing: 1, anim: 0, invuln: 0, ladderCd: 0
+  }
+};
+window.state = state;
+
+var keys = {l: 0, r: 0, u: 0, d: 0, jump: 0, restart: 0};
+var frameN = 0;
+
+function onKey(e, down) {
+  var k = e.keyCode || 0;
+  if (k === 27) return;
+  if (k === 37 || e.key === "ArrowLeft") keys.l = down;
+  if (k === 39 || e.key === "ArrowRight") keys.r = down;
+  if (k === 38 || e.key === "ArrowUp") keys.u = down;
+  if (k === 40 || e.key === "ArrowDown") keys.d = down;
+  if (k === 32 || e.key === " ") keys.jump = down;
+  if (k === 82 || e.key === "r" || e.key === "R") keys.restart = down;
+}
+window.addEventListener("keydown", function (e) { onKey(e, 1); if (e.keyCode === 32) e.preventDefault(); });
+window.addEventListener("keyup", function (e) { onKey(e, 0); });
+
+/* ---------- game logic ---------- */
+function resetGame() {
+  var p = state.player;
+  state.mode = 1;
+  state.score = 0;
+  state.lives = 3;
+  state.spawnT = 1;
+  state.rivalPhase = 0;
+  state.rivalT = 0;
+  state.jumpPrev = 0;
+  p.x = 320; p.floor = 4; p.y = floorY(4, 320);
+  p.vy = 0; p.jumping = 0; p.onLadder = 0; p.ladder = -1;
+  p.facing = 1; p.anim = 0; p.invuln = 0; p.ladderCd = 0;
+  for (i = 0; i < hazards.length; i++) {
+    hazards[i].dead = 1;
+    hazards[i].floorTrail.length = 1;
+    hazards[i].floorTrail[0] = 0;
+  }
+}
+
+function spawnBarrel() {
+  var j, b;
+  for (j = 0; j < hazards.length; j++) {
+    b = hazards[j];
+    if (b.dead) {
+      b.x = RELEASE_X;
+      b.floor = 0;
+      b.mode = 'rolling';
+      b.vy = 0;
+      b.dist = 0;
+      b.rollFrame = 0;
+      b.dead = 0;
+      b.scored = 0;
+      b.floorTrail.length = 1;
+      b.floorTrail[0] = 0;
+      b.y = floorY(0, RELEASE_X) - 12;
+      return;
+    }
+  }
+}
+
+function hitPlayer() {
+  var p = state.player;
+  state.lives = state.lives - 1;
+  if (state.lives <= 0) { state.mode = 2; return; }
+  p.x = 320; p.floor = 4; p.y = floorY(4, 320);
+  p.vy = 0; p.jumping = 0; p.onLadder = 0; p.ladder = -1;
+  p.facing = 1; p.invuln = 90; p.ladderCd = 0;
+}
+
+function updateBarrels() {
+  var j, b, pl, d, sy, nf, nsy, w;
+  for (j = 0; j < hazards.length; j++) {
+    b = hazards[j];
+    if (b.dead) continue;
+    if (b.mode === 'rolling') {
+      pl = platforms[b.floor];
+      d = pl.dir;
+      b.x = b.x + d * BARREL_SPEED;
+      b.dist = b.dist + BARREL_SPEED;
+      b.rollFrame = Math.floor(b.dist / 12) % 8;
+      sy = floorY(b.floor, b.x);
+      b.y = sy - 12;
+      if (d > 0 && b.x >= pl.x1) { b.x = pl.x1; b.mode = 'falling'; b.vy = 0; }
+      else if (d < 0 && b.x <= pl.x0) { b.x = pl.x0; b.mode = 'falling'; b.vy = 0; }
+    } else {
+      b.vy = b.vy + 0.5;
+      b.y = b.y + b.vy;
+      if (b.floor < 4) {
+        nf = b.floor + 1;
+        nsy = floorY(nf, b.x);
+        if (b.y + 12 >= nsy) {
+          b.y = nsy - 12;
+          b.floor = nf;
+          b.mode = 'rolling';
+          b.vy = 0;
+          b.floorTrail.push(nf);
+        }
+      } else if (b.y > 520) {
+        b.dead = 1;
+      }
+    }
+  }
+  w = 0;
+  for (j = 0; j < hazards.length; j++) {
+    if (!hazards[j].dead) { hazards[w] = hazards[j]; w++; }
+  }
+  hazards.length = w;
+  while (hazards.length < 12) {
+    hazards.push({x: 0, y: 0, floor: 0, mode: 0, vy: 0, rollFrame: 0, dist: 0,
+                  floorTrail: [0], dead: 1, scored: 0});
+  }
+}
+
+function checkHits() {
+  var j, b, p, dx, dy;
+  p = state.player;
+  if (p.invuln > 0) return;
+  for (j = 0; j < hazards.length; j++) {
+    b = hazards[j];
+    if (b.dead) continue;
+    dx = b.x - p.x; if (dx < 0) dx = -dx;
+    dy = b.y - (p.y - 24); if (dy < 0) dy = -dy;
+    if (dx < 18 && dy < 26) {
+      if (p.jumping && p.y < b.y - 8) {
+        if (!b.scored) { b.scored = 1; state.score = state.score + 100; }
+      } else {
+        hitPlayer();
+        return;
+      }
+    }
+  }
+}
+
+function update() {
+  frameN = frameN + 1;
+  if (state.mode !== 1) {
+    if (keys.restart) resetGame();
+    return;
+  }
+  var p = state.player;
+  var li = -1, j, L, d, pl, gy;
+
+  if (p.invuln > 0) p.invuln = p.invuln - 1;
+
+  for (j = 0; j < 4; j++) {
+    L = ladders[j];
+    if (p.x > L.x - 14 && p.x < L.x + 14 && p.y > L.yTop - 6 && p.y < L.yBot + 6) {
+      li = j; break;
+    }
+  }
+
+  if (p.onLadder) {
+    L = ladders[p.ladder];
+    p.x = L.x;
+    if (keys.u) p.y = p.y - 1.8;
+    if (keys.d) p.y = p.y + 1.8;
+    p.anim = p.anim + 0.2;
+    if (p.y <= L.yTop) {
+      p.y = L.yTop; p.onLadder = 0; p.floor = L.upper; p.ladderCd = 8;
+    } else if (p.y >= L.yBot) {
+      p.y = L.yBot; p.onLadder = 0; p.floor = L.lower; p.ladderCd = 8;
+    }
+    if (keys.jump && !state.jumpPrev) {
+      p.onLadder = 0; p.jumping = 1; p.vy = -8.5; p.ladderCd = 8;
+    }
+  } else {
+    d = 0;
+    if (keys.l) d = -1;
+    if (keys.r) d = 1;
+    if (d !== 0) { p.facing = d; p.anim = p.anim + 0.25; }
+    else p.anim = p.anim + 0.05;
+
+    if (p.jumping) {
+      p.vy = p.vy + 0.55;
+      p.y = p.y + p.vy;
+      p.x = p.x + d * 2.0;
+      pl = platforms[p.floor];
+      if (p.x < pl.x0 + 10) p.x = pl.x0 + 10;
+      if (p.x > pl.x1 - 10) p.x = pl.x1 - 10;
+      gy = floorY(p.floor, p.x);
+      if (p.y >= gy) { p.y = gy; p.vy = 0; p.jumping = 0; }
+    } else {
+      p.x = p.x + d * 2.4;
+      pl = platforms[p.floor];
+      if (p.x < pl.x0 + 10) p.x = pl.x0 + 10;
+      if (p.x > pl.x1 - 10) p.x = pl.x1 - 10;
+      p.y = floorY(p.floor, p.x);
+      if (keys.jump && !state.jumpPrev) {
+        p.jumping = 1; p.vy = -8.5;
+      } else if (p.ladderCd > 0) {
+        p.ladderCd = p.ladderCd - 1;
+      } else if (li >= 0) {
+        L = ladders[li];
+        if (keys.u && p.floor === L.lower) { p.onLadder = 1; p.ladder = li; p.x = L.x; }
+        else if (keys.d && p.floor === L.upper) { p.onLadder = 1; p.ladder = li; p.x = L.x; }
+      }
+    }
+  }
+  state.jumpPrev = keys.jump;
+
+  state.spawnT = state.spawnT - 1;
+  if (state.spawnT === 45) state.rivalPhase = 1;
+  if (state.spawnT <= 0) {
+    spawnBarrel();
+    state.rivalPhase = 2;
+    state.rivalT = 18;
+    state.spawnT = 150;
+  }
+  if (state.rivalT > 0) {
+    state.rivalT = state.rivalT - 1;
+    if (state.rivalT === 0) state.rivalPhase = 0;
+  }
+
+  updateBarrels();
+  checkHits();
+
+  if (state.mode === 1 && p.floor === 0) {
+    d = p.x - COMP_X; if (d < 0) d = -d;
+    if (d < 28) state.mode = 3;
+  }
+}
+
+/* ---------- drawing ---------- */
+function drawGirder(pl) {
+  var x, y;
+  for (x = pl.x0; x < pl.x1; x = x + 8) {
+    y = py(pl, x);
+    ctx.fillStyle = "#b03018";
+    ctx.fillRect(x, y, 8, 10);
+    ctx.fillStyle = "#e06030";
+    ctx.fillRect(x, y, 8, 3);
+    ctx.fillStyle = "#701808";
+    ctx.fillRect(x, y + 8, 8, 2);
+  }
+  for (x = pl.x0 + 4; x < pl.x1; x = x + 24) {
+    y = py(pl, x);
+    ctx.fillStyle = "#f0c060";
+    ctx.fillRect(x, y + 3, 3, 3);
+  }
+}
+
+function drawLadder(L) {
+  var y;
+  ctx.fillStyle = "#40c8f0";
+  ctx.fillRect(L.x - 7, L.yTop, 3, L.yBot - L.yTop);
+  ctx.fillRect(L.x + 4, L.yTop, 3, L.yBot - L.yTop);
+  ctx.fillStyle = "#a0e8ff";
+  for (y = L.yTop + 4; y < L.yBot; y = y + 10) {
+    ctx.fillRect(L.x - 7, y, 14, 3);
+  }
+}
+
+function drawBarrel(b) {
+  var bx = Math.round(b.x) - 12;
+  var by = Math.round(b.y) - 12;
+  blit(BARREL_BODY, bx, by, 2, 0);
+  var m = MARK[b.rollFrame];
+  ctx.fillStyle = PAL[10];
+  ctx.fillRect(bx + m[0] * 2, by + m[1] * 2, 4, 4);
+}
+
+function drawPlayer() {
+  var p = state.player;
+  if (p.invuln > 0 && ((frameN >> 2) & 1) === 0) return;
+  var spr;
+  if (p.onLadder) spr = (Math.floor(p.anim) & 1) ? HERO_CLIMB2 : HERO_CLIMB1;
+  else if (p.jumping) spr = (p.vy < 0) ? HERO_JUMP1 : HERO_JUMP2;
+  else if (keys.l || keys.r) spr = (Math.floor(p.anim) & 1) ? HERO_RUN2 : HERO_RUN1;
+  else spr = (Math.floor(p.anim) & 1) ? HERO_IDLE2 : HERO_IDLE1;
+  blit(spr, Math.round(p.x) - 18, Math.round(p.y) - 48, 3, p.facing < 0 ? 1 : 0);
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#0a0a18";
+  ctx.fillRect(0, 0, 640, 480);
+
+  var s, sx, sy2;
+  for (s = 0; s < 40; s++) {
+    sx = (s * 137) % 640;
+    sy2 = (s * 89) % 300;
+    ctx.fillStyle = (s & 1) ? "#1a1a3a" : "#12122a";
+    ctx.fillRect(sx, sy2, 2, 2);
+  }
+
+  var j;
+  for (j = 0; j < 5; j++) drawGirder(platforms[j]);
+  for (j = 0; j < 4; j++) drawLadder(ladders[j]);
+
+  var pileY = floorY(0, 104);
+  blit(PILE, 104, Math.round(pileY) - 24, 3, 0);
+
+  var apeY = floorY(0, RELEASE_X);
+  var apeSpr = APE_IDLE;
+  if (state.rivalPhase === 1) apeSpr = APE_LIFT;
+  else if (state.rivalPhase === 2) apeSpr = APE_RELEASE;
+  blit(apeSpr, Math.round(RELEASE_X) - 38, Math.round(apeY) - 76, 4, 0);
+  if (state.rivalPhase === 1) {
+    blit(BARREL_BODY, Math.round(RELEASE_X) - 12, Math.round(apeY) - 76 - 22, 2, 0);
+    ctx.fillStyle = PAL[10];
+    ctx.fillRect(Math.round(RELEASE_X) - 12 + 10, Math.round(apeY) - 76 - 22 + 2, 4, 4);
+  }
+
+  var compY = floorY(0, COMP_X);
+  blit(COMPANION, COMP_X - 18, Math.round(compY) - 48, 3, 0);
+
+  for (j = 0; j < hazards.length; j++) {
+    if (!hazards[j].dead) drawBarrel(hazards[j]);
+  }
+
+  drawPlayer();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("SCORE " + state.score, 8, 22);
+  ctx.fillText("LIVES", 260, 22);
+  var li;
+  for (li = 0; li < state.lives; li++) {
+    ctx.fillStyle = "#e0a020";
+    ctx.fillRect(340 + li * 20, 8, 14, 7);
+    ctx.fillStyle = "#3050c0";
+    ctx.fillRect(342 + li * 20, 15, 10, 6);
+  }
+  ctx.fillStyle = "#f0e0a0";
+  ctx.fillText("FLOOR " + (5 - state.player.floor), 480, 22);
+
+  if (state.mode === 2) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(180, 190, 280, 80);
+    ctx.fillStyle = "#e03030";
+    ctx.fillText("GAME OVER", 248, 226);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("PRESS R", 268, 252);
+  }
+  if (state.mode === 3) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(180, 190, 280, 80);
+    ctx.fillStyle = "#20c0b0";
+    ctx.fillText("YOU WIN", 264, 226);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("PRESS R", 268, 252);
+  }
+}
+
+function frame() {
+  frameN = frameN + 1;
+  update();
+  draw();
+  requestAnimationFrame(frame);
+}
+
+state.player.y = floorY(4, 320);
+window.game = {reset: resetGame};
+requestAnimationFrame(frame);
+</script>
+</body></html>

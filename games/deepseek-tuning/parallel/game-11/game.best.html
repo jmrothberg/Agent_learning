@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>SNAKE</title>
+<style>html,body{margin:0;background:#000}canvas{background:#0a120c;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+var TILE = 32, COLS = 20, ROWS = 15;
+
+var PAL = ['#000000','#0b3d1e','#22a04a','#7ef29a','#5c0f0f','#d81f1f','#ff8a8a','#ffffff','#7a4a12','#2f8f2f'];
+
+var BODY = [
+[0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[1,2,3,3,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,3,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0]
+];
+
+var TAIL = [
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+[0,0,0,0,1,2,2,2,2,2,2,1,0,0,0,0],
+[0,0,0,1,2,2,2,2,2,2,2,2,1,0,0,0],
+[0,0,1,2,2,2,2,2,2,2,2,2,2,1,0,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,0,1,2,2,2,2,2,2,2,2,2,2,1,0,0],
+[0,0,0,1,2,2,2,2,2,2,2,2,1,0,0,0],
+[0,0,0,0,1,2,2,2,2,2,2,1,0,0,0,0],
+[0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+];
+
+var APPLE0 = [
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,9,9,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,9,9,0,0,0,0],
+[0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0],
+[0,0,0,0,4,5,5,5,5,5,5,4,0,0,0,0],
+[0,0,0,4,5,6,6,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,6,6,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,0,4,5,5,5,5,5,5,4,0,0,0,0],
+[0,0,0,0,0,4,5,5,5,5,4,0,0,0,0,0],
+[0,0,0,0,0,0,4,4,4,4,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+];
+
+var APPLE1 = [
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,9,9,0,0,0,0],
+[0,0,0,0,0,0,0,0,8,8,9,9,0,0,0,0],
+[0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0],
+[0,0,0,0,4,5,5,5,5,5,5,4,0,0,0,0],
+[0,0,0,4,5,5,5,5,5,6,6,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,6,6,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,4,5,5,5,5,5,5,5,5,4,0,0,0],
+[0,0,0,0,4,5,5,5,5,5,5,4,0,0,0,0],
+[0,0,0,0,0,4,5,5,5,5,4,0,0,0,0,0],
+[0,0,0,0,0,0,4,4,4,4,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+];
+
+function blit(map, x, y, s) {
+  var r, c, v, run, n, row;
+  for (r = 0; r < map.length; r++) {
+    row = map[r];
+    n = row.length;
+    c = 0;
+    while (c < n) {
+      v = row[c];
+      if (v === 0) { c = c + 1; continue; }
+      run = 1;
+      while (c + run < n && row[c + run] === v) { run = run + 1; }
+      ctx.fillStyle = PAL[v];
+      ctx.fillRect(x + c * s, y + r * s, run * s, s);
+      c = c + run;
+    }
+  }
+}
+
+var state = {
+  snake: [],
+  dir: {x: 1, y: 0},
+  lastDir: {x: 1, y: 0},
+  food: {x: 0, y: 0},
+  score: 0,
+  high: 0,
+  wrap: true,
+  over: false,
+  eaten: 0,
+  stepMs: 150,
+  acc: 0,
+  tick: 0
+};
+window.state = state;
+
+function spawnFood() {
+  var tries = 0, fx, fy, i, ok;
+  while (tries < 500) {
+    fx = Math.floor(Math.random() * COLS);
+    fy = Math.floor(Math.random() * ROWS);
+    ok = 1;
+    for (i = 0; i < state.snake.length; i++) {
+      if (state.snake[i].x === fx && state.snake[i].y === fy) { ok = 0; break; }
+    }
+    if (ok) { state.food.x = fx; state.food.y = fy; return; }
+    tries = tries + 1;
+  }
+  state.food.x = 0;
+  state.food.y = 0;
+}
+
+function reset() {
+  state.snake.length = 0;
+  state.snake.push({x: 9, y: 7});
+  state.snake.push({x: 8, y: 7});
+  state.snake.push({x: 7, y: 7});
+  state.dir.x = 1; state.dir.y = 0;
+  state.lastDir.x = 1; state.lastDir.y = 0;
+  state.score = 0;
+  state.eaten = 0;
+  state.stepMs = 150;
+  state.acc = 0;
+  state.over = false;
+  spawnFood();
+}
+
+function gameOver() {
+  state.over = true;
+  if (state.score > state.high) { state.high = state.score; }
+}
+
+function step() {
+  var d = state.dir;
+  state.lastDir.x = d.x;
+  state.lastDir.y = d.y;
+  var h = state.snake[0];
+  var nx = h.x + d.x;
+  var ny = h.y + d.y;
+  if (state.wrap) {
+    if (nx < 0) { nx = COLS - 1; }
+    if (nx > COLS - 1) { nx = 0; }
+    if (ny < 0) { ny = ROWS - 1; }
+    if (ny > ROWS - 1) { ny = 0; }
+  } else {
+    if (nx < 0 || nx > COLS - 1 || ny < 0 || ny > ROWS - 1) { gameOver(); return; }
+  }
+  var grow = (nx === state.food.x && ny === state.food.y);
+  var n = state.snake.length;
+  var lim = grow ? n : n - 1;
+  var i;
+  for (i = 0; i < lim; i++) {
+    if (state.snake[i].x === nx && state.snake[i].y === ny) { gameOver(); return; }
+  }
+  var cell;
+  if (grow) {
+    cell = {x: nx, y: ny};
+  } else {
+    cell = state.snake[n - 1];
+    state.snake.length = n - 1;
+  }
+  cell.x = nx;
+  cell.y = ny;
+  for (i = state.snake.length; i > 0; i--) {
+    state.snake[i] = state.snake[i - 1];
+  }
+  state.snake[0] = cell;
+  if (grow) {
+    state.score = state.score + 10;
+    state.eaten = state.eaten + 1;
+    state.stepMs = 150 - state.eaten * 6;
+    if (state.stepMs < 70) { state.stepMs = 70; }
+    spawnFood();
+  }
+}
+
+function setDir(nx, ny) {
+  if (nx === -state.lastDir.x && ny === -state.lastDir.y) { return; }
+  state.dir.x = nx;
+  state.dir.y = ny;
+}
+
+function toggleWrap() {
+  state.wrap = !state.wrap;
+}
+
+function onKey(e, down) {
+  if (e.__snakeHandled) { return; }
+  e.__snakeHandled = 1;
+  var k = e.keyCode || e.which || 0;
+  var key = e.key || "";
+  var code = e.code || "";
+  if (k === 27 || key === "Escape") { return; }
+  if (!down) { return; }
+  var goLeft = (k === 37 || key === "ArrowLeft" || code === "ArrowLeft");
+  var goRight = (k === 39 || key === "ArrowRight" || code === "ArrowRight");
+  var goUp = (k === 38 || key === "ArrowUp" || code === "ArrowUp");
+  var goDown = (k === 40 || key === "ArrowDown" || code === "ArrowDown");
+  var doRestart = (k === 82 || key === "r" || key === "R" || code === "KeyR");
+  var doWrap = (k === 87 || key === "w" || key === "W" || code === "KeyW");
+  if (goLeft) { setDir(-1, 0); }
+  else if (goRight) { setDir(1, 0); }
+  else if (goUp) { setDir(0, -1); }
+  else if (goDown) { setDir(0, 1); }
+  else if (doRestart) { reset(); }
+  else if (doWrap) { toggleWrap(); }
+  if (goLeft || goRight || goUp || goDown) {
+    if (e.preventDefault) { e.preventDefault(); }
+  }
+}
+window.addEventListener("keydown", function(e) { onKey(e, 1); });
+window.addEventListener("keyup", function(e) { onKey(e, 0); });
+document.addEventListener("keydown", function(e) { onKey(e, 1); });
+document.addEventListener("keyup", function(e) { onKey(e, 0); });
+
+function hudText(s, x, y, col) {
+  ctx.fillStyle = "#000000";
+  ctx.fillText(s, x + 2, y + 2);
+  ctx.fillStyle = col;
+  ctx.fillText(s, x, y);
+}
+
+function drawEyes(hx, hy, dx, dy) {
+  var ex1, ey1, ex2, ey2;
+  if (dx === 1) { ex1 = hx + 20; ey1 = hy + 8; ex2 = hx + 20; ey2 = hy + 18; }
+  else if (dx === -1) { ex1 = hx + 6; ey1 = hy + 8; ex2 = hx + 6; ey2 = hy + 18; }
+  else if (dy === -1) { ex1 = hx + 8; ey1 = hy + 6; ex2 = hx + 18; ey2 = hy + 6; }
+  else { ex1 = hx + 8; ey1 = hy + 20; ex2 = hx + 18; ey2 = hy + 20; }
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(ex1, ey1, 6, 6);
+  ctx.fillRect(ex2, ey2, 6, 6);
+  ctx.fillStyle = "#0b3d1e";
+  ctx.fillRect(ex1 + 2, ey1 + 2, 2, 2);
+  ctx.fillRect(ex2 + 2, ey2 + 2, 2, 2);
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#0a120c";
+  ctx.fillRect(0, 0, 640, 480);
+  var r, c;
+  ctx.fillStyle = "#0e1a10";
+  for (r = 0; r < ROWS; r++) {
+    for (c = 0; c < COLS; c++) {
+      if ((r + c) % 2 === 0) { ctx.fillRect(c * TILE, r * TILE, TILE, TILE); }
+    }
+  }
+  if (!state.wrap) {
+    ctx.fillStyle = "#d81f1f";
+    ctx.fillRect(0, 0, 640, 3);
+    ctx.fillRect(0, 477, 640, 3);
+    ctx.fillRect(0, 0, 3, 480);
+    ctx.fillRect(637, 0, 3, 480);
+  }
+
+  var fi = Math.floor(state.tick / 14) % 2;
+  blit(fi === 0 ? APPLE0 : APPLE1, state.food.x * TILE, state.food.y * TILE, 2);
+
+  var i, s, m, n = state.snake.length;
+  for (i = n - 1; i >= 0; i--) {
+    s = state.snake[i];
+    if (i === n - 1) { m = TAIL; } else { m = BODY; }
+    blit(m, s.x * TILE, s.y * TILE, 2);
+  }
+  var hd = state.snake[0];
+  drawEyes(hd.x * TILE, hd.y * TILE, state.lastDir.x, state.lastDir.y);
+
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  hudText("SCORE " + state.score, 8, 22, "#ffffff");
+  hudText("HIGH " + state.high, 200, 22, "#ffd75e");
+  if (state.wrap) {
+    hudText("WRAP ON", 400, 22, "#7ef29a");
+  } else {
+    hudText("WALLS", 400, 22, "#ff8a8a");
+  }
+
+  if (state.over) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(120, 170, 400, 140);
+    ctx.fillStyle = "#22a04a";
+    ctx.fillRect(120, 170, 400, 4);
+    ctx.fillRect(120, 306, 400, 4);
+    hudText("GAME OVER", 240, 220, "#ff8a8a");
+    hudText("SCORE " + state.score, 240, 254, "#ffffff");
+    hudText("PRESS R", 240, 288, "#7ef29a");
+  }
+}
+
+var lastTime = Date.now();
+function frame() {
+  var now = Date.now();
+  var dt = now - lastTime;
+  if (dt > 200) { dt = 200; }
+  if (dt < 0) { dt = 0; }
+  lastTime = now;
+  state.tick = state.tick + 1;
+  if (!state.over) {
+    state.acc = state.acc + dt;
+    while (state.acc >= state.stepMs) {
+      state.acc = state.acc - state.stepMs;
+      step();
+      if (state.over) { break; }
+    }
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+reset();
+window.game = { reset: reset, setDir: setDir, toggleWrap: toggleWrap };
+requestAnimationFrame(frame);
+</script>
+</body></html>

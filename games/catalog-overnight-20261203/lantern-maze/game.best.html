@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lantern Maze</title>
+<style>
+  html,body{margin:0;height:100%;background:#05070f;color:#e8ecff;font-family:"Trebuchet MS",system-ui,sans-serif;overflow:hidden;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{background:#080b18;border-radius:10px;box-shadow:0 0 70px #1a2a6a55;max-width:96vw;max-height:92vh;display:block;}
+  #hud{position:fixed;top:10px;left:12px;display:flex;gap:10px;font-size:14px;letter-spacing:.5px;pointer-events:none;text-shadow:0 2px 6px #000;z-index:5;}
+  .pill{background:#0d1330cc;border:1px solid #2b3a72;border-radius:999px;padding:5px 12px;}
+  .pill b{color:#ffd88a;}
+  #hint{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);font-size:12.5px;color:#9fb0e0;background:#0d1330cc;border:1px solid #2b3a72;border-radius:999px;padding:6px 14px;pointer-events:none;white-space:nowrap;z-index:5;}
+  #overlay{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(circle at 50% 45%, #101a3ce6, #04060ef2);z-index:10;}
+  #overlay.hidden{display:none;}
+  .panel{width:min(580px,92vw);background:#0b1024f2;border:1px solid #33427e;border-radius:16px;padding:22px 26px;box-shadow:0 20px 60px #000a;}
+  .panel h1{margin:0 0 6px;font-size:30px;letter-spacing:1px;color:#ffd88a;text-shadow:0 0 24px #ffb34766;}
+  .panel h2{margin:0 0 12px;font-size:17px;color:#9fb0e0;font-weight:500;}
+  .panel p{margin:8px 0;line-height:1.5;font-size:14.5px;color:#c3cdf0;}
+  .panel p b{color:#ffd88a;}
+  .keys{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:12px 0 4px;font-size:14px;color:#c3cdf0;}
+  .keys b{color:#ffd88a;font-family:ui-monospace,monospace;white-space:nowrap;}
+  .start{margin-top:14px;font-size:15px;color:#8ef0c8;font-weight:700;letter-spacing:.5px;}
+  .small{font-size:12.5px;color:#8494c4;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="684" height="540"></canvas></div>
+<div id="hud">
+  <div class="pill">Lanterns <b id="hLant">0</b></div>
+  <div class="pill">Lives <b id="hLives">3</b></div>
+  <div class="pill" id="hPow" style="display:none">Light <b id="hPowT">0</b>s</div>
+</div>
+<div id="hint">Arrows / WASD move &nbsp;·&nbsp; H help &nbsp;·&nbsp; R restart</div>
+<div id="overlay"><div class="panel" id="panel"></div></div>
+<script>
+(function(){
+'use strict';
+
+/* ---------------- canvas ---------------- */
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var TILE = 36;
+
+/* ---------------- maze (hand-authored, symmetric) ---------------- */
+var MAP = [
+"###################",
+"#o...............o#",
+"#.##.###.#.###.##.#",
+"#....#.......#....#",
+"###.#..#.#.#..#.###",
+"#...#.........#...#",
+"#.#...###D###...#.#",
+"#.#.#.#HHHHH#.#.#.#",
+"#...#.#HHHHH#.#...#",
+"#.#...#######...#.#",
+"#.###....P....###.#",
+"#.....#.....#.....#",
+"#.##...#.#.#...##.#",
+"#o...............o#",
+"###################"
+];
+var ROWS = MAP.length, COLS = MAP[0].length;
+
+var DIRS = [{x:0,y:-1},{x:0,y:1},{x:-1,y:0},{x:1,y:0}];
+var KEYDIR = {
+  ArrowUp:{x:0,y:-1}, KeyW:{x:0,y:-1},
+  ArrowDown:{x:0,y:1}, KeyS:{x:0,y:1},
+  ArrowLeft:{x:-1,y:0}, KeyA:{x:-1,y:0},
+  ArrowRight:{x:1,y:0}, KeyD:{x:1,y:0}
+};
+
+function tileAt(x,y){
+  if(x<0||y<0||x>=COLS||y>=ROWS) return '#';
+  return MAP[y].charAt(x);
+}
+function isWall(x,y){ return tileAt(x,y)==='#'; }
+function playerCanPass(x,y){ var t=tileAt(x,y); return t!=='#' && t!=='H' && t!=='D'; }
+function spiritCanPass(x,y){ return tileAt(x,y)!=='#'; }
+
+/* ---------------- assets ---------------- */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  'hero_idle':'./game_assets/hero_idle.png',
+  'hero_walk1':'./game_assets/hero_walk1.png',
+  'hero_walk2':'./game_assets/hero_walk2.png',
+  'spirit_violet':'./game_assets/spirit_violet.png',
+  'spirit_teal':'./game_assets/spirit_teal.png',
+  'spirit_crimson':'./game_assets/spirit_crimson.png',
+  'spirit_bone':'./game_assets/spirit_bone.png',
+  'spirit_scared':'./game_assets/spirit_scared.png',
+  'lantern_pickup':'./game_assets/lantern_pickup.png',
+  'big_lantern':'./game_assets/big_lantern.png',
+  'gate_arch':'./game_assets/gate_arch.png'
+};
+var _spriteCache = {};
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key), names = Object.keys(ASSETS);
+    var hit = names.find(function(n){ return norm(n)===want; })
+           || names.find(function(n){ return norm(n).indexOf(want)>=0 || want.indexOf(norm(n))>=0; });
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img){
+    _spriteCache[key] = img;
+  } else if(_assetsReady){
+    (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+    _spriteCache[key] = null;
+  }
+  return img || null;
+}
+async function loadAssets(){
+  var keys = Object.keys(PATHS);
+  for(var i=0;i<keys.length;i++){
+    var name = keys[i];
+    var img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name); }
+  }
+  for(var k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+/* ---------------- glow sprites (pre-rendered, cheap) ---------------- */
+function makeGlow(r,g,b){
+  var cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  var c = cv.getContext('2d');
+  var grd = c.createRadialGradient(64,64,0,64,64,64);
+  grd.addColorStop(0,   'rgba('+r+','+g+','+b+',0.85)');
+  grd.addColorStop(0.35,'rgba('+r+','+g+','+b+',0.34)');
+  grd.addColorStop(0.7, 'rgba('+r+','+g+','+b+',0.10)');
+  grd.addColorStop(1,   'rgba('+r+','+g+','+b+',0)');
+  c.fillStyle = grd;
+  c.fillRect(0,0,128,128);
+  return cv;
+}
+var GLOWS = {
+  amber:   makeGlow(255,190,90),
+  violet:  makeGlow(176,107,255),
+  teal:    makeGlow(79,224,200),
+  crimson: makeGlow(255,90,110),
+  bone:    makeGlow(232,226,200),
+  white:   makeGlow(210,230,255)
+};
+function drawGlowImg(img,x,y,r,alpha){
+  ctx.globalAlpha = (alpha===undefined?1:alpha);
+  ctx.drawImage(img, x-r, y-r, r*2, r*2);
+  ctx.globalAlpha = 1;
+}
+
+/* ---------------- audio ---------------- */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['pickup','./game_sounds/pickup.ogg',false],
+    ['power','./game_sounds/power.ogg',false],
+    ['catch','./game_sounds/catch.ogg',false],
+    ['hurt','./game_sounds/hurt.ogg',false],
+    ['win','./game_sounds/win.ogg',false],
+    ['lose','./game_sounds/lose.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    var e = entries[i];
+    var a = new Audio(e[1]);
+    a.loop = e[2];
+    a.preload = 'auto';
+    SOUNDS[e[0]] = a;
+  }
+}
+loadSounds();
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.currentTime = 0; base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.7;
+    inst.play().catch(function(){});
+  }catch(e){}
+}
+var _audioStarted = false;
+function startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music) SOUNDS.music.play().catch(function(){});
+}
+window.addEventListener('keydown', startAudio, {once:true});
+window.addEventListener('pointerdown', startAudio, {once:true});
+
+/* ---------------- state ---------------- */
+var SPIRIT_DEFS = [
+  {name:'Violet',  sprite:'spirit_violet',  glow:'violet',  homeTx:8,  homeTy:7, release:1.4},
+  {name:'Teal',    sprite:'spirit_teal',    glow:'teal',    homeTx:10, homeTy:7, release:3.2},
+  {name:'Crimson', sprite:'spirit_crimson', glow:'crimson', homeTx:8,  homeTy:8, release:5.2},
+  {name:'Bone',    sprite:'spirit_bone',    glow:'bone',    homeTx:10, homeTy:8, release:7.2}
+];
+
+var state = {
+  phase:'title',
+  paused:false,
+  player:null,
+  spirits:[],
+  lanterns:[],
+  lanternsLeft:0,
+  lanternsTotal:0,
+  bigLantern:{tx:9,ty:3,active:true,timer:0},
+  powerTimer:0,
+  lives:3,
+  score:0,
+  time:0,
+  invuln:0,
+  shake:0
+};
+window.state = state;
+
+var dirStack = [];
+function pushDir(code,d){
+  for(var i=0;i<dirStack.length;i++){ if(dirStack[i].code===code){ dirStack.splice(i,1); break; } }
+  dirStack.push({code:code,d:d});
+}
+function removeDir(code){
+  for(var i=0;i<dirStack.length;i++){ if(dirStack[i].code===code){ dirStack.splice(i,1); return; } }
+}
+function currentWantDir(){
+  if(!dirStack.length) return null;
+  return dirStack[dirStack.length-1].d;
+}
+
+/* ---------------- BFS ---------------- */
+function bfsPath(sx,sy,gx,gy,canPass){
+  if(sx===gx && sy===gy) return [];
+  var N = COLS*ROWS;
+  var prev = new Int32Array(N); prev.fill(-1);
+  var seen = new Uint8Array(N);
+  var q = new Int32Array(N);
+  var head=0, tail=0;
+  var sk = sy*COLS+sx, gk = gy*COLS+gx;
+  q[tail++] = sk; seen[sk] = 1;
+  while(head < tail){
+    var cur = q[head++];
+    if(cur === gk) break;
+    var cx = cur % COLS, cy = (cur / COLS) | 0;
+    for(var i=0;i<4;i++){
+      var d = DIRS[i];
+      var nx = cx+d.x, ny = cy+d.y;
+      if(nx<0||ny<0||nx>=COLS||ny>=ROWS) continue;
+      if(!canPass(nx,ny)) continue;
+      var nk = ny*COLS+nx;
+      if(seen[nk]) continue;
+      seen[nk] = 1; prev[nk] = cur; q[tail++] = nk;
+    }
+  }
+  if(!seen[gk]) return null;
+  var path = [];
+  var c2 = gk;
+  while(c2 !== sk){
+    path.push({x: c2 % COLS, y: (c2 / COLS) | 0});
+    c2 = prev[c2];
+    if(c2 < 0) return null;
+  }
+  path.reverse();
+  return path;
+}
+
+/* ---------------- setup / reset ---------------- */
+function makeSpirits(){
+  var out = [];
+  for(var i=0;i<SPIRIT_DEFS.length;i++){
+    var d = SPIRIT_DEFS[i];
+    out.push({
+      name:d.name, sprite:d.sprite, glow:d.glow,
+      tx:d.homeTx, ty:d.homeTy, homeTx:d.homeTx, homeTy:d.homeTy,
+      px:d.homeTx*TILE+TILE/2, py:d.homeTy*TILE+TILE/2,
+      dir:{x:0,y:0}, moving:false, t:0, fromX:0, fromY:0, toX:0, toY:0,
+      mode:'home', homeTimer:d.release, thinkTimer:0, path:null, anim:i*0.7
+    });
+  }
+  return out;
+}
+
+function buildLanterns(){
+  var reach = new Uint8Array(COLS*ROWS);
+  var q = [[state.player.tx, state.player.ty]];
+  reach[state.player.ty*COLS + state.player.tx] = 1;
+  while(q.length){
+    var cur = q.shift();
+    for(var i=0;i<4;i++){
+      var nx = cur[0]+DIRS[i].x, ny = cur[1]+DIRS[i].y;
+      if(nx<0||ny<0||nx>=COLS||ny>=ROWS) continue;
+      if(!playerCanPass(nx,ny)) continue;
+      var k = ny*COLS+nx;
+      if(reach[k]) continue;
+      reach[k] = 1; q.push([nx,ny]);
+    }
+  }
+  state.lanterns = [];
+  var total = 0;
+  for(var y=0;y<ROWS;y++){
+    var row = [];
+    for(var x=0;x<COLS;x++){
+      var v = false;
+      if(reach[y*COLS+x] &&
+         !(x===state.player.tx && y===state.player.ty) &&
+         !(x===state.bigLantern.tx && y===state.bigLantern.ty)){
+        v = true; total++;
+      }
+      row.push(v);
+    }
+    state.lanterns.push(row);
+  }
+  state.lanternsTotal = total;
+  state.lanternsLeft = total;
+}
+
+function reset(){
+  state.bigLantern = {tx:9, ty:3, active:true, timer:0};
+  state.player = {
+    tx:9, ty:10, px:9*TILE+TILE/2, py:10*TILE+TILE/2,
+    dir:{x:0,y:0}, moving:false, t:0, fromX:0, fromY:0, toX:0, toY:0, anim:0
+  };
+  state.spirits = makeSpirits();
+  state.powerTimer = 0;
+  state.lives = 3;
+  state.score = 0;
+  state.time = 0;
+  state.invuln = 0;
+  state.shake = 0;
+  state.paused = false;
+  dirStack.length = 0;
+  buildLanterns();
+}
+window.game = { reset: reset };
+
+/* ---------------- actor movement ---------------- */
+function updateActor(a, dt, speed, wantDir, canPass){
+  var T = TILE;
+  if(a.moving && wantDir && (a.dir.x||a.dir.y) && wantDir.x === -a.dir.x && wantDir.y === -a.dir.y){
+    var fx = a.fromX, fy = a.fromY;
+    a.fromX = a.toX; a.fromY = a.toY;
+    a.toX = fx; a.toY = fy;
+    a.t = 1 - a.t;
+    a.tx -= a.dir.x; a.ty -= a.dir.y;
+    a.dir = {x:wantDir.x, y:wantDir.y};
+    a.px = a.fromX + (a.toX-a.fromX)*a.t;
+    a.py = a.fromY + (a.toY-a.fromY)*a.t;
+  }
+  if(!a.moving){
+    if(!wantDir || (!wantDir.x && !wantDir.y)){
+      a.dir = {x:0,y:0};
+      a.px = a.tx*T+T/2; a.py = a.ty*T+T/2;
+      return;
+    }
+    if(!canPass(a.tx+wantDir.x, a.ty+wantDir.y)){
+      a.dir = {x:0,y:0};
+      a.px = a.tx*T+T/2; a.py = a.ty*T+T/2;
+      return;
+    }
+    a.dir = {x:wantDir.x, y:wantDir.y};
+    a.moving = true;
+    a.t = 0;
+    a.fromX = a.tx*T+T/2; a.fromY = a.ty*T+T/2;
+    a.tx += wantDir.x; a.ty += wantDir.y;
+    a.toX = a.tx*T+T/2; a.toY = a.ty*T+T/2;
+  }
+  a.t += dt*speed/T;
+  if(a.t >= 1){
+    a.t = 0; a.moving = false;
+    a.px = a.toX; a.py = a.toY;
+  } else {
+    a.px = a.fromX + (a.toX-a.fromX)*a.t;
+    a.py = a.fromY + (a.toY-a.fromY)*a.t;
+  }
+}
+
+/* ---------------- spirit AI ---------------- */
+function spiritWantDir(s){
+  var flee = state.powerTimer > 0 && s.mode !== 'exiting' && s.mode !== 'returning';
+  if(flee){
+    var opts = [];
+    for(var i=0;i<4;i++){
+      var d = DIRS[i];
+      if((s.dir.x||s.dir.y) && d.x === -s.dir.x && d.y === -s.dir.y) continue;
+      if(spiritCanPass(s.tx+d.x, s.ty+d.y)) opts.push(d);
+    }
+    if(!opts.length){
+      for(var j=0;j<4;j++){ if(spiritCanPass(s.tx+DIRS[j].x, s.ty+DIRS[j].y)) opts.push(DIRS[j]); }
+    }
+    if(!opts.length) return {x:0,y:0};
+    var best = opts[0], bs = -1e9;
+    for(var k=0;k<opts.length;k++){
+      var nx = s.tx+opts[k].x, ny = s.ty+opts[k].y;
+      var sc = Math.abs(nx-state.player.tx) + Math.abs(ny-state.player.ty);
+      if(sc > bs){ bs = sc; best = opts[k]; }
+    }
+    return best;
+  }
+  if(s.path && s.path.length){
+    while(s.path.length && s.path[0].x === s.tx && s.path[0].y === s.ty) s.path.shift();
+    if(!s.path.length) return {x:0,y:0};
+    var wp = s.path[0];
+    return {x: (wp.x > s.tx ? 1 : (wp.x < s.tx ? -1 : 0)),
+            y: (wp.y > s.ty ? 1 : (wp.y < s.ty ? -1 : 0))};
+  }
+  return {x:0,y:0};
+}
+
+function updateSpirit(s, dt){
+  s.anim += dt*4;
+
+  if(s.mode === 'home'){
+    s.homeTimer -= dt;
+    s.px = s.tx*TILE+TILE/2;
+    s.py = s.ty*TILE+TILE/2;
+    if(s.homeTimer <= 0){
+      s.mode = 'exiting';
+      s.path = bfsPath(s.tx, s.ty, 9, 5, spiritCanPass);
+      if(!s.path || !s.path.length){ s.mode = 'chase'; s.path = null; s.thinkTimer = 0; }
+    }
+    return;
+  }
+
+  if(s.mode === 'returning'){
+    if(!s.moving && s.tx === s.homeTx && s.ty === s.homeTy){
+      s.mode = 'home';
+      s.homeTimer = 5;
+      s.path = null;
+      s.dir = {x:0,y:0};
+      return;
+    }
+    s.thinkTimer -= dt;
+    if(s.thinkTimer <= 0 || !s.path || !s.path.length){
+      s.thinkTimer = 0.5;
+      s.path = bfsPath(s.tx, s.ty, s.homeTx, s.homeTy, spiritCanPass);
+    }
+    updateActor(s, dt, 178, spiritWantDir(s), spiritCanPass);
+    return;
+  }
+
+  if(s.mode === 'exiting'){
+    if(!s.path || !s.path.length){
+      s.mode = 'chase';
+      s.path = null;
+      s.thinkTimer = 0;
+    } else {
+      updateActor(s, dt, 112, spiritWantDir(s), spiritCanPass);
+      return;
+    }
+  }
+
+  var scared = state.powerTimer > 0;
+  s.thinkTimer -= dt;
+  if(scared){
+    s.path = null;
+  } else if(s.thinkTimer <= 0 || !s.path || !s.path.length){
+    s.thinkTimer = 0.45;
+    s.path = bfsPath(s.tx, s.ty, state.player.tx, state.player.ty, spiritCanPass);
+  }
+  updateActor(s, dt, scared ? 76 : 106, spiritWantDir(s), spiritCanPass);
+}
+
+/* ---------------- collisions ---------------- */
+function resetActors(){
+  var p = state.player;
+  p.tx = 9; p.ty = 10;
+  p.px = 9*TILE+TILE/2; p.py = 10*TILE+TILE/2;
+  p.dir = {x:0,y:0}; p.moving = false; p.t = 0;
+  dirStack.length = 0;
+  state.powerTimer = 0;
+  for(var i=0;i<state.spirits.length;i++){
+    var s = state.spirits[i], d = SPIRIT_DEFS[i];
+    s.tx = d.homeTx; s.ty = d.homeTy;
+    s.px = d.homeTx*TILE+TILE/2; s.py = d.homeTy*TILE+TILE/2;
+    s.dir = {x:0,y:0}; s.moving = false; s.t = 0;
+    s.mode = 'home'; s.homeTimer = d.release + 1.5;
+    s.path = null; s.thinkTimer = 0;
+  }
+}
+
+function checkCollisions(){
+  var p = state.player;
+  var r2 = (TILE*0.62)*(TILE*0.62);
+  for(var i=0;i<state.spirits.length;i++){
+    var s = state.spirits[i];
+    if(s.mode === 'home' || s.mode === 'returning') continue;
+    var dx = s.px - p.px, dy = s.py - p.py;
+    if(dx*dx + dy*dy > r2) continue;
+    if(state.powerTimer > 0){
+      s.mode = 'returning';
+      s.path = bfsPath(s.tx, s.ty, s.homeTx, s.homeTy, spiritCanPass);
+      s.thinkTimer = 0.5;
+      state.score += 200;
+      state.shake = 0.3;
+      play('catch');
+    } else if(state.invuln <= 0){
+      state.lives--;
+      state.invuln = 2.2;
+      state.shake = 0.5;
+      play('hurt');
+      if(state.lives <= 0){
+        state.phase = 'lose';
+        play('lose');
+        showOverlay();
+      } else {
+        resetActors();
+      }
+      break;
+    }
+  }
+}
+
+/* ---------------- update ---------------- */
+function update(dt){
+  state.time += dt;
+  if(state.shake > 0) state.shake -= dt;
+  if(state.phase !== 'play' || state.paused) return;
+
+  if(state.invuln > 0) state.invuln -= dt;
+  if(state.powerTimer > 0){
+    state.powerTimer -= dt;
+    if(state.powerTimer < 0) state.powerTimer = 0;
+  }
+  if(!state.bigLantern.active){
+    state.bigLantern.timer -= dt;
+    if(state.bigLantern.timer <= 0) state.bigLantern.active = true;
+  }
+
+  var p = state.player;
+  updateActor(p, dt, 132, currentWantDir(), playerCanPass);
+  p.anim += dt * (p.moving ? 11 : 3);
+
+  var cx = Math.floor(p.px / TILE);
+  var cy = Math.floor(p.py / TILE);
+  if(state.lanterns[cy] && state.lanterns[cy][cx]){
+    state.lanterns[cy][cx] = false;
+    state.lanternsLeft--;
+    state.score += 10;
+    play('pickup');
+    if(state.lanternsLeft <= 0){
+      state.phase = 'win';
+      play('win');
+      showOverlay();
+      updateHud();
+      return;
+    }
+  }
+  if(state.bigLantern.active && cx === state.bigLantern.tx && cy === state.bigLantern.ty){
+    state.bigLantern.active = false;
+    state.bigLantern.timer = 22;
+    state.powerTimer = 8;
+    state.score += 50;
+    play('power');
+  }
+
+  for(var i=0;i<state.spirits.length;i++) updateSpirit(state.spirits[i], dt);
+  checkCollisions();
+  updateHud();
+}
+
+/* ---------------- drawing ---------------- */
+function drawSprite(key, cx, cy, w, h, alpha){
+  var img = sprite(key);
+  if(alpha !== undefined) ctx.globalAlpha = alpha;
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, cx-w/2, cy-h/2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(cx-w/2, cy-h/2, w, h);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawSpriteFlip(key, cx, cy, w, h, flip){
+  var img = sprite(key);
+  ctx.save();
+  ctx.translate(cx, cy);
+  if(flip) ctx.scale(-1,1);
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, -w/2, -h/2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(-w/2, -h/2, w, h);
+  }
+  ctx.restore();
+}
+
+function drawMaze(){
+  var x, y, px, py, t;
+  // floors
+  for(y=0;y<ROWS;y++){
+    for(x=0;x<COLS;x++){
+      t = MAP[y].charAt(x);
+      px = x*TILE; py = y*TILE;
+      if(t === '#') continue;
+      if(t === 'H' || t === 'D'){
+        ctx.fillStyle = '#1b1338';
+      } else {
+        ctx.fillStyle = '#0a0f22';
+      }
+      ctx.fillRect(px, py, TILE, TILE);
+    }
+  }
+  // wall bodies
+  for(y=0;y<ROWS;y++){
+    for(x=0;x<COLS;x++){
+      if(MAP[y].charAt(x) !== '#') continue;
+      px = x*TILE; py = y*TILE;
+      ctx.fillStyle = '#161d3a';
+      ctx.fillRect(px, py, TILE, TILE);
+    }
+  }
+  // wall edges (depth)
+  for(y=0;y<ROWS;y++){
+    for(x=0;x<COLS;x++){
+      if(MAP[y].charAt(x) !== '#') continue;
+      px = x*TILE; py = y*TILE;
+      if(!isWall(x, y-1)){ ctx.fillStyle = '#33427a'; ctx.fillRect(px, py, TILE, 4); }
+      if(!isWall(x, y+1)){ ctx.fillStyle = '#080b18'; ctx.fillRect(px, py+TILE-4, TILE, 4); }
+      if(!isWall(x-1, y)){ ctx.fillStyle = '#212a55'; ctx.fillRect(px, py, 3, TILE); }
+      if(!isWall(x+1, y)){ ctx.fillStyle = '#212a55'; ctx.fillRect(px+TILE-3, py, 3, TILE); }
+    }
+  }
+  // pen inner shading
+  ctx.fillStyle = 'rgba(120,90,220,0.10)';
+  ctx.fillRect(7*TILE, 7*TILE, 5*TILE, 2*TILE);
+  // gate
+  var gx = 9*TILE + TILE/2, gy = 6*TILE + TILE/2;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  drawGlowImg(GLOWS.violet, gx, gy, TILE*1.1, 0.45);
+  ctx.restore();
+  drawSprite('gate_arch', gx, gy, TILE*1.25, TILE*1.25);
+}
+
+function drawLanterns(){
+  var x, y, cx, cy, pulse, bob;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for(y=0;y<ROWS;y++){
+    for(x=0;x<COLS;x++){
+      if(!state.lanterns[y] || !state.lanterns[y][x]) continue;
+      cx = x*TILE+TILE/2; cy = y*TILE+TILE/2;
+      pulse = 0.85 + 0.15*Math.sin(state.time*3 + (x*1.3 + y*0.9));
+      drawGlowImg(GLOWS.amber, cx, cy, TILE*0.78*pulse, 0.55);
+    }
+  }
+  ctx.restore();
+  for(y=0;y<ROWS;y++){
+    for(x=0;x<COLS;x++){
+      if(!state.lanterns[y] || !state.lanterns[y][x]) continue;
+      cx = x*TILE+TILE/2; cy = y*TILE+TILE/2;
+      bob = Math.sin(state.time*2.5 + (x*1.3 + y*0.9))*1.4;
+      drawSprite('lantern_pickup', cx, cy+bob, TILE*0.6, TILE*0.6);
+    }
+  }
+}
+
+function drawBigLantern(){
+  var b = state.bigLantern;
+  if(!b.active) return;
+  var cx = b.tx*TILE+TILE/2, cy = b.ty*TILE+TILE/2;
+  var pulse = 0.85 + 0.15*Math.sin(state.time*3);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  drawGlowImg(GLOWS.amber, cx, cy, TILE*2.1*pulse, 0.8);
+  ctx.restore();
+  var bob = Math.sin(state.time*2)*2;
+  drawSprite('big_lantern', cx, cy+bob, TILE*1.15, TILE*1.15);
+}
+
+function drawSpirits(){
+  var i, s, scared, g, pulse, bob, key, scale, w, h, flip;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for(i=0;i<state.spirits.length;i++){
+    s = state.spirits[i];
+    scared = state.powerTimer > 0 && s.mode !== 'home' && s.mode !== 'returning';
+    g = scared ? 'white' : s.glow;
+    pulse = 0.88 + 0.12*Math.sin(state.time*4 + s.anim);
+    drawGlowImg(GLOWS[g], s.px, s.py, TILE*1.15*pulse, scared ? 0.55 : 0.68);
+  }
+  ctx.restore();
+
+  for(i=0;i<state.spirits.length;i++){
+    s = state.spirits[i];
+    scared = state.powerTimer > 0 && s.mode !== 'home' && s.mode !== 'returning';
+    key = scared ? 'spirit_scared' : s.sprite;
+    scale = 1;
+    if(s.mode === 'returning') scale = 0.72;
+    else if(s.mode === 'home') scale = 0.86;
+    bob = Math.sin(state.time*3 + s.anim)*2;
+    w = TILE*1.3*scale; h = TILE*1.3*scale;
+    flip = s.dir && s.dir.x < 0;
+    drawSpriteFlip(key, s.px, s.py+bob, w, h, flip);
+  }
+}
+
+function drawPlayer(){
+  var p = state.player;
+  var flick = state.invuln > 0 && (Math.floor(state.time*12) % 2 === 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var pr = TILE*1.85 * (0.95 + 0.05*Math.sin(state.time*5));
+  drawGlowImg(GLOWS.amber, p.px, p.py, pr, 0.72);
+  if(state.powerTimer > 0){
+    drawGlowImg(GLOWS.white, p.px, p.py, TILE*2.5, 0.28);
+  }
+  ctx.restore();
+
+  if(flick) return;
+
+  var key = 'hero_idle';
+  if(p.moving){
+    key = (Math.floor(p.anim) % 2 === 0) ? 'hero_walk1' : 'hero_walk2';
+  }
+  var bob = p.moving ? 0 : Math.sin(state.time*2.2)*1.5;
+  var flip = p.dir && p.dir.x < 0;
+  drawSpriteFlip(key, p.px, p.py+bob, TILE*1.35, TILE*1.35, flip);
+}
+
+function drawVignette(){
+  var W = cvs.width, H = cvs.height;
+  var g = ctx.createRadialGradient(W/2, H/2, Math.min(W,H)*0.34, W/2, H/2, Math.max(W,H)*0.78);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(2,4,12,0.72)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H);
+  if(state.powerTimer > 0){
+    ctx.fillStyle = 'rgba(255,190,90,' + (0.05 + 0.03*Math.sin(state.time*8)) + ')';
+    ctx.fillRect(0,0,W,H);
+  }
+}
+
+function draw(dt){
+  var W = cvs.width, H = cvs.height;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#070a16';
+  ctx.fillRect(0,0,W,H);
+
+  var sx = 0, sy = 0;
+  if(state.shake > 0){
+    sx = (Math.random()-0.5) * 14 * state.shake;
+    sy = (Math.random()-0.5) * 14 * state.shake;
+  }
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  drawMaze();
+  drawLanterns();
+  drawBigLantern();
+  drawSpirits();
+  drawPlayer();
+
+  ctx.restore();
+  drawVignette();
+}
+
+/* ---------------- HUD / overlay ---------------- */
+function updateHud(){
+  var el = document.getElementById('hLant');
+  if(el) el.textContent = state.lanternsLeft;
+  el = document.getElementById('hLives');
+  if(el) el.textContent = state.lives;
+  var hp = document.getElementById('hPow');
+  if(hp){
+    if(state.powerTimer > 0){
+      hp.style.display = '';
+      var t = document.getElementById('hPowT');
+      if(t) t.textContent = Math.ceil(state.powerTimer);
+    } else {
+      hp.style.display = 'none';
+    }
+  }
+}
+
+var overlay = document.getElementById('overlay');
+var panel = document.getElementById('panel');
+
+function helpHTML(){
+  return '<h1>How to Play</h1>' +
+    '<h2>Lantern Maze — controls &amp; rules</h2>' +
+    '<p><b>Objective:</b> collect all ' + state.lanternsTotal + ' lanterns. Four spirits sleep in the gated home at the centre; they wake, slip out through the gate and chase you through the corridors.</p>' +
+    '<p><b>Big Lantern:</b> grab the large golden lantern for 8 seconds of upper hand — touch a spirit then and it is sent back through the gate to its home.</p>' +
+    '<div class="keys">' +
+      '<b>Arrows / WASD</b><span>Move through the maze</span>' +
+      '<b>H</b><span>Show / hide this help</span>' +
+      '<b>R</b><span>Restart at any time</span>' +
+      '<b>Space / Enter</b><span>Start or resume</span>' +
+    '</div>' +
+    '<div class="start">Press H or SPACE to resume</div>' +
+    '<p class="small">You have 3 lives. A spirit\'s touch costs one.</p>';
+}
+
+function showOverlay(){
+  overlay.classList.remove('hidden');
+  if(state.phase === 'title'){
+    panel.innerHTML =
+      '<h1>Lantern Maze</h1>' +
+      '<h2>The spirits are loose. Gather every lantern.</h2>' +
+      '<p><b>Objective:</b> collect all ' + state.lanternsTotal + ' lanterns to win. Four spirits sleep in the gated home at the centre — they wake, slip through the gate, and hunt you through the corridors.</p>' +
+      '<p><b>Big Lantern:</b> grab the large golden lantern to turn the tables for 8 seconds — touch a spirit then to send it back through the gate.</p>' +
+      '<div class="keys">' +
+        '<b>Arrows / WASD</b><span>Move through the maze</span>' +
+        '<b>Space / Enter</b><span>Start the game</span>' +
+        '<b>H</b><span>Show / hide help &amp; controls</span>' +
+        '<b>R</b><span>Restart at any time</span>' +
+      '</div>' +
+      '<div class="start">Press SPACE or ENTER to begin</div>' +
+      '<p class="small">You have 3 lives. A spirit\'s touch costs one.</p>';
+  } else if(state.phase === 'win'){
+    panel.innerHTML =
+      '<h1>All Lanterns Lit</h1>' +
+      '<h2>The maze glows again.</h2>' +
+      '<p>You gathered every lantern with <b>' + state.lives + '</b> ' + (state.lives === 1 ? 'life' : 'lives') + ' to spare.</p>' +
+      '<div class="start">Press R to play again</div>';
+  } else if(state.phase === 'lose'){
+    panel.innerHTML =
+      '<h1>The Lights Went Out</h1>' +
+      '<h2>The spirits caught you.</h2>' +
+      '<p>Lanterns left: <b>' + state.lanternsLeft + '</b> of ' + state.lanternsTotal + '.</p>' +
+      '<div class="start">Press R to try again</div>';
+  }
+}
+
+function startGame(){
+  reset();
+  state.phase = 'play';
+  overlay.classList.add('hidden');
+  startAudio();
+  updateHud();
+}
+function restartGame(){
+  reset();
+  state.phase = 'play';
+  overlay.classList.add('hidden');
+  updateHud();
+}
+function toggleHelp(){
+  if(state.phase !== 'play') return;
+  state.paused = !state.paused;
+  if(state.paused){
+    overlay.classList.remove('hidden');
+    panel.innerHTML = helpHTML();
+  } else {
+    overlay.classList.add('hidden');
+  }
+}
+
+/* ---------------- input ---------------- */
+window.addEventListener('keydown', function(e){
+  var c = e.code;
+  if(c === 'Space' || c === 'Enter' || c === 'ArrowUp' || c === 'ArrowDown' ||
+     c === 'ArrowLeft' || c === 'ArrowRight' || c === 'KeyW' || c === 'KeyA' ||
+     c === 'KeyS' || c === 'KeyD'){
+    if(e.preventDefault) e.preventDefault();
+  }
+
+  if(state.phase === 'title'){
+    if(c === 'Space' || c === 'Enter') startGame();
+    return;
+  }
+  if(c === 'KeyR'){ restartGame(); return; }
+  if(c === 'KeyH'){ toggleHelp(); return; }
+
+  if(state.phase === 'win' || state.phase === 'lose'){
+    if(c === 'Space' || c === 'Enter') restartGame();
+    return;
+  }
+
+  if(state.paused){
+    if(c === 'Space' || c === 'Enter' || c === 'KeyH') toggleHelp();
+    return;
+  }
+
+  var d = KEYDIR[c];
+  if(d) pushDir(c, d);
+}, {passive:false});
+
+window.addEventListener('keyup', function(e){
+  if(KEYDIR[e.code]) removeDir(e.code);
+});
+
+/* ---------------- main loop ---------------- */
+var last = 0;
+function frame(ts){
+  requestAnimationFrame(frame);
+  if(!last) last = ts;
+  var dt = (ts - last) / 1000;
+  last = ts;
+  if(dt > 0.05) dt = 0.05;
+  if(dt < 0) dt = 0;
+  try { update(dt); } catch(err){ console.error('update error', err); }
+  try { draw(dt); } catch(err){ console.error('draw error', err); }
+}
+
+/* ---------------- boot ---------------- */
+reset();
+state.phase = 'title';
+showOverlay();
+updateHud();
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body>
+</html>

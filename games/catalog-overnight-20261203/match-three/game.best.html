@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gem Cascade — Match Three</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#07040f; color:#e7ecff;
+    font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0d0820; border-radius:14px;
+    box-shadow:0 18px 60px #000c, 0 0 0 1px rgba(150,120,255,0.25);
+    max-width:96vw; max-height:90vh; touch-action:none; display:block; }
+  .ov { position:fixed; inset:0; display:grid; place-items:center; z-index:10;
+    background:rgba(6,4,16,0.74); backdrop-filter:blur(6px); }
+  .ov.hidden { display:none; }
+  .card { background:linear-gradient(160deg,#2a1e55,#140e2c);
+    border:1px solid rgba(165,135,255,0.45); border-radius:20px;
+    padding:26px 34px 30px; max-width:560px; text-align:center;
+    box-shadow:0 26px 80px #000c, inset 0 1px 0 rgba(255,255,255,0.09); }
+  .card h1 { margin:0 0 6px; font-size:30px; letter-spacing:1.5px;
+    background:linear-gradient(90deg,#ffd36e,#ff7ad9,#8fb4ff);
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .card h2 { margin:0 0 10px; font-size:24px; color:#ffd36e; }
+  .card p { margin:8px 0; color:#cfc6ee; font-size:15px; }
+  .card ul { list-style:none; padding:0; margin:14px 0 18px; color:#bfb4e8;
+    font-size:14.5px; text-align:left; display:inline-block; }
+  .card li { margin:5px 0; }
+  .card li b { color:#fff; }
+  .key { display:inline-block; background:#3a2c6b; border:1px solid #6b57b8;
+    border-radius:6px; padding:1px 7px; font-size:13px; color:#fff;
+    font-family:ui-monospace,monospace; }
+  button { background:linear-gradient(180deg,#6f5bff,#4a34d6); color:#fff;
+    border:0; padding:12px 30px; border-radius:11px; font-size:16px;
+    font-weight:600; cursor:pointer; letter-spacing:.5px;
+    box-shadow:0 6px 20px #4a34d680, inset 0 1px 0 #ffffff40; }
+  button:hover { filter:brightness(1.12); }
+  button:active { transform:translateY(1px); }
+  #helpBtn { position:fixed; right:14px; bottom:14px; z-index:11;
+    background:rgba(30,20,60,0.9); border:1px solid rgba(150,120,255,0.5);
+    color:#cfc2ff; padding:8px 14px; font-size:13px; border-radius:9px;
+    box-shadow:none; font-weight:500; }
+  #helpBtn:hover { background:rgba(60,40,120,0.95); }
+  .small { font-size:12.5px; color:#9a8fc4; margin-top:14px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="800" height="600"></canvas>
+</div>
+
+<div id="overlay" class="ov">
+  <div class="card">
+    <h1>GEM CASCADE</h1>
+    <p><b>Objective:</b> match 3 or more gems in a row or column to clear them.
+       Chain cascades for bonus multipliers before you run out of moves.</p>
+    <ul>
+      <li><b>Swap:</b> click a gem, then click an adjacent gem — or drag one gem onto its neighbour.</li>
+      <li><b>Matching:</b> lines of 3+ clear, gems above fall, new gems drop in from the top.</li>
+      <li><b>Invalid swaps</b> bounce back and cost you nothing.</li>
+      <li><span class="key">R</span> restart &nbsp; <span class="key">H</span> help / controls</li>
+    </ul>
+    <p class="small">You start with <b>30 moves</b>. Every accepted swap uses one.</p>
+    <button id="playBtn">Play</button>
+  </div>
+</div>
+
+<div id="endOverlay" class="ov hidden">
+  <div class="card">
+    <h2 id="endTitle">Out of Moves</h2>
+    <p>Final score: <b id="endScore">0</b></p>
+    <p class="small">Press <span class="key">R</span> to restart, or use the button.</p>
+    <button id="restartBtn">Play again</button>
+  </div>
+</div>
+
+<div id="helpOverlay" class="ov hidden">
+  <div class="card">
+    <h2>Controls</h2>
+    <ul>
+      <li><b>Click</b> a gem to select it, then <b>click</b> an adjacent gem to swap.</li>
+      <li><b>Drag</b> a gem onto an adjacent gem to swap.</li>
+      <li>Only swaps that make a line of 3+ are accepted — others bounce back.</li>
+      <li><span class="key">R</span> restart the game &nbsp; <span class="key">H</span> toggle this panel</li>
+    </ul>
+    <button id="closeHelp">Back to game</button>
+  </div>
+</div>
+
+<button id="helpBtn">? Controls</button>
+
+<script>
+(() => {
+"use strict";
+
+/* ---------------- canvas / DPR ---------------- */
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 800, H = 600;
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+addEventListener("resize", fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'gem_ruby':     './game_assets/gem_ruby.png',
+  'gem_amber':    './game_assets/gem_amber.png',
+  'gem_emerald':  './game_assets/gem_emerald.png',
+  'gem_sapphire': './game_assets/gem_sapphire.png',
+  'gem_amethyst': './game_assets/gem_amethyst.png',
+  'gem_diamond':  './game_assets/gem_diamond.png',
+  'bg_cavern':    './game_assets/bg_cavern.png'
+};
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0; let ties = [];
+      for (const n of names) { const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n); }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) {
+        const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || [];
+        let tb = -1, tbHit = ties[0];
+        for (const n of ties) {
+          const nn = norm(n); let sc2 = 0;
+          for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+          if (sc2 > tb) { tb = sc2; tbHit = n; }
+        }
+        hit = tbHit;
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+function drawEntity(key, cx, cy, w, h) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f'; ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+    ctx.fillStyle = '#000'; ctx.font = '10px monospace'; ctx.textAlign = 'left';
+    ctx.fillText('MISSING ' + key, cx - w / 2 + 2, cy - h / 2 + 12);
+  }
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['swap',    './game_sounds/swap.ogg',    false],
+    ['match',   './game_sounds/match.ogg',   false],
+    ['cascade', './game_sounds/cascade.ogg', false],
+    ['invalid', './game_sounds/invalid.ogg', false],
+    ['music',   './game_sounds/music.ogg',   true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop;
+    a.preload = 'auto';
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+function sfx(name) {
+  const base = SOUNDS[name];
+  if (!base) return;
+  if (base.loop) { base.play().catch(() => {}); return; }
+  try { const inst = base.cloneNode(); inst.volume = 0.75; inst.play().catch(() => {}); } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) { SOUNDS.music.volume = 0.35; SOUNDS.music.play().catch(() => {}); }
+}
+window.addEventListener('keydown', _startAudio, { once: true });
+window.addEventListener('pointerdown', _startAudio, { once: true });
+
+/* ---------------- board constants ---------------- */
+const COLS = 8, ROWS = 8, CELL = 58;
+const BX = (W - COLS * CELL) / 2;      // 168
+const BY = 92;
+const START_MOVES = 30;
+
+const GEM_KEYS = ['gem_ruby', 'gem_amber', 'gem_emerald', 'gem_sapphire', 'gem_amethyst', 'gem_diamond'];
+const GEM_COLORS = ['#e63946', '#f4a02c', '#2ecc71', '#3b82f6', '#a855f7', '#cfe9ff'];
+
+/* ---------------- state ---------------- */
+const state = {
+  board: [],
+  score: 0,
+  movesLeft: START_MOVES,
+  phase: 'menu',          // 'menu' | 'play' | 'over'
+  selected: null,
+  animating: false,
+  anim: null,
+  particles: [],
+  floats: [],
+  cascade: 0,
+  t: 0
+};
+window.state = state;
+
+const overlay = document.getElementById('overlay');
+const endOverlay = document.getElementById('endOverlay');
+const helpOverlay = document.getElementById('helpOverlay');
+const endScoreEl = document.getElementById('endScore');
+const endTitleEl = document.getElementById('endTitle');
+
+/* ---------------- helpers ---------------- */
+const randGem = () => Math.floor(Math.random() * GEM_KEYS.length);
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+
+function swapCells(b, r1, c1, r2, c2) {
+  const t = b[r1][c1]; b[r1][c1] = b[r2][c2]; b[r2][c2] = t;
+}
+function adjacent(r1, c1, r2, c2) {
+  return Math.abs(r1 - r2) + Math.abs(c1 - c2) === 1;
+}
+
+function findMatches(b) {
+  const out = new Set();
+  for (let r = 0; r < ROWS; r++) {
+    let run = 1;
+    for (let c = 1; c <= COLS; c++) {
+      const same = c < COLS && b[r][c] != null && b[r][c] === b[r][c - 1];
+      if (same) run++;
+      else {
+        if (run >= 3) for (let k = c - run; k < c; k++) out.add(r + ',' + k);
+        run = 1;
+      }
+    }
+  }
+  for (let c = 0; c < COLS; c++) {
+    let run = 1;
+    for (let r = 1; r <= ROWS; r++) {
+      const same = r < ROWS && b[r][c] != null && b[r][c] === b[r - 1][c];
+      if (same) run++;
+      else {
+        if (run >= 3) for (let k = r - run; k < r; k++) out.add(k + ',' + c);
+        run = 1;
+      }
+    }
+  }
+  return out;
+}
+
+function findMoveOn(b) {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (c + 1 < COLS) {
+        swapCells(b, r, c, r, c + 1);
+        const ok = findMatches(b).size > 0;
+        swapCells(b, r, c, r, c + 1);
+        if (ok) return { r1: r, c1: c, r2: r, c2: c + 1 };
+      }
+      if (r + 1 < ROWS) {
+        swapCells(b, r, c, r + 1, c);
+        const ok = findMatches(b).size > 0;
+        swapCells(b, r, c, r + 1, c);
+        if (ok) return { r1: r, c1: c, r2: r + 1, c2: c };
+      }
+    }
+  }
+  return null;
+}
+
+function findBadSwapOn(b) {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (c + 1 < COLS) {
+        swapCells(b, r, c, r, c + 1);
+        const ok = findMatches(b).size > 0;
+        swapCells(b, r, c, r, c + 1);
+        if (!ok) return { r1: r, c1: c, r2: r, c2: c + 1 };
+      }
+      if (r + 1 < ROWS) {
+        swapCells(b, r, c, r + 1, c);
+        const ok = findMatches(b).size > 0;
+        swapCells(b, r, c, r + 1, c);
+        if (!ok) return { r1: r, c1: c, r2: r + 1, c2: c };
+      }
+    }
+  }
+  return null;
+}
+
+function clearInitialMatches(b) {
+  let guard = 0;
+  while (guard++ < 300) {
+    const m = findMatches(b);
+    if (m.size === 0) break;
+    m.forEach(k => {
+      const p = k.split(',');
+      b[+p[0]][+p[1]] = randGem();
+    });
+  }
+}
+
+function makeBoard() {
+  const b = [];
+  for (let r = 0; r < ROWS; r++) {
+    const row = [];
+    for (let c = 0; c < COLS; c++) row.push(randGem());
+    b.push(row);
+  }
+  clearInitialMatches(b);
+  let guard = 0;
+  while (!findMoveOn(b) && guard++ < 200) {
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) b[r][c] = randGem();
+    clearInitialMatches(b);
+  }
+  return b;
+}
+
+function reshuffle() {
+  const b = state.board;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) b[r][c] = randGem();
+  clearInitialMatches(b);
+  let guard = 0;
+  while (!findMoveOn(b) && guard++ < 200) {
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) b[r][c] = randGem();
+    clearInitialMatches(b);
+  }
+}
+
+/* ---------------- particles / floats ---------------- */
+function spawnParticles(r, c) {
+  const color = GEM_COLORS[state.board[r][c]] || '#ffffff';
+  const cx = BX + c * CELL + CELL / 2;
+  const cy = BY + r * CELL + CELL / 2;
+  for (let i = 0; i < 11; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 70 + Math.random() * 200;
+    state.particles.push({
+      x: cx, y: cy,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 70,
+      life: 0, max: 0.45 + Math.random() * 0.4,
+      color, size: 2 + Math.random() * 4
+    });
+  }
+}
+
+/* ---------------- resolution ---------------- */
+function resolveStep() {
+  const m = findMatches(state.board);
+  if (m.size === 0) {
+    state.animating = false;
+    state.anim = null;
+    state.cascade = 0;
+    if (!findMoveOn(state.board)) reshuffle();
+    checkGameOver();
+    return;
+  }
+  state.cascade++;
+  const mult = state.cascade;
+  const cells = [];
+  m.forEach(k => { const p = k.split(','); cells.push({ r: +p[0], c: +p[1] }); });
+
+  const gained = cells.length * 10 * mult;
+  state.score += gained;
+
+  cells.forEach(({ r, c }) => spawnParticles(r, c));
+
+  const avgR = cells.reduce((s, x) => s + x.r, 0) / cells.length;
+  const avgC = cells.reduce((s, x) => s + x.c, 0) / cells.length;
+  state.floats.push({
+    x: BX + (avgC + 0.5) * CELL,
+    y: BY + (avgR + 0.5) * CELL,
+    text: '+' + gained + (mult > 1 ? '  x' + mult : ''),
+    t: 0, dur: 0.85, big: mult > 1
+  });
+  if (mult >= 2) {
+    state.floats.push({
+      x: W / 2, y: BY + ROWS * CELL * 0.45,
+      text: 'CASCADE x' + mult, t: 0, dur: 1.0, big: true, banner: true
+    });
+  }
+
+  sfx(mult > 1 ? 'cascade' : 'match');
+
+  state.animating = true;
+  state.anim = { kind: 'clear', t: 0, dur: 0.17, cells };
+}
+
+function applyGravity() {
+  const drops = [];
+  for (let c = 0; c < COLS; c++) {
+    let write = ROWS - 1;
+    for (let r = ROWS - 1; r >= 0; r--) {
+      if (state.board[r][c] != null) {
+        if (write !== r) {
+          state.board[write][c] = state.board[r][c];
+          state.board[r][c] = null;
+          drops.push({ r: write, c, fr: r });
+        }
+        write--;
+      }
+    }
+    for (let r = write; r >= 0; r--) {
+      state.board[r][c] = randGem();
+      drops.push({ r, c, fr: r - (write + 1) });
+    }
+  }
+  return drops;
+}
+
+function trySwap(r1, c1, r2, c2) {
+  if (state.phase !== 'play') return false;
+  if (state.animating) return false;
+  if (!adjacent(r1, c1, r2, c2)) return false;
+
+  swapCells(state.board, r1, c1, r2, c2);
+  const m = findMatches(state.board);
+
+  if (m.size === 0) {
+    swapCells(state.board, r1, c1, r2, c2);
+    sfx('invalid');
+    state.selected = null;
+    state.animating = true;
+    state.anim = {
+      kind: 'swap', t: 0, dur: 0.17, revert: true,
+      cells: [{ r: r1, c: c1, fr: r2, fc: c2 }, { r: r2, c: c2, fr: r1, fc: c1 }]
+    };
+    return false;
+  }
+
+  state.movesLeft--;
+  state.selected = null;
+  state.cascade = 0;
+  sfx('swap');
+  state.animating = true;
+  state.anim = {
+    kind: 'swap', t: 0, dur: 0.12, revert: false,
+    cells: [{ r: r1, c: c1, fr: r2, fc: c2 }, { r: r2, c: c2, fr: r1, fc: c1 }]
+  };
+  return true;
+}
+window.trySwap = trySwap;
+window.findMove = () => findMoveOn(state.board);
+window.findBadSwap = () => findBadSwapOn(state.board);
+
+function checkGameOver() {
+  if (state.phase !== 'play') return;
+  if (state.movesLeft <= 0) {
+    state.phase = 'over';
+    state.selected = null;
+    endTitleEl.textContent = 'Out of Moves';
+    endScoreEl.textContent = String(state.score);
+    endOverlay.classList.remove('hidden');
+  }
+}
+
+/* ---------------- game lifecycle ---------------- */
+function startGame() {
+  state.board = makeBoard();
+  state.score = 0;
+  state.movesLeft = START_MOVES;
+  state.phase = 'play';
+  state.selected = null;
+  state.animating = false;
+  state.anim = null;
+  state.particles.length = 0;
+  state.floats.length = 0;
+  state.cascade = 0;
+  overlay.classList.add('hidden');
+  endOverlay.classList.add('hidden');
+  helpOverlay.classList.add('hidden');
+}
+function reset() { startGame(); }
+window.game = { reset, startGame };
+
+document.getElementById('playBtn').addEventListener('click', () => { _startAudio(); startGame(); });
+document.getElementById('restartBtn').addEventListener('click', () => { _startAudio(); startGame(); });
+document.getElementById('helpBtn').addEventListener('click', () => { helpOverlay.classList.toggle('hidden'); });
+document.getElementById('closeHelp').addEventListener('click', () => { helpOverlay.classList.add('hidden'); });
+
+/* ---------------- input ---------------- */
+let dragStart = null;
+
+function toBoard(e) {
+  const r = cvs.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (W / r.width);
+  const y = (e.clientY - r.top) * (H / r.height);
+  const c = Math.floor((x - BX) / CELL);
+  const rr = Math.floor((y - BY) / CELL);
+  if (c < 0 || c >= COLS || rr < 0 || rr >= ROWS) return null;
+  return { r: rr, c };
+}
+
+cvs.addEventListener('pointerdown', e => {
+  if (state.phase !== 'play' || state.animating) return;
+  const cell = toBoard(e);
+  if (!cell) { state.selected = null; return; }
+  const s = state.selected;
+  if (s) {
+    if (s.r === cell.r && s.c === cell.c) { state.selected = null; dragStart = null; return; }
+    if (adjacent(s.r, s.c, cell.r, cell.c)) {
+      trySwap(s.r, s.c, cell.r, cell.c);
+      dragStart = null;
+      return;
+    }
+  }
+  state.selected = cell;
+  dragStart = cell;
+});
+
+cvs.addEventListener('pointermove', e => {
+  if (!dragStart || state.animating || state.phase !== 'play') return;
+  const cell = toBoard(e);
+  if (!cell) return;
+  if (cell.r === dragStart.r && cell.c === dragStart.c) return;
+  if (adjacent(dragStart.r, dragStart.c, cell.r, cell.c)) {
+    trySwap(dragStart.r, dragStart.c, cell.r, cell.c);
+    dragStart = null;
+  }
+});
+
+window.addEventListener('pointerup', () => { dragStart = null; });
+window.addEventListener('pointercancel', () => { dragStart = null; });
+
+addEventListener('keydown', e => {
+  if (e.code === 'KeyR') { e.preventDefault(); _startAudio(); startGame(); }
+  else if (e.code === 'KeyH') { e.preventDefault(); helpOverlay.classList.toggle('hidden'); }
+  else if (e.code === 'Enter' && state.phase === 'menu') { e.preventDefault(); _startAudio(); startGame(); }
+}, { passive: false });
+
+/* ---------------- update ---------------- */
+function update(dt) {
+  state.t += dt;
+
+  if (state.anim) {
+    const a = state.anim;
+    a.t += dt;
+    if (a.t >= a.dur) {
+      const kind = a.kind;
+      state.anim = null;
+      if (kind === 'swap') {
+        if (a.revert) {
+          state.animating = false;
+        } else {
+          resolveStep();
+        }
+      } else if (kind === 'clear') {
+        a.cells.forEach(({ r, c }) => { state.board[r][c] = null; });
+        const drops = applyGravity();
+        state.animating = true;
+        state.anim = { kind: 'drop', t: 0, dur: 0.16, drops };
+      } else if (kind === 'drop') {
+        resolveStep();
+      }
+    }
+  }
+
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i];
+    p.life += dt;
+    p.vy += 460 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.life >= p.max) state.particles.splice(i, 1);
+  }
+  for (let i = state.floats.length - 1; i >= 0; i--) {
+    const f = state.floats[i];
+    f.t += dt;
+    if (f.t >= f.dur) state.floats.splice(i, 1);
+  }
+}
+
+/* ---------------- drawing ---------------- */
+function roundRect(x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+
+function drawBackground() {
+  const bg = sprite('bg_cavern');
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    ctx.drawImage(bg, 0, 0, W, H);
+  } else {
+    ctx.fillStyle = '#1a1030';
+    ctx.fillRect(0, 0, W, H);
+  }
+  const g = ctx.createRadialGradient(W / 2, H * 0.45, 100, W / 2, H * 0.45, 560);
+  g.addColorStop(0, 'rgba(12,7,28,0.10)');
+  g.addColorStop(1, 'rgba(5,2,14,0.86)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawBoardPanel() {
+  const px = BX - 12, py = BY - 12, pw = COLS * CELL + 24, ph = ROWS * CELL + 24;
+  ctx.save();
+  ctx.shadowColor = 'rgba(140,100,255,0.55)';
+  ctx.shadowBlur = 26;
+  roundRect(px, py, pw, ph, 18);
+  ctx.fillStyle = 'rgba(16,10,36,0.80)';
+  ctx.fill();
+  ctx.restore();
+  roundRect(px, py, pw, ph, 18);
+  ctx.strokeStyle = 'rgba(160,130,255,0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // subtle cell checker
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if ((r + c) % 2 === 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.028)';
+        ctx.fillRect(BX + c * CELL, BY + r * CELL, CELL, CELL);
+      }
+    }
+  }
+}
+
+function computeOffsets() {
+  const off = {};
+  const a = state.anim;
+  if (!a) return off;
+  const p = Math.min(1, a.t / a.dur);
+
+  if (a.kind === 'swap') {
+    const e = a.revert ? Math.sin(Math.PI * p) : (1 - easeOut(p));
+    a.cells.forEach(cell => {
+      off[cell.r + ',' + cell.c] = {
+        dx: (cell.fc - cell.c) * CELL * e,
+        dy: (cell.fr - cell.r) * CELL * e
+      };
+    });
+  } else if (a.kind === 'clear') {
+    const s = Math.max(0, 1 - p);
+    a.cells.forEach(cell => {
+      off[cell.r + ',' + cell.c] = { scale: s, alpha: 1 - p * 0.9 };
+    });
+  } else if (a.kind === 'drop') {
+    const e = 1 - easeOut(p);
+    a.drops.forEach(d => {
+      off[d.r + ',' + d.c] = { dy: (d.fr - d.r) * CELL * e };
+    });
+  }
+  return off;
+}
+
+function drawGems() {
+  const off = computeOffsets();
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(BX, BY, COLS * CELL, ROWS * CELL);
+  ctx.clip();
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const id = state.board[r][c];
+      if (id == null) continue;
+      const o = off[r + ',' + c] || {};
+      const scale = o.scale === undefined ? 1 : o.scale;
+      const alpha = o.alpha === undefined ? 1 : o.alpha;
+      if (scale <= 0.01 || alpha <= 0.01) continue;
+
+      const cx = BX + c * CELL + CELL / 2 + (o.dx || 0);
+      const cy = BY + r * CELL + CELL / 2 + (o.dy || 0);
+      const size = CELL * 0.94 * scale;
+
+      ctx.globalAlpha = alpha;
+
+      // soft glow beneath the gem
+      const gcol = GEM_COLORS[id] || '#ffffff';
+      const rg = ctx.createRadialGradient(cx, cy, size * 0.12, cx, cy, size * 0.62);
+      rg.addColorStop(0, gcol + '55');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawEntity(GEM_KEYS[id], cx, cy, size, size);
+      ctx.globalAlpha = 1;
+    }
+  }
+  ctx.restore();
+}
+
+function drawSelection() {
+  if (!state.selected || state.phase !== 'play') return;
+  const { r, c } = state.selected;
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+  const pulse = 0.55 + 0.45 * Math.sin(state.t * 7);
+  const cx = BX + c * CELL + CELL / 2;
+  const cy = BY + r * CELL + CELL / 2;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,225,150,' + (0.55 + 0.4 * pulse) + ')';
+  ctx.lineWidth = 3;
+  ctx.shadowColor = 'rgba(255,210,110,0.9)';
+  ctx.shadowBlur = 16;
+  roundRect(BX + c * CELL + 3, BY + r * CELL + 3, CELL - 6, CELL - 6, 10);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of state.particles) {
+    const a = 1 - p.life / p.max;
+    if (a <= 0) continue;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * a + 0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFloats() {
+  ctx.textAlign = 'center';
+  for (const f of state.floats) {
+    const p = f.t / f.dur;
+    const a = p < 0.75 ? 1 : 1 - (p - 0.75) / 0.25;
+    ctx.globalAlpha = Math.max(0, a);
+    if (f.banner) {
+      ctx.font = 'bold 30px Georgia, serif';
+      ctx.fillStyle = '#ffd36e';
+      ctx.shadowColor = 'rgba(255,150,60,0.9)';
+      ctx.shadowBlur = 20;
+      ctx.fillText(f.text, f.x, f.y - 26 * p);
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.font = (f.big ? 'bold 24px' : 'bold 19px') + ' system-ui, sans-serif';
+      ctx.fillStyle = f.big ? '#ffd36e' : '#ffffff';
+      ctx.shadowColor = 'rgba(0,0,0,0.85)';
+      ctx.shadowBlur = 8;
+      ctx.fillText(f.text, f.x, f.y - 44 * p);
+      ctx.shadowBlur = 0;
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+function drawHUD() {
+  // Score panel
+  roundRect(96, 18, 210, 58, 13);
+  ctx.fillStyle = 'rgba(12,8,30,0.80)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(140,110,240,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(180,165,230,0.9)';
+  ctx.fillText('SCORE', 114, 38);
+  ctx.font = 'bold 26px Georgia, serif';
+  ctx.fillStyle = '#ffe9a8';
+  ctx.fillText(String(state.score), 114, 66);
+
+  // Moves panel
+  roundRect(494, 18, 210, 58, 13);
+  ctx.fillStyle = 'rgba(12,8,30,0.80)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(140,110,240,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(180,165,230,0.9)';
+  ctx.fillText('MOVES LEFT', 512, 38);
+  ctx.font = 'bold 26px Georgia, serif';
+  ctx.fillStyle = state.movesLeft <= 5 ? '#ff8f8f' : '#cfe9ff';
+  ctx.fillText(String(state.movesLeft), 512, 66);
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 21px Georgia, serif';
+  const tg = ctx.createLinearGradient(330, 0, 470, 0);
+  tg.addColorStop(0, '#ffd36e');
+  tg.addColorStop(0.5, '#ff7ad9');
+  tg.addColorStop(1, '#8fb4ff');
+  ctx.fillStyle = tg;
+  ctx.fillText('GEM', 400, 44);
+  ctx.fillText('CASCADE', 400, 68);
+
+  // Bottom hint
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(200,190,235,0.78)';
+  ctx.fillText('Click or drag adjacent gems to swap   •   R restart   •   H help', W / 2, 588);
+  ctx.textAlign = 'left';
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+  drawBoardPanel();
+  drawGems();
+  drawSelection();
+  drawParticles();
+  drawFloats();
+  drawHUD();
+}
+
+/* ---------------- main loop ---------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch (err) {
+    console.error('game crashed:', err);
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- boot ---------------- */
+state.board = makeBoard();
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body>
+</html>

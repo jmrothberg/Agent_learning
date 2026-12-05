@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Elite Trader</title>
+<style>
+  html,body{margin:0;background:#05070f;overflow:hidden;font-family:ui-monospace,Menlo,Consolas,monospace;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{display:block;border-radius:12px;max-width:98vw;max-height:96vh;
+    box-shadow:0 24px 80px rgba(0,0,0,.85),0 0 0 1px #22304e,0 0 70px rgba(90,150,255,.10);}
+  #help{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(4,7,16,.86);z-index:10;padding:16px;box-sizing:border-box;pointer-events:none;}
+  #help .card{width:min(700px,94vw);max-height:92vh;overflow:auto;box-sizing:border-box;
+    background:linear-gradient(180deg,#0d1526,#0a1020);
+    border:1px solid #2c4370;border-radius:14px;padding:22px 26px;
+    box-shadow:0 0 0 1px rgba(120,170,255,.10),0 20px 60px rgba(0,0,0,.7);
+    color:#c9d8f2;font-size:13px;line-height:1.55;}
+  #help h1{margin:0 0 2px;font-size:30px;letter-spacing:3px;color:#ffd98a;
+    font-family:Georgia,serif;font-weight:700;}
+  #help .sub{margin:0 0 14px;color:#6fa8ff;letter-spacing:2px;font-size:11px;}
+  #help h2{margin:14px 0 4px;font-size:12px;letter-spacing:2px;color:#7fd8ff;}
+  #help p{margin:0 0 6px;}
+  #help ul{margin:4px 0 0;padding-left:18px;}
+  #help li{margin:2px 0;}
+  #help b{color:#ffd98a;}
+  #startBtn{display:block;margin:18px auto 2px;padding:11px 40px;cursor:pointer;pointer-events:auto;
+    background:linear-gradient(180deg,#2f6fd0,#1c4a96);color:#fff;border:1px solid #79b0ff;
+    border-radius:8px;font-family:inherit;font-size:14px;letter-spacing:3px;font-weight:700;}
+  #startBtn:hover{background:linear-gradient(180deg,#3d84ec,#245ab0);}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="900" height="600"></canvas></div>
+<div id="help" style="display:none">
+  <div class="card">
+    <h1>ELITE TRADER</h1>
+    <p class="sub">A POCKET STAR-TRADING RUN</p>
+    <h2>OBJECTIVE</h2>
+    <p>Grow your stake to <b>10,000 credits</b>. Buy <b>ore</b>, <b>food</b> and <b>luxuries</b> cheap on one world and sell them high on another. Your hold is small, so every run is a gamble.</p>
+    <h2>HOW TO START</h2>
+    <p>Click <b>LAUNCH</b>, then click any star system ringed in green &mdash; that is a jump inside your fuel range.</p>
+    <h2>CONTROLS</h2>
+    <ul>
+      <li><b>Click a star system</b> &mdash; jump there (fuel cost scales with distance)</li>
+      <li><b>Click BUY / SELL</b> &mdash; trade on the local market</li>
+      <li><b>REFUEL</b> &mdash; 3 credits per fuel unit</li>
+      <li><b>STAR MAP</b> &mdash; leave the market and pick a new destination</li>
+      <li><b>H</b> &mdash; reopen this help &nbsp;&nbsp; <b>R</b> &mdash; restart the run</li>
+    </ul>
+    <h2>DANGER</h2>
+    <p>Pirates ambush some jumps. Fight them, flee (burns fuel), or pay a toll.</p>
+    <button id="startBtn">LAUNCH</button>
+  </div>
+</div>
+<script>
+(function(){
+"use strict";
+
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 900, H = 600;
+var GOODS = ['ore','food','luxuries'];
+var GOOD_LABEL = {ore:'ORE', food:'FOOD', luxuries:'LUXURIES'};
+var GOOD_COLOR = {ore:'#c8a06a', food:'#8fe07a', luxuries:'#c79bff'};
+
+/* ---------------- audio ---------------- */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['jump','./game_sounds/jump.ogg',false],
+    ['buy','./game_sounds/buy.ogg',false],
+    ['sell','./game_sounds/sell.ogg',false],
+    ['pirate','./game_sounds/pirate.ogg',false],
+    ['win','./game_sounds/win.ogg',false],
+    ['lose','./game_sounds/lose.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    var e = entries[i];
+    try{ var a = new Audio(e[1]); a.loop = e[2]; a.preload='auto'; SOUNDS[e[0]] = a; }catch(err){}
+  }
+}
+loadSounds();
+var _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try{ SOUNDS.music.volume = 0.35; SOUNDS.music.play().catch(function(){}); }catch(e){} }
+}
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.6;
+    inst.play().catch(function(){});
+  }catch(err){}
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ---------------- sprites ---------------- */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  ship:'./game_assets/ship.png',
+  pirate:'./game_assets/pirate.png',
+  star_icon:'./game_assets/star_icon.png',
+  planet_icon:'./game_assets/planet_icon.png',
+  station_icon:'./game_assets/station_icon.png',
+  bg_space:'./game_assets/bg_space.png'
+};
+var _spriteCache = {};
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key), names = Object.keys(ASSETS);
+    var hit = names.find(function(n){ return norm(n) === want; }) ||
+              names.find(function(n){ return norm(n).indexOf(want) >= 0 || want.indexOf(norm(n)) >= 0; });
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img) _spriteCache[key] = img;
+  else if(_assetsReady){ (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets(){
+  var keys = Object.keys(PATHS);
+  for(var i=0;i<keys.length;i++){
+    var name = keys[i];
+    var img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try{ await img.decode(); }catch(e){ console.warn('asset failed', name); }
+  }
+  for(var k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+function drawEntity(key, x, y, w, h, alpha){
+  var img = sprite(key);
+  ctx.save();
+  if(alpha !== undefined) ctx.globalAlpha = alpha;
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, x - w/2, y - h/2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(x - w/2, y - h/2, w, h);
+    ctx.fillStyle = '#000';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('MISSING ' + key, x - w/2 + 2, y - h/2 + 2);
+  }
+  ctx.restore();
+}
+
+/* ---------------- world data ---------------- */
+var SYS_DEF = [
+  {n:'SOL',    x:130, y:180, t:'station'},
+  {n:'VEGA',   x:340, y:120, t:'star'},
+  {n:'RIGEL',  x:565, y:155, t:'planet'},
+  {n:'ALTAIR', x:775, y:205, t:'star'},
+  {n:'DENEB',  x:165, y:340, t:'planet'},
+  {n:'LYRA',   x:405, y:300, t:'station'},
+  {n:'ORION',  x:645, y:345, t:'star'},
+  {n:'CYGNUS', x:790, y:440, t:'planet'},
+  {n:'DRACO',  x:330, y:475, t:'station'}
+];
+var ICON_FOR = {star:'star_icon', planet:'planet_icon', station:'station_icon'};
+
+function mkMarket(){
+  var f = function(){ return 0.62 + Math.random()*0.76; };
+  return {
+    ore: Math.round(40 * f()),
+    food: Math.round(22 * f()),
+    luxuries: Math.round(95 * f())
+  };
+}
+
+var state = {
+  mode: 'map',
+  systems: [],
+  routes: [],
+  currentSystem: 0,
+  player: {
+    credits: 500,
+    fuel: 120,
+    maxFuel: 120,
+    hold: 20,
+    cargo: {ore:0, food:0, luxuries:0},
+    x: 0, y: 0
+  },
+  enc: null,
+  msg: '',
+  msgT: 0,
+  time: 0,
+  flash: 0
+};
+window.state = state;
+
+/* ---------------- helpers ---------------- */
+function totalCargo(){
+  var p = state.player;
+  return p.cargo.ore + p.cargo.food + p.cargo.luxuries;
+}
+function jumpCost(a, b){
+  var d = Math.sqrt((a.x-b.x)*(a.x-b.x) + (a.y-b.y)*(a.y-b.y));
+  return Math.max(6, Math.round(d/8));
+}
+window.jumpCost = jumpCost;
+function recordKnowledge(id){
+  var sys = state.systems;
+  for(var i=0;i<sys.length;i++){
+    if(sys[i].known) sys[i].known.age++;
+  }
+  var s = sys[id];
+  if(s){
+    s.known = {
+      prices: {ore:s.market.ore, food:s.market.food, luxuries:s.market.luxuries},
+      age: 0
+    };
+  }
+}
+function toast(m){
+  state.msg = m;
+  state.msgT = 3.0;
+}
+
+/* ---------------- build / reset ---------------- */
+function buildWorld(){
+  var sys = [];
+  for(var i=0;i<SYS_DEF.length;i++){
+    sys.push({
+      id: i,
+      name: SYS_DEF[i].n,
+      x: SYS_DEF[i].x,
+      y: SYS_DEF[i].y,
+      type: SYS_DEF[i].t,
+      market: mkMarket(),
+      known: null
+    });
+  }
+  state.systems = sys;
+  var routes = [];
+  for(var a=0;a<sys.length;a++){
+    for(var b=a+1;b<sys.length;b++){
+      var d = Math.sqrt((sys[a].x-sys[b].x)*(sys[a].x-sys[b].x) + (sys[a].y-sys[b].y)*(sys[a].y-sys[b].y));
+      if(d < 290) routes.push([a,b]);
+    }
+  }
+  state.routes = routes;
+}
+function reset(){
+  buildWorld();
+  var p = state.player;
+  p.credits = 500;
+  p.fuel = 120;
+  p.maxFuel = 120;
+  p.hold = 20;
+  p.cargo = {ore:0, food:0, luxuries:0};
+  state.currentSystem = 0;
+  recordKnowledge(0);
+  p.x = state.systems[0].x;
+  p.y = state.systems[0].y;
+  state.mode = 'map';
+  state.enc = null;
+  state.msg = '';
+  state.msgT = 0;
+  state.flash = 0;
+  hideHelp();
+}
+window.game = {
+  reset: reset,
+  jumpTo: jumpTo,
+  buy: buy,
+  sell: sell,
+  refuel: refuel,
+  state: state
+};
+
+/* ---------------- trading ---------------- */
+function buy(good, qty){
+  var sys = state.systems[state.currentSystem];
+  if(!sys || typeof sys.market[good] !== 'number') return false;
+  var price = sys.market[good];
+  var p = state.player;
+  var n = Math.max(0, Math.floor(qty));
+  n = Math.min(n, p.hold - totalCargo());
+  n = Math.min(n, Math.floor(p.credits / price));
+  if(n <= 0){ toast('Cannot buy ' + GOOD_LABEL[good]); return false; }
+  p.credits -= n * price;
+  p.cargo[good] += n;
+  play('buy');
+  checkEnd();
+  return true;
+}
+function sell(good, qty){
+  var sys = state.systems[state.currentSystem];
+  if(!sys || typeof sys.market[good] !== 'number') return false;
+  var price = sys.market[good];
+  var p = state.player;
+  var n = Math.min(Math.floor(qty), p.cargo[good]);
+  if(n <= 0){ toast('No ' + GOOD_LABEL[good] + ' to sell'); return false; }
+  p.credits += n * price;
+  p.cargo[good] -= n;
+  play('sell');
+  checkEnd();
+  return true;
+}
+function refuel(){
+  var p = state.player;
+  var need = p.maxFuel - p.fuel;
+  if(need <= 0){ toast('Tanks already full'); return false; }
+  var canBuy = Math.floor(p.credits / 3);
+  var n = Math.min(need, canBuy);
+  if(n <= 0){ toast('Not enough credits for fuel'); return false; }
+  p.credits -= n * 3;
+  p.fuel += n;
+  play('buy');
+  checkEnd();
+  return true;
+}
+
+/* ---------------- jumping ---------------- */
+function jumpTo(id){
+  var sys = state.systems;
+  if(id === undefined || id === null) return false;
+  if(typeof id !== 'number') id = parseInt(id, 10);
+  if(!sys[id]) return false;
+  if(id === state.currentSystem) return false;
+  var from = sys[state.currentSystem];
+  var to = sys[id];
+  var cost = jumpCost(from, to);
+  var p = state.player;
+  if(p.fuel < cost){ toast('Not enough fuel (' + cost + ' needed)'); return false; }
+  p.fuel -= cost;
+  state.currentSystem = id;
+  recordKnowledge(id);
+  state.flash = 0.5;
+  play('jump');
+  if(Math.random() < 0.35){
+    state.mode = 'encounter';
+    state.enc = {resolved:false, msg:'', t:0};
+    play('pirate');
+  } else {
+    state.mode = 'market';
+  }
+  checkEnd();
+  return true;
+}
+
+/* ---------------- pirates ---------------- */
+function resolveEncounter(choice){
+  if(state.mode !== 'encounter') return;
+  var p = state.player;
+  var msg = '';
+  if(choice === 'fight'){
+    if(Math.random() < 0.55){
+      var gain = 200 + Math.floor(Math.random()*220);
+      p.credits += gain;
+      msg = 'Raider destroyed! +' + gain + ' cr salvage.';
+    } else {
+      var lost = 0;
+      for(var i=0;i<GOODS.length;i++){
+        var g = GOODS[i];
+        var n = Math.ceil(p.cargo[g] / 2);
+        p.cargo[g] -= n;
+        lost += n;
+      }
+      msg = lost > 0 ? ('Hull hit — raiders took ' + lost + ' cargo units!') : 'Hull scorched — you lost the exchange.';
+      state.flash = 0.6;
+    }
+  } else if(choice === 'flee'){
+    var fc = Math.min(p.fuel, 18);
+    p.fuel -= fc;
+    msg = 'You burned ' + fc + ' fuel escaping the ambush.';
+  } else {
+    var bc = Math.min(p.credits, 250);
+    p.credits -= bc;
+    msg = 'Toll paid: ' + bc + ' cr. They let you pass.';
+  }
+  state.enc.msg = msg;
+  state.enc.resolved = true;
+  state.mode = 'market';
+  toast(msg);
+  checkEnd();
+}
+
+/* ---------------- end conditions ---------------- */
+function checkEnd(){
+  if(state.mode === 'win' || state.mode === 'lose') return;
+  var p = state.player;
+  if(p.credits >= 10000){ state.mode = 'win'; play('win'); return; }
+  if(p.fuel <= 0 && p.credits < 3 && totalCargo() === 0){
+    state.mode = 'lose';
+    play('lose');
+  }
+}
+
+/* ---------------- help overlay ---------------- */
+var helpEl = document.getElementById('help');
+var startBtn = document.getElementById('startBtn');
+function hideHelp(){ if(helpEl) helpEl.style.display = 'none'; }
+function showHelp(){ if(helpEl) helpEl.style.display = 'flex'; }
+if(startBtn){
+  startBtn.addEventListener('click', function(){
+    _startAudio();
+    reset();
+  });
+}
+
+/* ---------------- buttons ---------------- */
+var BTNS = [];
+function roundRect(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y);
+  ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r);
+  ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h);
+  ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r);
+  ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+function addBtn(x,y,w,h,label,fn,col,disabled){
+  if(!disabled) BTNS.push({x:x,y:y,w:w,h:h,fn:fn});
+  ctx.save();
+  ctx.fillStyle = disabled ? 'rgba(40,52,74,0.7)' : (col || 'rgba(48,86,150,0.92)');
+  roundRect(x,y,w,h,6); ctx.fill();
+  ctx.strokeStyle = disabled ? 'rgba(90,110,140,0.5)' : 'rgba(150,196,255,0.65)';
+  ctx.lineWidth = 1.5;
+  roundRect(x,y,w,h,6); ctx.stroke();
+  ctx.fillStyle = disabled ? '#6b7a93' : '#eaf2ff';
+  ctx.font = 'bold 13px ui-monospace,Menlo,monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + w/2, y + h/2 + 1);
+  ctx.restore();
+}
+
+/* ---------------- drawing: map ---------------- */
+function drawMap(){
+  var bg = sprite('bg_space');
+  if(bg && bg.complete && bg.naturalWidth > 0){
+    ctx.drawImage(bg, 0, 0, W, H);
+  } else {
+    var g = ctx.createLinearGradient(0,0,W,H);
+    g.addColorStop(0,'#080e1e'); g.addColorStop(0.5,'#0c1430'); g.addColorStop(1,'#070b18');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  }
+  ctx.fillStyle = 'rgba(6,10,22,0.35)';
+  ctx.fillRect(0,0,W,H);
+
+  var sys = state.systems;
+  var p = state.player;
+  var cur = sys[state.currentSystem];
+
+  // routes
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  for(var r=0;r<state.routes.length;r++){
+    var a = sys[state.routes[r][0]], b = sys[state.routes[r][1]];
+    var touchesCur = (a.id === state.currentSystem || b.id === state.currentSystem);
+    ctx.strokeStyle = touchesCur ? 'rgba(120,190,255,0.30)' : 'rgba(90,130,200,0.14)';
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // systems
+  for(var i=0;i<sys.length;i++){
+    var s = sys[i];
+    var cost = jumpCost(cur, s);
+    var reach = (s.id !== state.currentSystem) && (p.fuel >= cost);
+    var isCur = (s.id === state.currentSystem);
+    var pulse = 0.5 + 0.5*Math.sin(state.time*2.4 + i*0.9);
+
+    // glow
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var rad = isCur ? 46 : (reach ? 40 : 28);
+    var gg = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, rad);
+    if(isCur){
+      gg.addColorStop(0,'rgba(255,215,130,'+(0.42+0.14*pulse)+')');
+      gg.addColorStop(1,'rgba(255,170,60,0)');
+    } else if(reach){
+      gg.addColorStop(0,'rgba(110,255,190,'+(0.30+0.14*pulse)+')');
+      gg.addColorStop(1,'rgba(60,220,160,0)');
+    } else {
+      gg.addColorStop(0,'rgba(120,150,220,0.14)');
+      gg.addColorStop(1,'rgba(80,110,190,0)');
+    }
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(s.x, s.y, rad, 0, 6.2832); ctx.fill();
+    ctx.restore();
+
+    // reach ring
+    if(reach){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(120,255,200,'+(0.45+0.35*pulse)+')';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(s.x, s.y, 30 + pulse*2.5, 0, 6.2832); ctx.stroke();
+      ctx.restore();
+    }
+    if(isCur){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,215,130,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(s.x, s.y, 33, 0, 6.2832); ctx.stroke();
+      ctx.restore();
+    }
+
+    // icon
+    drawEntity(ICON_FOR[s.type], s.x, s.y, isCur ? 52 : 44, isCur ? 52 : 44, reach || isCur ? 1 : 0.72);
+
+    // label
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = 'bold 12px ui-monospace,Menlo,monospace';
+    ctx.fillStyle = isCur ? '#ffd98a' : (reach ? '#bfe8ff' : '#7d8fb2');
+    ctx.fillText(s.name, s.x, s.y + 26);
+    ctx.font = '10px ui-monospace,Menlo,monospace';
+    ctx.fillStyle = reach ? 'rgba(140,255,205,0.85)' : 'rgba(120,140,175,0.7)';
+    if(isCur) ctx.fillText('YOU ARE HERE', s.x, s.y + 41);
+    else ctx.fillText(cost + ' fuel', s.x, s.y + 41);
+    if(s.known && s.known.prices){
+      var kp = s.known.prices;
+      ctx.font = '9px ui-monospace,Menlo,monospace';
+      ctx.fillStyle = 'rgba(200,220,255,0.92)';
+      ctx.fillText('O' + kp.ore + '  F' + kp.food + '  L' + kp.luxuries, s.x, s.y + 54);
+      var ageTxt = s.known.age === 0 ? 'fresh' : (s.known.age + 'j old');
+      ctx.fillStyle = s.known.age === 0 ? 'rgba(140,255,170,0.92)' : 'rgba(255,200,120,0.78)';
+      ctx.fillText(ageTxt, s.x, s.y + 66);
+    }
+    ctx.restore();
+  }
+
+  // ship
+  var bob = Math.sin(state.time*2)*2.2;
+  drawEntity('ship', p.x, p.y + bob, 46, 46, 1);
+}
+
+/* ---------------- drawing: market ---------------- */
+function drawMarket(){
+  var bg = sprite('bg_space');
+  if(bg && bg.complete && bg.naturalWidth > 0){ ctx.drawImage(bg, 0, 0, W, H); }
+  else { ctx.fillStyle = '#070b18'; ctx.fillRect(0,0,W,H); }
+  ctx.fillStyle = 'rgba(5,9,20,0.72)';
+  ctx.fillRect(0,0,W,H);
+
+  var sys = state.systems[state.currentSystem];
+  var p = state.player;
+
+  var px = 90, py = 74, pw = 720, ph = 452;
+  ctx.save();
+  var g = ctx.createLinearGradient(px, py, px, py+ph);
+  g.addColorStop(0,'rgba(16,26,46,0.97)');
+  g.addColorStop(1,'rgba(9,15,30,0.97)');
+  ctx.fillStyle = g;
+  roundRect(px,py,pw,ph,14); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,170,255,0.45)';
+  ctx.lineWidth = 2;
+  roundRect(px,py,pw,ph,14); ctx.stroke();
+  ctx.restore();
+
+  // header
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 26px Georgia,serif';
+  ctx.fillText(sys.name + ' MARKET', px + 34, py + 44);
+  ctx.font = '12px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#7fb0ff';
+  ctx.fillText('CLASS ' + sys.type.toUpperCase() + '  ·  HOLD ' + totalCargo() + '/' + p.hold, px + 36, py + 72);
+  ctx.restore();
+
+  drawEntity(ICON_FOR[sys.type], px + pw - 62, py + 52, 56, 56, 0.95);
+
+  // column headers
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 11px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#5f7ba8';
+  ctx.fillText('COMMODITY', px + 40, py + 116);
+  ctx.fillText('PRICE', px + 250, py + 116);
+  ctx.fillText('IN HOLD', px + 340, py + 116);
+  ctx.textAlign = 'center';
+  ctx.fillText('TRADE', px + 540, py + 116);
+  ctx.restore();
+
+  // rows
+  for(var i=0;i<GOODS.length;i++){
+    var good = GOODS[i];
+    var price = sys.market[good];
+    var ry = py + 148 + i*72;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    roundRect(px+28, ry-26, pw-56, 56, 8); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.textAlign='left'; ctx.textBaseline='middle';
+    ctx.fillStyle = GOOD_COLOR[good];
+    ctx.font = 'bold 16px ui-monospace,Menlo,monospace';
+    ctx.fillText(GOOD_LABEL[good], px + 40, ry);
+    ctx.fillStyle = '#ffe9b0';
+    ctx.font = 'bold 16px ui-monospace,Menlo,monospace';
+    ctx.fillText(price + ' cr', px + 250, ry);
+    ctx.fillStyle = p.cargo[good] > 0 ? '#9fe8ff' : '#5f7ba8';
+    ctx.font = '15px ui-monospace,Menlo,monospace';
+    ctx.fillText(String(p.cargo[good]), px + 350, ry);
+    ctx.restore();
+
+    var canBuy = (p.credits >= price) && (totalCargo() < p.hold);
+    var canSell = p.cargo[good] > 0;
+    (function(gd){
+      addBtn(px + 440, ry - 17, 84, 34, 'BUY', function(){ buy(gd, 1); }, 'rgba(46,120,90,0.95)', !canBuy);
+      addBtn(px + 534, ry - 17, 84, 34, 'SELL', function(){ sell(gd, 1); }, 'rgba(140,90,40,0.95)', !canSell);
+    })(good);
+  }
+
+  // footer buttons
+  var fy = py + ph - 62;
+  addBtn(px + 34, fy, 190, 42, 'REFUEL  3 cr/unit', function(){ refuel(); }, 'rgba(48,86,150,0.95)', p.fuel >= p.maxFuel || p.credits < 3);
+  addBtn(px + 246, fy, 150, 42, 'STAR MAP', function(){ state.mode = 'map'; }, 'rgba(70,60,130,0.95)', false);
+
+  ctx.save();
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  ctx.font = '12px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#7fb0ff';
+  ctx.fillText('FUEL ' + Math.round(p.fuel) + '/' + p.maxFuel, px + pw - 34, fy + 21);
+  ctx.restore();
+}
+
+/* ---------------- drawing: encounter ---------------- */
+function drawEncounter(){
+  var bg = sprite('bg_space');
+  if(bg && bg.complete && bg.naturalWidth > 0){ ctx.drawImage(bg, 0, 0, W, H); }
+  else { ctx.fillStyle = '#0a0a14'; ctx.fillRect(0,0,W,H); }
+  ctx.fillStyle = 'rgba(30,4,8,0.62)';
+  ctx.fillRect(0,0,W,H);
+
+  var px = 150, py = 110, pw = 600, ph = 380;
+  ctx.save();
+  ctx.fillStyle = 'rgba(24,10,16,0.96)';
+  roundRect(px,py,pw,ph,14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,110,110,0.65)';
+  ctx.lineWidth = 2;
+  roundRect(px,py,pw,ph,14); ctx.stroke();
+  ctx.restore();
+
+  var pulse = 0.5 + 0.5*Math.sin(state.time*6);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var gg = ctx.createRadialGradient(W/2, py+120, 0, W/2, py+120, 130);
+  gg.addColorStop(0,'rgba(255,80,80,'+(0.16+0.12*pulse)+')');
+  gg.addColorStop(1,'rgba(255,40,40,0)');
+  ctx.fillStyle = gg;
+  ctx.beginPath(); ctx.arc(W/2, py+120, 130, 0, 6.2832); ctx.fill();
+  ctx.restore();
+
+  drawEntity('pirate', W/2, py + 118, 96, 96, 1);
+
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle = '#ff9a9a';
+  ctx.font = 'bold 26px Georgia,serif';
+  ctx.fillText('PIRATE AMBUSH', W/2, py + 200);
+  ctx.fillStyle = '#d8c0c0';
+  ctx.font = '13px ui-monospace,Menlo,monospace';
+  ctx.fillText('A raider has locked on. Choose now.', W/2, py + 228);
+  ctx.restore();
+
+  var p = state.player;
+  addBtn(px + 40, py + 268, 160, 46, 'FIGHT', function(){ resolveEncounter('fight'); }, 'rgba(150,50,50,0.95)', false);
+  addBtn(px + 220, py + 268, 160, 46, 'FLEE  -18 fuel', function(){ resolveEncounter('flee'); }, 'rgba(120,100,40,0.95)', false);
+  addBtn(px + 400, py + 268, 160, 46, 'BRIBE  -250 cr', function(){ resolveEncounter('bribe'); }, 'rgba(60,90,140,0.95)', p.credits < 1);
+
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font = '11px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#8f7a7a';
+  ctx.fillText('Fight: 55% salvage, else half your cargo.  Flee burns fuel.  Bribe pays a toll.', W/2, py + 340);
+  ctx.restore();
+}
+
+/* ---------------- drawing: HUD ---------------- */
+function drawHUD(){
+  var p = state.player;
+  ctx.save();
+  var g = ctx.createLinearGradient(0,0,0,58);
+  g.addColorStop(0,'rgba(8,14,28,0.96)');
+  g.addColorStop(1,'rgba(8,14,28,0.72)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,58);
+  ctx.strokeStyle = 'rgba(120,170,255,0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0,58); ctx.lineTo(W,58); ctx.stroke();
+
+  ctx.textAlign='left'; ctx.textBaseline='middle';
+
+  // credits
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 20px ui-monospace,Menlo,monospace';
+  ctx.fillText(String(p.credits), 20, 22);
+  ctx.fillStyle = '#7f8fb0';
+  ctx.font = '10px ui-monospace,Menlo,monospace';
+  ctx.fillText('CREDITS', 20, 42);
+
+  // fuel
+  var fx = 190;
+  ctx.fillStyle = '#7fd8ff';
+  ctx.font = 'bold 20px ui-monospace,Menlo,monospace';
+  ctx.fillText(Math.round(p.fuel) + '/' + p.maxFuel, fx, 22);
+  ctx.fillStyle = '#7f8fb0';
+  ctx.font = '10px ui-monospace,Menlo,monospace';
+  ctx.fillText('FUEL', fx, 42);
+  // fuel bar
+  var bw = 120, bh = 6, bx = fx, by = 48;
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  roundRect(bx, by, bw, bh, 3); ctx.fill();
+  var frac = Math.max(0, Math.min(1, p.fuel / p.maxFuel));
+  var fg = ctx.createLinearGradient(bx,0,bx+bw,0);
+  fg.addColorStop(0,'#3aa0ff'); fg.addColorStop(1,'#7ff0ff');
+  ctx.fillStyle = fg;
+  roundRect(bx, by, Math.max(2, bw*frac), bh, 3); ctx.fill();
+
+  // cargo
+  var cx = 400;
+  var tot = totalCargo();
+  ctx.fillStyle = tot >= p.hold ? '#ff9a9a' : '#9fe8ff';
+  ctx.font = 'bold 20px ui-monospace,Menlo,monospace';
+  ctx.fillText(tot + '/' + p.hold, cx, 22);
+  ctx.fillStyle = '#7f8fb0';
+  ctx.font = '10px ui-monospace,Menlo,monospace';
+  ctx.fillText('HOLD', cx, 42);
+  // cargo chips
+  var chipX = cx + 70;
+  for(var i=0;i<GOODS.length;i++){
+    var gd = GOODS[i];
+    ctx.fillStyle = GOOD_COLOR[gd];
+    ctx.font = 'bold 11px ui-monospace,Menlo,monospace';
+    ctx.fillText(GOOD_LABEL[gd].slice(0,3) + ' ' + p.cargo[gd], chipX, 22 + (i*0) );
+    chipX += 78;
+  }
+  ctx.fillStyle = '#7f8fb0';
+  ctx.font = '10px ui-monospace,Menlo,monospace';
+  ctx.fillText('CARGO', cx + 70, 42);
+
+  // location
+  var sys = state.systems[state.currentSystem];
+  if(sys){
+    ctx.textAlign='right';
+    ctx.fillStyle = '#c9d8f2';
+    ctx.font = 'bold 15px ui-monospace,Menlo,monospace';
+    ctx.fillText(sys.name, W - 20, 22);
+    ctx.fillStyle = '#7f8fb0';
+    ctx.font = '10px ui-monospace,Menlo,monospace';
+    ctx.fillText('DOCKED', W - 20, 42);
+  }
+  ctx.restore();
+
+  // bottom controls strip
+  ctx.save();
+  var bg2 = ctx.createLinearGradient(0,H-34,0,H);
+  bg2.addColorStop(0,'rgba(8,14,28,0.0)');
+  bg2.addColorStop(1,'rgba(8,14,28,0.92)');
+  ctx.fillStyle = bg2;
+  ctx.fillRect(0,H-34,W,34);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font = '11px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#8fa4c8';
+  var hint = (state.mode === 'map')
+    ? 'CLICK A GREEN-RINGED SYSTEM TO JUMP   ·   H = HELP   ·   R = RESTART'
+    : 'BUY LOW / SELL HIGH   ·   H = HELP   ·   R = RESTART';
+  ctx.fillText(hint, W/2, H - 16);
+  ctx.restore();
+
+  // toast
+  if(state.msgT > 0 && state.msg){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, state.msgT);
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font = 'bold 14px ui-monospace,Menlo,monospace';
+    var tw = ctx.measureText(state.msg).width + 34;
+    ctx.fillStyle = 'rgba(10,18,34,0.94)';
+    roundRect(W/2 - tw/2, H - 92, tw, 34, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,200,120,0.6)';
+    ctx.lineWidth = 1.5;
+    roundRect(W/2 - tw/2, H - 92, tw, 34, 8); ctx.stroke();
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText(state.msg, W/2, H - 75);
+    ctx.restore();
+  }
+}
+
+/* ---------------- drawing: end screens ---------------- */
+function drawEnd(win){
+  ctx.save();
+  ctx.fillStyle = win ? 'rgba(6,20,16,0.88)' : 'rgba(22,6,10,0.88)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle = win ? '#8ff0c0' : '#ff9a9a';
+  ctx.font = 'bold 44px Georgia,serif';
+  ctx.fillText(win ? 'TRADE EMPIRE' : 'BANKRUPT', W/2, 200);
+  ctx.fillStyle = '#c9d8f2';
+  ctx.font = '15px ui-monospace,Menlo,monospace';
+  ctx.fillText(win ? 'You turned 500 credits into a fortune.' : 'Out of fuel, out of credits, out of cargo.', W/2, 248);
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 22px ui-monospace,Menlo,monospace';
+  ctx.fillText('FINAL  ' + state.player.credits + ' CR', W/2, 300);
+  var a = 0.55 + 0.45*Math.sin(state.time*3);
+  ctx.fillStyle = 'rgba(255,217,138,'+a+')';
+  ctx.font = 'bold 17px ui-monospace,Menlo,monospace';
+  ctx.fillText('PRESS R TO TRADE AGAIN', W/2, 366);
+  ctx.restore();
+}
+
+/* ---------------- main draw ---------------- */
+function draw(){
+  BTNS = [];
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.clearRect(0,0,W,H);
+
+  if(state.mode === 'market'){ drawMarket(); }
+  else if(state.mode === 'encounter'){ drawEncounter(); }
+  else { drawMap(); }
+
+  drawHUD();
+
+  if(state.mode === 'win') drawEnd(true);
+  else if(state.mode === 'lose') drawEnd(false);
+
+  if(state.flash > 0){
+    ctx.save();
+    ctx.fillStyle = 'rgba(160,220,255,' + (state.flash*0.35) + ')';
+    ctx.fillRect(0,0,W,H);
+    ctx.restore();
+  }
+}
+
+/* ---------------- update ---------------- */
+function update(dt){
+  state.time += dt;
+  if(state.msgT > 0) state.msgT = Math.max(0, state.msgT - dt);
+  if(state.flash > 0) state.flash = Math.max(0, state.flash - dt*1.8);
+
+  var p = state.player;
+  var sys = state.systems[state.currentSystem];
+  if(sys){
+    var k = Math.min(1, dt*6);
+    p.x += (sys.x - p.x) * k;
+    p.y += (sys.y - p.y) * k;
+  }
+}
+
+/* ---------------- input ---------------- */
+function canvasPos(e){
+  var r = cvs.getBoundingClientRect();
+  var mx = (e.clientX - r.left) * (W / r.width);
+  var my = (e.clientY - r.top) * (H / r.height);
+  return {x:mx, y:my};
+}
+function tryClickSystem(mx,my){
+  var sys = state.systems;
+  var cur = sys[state.currentSystem];
+  var best = null, bestD = 1e9;
+  for(var i=0;i<sys.length;i++){
+    var s = sys[i];
+    var d = Math.sqrt((s.x-mx)*(s.x-mx) + (s.y-my)*(s.y-my));
+    if(d < 55 && d < bestD){ bestD = d; best = s; }
+  }
+  if(!best) return;
+  if(best.id === state.currentSystem){ state.mode = 'market'; return; }
+  var cost = jumpCost(cur, best);
+  if(state.player.fuel < cost){ toast('Not enough fuel — need ' + cost); return; }
+  jumpTo(best.id);
+}
+var _lastPtr = 0;
+function onPointer(e){
+  var now = Date.now();
+  if(now - _lastPtr < 40) return;
+  _lastPtr = now;
+  _startAudio();
+  if(state.mode === 'help'){ reset(); return; }
+  if(state.mode === 'win' || state.mode === 'lose') return;
+  var pos = canvasPos(e);
+  for(var i=BTNS.length-1;i>=0;i--){
+    var b = BTNS[i];
+    if(pos.x >= b.x && pos.x <= b.x+b.w && pos.y >= b.y && pos.y <= b.y+b.h){
+      b.fn();
+      return;
+    }
+  }
+  if(state.mode === 'map') tryClickSystem(pos.x, pos.y);
+}
+cvs.addEventListener('pointerdown', onPointer);
+cvs.addEventListener('click', onPointer);
+cvs.addEventListener('mousedown', onPointer);
+
+function onKey(e){
+  if(e.__handled) return;
+  e.__handled = true;
+  if(state.mode === 'help'){
+    if(e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD'){
+      e.preventDefault();
+      reset();
+      return;
+    }
+  }
+  if(e.code === 'KeyH'){
+    if(helpEl && helpEl.style.display !== 'none') hideHelp();
+    else showHelp();
+    return;
+  }
+  if(e.code === 'KeyR'){ reset(); return; }
+  if(state.mode === 'encounter'){
+    if(e.code === 'Digit1') resolveEncounter('fight');
+    else if(e.code === 'Digit2') resolveEncounter('flee');
+    else if(e.code === 'Digit3') resolveEncounter('bribe');
+  }
+  if(e.code === 'Escape' && state.mode === 'market') state.mode = 'map';
+}
+window.addEventListener('keydown', onKey);
+document.addEventListener('keydown', onKey);
+
+/* ---------------- sizing ---------------- */
+var DPR = 1;
+function fit(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W*DPR);
+  cvs.height = Math.round(H*DPR);
+  cvs.style.width = W + 'px';
+  cvs.style.height = H + 'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ---------------- loop ---------------- */
+var last = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  try{
+    if(!last) last = now;
+    var dt = (now - last)/1000;
+    last = now;
+    if(!isFinite(dt) || dt < 0) dt = 0;
+    if(dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+  }catch(err){
+    console.error(err);
+  }
+}
+
+buildWorld();
+state.player.x = state.systems[0].x;
+state.player.y = state.systems[0].y;
+state.mode = 'map';
+recordKnowledge(0);
+hideHelp();
+requestAnimationFrame(loop);
+loadAssets();
+
+})();
+</script>
+</body>
+</html>

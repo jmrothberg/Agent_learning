@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bramble Key</title>
+<style>
+  html,body { margin:0; padding:0; background:#0a0d14; color:#f4ecd8; overflow:hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { display:block; border-radius:10px; box-shadow:0 18px 60px rgba(0,0,0,.75), 0 0 0 1px rgba(255,255,255,.06); }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<script>
+(function(){
+"use strict";
+
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+const W = 800, H = 600, TILE = 40;
+let DPR = 1;
+
+function fit(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W * DPR);
+  cvs.height = Math.round(H * DPR);
+  const s = Math.min(1, (window.innerWidth * 0.96) / W, (window.innerHeight * 0.92) / H);
+  cvs.style.width = Math.round(W * s) + 'px';
+  cvs.style.height = Math.round(H * s) + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  hero_idle: './game_assets/hero_idle.png',
+  hero_walk: './game_assets/hero_walk.png',
+  npc_elder: './game_assets/npc_elder.png',
+  npc_villager: './game_assets/npc_villager.png',
+  enemy_goblin: './game_assets/enemy_goblin.png',
+  enemy_bat: './game_assets/enemy_bat.png',
+  item_key: './game_assets/item_key.png',
+  item_heart: './game_assets/item_heart.png',
+  prop_tree: './game_assets/prop_tree.png',
+  prop_house: './game_assets/prop_house.png',
+  tile_grass: './game_assets/tile_grass.png',
+  tile_path: './game_assets/tile_path.png',
+  tile_water: './game_assets/tile_water.png',
+  tile_dungeon_floor: './game_assets/tile_dungeon_floor.png',
+  tile_dungeon_wall: './game_assets/tile_dungeon_wall.png',
+  fx_slash: './game_assets/fx_slash.png'
+};
+
+async function loadAssets(){
+  const names = Object.keys(PATHS);
+  for (let i = 0; i < names.length; i++){
+    const name = names[i];
+    const img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+const _spriteCache = {};
+function sprite(key){
+  if (_spriteCache[key] !== undefined){
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit){
+      const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+      let best = 0, ties = [];
+      for (const n of names){
+        const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best){ best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1){
+        let tb = -1, tbHit = ties[0];
+        for (const n of ties){
+          const nn = norm(n); let sc2 = 0;
+          for (const t of toks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+          if (sc2 > tb){ tb = sc2; tbHit = n; }
+        }
+        hit = tbHit;
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady){ (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+function drawImg(key, cx, cy, w, h, flip){
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    if (flip){
+      ctx.save(); ctx.translate(cx, cy); ctx.scale(-1, 1);
+      ctx.drawImage(img, -w/2, -h/2, w, h); ctx.restore();
+    } else {
+      ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+    }
+    return true;
+  }
+  ctx.fillStyle = '#f0f'; ctx.fillRect(cx - w/2, cy - h/2, w, h);
+  ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+  ctx.fillText('MISSING ' + key, cx - w/2 + 2, cy);
+  return false;
+}
+
+const TILE_BASE = {
+  tile_grass: '#4a6b2e',
+  tile_path: '#b0925f',
+  tile_water: '#2f6f8f',
+  tile_dungeon_wall: '#2a2c38',
+  tile_dungeon_floor: '#3c3e4a'
+};
+function drawTile(key, x, y, s){
+  // Opaque base fill first so the ground is a continuous cover even where the
+  // tile PNG has transparent edges (prevents the black checkerboard / isolated
+  // grass patches and keeps the road a joined strip).
+  ctx.fillStyle = TILE_BASE[key] || '#3f5a2a';
+  ctx.fillRect(x, y, s + 1, s + 1);
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, x, y, s + 0.6, s + 0.6);
+}
+
+/* --- continuous ground painting -------------------------------------
+   The countryside must read as ONE grassy surface, not the same pale
+   tile stamp repeated per square. So the base colour comes from a smooth
+   position-based noise (no per-tile banding / stripes), and the tile PNG
+   is laid over it at low alpha with a per-tile flip + rotation + offset
+   so no two squares show an identical stamp. Tiny hashed grain flecks
+   add natural variation. */
+function hash2(x, y, s){
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function smoothNoise(x, y, s){
+  return (Math.sin(x * 0.021 + s * 1.7) + Math.sin(y * 0.017 + s * 3.1) +
+          Math.sin((x + y) * 0.011 + s * 5.3)) / 3;
+}
+function groundGrain(tx, ty, px, py, dark, light){
+  for (let i = 0; i < 3; i++){
+    const sx = px + hash2(tx * 7 + i, ty * 13 + i, 11) * (TILE - 5);
+    const sy = py + hash2(tx * 3 + i, ty * 5 + i, 17) * (TILE - 5);
+    const w = 2 + hash2(tx + i, ty + i, 23) * 3;
+    ctx.fillStyle = hash2(tx + i * 5, ty + i * 3, 29) > 0.5 ? dark : light;
+    ctx.fillRect(sx, sy, w, w * 0.7);
+  }
+}
+function drawGrassTile(tx, ty, px, py){
+  const n = smoothNoise(px, py, 1);
+  const r = Math.round(76 + n * 9);
+  const g = Math.round(112 + n * 12);
+  const b = Math.round(52 + n * 8);
+  ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
+  ctx.fillRect(px, py, TILE + 1, TILE + 1);
+
+  const img = sprite('tile_grass');
+  if (img && img.complete && img.naturalWidth > 0){
+    const h1 = hash2(tx, ty, 3), h2 = hash2(tx, ty, 5), h3 = hash2(tx, ty, 7);
+    ctx.save();
+    ctx.globalAlpha = 0.24 + h2 * 0.20;
+    ctx.translate(px + TILE / 2 + (h1 - 0.5) * 7, py + TILE / 2 + (h3 - 0.5) * 7);
+    if (h2 > 0.5) ctx.scale(-1, 1);
+    ctx.rotate(Math.floor(h3 * 4) * (Math.PI / 2));
+    const s = TILE + 4;
+    ctx.drawImage(img, -s / 2, -s / 2, s, s);
+    ctx.restore();
+  }
+  groundGrain(tx, ty, px, py, 'rgba(34,58,26,0.22)', 'rgba(158,198,116,0.16)');
+}
+function drawPathTile(tx, ty, px, py, map){
+  const n = smoothNoise(px + 40, py + 40, 2);
+  const r = Math.round(178 + n * 7);
+  const g = Math.round(150 + n * 6);
+  const b = Math.round(104 + n * 5);
+  ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
+  ctx.fillRect(px, py, TILE + 1, TILE + 1);
+
+  const img = sprite('tile_path');
+  if (img && img.complete && img.naturalWidth > 0){
+    const h1 = hash2(tx, ty, 13), h2 = hash2(tx, ty, 19);
+    ctx.save();
+    ctx.globalAlpha = 0.28 + h2 * 0.16;
+    const ox = (h1 - 0.5) * 5, oy = (h2 - 0.5) * 5;
+    if (h1 > 0.5){
+      ctx.translate(px + TILE / 2 + ox, py + TILE / 2 + oy);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, -TILE / 2 - 1, -TILE / 2 - 1, TILE + 2, TILE + 2);
+    } else {
+      ctx.drawImage(img, px + ox, py + oy, TILE + 2, TILE + 2);
+    }
+    ctx.restore();
+  }
+  groundGrain(tx, ty, px, py, 'rgba(120,96,58,0.20)', 'rgba(226,206,166,0.16)');
+
+  // Feather the verge so the road blends into the grass instead of a hard seam.
+  const isPath = function(x, y){
+    if (x < 0 || y < 0 || x >= map.w || y >= map.h) return true;
+    const v = map.t[y * map.w + x];
+    return v === 1 || v === 5 || v === 6;
+  };
+  const F = 9;
+  ctx.save();
+  if (!isPath(tx, ty - 1)){
+    const gr = ctx.createLinearGradient(px, py, px, py + F);
+    gr.addColorStop(0, 'rgba(76,112,52,0.80)'); gr.addColorStop(1, 'rgba(76,112,52,0)');
+    ctx.fillStyle = gr; ctx.fillRect(px, py, TILE, F);
+  }
+  if (!isPath(tx, ty + 1)){
+    const gr = ctx.createLinearGradient(px, py + TILE, px, py + TILE - F);
+    gr.addColorStop(0, 'rgba(76,112,52,0.80)'); gr.addColorStop(1, 'rgba(76,112,52,0)');
+    ctx.fillStyle = gr; ctx.fillRect(px, py + TILE - F, TILE, F);
+  }
+  if (!isPath(tx - 1, ty)){
+    const gr = ctx.createLinearGradient(px, py, px + F, py);
+    gr.addColorStop(0, 'rgba(76,112,52,0.80)'); gr.addColorStop(1, 'rgba(76,112,52,0)');
+    ctx.fillStyle = gr; ctx.fillRect(px, py, F, TILE);
+  }
+  if (!isPath(tx + 1, ty)){
+    const gr = ctx.createLinearGradient(px + TILE, py, px + TILE - F, py);
+    gr.addColorStop(0, 'rgba(76,112,52,0.80)'); gr.addColorStop(1, 'rgba(76,112,52,0)');
+    ctx.fillStyle = gr; ctx.fillRect(px + TILE - F, py, F, TILE);
+  }
+  ctx.restore();
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+window.__audioEvents = window.__audioEvents || [];
+function loadSounds(){
+  const entries = [
+    ['sword', './game_sounds/sword.ogg', false],
+    ['hit', './game_sounds/hit.ogg', false],
+    ['pickup', './game_sounds/pickup.ogg', false],
+    ['hurt', './game_sounds/hurt.ogg', false],
+    ['talk', './game_sounds/talk.ogg', false],
+    ['win', './game_sounds/win.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const e of entries){
+    const a = new Audio(e[1]);
+    a.loop = e[2];
+    a.preload = 'auto';
+    SOUNDS[e[0]] = a;
+  }
+}
+loadSounds();
+
+function play(name){
+  const base = SOUNDS[name];
+  if (!base) return;
+  try {
+    window.__audioEvents.push({ t: performance.now(), src: name, kind: 'sfx' });
+  } catch(e){}
+  if (base.loop){ base.play().catch(function(){}); return; }
+  const inst = base.cloneNode();
+  inst.volume = base.volume;
+  inst.play().catch(function(){});
+}
+
+let _audioStarted = false;
+function _startAudio(){
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) { SOUNDS.music.volume = 0.35; SOUNDS.music.play().catch(function(){}); }
+}
+window.addEventListener('keydown', _startAudio, { once: true });
+window.addEventListener('pointerdown', _startAudio, { once: true });
+
+/* ---------------- helpers ---------------- */
+function mulberry32(a){
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+
+/* ---------------- state ---------------- */
+const state = {
+  scene: 'play',
+  intro: true,
+  showHelp: false,
+  dialogue: null,
+  map: 'country',
+  maps: {},
+  enemies: [],
+  pickups: [],
+  npcs: [],
+  camera: { x: 0, y: 0 },
+  quest: 'start',
+  time: 0,
+  transitionCd: 0,
+  msg: '',
+  msgT: 0,
+  shake: 0,
+  win: false,
+  over: false,
+  player: {
+    x: 0, y: 0, dir: 1, facing: { x: 1, y: 0 },
+    hp: 5, maxHp: 5, swing: 0, swingCd: 0, swingCount: 0,
+    invuln: 0, hasKey: false, walkT: 0, moving: false, swingHits: new Set()
+  }
+};
+window.state = state;
+window.gameState = state;
+
+/* ---------------- map generation ---------------- */
+function findWalkable(map, tx, ty){
+  for (let r = 0; r < 10; r++){
+    for (let dy = -r; dy <= r; dy++){
+      for (let dx = -r; dx <= r; dx++){
+        const x = tx + dx, y = ty + dy;
+        if (x < 0 || y < 0 || x >= map.w || y >= map.h) continue;
+        const v = map.t[y * map.w + x];
+        if (map.kind === 'country'){ if (v === 0 || v === 1) return { x: x, y: y }; }
+        else if (v === 0) return { x: x, y: y };
+      }
+    }
+  }
+  return { x: tx, y: ty };
+}
+
+function buildCountry(){
+  const w = 40, h = 30;
+  const t = new Uint8Array(w * h);
+  const I = (x, y) => y * w + x;
+
+  for (let x = 2; x < 38; x++) t[I(x, 15)] = 1;
+  for (let y = 4; y < 27; y++) t[I(20, y)] = 1;
+
+  for (let y = 0; y < h; y++){
+    for (let x = 0; x < w; x++){
+      const dx = (x - 31) / 4.6, dy = (y - 23) / 3.2;
+      if (dx * dx + dy * dy <= 1) t[I(x, y)] = 2;
+    }
+  }
+
+  const houses = [[15, 11], [23, 11], [15, 18], [23, 18]];
+  for (const hh of houses){
+    for (let y = hh[1]; y < hh[1] + 2; y++)
+      for (let x = hh[0]; x < hh[0] + 2; x++) t[I(x, y)] = 4;
+  }
+
+  const rnd = mulberry32(20240617);
+  for (let i = 0; i < 320; i++){
+    const x = 1 + Math.floor(rnd() * (w - 2));
+    const y = 1 + Math.floor(rnd() * (h - 2));
+    if (t[I(x, y)] !== 0) continue;
+    if (Math.abs(x - 20) <= 1) continue;
+    if (Math.abs(x - 20) <= 2 && Math.abs(y - 20) <= 2) continue;
+    t[I(x, y)] = 3;
+  }
+
+  const clear = [[20,20],[19,20],[21,20],[20,19],[20,21],
+                 [17,14],[16,14],[18,14],[17,13],[17,15],
+                 [23,14],[22,14],[24,14],[23,13],[23,15],
+                 [35,16],[34,16],[36,16],[35,14],[34,14],[36,14],
+                 [19,3],[21,3],[20,4],[20,2]];
+  for (const c of clear){ if (t[I(c[0], c[1])] === 3) t[I(c[0], c[1])] = 0; }
+
+  t[I(20, 3)] = 5;
+  t[I(35, 15)] = 6;
+
+  const map = { w: w, h: h, t: t, kind: 'country', houses: houses, enemies: [], pickups: [], npcs: [], torches: [] };
+
+  const elderPos = findWalkable(map, 17, 14);
+  const villPos = findWalkable(map, 23, 14);
+  map.npcs.push({ id: 'elder', name: 'Elder Rowan', art: 'npc_elder',
+    x: elderPos.x * TILE + TILE/2, y: elderPos.y * TILE + TILE/2, lines: [] });
+  map.npcs.push({ id: 'villager', name: 'Mira', art: 'npc_villager',
+    x: villPos.x * TILE + TILE/2, y: villPos.y * TILE + TILE/2,
+    lines: ["The pond is lovely this time of year.", "Goblins have been digging near the Old Well. Take your sword!"] });
+
+  const gobSpots = [[9, 8], [30, 9], [11, 24], [28, 6]];
+  for (const gs of gobSpots){
+    const p = findWalkable(map, gs[0], gs[1]);
+    map.enemies.push(makeGoblin(p.x * TILE + TILE/2, p.y * TILE + TILE/2));
+  }
+
+  const heartSpots = [[13, 20], [33, 12]];
+  for (const hs of heartSpots){
+    const p = findWalkable(map, hs[0], hs[1]);
+    map.pickups.push({ type: 'heart', x: p.x * TILE + TILE/2, y: p.y * TILE + TILE/2, t: Math.random() * 6, taken: false });
+  }
+  return map;
+}
+
+function makeGoblin(x, y){
+  return { type: 'goblin', art: 'enemy_goblin', x: x, y: y, hp: 2, maxHp: 2, speed: 76, r: 14,
+    kx: 0, ky: 0, flash: 0, wanderT: 0, wx: 1, wy: 0, dead: false, bob: Math.random() * 6 };
+}
+function makeBat(x, y){
+  return { type: 'bat', art: 'enemy_bat', x: x, y: y, hp: 1, maxHp: 1, speed: 92, r: 12,
+    kx: 0, ky: 0, flash: 0, wanderT: 0, wx: 1, wy: 0, dead: false, bob: Math.random() * 6 };
+}
+
+function buildDungeon(){
+  const w = 32, h = 24;
+  const t = new Uint8Array(w * h).fill(1);
+  const I = (x, y) => y * w + x;
+  const rnd = mulberry32(90210);
+  const rooms = [];
+  let attempts = 0;
+  while (rooms.length < 6 && attempts < 600){
+    attempts++;
+    const rw = 4 + Math.floor(rnd() * 4);
+    const rh = 3 + Math.floor(rnd() * 3);
+    const rx = 1 + Math.floor(rnd() * (w - rw - 2));
+    const ry = 1 + Math.floor(rnd() * (h - rh - 2));
+    let ok = true;
+    for (const r of rooms){
+      if (rx < r.x + r.w + 1 && rx + rw + 1 > r.x && ry < r.y + r.h + 1 && ry + rh + 1 > r.y){ ok = false; break; }
+    }
+    if (!ok) continue;
+    rooms.push({ x: rx, y: ry, w: rw, h: rh, cx: rx + (rw >> 1), cy: ry + (rh >> 1) });
+  }
+  if (rooms.length < 2){
+    rooms.length = 0;
+    rooms.push({ x: 2, y: 2, w: 6, h: 5, cx: 5, cy: 4 });
+    rooms.push({ x: 20, y: 15, w: 6, h: 5, cx: 23, cy: 17 });
+  }
+
+  for (const r of rooms)
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) t[I(x, y)] = 0;
+
+  for (let i = 1; i < rooms.length; i++){
+    const a = rooms[i - 1], b = rooms[i];
+    let x = a.cx, y = a.cy;
+    let guard = 0;
+    while (x !== b.cx && guard++ < 200){
+      x += x < b.cx ? 1 : -1;
+      t[I(x, y)] = 0;
+      if (y + 1 < h) t[I(x, y + 1)] = 0;
+    }
+    guard = 0;
+    while (y !== b.cy && guard++ < 200){
+      y += y < b.cy ? 1 : -1;
+      t[I(x, y)] = 0;
+      if (x + 1 < w) t[I(x + 1, y)] = 0;
+    }
+  }
+
+  const entrance = { x: rooms[0].cx, y: rooms[0].cy };
+  const keyRoom = rooms[rooms.length - 1];
+
+  const map = { w: w, h: h, t: t, kind: 'dungeon', houses: [], enemies: [], pickups: [], npcs: [], torches: [], entrance: entrance };
+
+  for (let i = 0; i < rooms.length; i++){
+    const r = rooms[i];
+    map.torches.push({ x: (r.x + 0.5) * TILE, y: (r.y + 0.5) * TILE, p: Math.random() * 6 });
+    map.torches.push({ x: (r.x + r.w - 0.5) * TILE, y: (r.y + 0.5) * TILE, p: Math.random() * 6 });
+  }
+
+  for (let i = 1; i < rooms.length; i++){
+    const r = rooms[i];
+    const cx = r.cx * TILE + TILE / 2, cy = r.cy * TILE + TILE / 2;
+    if (i % 2 === 1) map.enemies.push(makeGoblin(cx, cy));
+    else map.enemies.push(makeBat(cx, cy - 10));
+    if (i === 2) map.enemies.push(makeBat(cx + 24, cy + 20));
+  }
+
+  map.pickups.push({ type: 'key', x: keyRoom.cx * TILE + TILE / 2, y: keyRoom.cy * TILE + TILE / 2, t: 0, taken: false });
+  if (rooms.length > 2){
+    const hr = rooms[1];
+    map.pickups.push({ type: 'heart', x: hr.cx * TILE + TILE / 2, y: (hr.cy + 1) * TILE + TILE / 2, t: 1, taken: false });
+  }
+  return map;
+}
+
+/* ---------------- collision ---------------- */
+function solidAt(map, px, py){
+  const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+  if (tx < 0 || ty < 0 || tx >= map.w || ty >= map.h) return true;
+  const v = map.t[ty * map.w + tx];
+  if (map.kind === 'country'){
+    if (v === 2 || v === 3 || v === 4) return true;
+    if (v === 5) return !state.player.hasKey;
+    return false;
+  }
+  return v === 1;
+}
+function canBeAt(map, x, y, r){
+  return !solidAt(map, x - r, y - r) && !solidAt(map, x + r, y - r) &&
+         !solidAt(map, x - r, y + r) && !solidAt(map, x + r, y + r);
+}
+function moveEntity(map, e, dx, dy, r){
+  if (dx){
+    const nx = e.x + dx;
+    if (canBeAt(map, nx, e.y, r)) e.x = nx;
+  }
+  if (dy){
+    const ny = e.y + dy;
+    if (canBeAt(map, e.x, ny, r)) e.y = ny;
+  }
+}
+
+/* ---------------- input ---------------- */
+const keys = Object.create(null);
+
+window.addEventListener('keydown', function(e){
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].indexOf(e.code) >= 0) e.preventDefault();
+  const first = !keys[e.code];
+  keys[e.code] = true;
+
+  if (state.intro) state.intro = false;
+
+  if (e.code === 'KeyR'){ reset(); return; }
+  if (e.code === 'KeyH'){ state.showHelp = !state.showHelp; return; }
+  if (e.code === 'Escape'){ state.showHelp = false; state.dialogue = null; return; }
+  if (state.win || state.over) return;
+
+  if (e.code === 'KeyZ' || e.code === 'Space'){ if (first) trySwing(); }
+  if (e.code === 'Enter' || e.code === 'KeyE' || e.code === 'NumpadEnter'){ if (first) interact(); }
+}, { passive: false });
+
+window.addEventListener('keyup', function(e){ keys[e.code] = false; });
+
+cvs.addEventListener('pointerdown', function(){
+  if (state.intro){ state.intro = false; return; }
+  if (state.win || state.over) return;
+  if (state.dialogue){ interact(); return; }
+  trySwing();
+});
+
+/* ---------------- actions ---------------- */
+function trySwing(){
+  const p = state.player;
+  if (p.swingCd > 0 || state.win || state.over) return;
+  p.swing = 0.34;
+  p.swingCd = 0.42;
+  p.swingCount++;
+  p.swingHits = new Set();
+  play('sword');
+}
+
+function setMsg(m){ state.msg = m; state.msgT = 3.2; }
+
+function elderLines(){
+  if (state.quest === 'start') return [
+    "Traveler! The Bramble Gate to the north is sealed with living thorns.",
+    "Its key was lost in the Old Well, east along the road. Goblins nest down there now.",
+    "Bring back the Bramble Key and the gate will open for you."
+  ];
+  if (state.quest === 'seek') return [
+    "The Old Well is east along the road, past the pond.",
+    "Take your sword. The goblins will not hand it over."
+  ];
+  if (state.quest === 'return') return [
+    "You have the Key! The Bramble Gate is north, at the end of the road.",
+    "Go quickly, hero."
+  ];
+  return ["The gate is open. The road north is yours."];
+}
+
+function interact(){
+  if (state.dialogue){
+    state.dialogue.i++;
+    if (state.dialogue.i >= state.dialogue.lines.length){
+      const d = state.dialogue;
+      state.dialogue = null;
+      if (d.onEnd) d.onEnd();
+    } else {
+      play('talk');
+    }
+    return;
+  }
+  const p = state.player;
+  let best = null, bd = 78;
+  for (const n of state.npcs){
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < bd){ bd = d; best = n; }
+  }
+  if (!best) return;
+  const lines = best.id === 'elder' ? elderLines() : best.lines;
+  state.dialogue = {
+    name: best.name,
+    lines: lines,
+    i: 0,
+    onEnd: best.id === 'elder' ? function(){
+      if (state.quest === 'start'){ state.quest = 'seek'; setMsg('Quest: find the Bramble Key in the Old Well (east).'); }
+    } : null
+  };
+  play('talk');
+}
+
+/* ---------------- map transition ---------------- */
+function enterMap(name, tx, ty){
+  state.map = name;
+  const m = state.maps[name];
+  state.enemies = m.enemies;
+  state.pickups = m.pickups;
+  state.npcs = m.npcs;
+  const p = state.player;
+  p.x = tx * TILE + TILE / 2;
+  p.y = ty * TILE + TILE / 2;
+  p.swing = 0;
+  state.transitionCd = 0.9;
+}
+
+/* ---------------- reset ---------------- */
+function reset(){
+  state.maps.country = buildCountry();
+  state.maps.dungeon = buildDungeon();
+  state.map = 'country';
+  const p = state.player;
+  p.x = 20 * TILE + TILE / 2;
+  p.y = 20 * TILE + TILE / 2;
+  p.hp = 5; p.maxHp = 5;
+  p.swing = 0; p.swingCd = 0; p.swingCount = 0; p.invuln = 0;
+  p.hasKey = false; p.dir = 1; p.facing = { x: 1, y: 0 };
+  p.walkT = 0; p.moving = false; p.swingHits = new Set();
+  p.tx = Math.floor(p.x / TILE); p.ty = Math.floor(p.y / TILE);
+  state.quest = 'start';
+  state.win = false; state.over = false;
+  state.dialogue = null; state.showHelp = false;
+  state.intro = true;
+  state.transitionCd = 0;
+  state.msg = ''; state.msgT = 0; state.time = 0; state.shake = 0;
+  state.camera.x = 0; state.camera.y = 0;
+  state.enemies = state.maps.country.enemies;
+  state.pickups = state.maps.country.pickups;
+  state.npcs = state.maps.country.npcs;
+}
+window.game = { reset: reset };
+
+/* ---------------- update ---------------- */
+function damageEnemy(e, fx, fy){
+  e.hp--;
+  e.flash = 0.18;
+  e.kx = fx * 300;
+  e.ky = fy * 300;
+  state.shake = Math.max(state.shake, 6);
+  play('hit');
+  if (e.hp <= 0){
+    e.dead = true;
+    if (Math.random() < 0.45){
+      state.pickups.push({ type: 'heart', x: e.x, y: e.y, t: Math.random() * 6, taken: false });
+    }
+  }
+}
+
+function update(dt){
+  state.time += dt;
+  if (state.msgT > 0) state.msgT -= dt;
+  if (state.transitionCd > 0) state.transitionCd -= dt;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 34);
+
+  const p = state.player;
+  const map = state.maps[state.map];
+  if (!map) return;
+
+  if (state.win || state.over){ updateCamera(map); return; }
+
+  if (p.swing > 0) p.swing -= dt;
+  if (p.swingCd > 0) p.swingCd -= dt;
+  if (p.invuln > 0) p.invuln -= dt;
+
+  /* --- player movement --- */
+  let mx = 0, my = 0;
+  if (keys.ArrowLeft || keys.KeyA) mx -= 1;
+  if (keys.ArrowRight || keys.KeyD) mx += 1;
+  if (keys.ArrowUp || keys.KeyW) my -= 1;
+  if (keys.ArrowDown || keys.KeyS) my += 1;
+
+  const SPEED = 148;
+  if (mx || my){
+    const l = Math.hypot(mx, my);
+    mx /= l; my /= l;
+    if (Math.abs(mx) > Math.abs(my)) p.facing = { x: mx > 0 ? 1 : -1, y: 0 };
+    else p.facing = { x: 0, y: my > 0 ? 1 : -1 };
+    if (p.facing.x !== 0) p.dir = p.facing.x;
+    moveEntity(map, p, mx * SPEED * dt, my * SPEED * dt, 11);
+    p.walkT += dt;
+    p.moving = true;
+  } else {
+    p.moving = false;
+  }
+
+  /* derived tile coordinates (real runtime state, used by checks & triggers) */
+  p.tx = Math.floor(p.x / TILE);
+  p.ty = Math.floor(p.y / TILE);
+
+  /* --- sword hits --- */
+  if (p.swing > 0){
+    const hx = p.x + p.facing.x * 30;
+    const hy = p.y + p.facing.y * 30;
+    for (const e of state.enemies){
+      if (e.dead || p.swingHits.has(e)) continue;
+      const dx = e.x - hx, dy = e.y - hy;
+      if (dx * dx + dy * dy < 42 * 42){
+        p.swingHits.add(e);
+        damageEnemy(e, p.facing.x || (dx > 0 ? 1 : -1), p.facing.y || (dy > 0 ? 1 : -1));
+      }
+    }
+  }
+
+  /* --- enemies --- */
+  for (let i = state.enemies.length - 1; i >= 0; i--){
+    const e = state.enemies[i];
+    if (e.dead){ state.enemies.splice(i, 1); continue; }
+    if (e.flash > 0) e.flash -= dt;
+    e.bob += dt * 6;
+
+    if (Math.abs(e.kx) > 2 || Math.abs(e.ky) > 2){
+      moveEntity(map, e, e.kx * dt, e.ky * dt, e.r);
+      e.kx *= 0.86; e.ky *= 0.86;
+    } else {
+      const dx = p.x - e.x, dy = p.y - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (e.type === 'goblin'){
+        if (d < 300){
+          moveEntity(map, e, (dx / d) * e.speed * dt, (dy / d) * e.speed * dt, e.r);
+        } else {
+          e.wanderT -= dt;
+          if (e.wanderT <= 0){
+            e.wanderT = 0.7 + Math.random() * 1.0;
+            const a = Math.random() * Math.PI * 2;
+            e.wx = Math.cos(a); e.wy = Math.sin(a);
+          }
+          const ox = e.x, oy = e.y;
+          moveEntity(map, e, e.wx * e.speed * 0.55 * dt, e.wy * e.speed * 0.55 * dt, e.r);
+          if (Math.abs(e.x - ox) < 0.01 && Math.abs(e.y - oy) < 0.01) e.wanderT = 0;
+        }
+      } else {
+        const t = state.time * 2.4 + e.bob;
+        const px = -dy / d, py = dx / d;
+        const vx = (dx / d) * e.speed * 0.75 + px * Math.cos(t) * 55;
+        const vy = (dy / d) * e.speed * 0.75 + py * Math.cos(t) * 55;
+        moveEntity(map, e, vx * dt, vy * dt, e.r);
+      }
+    }
+
+    /* contact damage */
+    if (p.invuln <= 0){
+      const cdx = p.x - e.x, cdy = p.y - e.y;
+      if (cdx * cdx + cdy * cdy < 28 * 28){
+        p.hp--;
+        p.invuln = 1.05;
+        state.shake = Math.max(state.shake, 9);
+        play('hurt');
+        const cd = Math.hypot(cdx, cdy) || 1;
+        moveEntity(map, p, (cdx / cd) * 26, (cdy / cd) * 26, 11);
+        if (p.hp <= 0){ p.hp = 0; state.over = true; }
+      }
+    }
+  }
+
+  /* --- pickups --- */
+  for (let i = state.pickups.length - 1; i >= 0; i--){
+    const it = state.pickups[i];
+    if (it.taken){ state.pickups.splice(i, 1); continue; }
+    it.t += dt;
+    const dx = p.x - it.x, dy = p.y - it.y;
+    if (dx * dx + dy * dy < 30 * 30){
+      it.taken = true;
+      state.pickups.splice(i, 1);
+      play('pickup');
+      if (it.type === 'heart'){
+        p.hp = Math.min(p.maxHp, p.hp + 1);
+        setMsg('Found a Heart!');
+      } else if (it.type === 'key'){
+        p.hasKey = true;
+        state.quest = 'return';
+        setMsg('You found the Bramble Key! Return to the Bramble Gate (north).');
+      }
+    }
+  }
+
+  /* --- tile triggers --- */
+  const ptx = Math.floor(p.x / TILE), pty = Math.floor(p.y / TILE);
+  if (ptx >= 0 && pty >= 0 && ptx < map.w && pty < map.h){
+    const tv = map.t[pty * map.w + ptx];
+    if (map.kind === 'country'){
+      if (tv === 5 && p.hasKey){ state.win = true; play('win'); }
+      else if (tv === 6 && state.transitionCd <= 0){
+        const dm = state.maps.dungeon;
+        enterMap('dungeon', dm.entrance.x, dm.entrance.y);
+        setMsg('The Old Well — torchlit tunnels below.');
+      }
+    } else {
+      if (map.entrance && ptx === map.entrance.x && pty === map.entrance.y && state.transitionCd <= 0){
+        enterMap('country', 35, 16);
+        setMsg('Back in the countryside.');
+      }
+    }
+  }
+
+  updateCamera(map);
+}
+
+function updateCamera(map){
+  const p = state.player;
+  const mw = map.w * TILE, mh = map.h * TILE;
+  state.camera.x = clamp(p.x - W / 2, 0, Math.max(0, mw - W));
+  state.camera.y = clamp(p.y - H / 2, 0, Math.max(0, mh - H));
+}
+
+/* ---------------- draw ---------------- */
+function drawShadow(x, y, w, h, a){
+  ctx.save();
+  ctx.globalAlpha = a === undefined ? 0.28 : a;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(x, y, w, h, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawWorld(){
+  const map = state.maps[state.map];
+  if (!map) return;
+  const cam = state.camera;
+  const p = state.player;
+
+  const sh = state.shake;
+  const shx = sh > 0 ? Math.sin(state.time * 61) * sh : 0;
+  const shy = sh > 0 ? Math.cos(state.time * 53) * sh * 0.7 : 0;
+  ctx.save();
+  ctx.translate(-cam.x + shx, -cam.y + shy);
+
+  // Fill the whole visible ground with an opaque base before drawing tiles so
+  // no black background can ever show through between tiles.
+  ctx.fillStyle = map.kind === 'dungeon' ? '#1a1c26' : '#4a6b2e';
+  ctx.fillRect(cam.x, cam.y, W, H);
+
+  const tx0 = Math.max(0, Math.floor(cam.x / TILE));
+  const tx1 = Math.min(map.w - 1, Math.floor((cam.x + W) / TILE));
+  const ty0 = Math.max(0, Math.floor(cam.y / TILE));
+  const ty1 = Math.min(map.h - 1, Math.floor((cam.y + H) / TILE));
+
+  /* ground tiles */
+  for (let y = ty0; y <= ty1; y++){
+    for (let x = tx0; x <= tx1; x++){
+      const v = map.t[y * map.w + x];
+      const px = x * TILE, py = y * TILE;
+      if (map.kind === 'dungeon'){
+        drawTile(v === 1 ? 'tile_dungeon_wall' : 'tile_dungeon_floor', px, py, TILE);
+      } else if (v === 2){
+        drawTile('tile_water', px, py, TILE);
+      } else if (v === 1 || v === 5 || v === 6){
+        drawPathTile(x, y, px, py, map);
+      } else {
+        drawGrassTile(x, y, px, py);
+      }
+    }
+  }
+
+  /* water shimmer */
+  if (map.kind === 'country'){
+    ctx.save();
+    ctx.globalAlpha = 0.10 + Math.sin(state.time * 1.6) * 0.05;
+    ctx.fillStyle = '#bfe9ff';
+    for (let y = ty0; y <= ty1; y++){
+      for (let x = tx0; x <= tx1; x++){
+        if (map.t[y * map.w + x] === 2){
+          ctx.fillRect(x * TILE + 6, y * TILE + 10 + Math.sin(state.time * 2 + x) * 4, TILE - 12, 3);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  /* trees */
+  if (map.kind === 'country'){
+    for (let y = ty0; y <= ty1; y++){
+      for (let x = tx0; x <= tx1; x++){
+        if (map.t[y * map.w + x] === 3){
+          const cx = x * TILE + TILE / 2, cy = y * TILE + TILE / 2;
+          drawShadow(cx, cy + 16, 20, 8, 0.22);
+          drawImg('prop_tree', cx, cy - 4, TILE * 1.75, TILE * 1.75);
+        }
+      }
+    }
+    /* houses */
+    for (const hh of map.houses){
+      const cx = (hh[0] + 1) * TILE, cy = (hh[1] + 1) * TILE;
+      drawShadow(cx, cy + 26, 46, 14, 0.25);
+      drawImg('prop_house', cx, cy - 6, TILE * 2.7, TILE * 2.7);
+    }
+  }
+
+  /* gate */
+  if (map.kind === 'country'){
+    for (let y = ty0; y <= ty1; y++){
+      for (let x = tx0; x <= tx1; x++){
+        if (map.t[y * map.w + x] === 5){
+          const gx = x * TILE + TILE / 2, gy = y * TILE + TILE / 2;
+          const open = p.hasKey;
+          const col = open ? '120,255,170' : '255,196,80';
+          const pulse = 0.45 + Math.sin(state.time * 3) * 0.15;
+          const g = ctx.createRadialGradient(gx, gy, 4, gx, gy, 74);
+          g.addColorStop(0, 'rgba(' + col + ',' + pulse + ')');
+          g.addColorStop(1, 'rgba(' + col + ',0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(gx - 74, gy - 74, 148, 148);
+          drawImg('prop_tree', gx - 17, gy, TILE * 1.6, TILE * 1.6);
+          drawImg('prop_tree', gx + 17, gy, TILE * 1.6, TILE * 1.6);
+        }
+        if (map.t[y * map.w + x] === 6){
+          const wx = x * TILE + TILE / 2, wy = y * TILE + TILE / 2;
+          ctx.fillStyle = 'rgba(10,8,18,0.95)';
+          ctx.beginPath(); ctx.ellipse(wx, wy, 17, 13, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#8d93a1'; ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.ellipse(wx, wy, 18, 14, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = '#5d6373'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.ellipse(wx, wy, 18, 14, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#6b5230';
+          ctx.fillRect(wx - 10, wy - 30, 4, 18);
+          ctx.fillRect(wx + 6, wy - 30, 4, 18);
+          ctx.fillRect(wx - 12, wy - 34, 24, 6);
+          const g2 = ctx.createRadialGradient(wx, wy, 2, wx, wy, 46);
+          g2.addColorStop(0, 'rgba(150,220,255,0.22)');
+          g2.addColorStop(1, 'rgba(150,220,255,0)');
+          ctx.fillStyle = g2; ctx.fillRect(wx - 46, wy - 46, 92, 92);
+        }
+      }
+    }
+  }
+
+  /* dungeon stairs (exit) */
+  if (map.kind === 'dungeon' && map.entrance){
+    const sx = map.entrance.x * TILE, sy = map.entrance.y * TILE;
+    ctx.fillStyle = '#12141c';
+    ctx.fillRect(sx + 4, sy + 4, TILE - 8, TILE - 8);
+    for (let i = 0; i < 4; i++){
+      ctx.fillStyle = i % 2 ? '#5a6070' : '#767e91';
+      ctx.fillRect(sx + 6 + i * 2, sy + 8 + i * 6, TILE - 12 - i * 4, 5);
+    }
+    const g3 = ctx.createRadialGradient(sx + TILE/2, sy + TILE/2, 2, sx + TILE/2, sy + TILE/2, 44);
+    g3.addColorStop(0, 'rgba(180,220,255,0.20)');
+    g3.addColorStop(1, 'rgba(180,220,255,0)');
+    ctx.fillStyle = g3; ctx.fillRect(sx - 24, sy - 24, TILE + 48, TILE + 48);
+  }
+
+  /* pickups */
+  for (const it of state.pickups){
+    const bob = Math.sin(it.t * 3) * 4;
+    if (it.type === 'heart'){
+      drawShadow(it.x, it.y + 14, 12, 5, 0.25);
+      drawImg('item_heart', it.x, it.y + bob, 30, 30);
+    } else {
+      const g = ctx.createRadialGradient(it.x, it.y + bob, 3, it.x, it.y + bob, 44);
+      g.addColorStop(0, 'rgba(255,214,110,0.5)');
+      g.addColorStop(1, 'rgba(255,214,110,0)');
+      ctx.fillStyle = g; ctx.fillRect(it.x - 44, it.y + bob - 44, 88, 88);
+      drawShadow(it.x, it.y + 16, 13, 5, 0.25);
+      drawImg('item_key', it.x, it.y + bob, 40, 40);
+    }
+  }
+
+  /* npcs */
+  for (const n of state.npcs){
+    drawShadow(n.x, n.y + 20, 17, 7, 0.3);
+    drawImg(n.art, n.x, n.y - 4, 56, 56);
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < 78 && !state.dialogue){
+      const by = n.y - 46 + Math.sin(state.time * 4) * 3;
+      ctx.fillStyle = 'rgba(255,236,170,0.95)';
+      ctx.beginPath(); ctx.arc(n.x, by, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#3a2a10';
+      ctx.font = 'bold 15px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('!', n.x, by + 1);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  /* enemies */
+  for (const e of state.enemies){
+    const bob = e.type === 'bat' ? Math.sin(e.bob) * 5 : 0;
+    drawShadow(e.x, e.y + (e.type === 'bat' ? 16 : 18), e.type === 'bat' ? 13 : 16, 6, 0.28);
+    ctx.save();
+    if (e.flash > 0) ctx.filter = 'brightness(2.4) saturate(0.3)';
+    const size = e.type === 'bat' ? 50 : 52;
+    drawImg(e.art, e.x, e.y - 4 + bob, size, size, e.x > p.x);
+    ctx.restore();
+  }
+
+  /* player */
+  const flick = p.invuln > 0 && Math.floor(state.time * 18) % 2 === 0;
+  drawShadow(p.x, p.y + 20, 16, 7, 0.32);
+  if (!flick){
+    const walking = p.moving && Math.floor(p.walkT * 8) % 2 === 0;
+    const art = walking ? 'hero_walk' : 'hero_idle';
+    // Idle breathing bob so the hero is never a frozen single frame when still.
+    const idleBob = p.moving ? 0 : Math.sin(state.time * 3.2) * 2.6;
+    drawImg(art, p.x, p.y - 6 + idleBob, 58, 58, p.dir < 0);
+  }
+
+  /* sword slash */
+  if (p.swing > 0){
+    const t = 1 - p.swing / 0.34;
+    const ang = Math.atan2(p.facing.y, p.facing.x);
+    const img = sprite('fx_slash');
+    ctx.save();
+    ctx.translate(p.x + p.facing.x * 26, p.y - 4 + p.facing.y * 26);
+    ctx.rotate(ang);
+    ctx.globalAlpha = Math.max(0, 1 - t * 0.95);
+    const s = 74 + t * 30;
+    if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, -s / 2, -s / 2, s, s);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawLighting(){
+  const map = state.maps[state.map];
+  if (!map) return;
+  const cam = state.camera;
+  const p = state.player;
+
+  if (map.kind === 'dungeon'){
+    const px = p.x - cam.x, py = p.y - cam.y;
+    const g = ctx.createRadialGradient(px, py, 50, px, py, 330);
+    g.addColorStop(0, 'rgba(6,5,16,0)');
+    g.addColorStop(0.55, 'rgba(6,5,16,0.45)');
+    g.addColorStop(1, 'rgba(6,5,16,0.86)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const tr of map.torches){
+      const tx = tr.x - cam.x, ty = tr.y - cam.y;
+      if (tx < -120 || ty < -120 || tx > W + 120 || ty > H + 120) continue;
+      const fl = 0.72 + Math.sin(state.time * 6 + tr.p) * 0.16;
+      const rg = ctx.createRadialGradient(tx, ty, 2, tx, ty, 96 * fl);
+      rg.addColorStop(0, 'rgba(255,170,70,0.42)');
+      rg.addColorStop(0.5, 'rgba(255,130,50,0.14)');
+      rg.addColorStop(1, 'rgba(255,120,40,0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(tx - 110, ty - 110, 220, 220);
+      ctx.fillStyle = 'rgba(255,225,150,0.9)';
+      ctx.beginPath(); ctx.arc(tx, ty, 3.2 * fl, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  } else {
+    const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
+    vg.addColorStop(0, 'rgba(20,16,30,0)');
+    vg.addColorStop(1, 'rgba(20,16,30,0.42)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function roundRect(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawHUD(){
+  const p = state.player;
+
+  /* hearts */
+  for (let i = 0; i < p.maxHp; i++){
+    const x = 22 + i * 30, y = 26;
+    ctx.save();
+    if (i >= p.hp) ctx.globalAlpha = 0.22;
+    const img = sprite('item_heart');
+    if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, x - 13, y - 13, 26, 26);
+    else { ctx.fillStyle = '#e04a5a'; ctx.fillRect(x - 10, y - 10, 20, 20); }
+    ctx.restore();
+  }
+
+  /* key indicator */
+  if (p.hasKey){
+    const img = sprite('item_key');
+    if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, 22 + p.maxHp * 30 + 6, 8, 34, 34);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('BRAMBLE KEY', 22 + p.maxHp * 30 + 44, 32);
+  }
+
+  /* quest banner */
+  let q = '';
+  if (state.quest === 'start') q = 'Objective: speak with Elder Rowan in the village';
+  else if (state.quest === 'seek') q = 'Objective: recover the Bramble Key from the Old Well (east)';
+  else if (state.quest === 'return') q = 'Objective: carry the Key to the Bramble Gate (north)';
+  else q = 'Objective complete';
+
+  ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+  ctx.font = '600 14px system-ui, sans-serif';
+  const tw = ctx.measureText(q).width;
+  ctx.fillStyle = 'rgba(8,10,18,0.62)';
+  roundRect(W - tw - 34, 10, tw + 24, 30, 8);
+  ctx.fill();
+  ctx.fillStyle = '#f3e7c8';
+  ctx.fillText(q, W - 22, 31);
+
+  /* controls bar */
+  ctx.fillStyle = 'rgba(8,10,18,0.66)';
+  roundRect(0, H - 34, W, 34, 0);
+  ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.fillStyle = '#cfd8e6';
+  ctx.fillText('Arrows / WASD  move      Z or Space  sword      Enter / E  talk      H  help      R  restart', 18, H - 12);
+
+  /* message toast */
+  if (state.msgT > 0 && state.msg){
+    ctx.globalAlpha = Math.min(1, state.msgT);
+    ctx.font = '700 17px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    const mw = ctx.measureText(state.msg).width;
+    ctx.fillStyle = 'rgba(8,10,18,0.8)';
+    roundRect(W / 2 - mw / 2 - 16, H - 92, mw + 32, 36, 10);
+    ctx.fill();
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillText(state.msg, W / 2, H - 68);
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawDialogue(){
+  const d = state.dialogue;
+  if (!d) return;
+  const bw = 660, bh = 132;
+  const bx = (W - bw) / 2, by = H - bh - 52;
+  ctx.fillStyle = 'rgba(12,14,24,0.94)';
+  roundRect(bx, by, bw, bh, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,225,150,0.55)';
+  ctx.lineWidth = 2;
+  roundRect(bx, by, bw, bh, 14);
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(d.name, bx + 22, by + 30);
+
+  ctx.fillStyle = '#eef2f8';
+  ctx.font = '500 16px system-ui, sans-serif';
+  const line = d.lines[Math.min(d.i, d.lines.length - 1)] || '';
+  wrapText(line, bx + 22, by + 60, bw - 44, 24);
+
+  ctx.fillStyle = 'rgba(255,225,150,0.75)';
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('Enter / E  continue', bx + bw - 20, by + bh - 14);
+  ctx.textAlign = 'left';
+}
+
+function wrapText(text, x, y, maxW, lh){
+  const words = String(text).split(' ');
+  let line = '', yy = y;
+  for (let i = 0; i < words.length; i++){
+    const test = line ? line + ' ' + words[i] : words[i];
+    if (ctx.measureText(test).width > maxW && line){
+      ctx.fillText(line, x, yy);
+      line = words[i];
+      yy += lh;
+    } else line = test;
+  }
+  if (line) ctx.fillText(line, x, yy);
+}
+
+function drawIntro(){
+  ctx.fillStyle = 'rgba(6,8,16,0.80)';
+  ctx.fillRect(0, 0, W, H);
+
+  const pw = 640, ph = 340;
+  const px = (W - pw) / 2, py = (H - ph) / 2;
+  ctx.fillStyle = 'rgba(16,20,34,0.97)';
+  roundRect(px, py, pw, ph, 18);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,140,0.5)';
+  ctx.lineWidth = 2;
+  roundRect(px, py, pw, ph, 18);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffdf9a';
+  ctx.font = '800 40px system-ui, sans-serif';
+  ctx.fillText('BRAMBLE KEY', W / 2, py + 66);
+
+  ctx.fillStyle = '#9fb0c6';
+  ctx.font = '600 14px system-ui, sans-serif';
+  ctx.fillText('An illustrated countryside adventure', W / 2, py + 92);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#eef2f8';
+  ctx.font = '600 15px system-ui, sans-serif';
+  ctx.fillText('OBJECTIVE', px + 40, py + 132);
+  ctx.font = '500 15px system-ui, sans-serif';
+  ctx.fillStyle = '#cfd8e6';
+  wrapText('Speak with Elder Rowan, recover the Bramble Key from the Old Well, and open the Bramble Gate to the north.', px + 40, py + 158, pw - 80, 22);
+
+  ctx.fillStyle = '#eef2f8';
+  ctx.font = '600 15px system-ui, sans-serif';
+  ctx.fillText('CONTROLS', px + 40, py + 214);
+  ctx.font = '500 15px system-ui, sans-serif';
+  ctx.fillStyle = '#cfd8e6';
+  ctx.fillText('Arrows / WASD — walk            Z or Space — sword', px + 40, py + 240);
+  ctx.fillText('Enter / E — talk & read          H — help          R — restart', px + 40, py + 264);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 17px system-ui, sans-serif';
+  ctx.globalAlpha = 0.65 + Math.sin(state.time * 4) * 0.35;
+  ctx.fillText('Press any key or click to begin', W / 2, py + ph - 34);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+function drawHelp(){
+  ctx.fillStyle = 'rgba(6,8,16,0.86)';
+  ctx.fillRect(0, 0, W, H);
+  const pw = 620, ph = 360;
+  const px = (W - pw) / 2, py = (H - ph) / 2;
+  ctx.fillStyle = 'rgba(16,20,34,0.98)';
+  roundRect(px, py, pw, ph, 18);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,140,0.5)';
+  ctx.lineWidth = 2;
+  roundRect(px, py, pw, ph, 18);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffdf9a';
+  ctx.font = '800 28px system-ui, sans-serif';
+  ctx.fillText('HOW TO PLAY', W / 2, py + 52);
+
+  ctx.textAlign = 'left';
+  ctx.font = '500 16px system-ui, sans-serif';
+  ctx.fillStyle = '#dfe7f2';
+  const rows = [
+    'Arrows / WASD — walk in eight directions',
+    'Z or Space — swing your sword',
+    'Enter / E — talk to villagers, advance dialogue',
+    'H — open or close this help screen',
+    'R — restart the whole adventure',
+    'Esc — close dialogue or help'
+  ];
+  for (let i = 0; i < rows.length; i++) ctx.fillText(rows[i], px + 44, py + 100 + i * 30);
+
+  ctx.fillStyle = '#9fb0c6';
+  ctx.font = '500 14px system-ui, sans-serif';
+  ctx.fillText('Quest: Elder Rowan → Old Well (east) → Bramble Key → Bramble Gate (north).', px + 44, py + 300);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 14px system-ui, sans-serif';
+  ctx.fillText('Press H to resume', W / 2, py + ph - 22);
+  ctx.textAlign = 'left';
+}
+
+function drawEnd(){
+  ctx.fillStyle = state.win ? 'rgba(10,26,18,0.86)' : 'rgba(28,8,12,0.86)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = state.win ? '#b7ffcf' : '#ffb3b3';
+  ctx.font = '800 46px system-ui, sans-serif';
+  ctx.fillText(state.win ? 'THE GATE OPENS' : 'YOU HAVE FALLEN', W / 2, H / 2 - 40);
+
+  ctx.fillStyle = '#e8eef7';
+  ctx.font = '500 18px system-ui, sans-serif';
+  ctx.fillText(state.win
+    ? 'The Bramble Key turns, and the thorns part for you.'
+    : 'The countryside grows quiet. Try again, hero.', W / 2, H / 2 + 4);
+
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 18px system-ui, sans-serif';
+  ctx.globalAlpha = 0.7 + Math.sin(state.time * 4) * 0.3;
+  ctx.fillText('Press R to restart', W / 2, H / 2 + 62);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+function draw(){
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#0a0d14';
+  ctx.fillRect(0, 0, W, H);
+
+  drawWorld();
+  drawLighting();
+  drawHUD();
+  drawDialogue();
+
+  if (state.intro) drawIntro();
+  if (state.showHelp) drawHelp();
+  if (state.win || state.over) drawEnd();
+}
+
+/* ---------------- loop ---------------- */
+let last = 0;
+function frame(ts){
+  try {
+    if (!last) last = ts;
+    let dt = (ts - last) / 1000;
+    last = ts;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    if (dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+  } catch (err){
+    console.error('frame error', err);
+  }
+  requestAnimationFrame(frame);
+}
+
+reset();
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body>
+</html>

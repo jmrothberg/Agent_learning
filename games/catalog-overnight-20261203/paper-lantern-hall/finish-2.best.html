@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper Lantern Hall</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#0a0714; color:#f3e6d0;
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#120a1e; border-radius:10px; box-shadow:0 10px 50px #000b;
+    max-width:98vw; max-height:96vh; touch-action:none; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<script>
+(function(){
+"use strict";
+const W = 800, H = 600, GROUND = 500, WORLD_W = 2600;
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  cvs.width = W*dpr; cvs.height = H*dpr;
+  cvs.style.width = W+'px'; cvs.style.height = H+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+fit(); addEventListener('resize', fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  hero_idle:'./game_assets/hero_idle.png',
+  hero_walk:'./game_assets/hero_walk.png',
+  hero_punch:'./game_assets/hero_punch.png',
+  hero_kick:'./game_assets/hero_kick.png',
+  hero_crouch:'./game_assets/hero_crouch.png',
+  hero_jump:'./game_assets/hero_jump.png',
+  hero_hurt:'./game_assets/hero_hurt.png',
+  thug_idle:'./game_assets/thug_idle.png',
+  thug_hurt:'./game_assets/thug_hurt.png',
+  fan_idle:'./game_assets/fan_idle.png',
+  fan_kick:'./game_assets/fan_kick.png',
+  fan_hurt:'./game_assets/fan_hurt.png',
+  boss_idle:'./game_assets/boss_idle.png',
+  boss_slam:'./game_assets/boss_slam.png',
+  bg_hall:'./game_assets/bg_hall.png',
+  prop_lantern:'./game_assets/prop_lantern.png'
+};
+async function loadAssets(){
+  const names = Object.keys(PATHS);
+  await Promise.all(names.map(async function(n){
+    const img = new Image();
+    img.src = PATHS[n];
+    ASSETS[n] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset fail', n); }
+  }));
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+const _sc = {};
+function sprite(key){
+  if(_sc[key] !== undefined){
+    if(_sc[key] === null && !_assetsReady) delete _sc[key];
+    else return _sc[key];
+  }
+  let img = ASSETS[key];
+  if(!img){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
+    const want = norm(key);
+    const keys = Object.keys(ASSETS);
+    const hit = keys.find(n => norm(n) === want) ||
+                keys.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img) _sc[key] = img;
+  else if(_assetsReady){ (window.__assetMisses = window.__assetMisses||{})[key] = 1; _sc[key] = null; }
+  return img || null;
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ['punch','./game_sounds/punch.ogg',false],
+    ['kick','./game_sounds/kick.ogg',false],
+    ['jump','./game_sounds/jump.ogg',false],
+    ['hurt','./game_sounds/hurt.ogg',false],
+    ['ko','./game_sounds/ko.ogg',false],
+    ['wave_clear','./game_sounds/wave_clear.ogg',false],
+    ['victory','./game_sounds/victory.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(let i=0;i<entries.length;i++){
+    const e = entries[i];
+    const a = new Audio(e[1]);
+    a.loop = e[2]; a.preload = 'auto';
+    SOUNDS[e[0]] = a;
+  }
+}
+loadSounds();
+function play(name){
+  const base = SOUNDS[name];
+  if(!base) return;
+  let inst = base;
+  if(!base.loop){ try { inst = base.cloneNode(); } catch(e){ inst = base; } }
+  try { const pr = inst.play(); if(pr && pr.catch) pr.catch(function(){}); } catch(e){}
+  (window.__audioEvents = window.__audioEvents || []).push({t: performance.now(), src: name, kind: base.loop?'music':'sfx'});
+}
+let _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try { const p = SOUNDS.music.play(); if(p&&p.catch) p.catch(function(){}); } catch(e){} }
+}
+addEventListener('keydown', _startAudio, {once:true});
+addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ---------------- state ---------------- */
+function makePlayer(){
+  return { x:200, y:GROUND, vx:0, vy:0, facing:1, action:'idle',
+    actionTimer:0, actionDur:0, hp:100, maxHp:100, invuln:0, swingId:0, onGround:true };
+}
+const state = {
+  mode:'title', t:0, score:0, hitsLanded:0,
+  wave:0, waveActive:false, waveT:0, interWave:0, spawnQueue:[],
+  enemies:[], particles:[],
+  camera:{x:0},
+  player: makePlayer(),
+  showHelp:false,
+  sceneT:0, sceneLanterns:[],
+  shake:0, spawnMargin:130
+};
+window.state = state;
+window.gameState = state;
+
+/* ---------------- input ---------------- */
+const keys = Object.create(null);
+const pressed = Object.create(null);
+const KEYMAP = {
+  ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+  KeyW:'up', KeyS:'down', KeyA:'left', KeyD:'right',
+  KeyJ:'punch', KeyK:'kick', KeyH:'help', Enter:'start', KeyR:'restart',
+  Space:'up'
+};
+addEventListener('keydown', function(e){
+  const k = KEYMAP[e.code];
+  if(!k) return;
+  if(k==='up'||k==='down'||k==='left'||k==='right') e.preventDefault();
+  if(!keys[k]) pressed[k] = true;
+  keys[k] = true;
+  if(k==='help'){ state.showHelp = !state.showHelp; }
+  else if(k==='start'){ onStart(); }
+  else if(k==='restart'){ onRestart(); }
+}, {passive:false});
+addEventListener('keyup', function(e){
+  const k = KEYMAP[e.code];
+  if(k) keys[k] = false;
+});
+
+function onStart(){
+  if(state.mode === 'title') beginPlay();
+  else if(state.mode === 'scene') endScene();
+  else if(state.mode === 'win' || state.mode === 'lose'){ reset(); beginPlay(); }
+}
+function onRestart(){ reset(); beginPlay(); }
+
+/* ---------------- waves ---------------- */
+const WAVES = [
+  {types:['thug','thug','thug']},
+  {types:['thug','fan','thug','fan']},
+  {types:['fan','thug','fan','thug','fan']},
+  {boss:true}
+];
+const ENEMY_TYPES = {
+  thug: { hp:40, speed:135, range:62, windup:0.45, dmg:8 },
+  fan:  { hp:32, speed:158, range:78, windup:0.38, dmg:7 },
+  boss: { hp:180, speed:100, range:92, windup:0.70, dmg:16 }
+};
+
+function reset(){
+  state.mode = 'title';
+  state.score = 0; state.hitsLanded = 0;
+  state.wave = 0; state.waveActive = false; state.waveT = 0; state.interWave = 0;
+  state.spawnQueue = [];
+  state.enemies = [];
+  state.particles = [];
+  state.camera.x = 0;
+  state.player = makePlayer();
+  state.showHelp = false;
+  state.sceneT = 0; state.sceneLanterns = [];
+  state.shake = 0;
+  state.t = 0;
+}
+function beginPlay(){
+  state.mode = 'play';
+  state.score = 0; state.hitsLanded = 0;
+  state.enemies = [];
+  state.particles = [];
+  state.spawnQueue = [];
+  state.waveActive = false; state.interWave = 0; state.waveT = 0;
+  state.camera.x = 0;
+  state.player = makePlayer();
+  state.shake = 0;
+  startWave(0);
+}
+function startWave(n){
+  state.wave = n;
+  const w = WAVES[n];
+  state.spawnQueue = [];
+  state.waveT = 0;
+  state.waveActive = true;
+  if(!w) return;
+  if(w.boss){
+    state.spawnQueue.push({type:'boss', t:0.6});
+  } else {
+    for(let i=0;i<w.types.length;i++){
+      state.spawnQueue.push({type:w.types[i], t:0.5 + i*0.85});
+    }
+  }
+}
+function spawnEnemy(type, x){
+  const cfg = ENEMY_TYPES[type] || ENEMY_TYPES.thug;
+  const e = {
+    type: type, x: x, y: GROUND,
+    hp: cfg.hp, maxHp: cfg.hp,
+    speed: cfg.speed, range: cfg.range, windup: cfg.windup, dmg: cfg.dmg,
+    facing: -1, state:'approach', stateT:0, vx:0, flash:0,
+    dead:false, deadT:0, hitSwing:-1, didHit:false
+  };
+  state.enemies.push(e);
+  return e;
+}
+window.game = {
+  reset: reset,
+  beginPlay: beginPlay,
+  spawnEnemy: spawnEnemy,
+  startWave: startWave,
+  get state(){ return state; }
+};
+
+/* ---------------- update ---------------- */
+function update(dt){
+  state.t += dt;
+  if(state.shake > 0) state.shake -= dt;
+  updateParticles(dt);
+
+  if(state.mode === 'title') return;
+  if(state.mode === 'scene'){
+    state.sceneT += dt;
+    for(let i=0;i<state.sceneLanterns.length;i++){
+      const l = state.sceneLanterns[i];
+      l.y -= l.v*dt;
+      if(l.y < -140){ l.y = H + 90; l.x = Math.random()*W; }
+    }
+    if(state.sceneT > 7.5) endScene();
+    return;
+  }
+  if(state.mode === 'win' || state.mode === 'lose') return;
+
+  updatePlayer(dt);
+  updateEnemies(dt);
+  updateWaves(dt);
+  updateCamera(dt);
+}
+
+function updateCamera(dt){
+  const target = Math.max(0, Math.min(WORLD_W - W, state.player.x - W*0.38));
+  state.camera.x += (target - state.camera.x) * Math.min(1, dt*8);
+}
+
+function clampPlayer(){
+  const p = state.player;
+  p.x = Math.max(60, Math.min(WORLD_W - 60, p.x));
+}
+
+function startAttack(kind){
+  const p = state.player;
+  if(p.action === 'hurt' || p.action === 'punch' || p.action === 'kick') return;
+  p.action = kind;
+  p.actionDur = (kind === 'punch') ? 0.34 : 0.44;
+  p.actionTimer = p.actionDur;
+  p.swingId++;
+  play(kind === 'punch' ? 'punch' : 'kick');
+}
+
+function doAttackHit(p){
+  const elapsed = p.actionDur - p.actionTimer;
+  const cfg = (p.action === 'punch')
+    ? {start:0.07, end:0.22, reach:80, dmg:12}
+    : {start:0.11, end:0.30, reach:104, dmg:22};
+  if(elapsed < cfg.start || elapsed > cfg.end) return;
+  if(p.y < GROUND - 70) return;
+  for(let i=0;i<state.enemies.length;i++){
+    const e = state.enemies[i];
+    if(e.dead) continue;
+    if(e.hitSwing === p.swingId) continue;
+    const dx = (e.x - p.x) * p.facing;
+    if(dx > -24 && dx < cfg.reach){
+      e.hitSwing = p.swingId;
+      damageEnemy(e, cfg.dmg, p.facing);
+      state.hitsLanded++;
+      state.score += 10;
+      spawnHitSpark(e.x, GROUND - 90);
+      state.shake = 0.12;
+    }
+  }
+}
+
+function damageEnemy(e, dmg, dir){
+  e.hp -= dmg;
+  e.flash = 0.16;
+  e.state = 'hurt';
+  e.stateT = 0;
+  e.vx = dir * 260;
+  if(e.hp <= 0){
+    e.hp = 0;
+    e.dead = true;
+    e.deadT = 0;
+    state.score += (e.type === 'boss') ? 500 : 50;
+    play('ko');
+  }
+}
+
+function hurtPlayer(dmg, dir){
+  const p = state.player;
+  if(p.invuln > 0 || p.action === 'hurt') return;
+  p.hp -= dmg;
+  p.invuln = 0.9;
+  p.action = 'hurt';
+  p.actionDur = 0.4; p.actionTimer = 0.4;
+  p.vx = -dir * 180;
+  play('hurt');
+  state.shake = 0.28;
+  if(p.hp <= 0){ p.hp = 0; state.mode = 'lose'; }
+}
+
+function updatePlayer(dt){
+  const p = state.player;
+  if(p.invuln > 0) p.invuln -= dt;
+  if(p.actionTimer > 0) p.actionTimer -= dt;
+
+  if(p.action === 'hurt'){
+    p.x += p.vx * dt;
+    p.vx *= Math.pow(0.02, dt);
+    if(p.actionTimer <= 0){ p.action = 'idle'; p.vx = 0; }
+    clampPlayer();
+    return;
+  }
+  if(p.action === 'punch' || p.action === 'kick'){
+    doAttackHit(p);
+    if(p.actionTimer <= 0) p.action = 'idle';
+    return;
+  }
+
+  if(!p.onGround || p.y < GROUND){
+    p.vy += 1900 * dt;
+    p.y += p.vy * dt;
+    if(p.y >= GROUND){ p.y = GROUND; p.vy = 0; p.onGround = true; }
+  }
+
+  if(keys.down && p.onGround){
+    p.action = 'crouch'; p.vx = 0;
+    clampPlayer();
+    return;
+  }
+
+  let mv = 0;
+  if(keys.left) mv -= 1;
+  if(keys.right) mv += 1;
+  p.vx = mv * 250;
+  if(mv !== 0) p.facing = mv;
+  p.x += p.vx * dt;
+  clampPlayer();
+
+  if(pressed.up && p.onGround){
+    p.vy = -640; p.onGround = false; p.y -= 1;
+    play('jump');
+  }
+
+  if(pressed.punch) startAttack('punch');
+  else if(pressed.kick) startAttack('kick');
+
+  if(p.action !== 'punch' && p.action !== 'kick' && p.action !== 'hurt'){
+    if(p.y < GROUND - 2) p.action = 'jump';
+    else if(Math.abs(p.vx) > 10) p.action = 'walk';
+    else p.action = 'idle';
+  }
+}
+
+function updateEnemies(dt){
+  const p = state.player;
+  const arr = state.enemies;
+  for(let i=0;i<arr.length;i++){
+    const e = arr[i];
+    if(e.flash > 0) e.flash -= dt;
+    if(e.dead){
+      e.deadT += dt;
+      e.x += e.vx * dt;
+      e.vx *= Math.pow(0.01, dt);
+      continue;
+    }
+    e.stateT += dt;
+    const dx = p.x - e.x;
+    const adx = Math.abs(dx);
+    e.facing = dx > 0 ? 1 : -1;
+
+    if(e.state === 'hurt'){
+      e.x += e.vx * dt;
+      e.vx *= Math.pow(0.05, dt);
+      if(e.stateT > 0.55){ e.state = 'approach'; e.stateT = 0; e.vx = 0; }
+      continue;
+    }
+    if(e.state === 'approach'){
+      if(adx > e.range){
+        e.x += e.facing * e.speed * dt;
+      } else {
+        e.state = 'windup'; e.stateT = 0;
+      }
+    } else if(e.state === 'windup'){
+      if(e.stateT > e.windup){ e.state = 'strike'; e.stateT = 0; e.didHit = false; }
+    } else if(e.state === 'strike'){
+      if(!e.didHit && e.stateT > 0.05){
+        e.didHit = true;
+        const reach = e.range + 26;
+        const facingOk = ((p.x - e.x) * e.facing) > -20;
+        if(Math.abs(p.x - e.x) < reach && facingOk && p.y > GROUND - 70){
+          hurtPlayer(e.dmg, e.facing);
+        }
+      }
+      if(e.stateT > 0.22){ e.state = 'recover'; e.stateT = 0; }
+    } else if(e.state === 'recover'){
+      if(e.stateT > 0.5){ e.state = 'approach'; e.stateT = 0; }
+    }
+  }
+  // light separation so silhouettes stay readable
+  for(let i=0;i<arr.length;i++){
+    for(let j=i+1;j<arr.length;j++){
+      const a = arr[i], b = arr[j];
+      if(a.dead || b.dead) continue;
+      const d = b.x - a.x;
+      const ad = Math.abs(d);
+      if(ad < 44 && ad > 0.001){
+        const push = (44 - ad) * 0.5 * (d < 0 ? -1 : 1);
+        a.x -= push * 0.5; b.x += push * 0.5;
+      }
+    }
+  }
+  // retire dead bodies
+  let w = 0;
+  for(let i=0;i<arr.length;i++){
+    if(!(arr[i].dead && arr[i].deadT > 1.2)){ arr[w++] = arr[i]; }
+  }
+  arr.length = w;
+}
+
+function updateWaves(dt){
+  if(state.interWave > 0){
+    state.interWave -= dt;
+    if(state.interWave <= 0){
+      if(state.wave + 1 >= WAVES.length) startScene();
+      else startWave(state.wave + 1);
+    }
+    return;
+  }
+  if(!state.waveActive) return;
+  state.waveT += dt;
+  while(state.spawnQueue.length && state.waveT >= state.spawnQueue[0].t){
+    const s = state.spawnQueue.shift();
+    spawnEnemy(s.type, state.camera.x + W + state.spawnMargin + Math.random()*70);
+  }
+  if(state.spawnQueue.length === 0 && state.enemies.length === 0){
+    state.waveActive = false;
+    state.interWave = 1.8;
+    state.score += 100;
+    play('wave_clear');
+  }
+}
+
+function startScene(){
+  state.mode = 'scene';
+  state.sceneT = 0;
+  state.sceneLanterns = [];
+  for(let i=0;i<16;i++){
+    state.sceneLanterns.push({
+      x: Math.random()*W,
+      y: H + Math.random()*400,
+      s: 0.45 + Math.random()*0.75,
+      v: 28 + Math.random()*55
+    });
+  }
+  play('victory');
+}
+function endScene(){ state.mode = 'win'; }
+
+/* ---------------- particles ---------------- */
+function spawnHitSpark(x, y){
+  for(let i=0;i<9;i++){
+    state.particles.push({
+      x: x, y: y,
+      vx: (Math.random()-0.5)*320,
+      vy: (Math.random()-0.5)*320 - 70,
+      life: 0.36, max: 0.36,
+      r: 2 + Math.random()*3.5,
+      c: i % 3 === 0 ? '#fff3c4' : '#ffb347'
+    });
+  }
+}
+function updateParticles(dt){
+  const ps = state.particles;
+  for(let i=0;i<ps.length;i++){
+    const p = ps[i];
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    p.vy += 720*dt;
+    p.life -= dt;
+  }
+  let w = 0;
+  for(let i=0;i<ps.length;i++){ if(ps[i].life > 0) ps[w++] = ps[i]; }
+  ps.length = w;
+}
+
+/* ---------------- drawing helpers ---------------- */
+function roundRect(x,y,w,h,r){
+  if(w < 0) w = 0;
+  if(h < 0) h = 0;
+  const rr = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+rr,y);
+  ctx.arcTo(x+w,y,x+w,y+h,rr);
+  ctx.arcTo(x+w,y+h,x,y+h,rr);
+  ctx.arcTo(x,y+h,x,y,rr);
+  ctx.arcTo(x,y,x+w,y,rr);
+  ctx.closePath();
+}
+function drawFeet(key, cx, feetY, h, flip){
+  const img = sprite(key);
+  let w = h * 0.72;
+  if(img && img.naturalWidth > 0) w = h * (img.naturalWidth / img.naturalHeight);
+  ctx.save();
+  if(flip){ ctx.translate(cx, 0); ctx.scale(-1, 1); ctx.translate(-cx, 0); }
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, cx - w/2, feetY - h, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(cx - w/2, feetY - h, w, h);
+    ctx.fillStyle = '#000';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MISSING ' + key, cx, feetY - h/2);
+  }
+  ctx.restore();
+}
+function drawShadow(cx, gy, rw, scale){
+  if(scale === undefined) scale = 1;
+  ctx.save();
+  ctx.globalAlpha = 0.34 * Math.max(0.25, scale);
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(cx, gy + 2, rw * (0.72 + 0.28*scale), Math.max(5, rw*0.15*scale), 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/* ---------------- world draw ---------------- */
+function drawWorld(){
+  const cam = state.camera.x;
+  const bg = sprite('bg_hall');
+  if(bg && bg.complete && bg.naturalWidth > 0){
+    const bw = 1120, bh = H;
+    const off = -((cam * 0.4) % bw);
+    for(let i=-1;i<3;i++) ctx.drawImage(bg, off + i*bw, 0, bw, bh);
+  } else {
+    ctx.fillStyle = '#1a0f24'; ctx.fillRect(0,0,W,H);
+  }
+  // warm light wash
+  const wash = ctx.createRadialGradient(W/2, 180, 60, W/2, 300, 620);
+  wash.addColorStop(0,'rgba(255,170,80,0.16)');
+  wash.addColorStop(1,'rgba(10,4,18,0.55)');
+  ctx.fillStyle = wash; ctx.fillRect(0,0,W,H);
+
+  // floor
+  const g = ctx.createLinearGradient(0, GROUND-40, 0, H);
+  g.addColorStop(0,'rgba(22,9,22,0.0)');
+  g.addColorStop(0.35,'rgba(22,9,22,0.6)');
+  g.addColorStop(1,'rgba(8,3,12,0.96)');
+  ctx.fillStyle = g; ctx.fillRect(0, GROUND-40, W, H-(GROUND-40));
+  ctx.strokeStyle = 'rgba(255,180,90,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, GROUND); ctx.lineTo(W, GROUND); ctx.stroke();
+
+  // foreground hanging lanterns (closer parallax)
+  const lan = sprite('prop_lantern');
+  if(lan && lan.complete && lan.naturalWidth > 0){
+    for(let i=0;i<11;i++){
+      const wx = i*280 + 90;
+      const sx = wx - cam*1.28;
+      if(sx < -140 || sx > W+140) continue;
+      const bob = Math.sin(state.t*1.4 + i*0.9)*6;
+      ctx.drawImage(lan, sx-46, -24+bob, 92, 92);
+    }
+  }
+
+  // entities
+  for(let i=0;i<state.enemies.length;i++) drawEnemy(state.enemies[i]);
+  drawPlayer();
+  drawParticles();
+
+  // wave banner
+  if(state.mode === 'play' && state.interWave > 0){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, state.interWave);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffcf7a';
+    ctx.font = 'bold 30px Georgia,serif';
+    ctx.fillText('WAVE CLEARED', W/2, 170);
+    ctx.restore();
+  }
+}
+
+function drawPlayer(){
+  const p = state.player;
+  const sx = p.x - state.camera.x;
+  const h = 190;
+  const airborne = p.y < GROUND - 4;
+  const lift = Math.max(0, GROUND - p.y);
+  const shadowScale = airborne ? Math.max(0.3, 1 - lift/360) : 1;
+  drawShadow(sx, GROUND, 60, shadowScale);
+  let key = 'hero_idle';
+  if(p.action === 'hurt') key = 'hero_hurt';
+  else if(p.action === 'punch') key = 'hero_punch';
+  else if(p.action === 'kick') key = 'hero_kick';
+  else if(p.action === 'crouch') key = 'hero_crouch';
+  else if(p.y < GROUND - 4) key = 'hero_jump';
+  else if(p.action === 'walk') key = 'hero_walk';
+  if(p.invuln > 0 && Math.floor(state.t*20) % 2 === 0) ctx.globalAlpha = 0.45;
+  drawFeet(key, sx, airborne ? p.y : GROUND + 6, h, p.facing < 0);
+  ctx.globalAlpha = 1;
+}
+
+function drawEnemy(e){
+  const sx = e.x - state.camera.x;
+  if(sx < -240 || sx > W+240) return;
+  const h = (e.type === 'boss') ? 250 : (e.type === 'fan' ? 182 : 186);
+  drawShadow(sx, GROUND, e.type === 'boss' ? 82 : 56, 1);
+  let key;
+  if(e.type === 'boss') key = 'boss_idle';
+  else if(e.type === 'fan') key = 'fan_idle';
+  else key = 'thug_idle';
+  if(e.dead || e.state === 'hurt'){
+    key = (e.type === 'boss') ? 'boss_hurt' : (e.type === 'fan') ? 'fan_hurt' : 'thug_hurt';
+  } else if(e.state === 'windup' || e.state === 'strike'){
+    if(e.type === 'boss') key = 'boss_slam';
+    else if(e.type === 'fan') key = 'fan_kick';
+  }
+  if(e.dead) ctx.globalAlpha = Math.max(0, 1 - e.deadT/1.2);
+  if(e.flash > 0) ctx.filter = 'brightness(2.4) saturate(0.35)';
+  drawFeet(key, sx, GROUND + 6, h, e.facing < 0);
+  ctx.filter = 'none';
+  ctx.globalAlpha = 1;
+
+  if(e.state === 'windup' && !e.dead){
+    const t = Math.min(1, e.stateT / e.windup);
+    ctx.save();
+    ctx.globalAlpha = 0.3 + 0.55*t;
+    ctx.strokeStyle = '#ff4b4b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(sx, GROUND - h*0.55, 44 + 20*t, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if(e.type === 'boss' && !e.dead){
+    const bw = 130, bx = sx - bw/2, by = GROUND - h - 26;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(bx, by, bw, 9);
+    ctx.fillStyle = '#ff4b4b';
+    ctx.fillRect(bx, by, bw * Math.max(0, e.hp/e.maxHp), 9);
+    ctx.strokeStyle = 'rgba(255,200,120,0.7)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, bw, 9);
+  }
+}
+
+function drawParticles(){
+  const ps = state.particles;
+  for(let i=0;i<ps.length;i++){
+    const p = ps[i];
+    ctx.globalAlpha = Math.max(0, p.life/p.max);
+    ctx.fillStyle = p.c;
+    ctx.beginPath();
+    ctx.arc(p.x - state.camera.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ---------------- HUD / screens ---------------- */
+function drawHUD(){
+  if(state.mode === 'title') return;
+  const p = state.player;
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,4,16,0.74)';
+  roundRect(12, 12, 268, 66, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,180,90,0.35)';
+  ctx.lineWidth = 1.5; ctx.stroke();
+
+  ctx.fillStyle = '#3a1020';
+  roundRect(24, 26, 186, 15, 7); ctx.fill();
+  const hpw = 186 * Math.max(0, p.hp/p.maxHp);
+  ctx.fillStyle = p.hp > 50 ? '#ffb347' : (p.hp > 25 ? '#ff8c42' : '#ff3b3b');
+  roundRect(24, 26, hpw, 15, 7); ctx.fill();
+  ctx.fillStyle = '#f3e6d0';
+  ctx.font = 'bold 12px system-ui';
+  ctx.textAlign = 'left';
+  ctx.fillText('HP', 218, 38);
+
+  ctx.fillStyle = '#ffd08a';
+  ctx.font = 'bold 14px system-ui';
+  ctx.fillText('WAVE ' + (state.wave+1) + ' / ' + WAVES.length, 24, 66);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3e6d0';
+  ctx.font = 'bold 16px system-ui';
+  ctx.fillText('SCORE ' + state.score, W-16, 34);
+  ctx.fillStyle = '#c9b28a';
+  ctx.font = '12px system-ui';
+  ctx.fillText('HITS ' + state.hitsLanded, W-16, 54);
+  ctx.restore();
+
+  // persistent control strip
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,4,16,0.68)';
+  roundRect(W/2-268, H-36, 536, 26, 9); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,180,90,0.25)';
+  ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = '#e8d5b0';
+  ctx.font = '12px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText('\u2190 \u2192 move   \u2191 jump   \u2193 crouch   J punch   K kick   H help', W/2, H-18);
+  ctx.restore();
+}
+
+function drawTitle(){
+  const bg = sprite('bg_hall');
+  if(bg && bg.complete && bg.naturalWidth > 0) ctx.drawImage(bg, 0, 0, W, H);
+  else { ctx.fillStyle = '#1a0f24'; ctx.fillRect(0,0,W,H); }
+  ctx.fillStyle = 'rgba(8,3,14,0.74)';
+  ctx.fillRect(0,0,W,H);
+
+  const lan = sprite('prop_lantern');
+  if(lan && lan.complete && lan.naturalWidth > 0){
+    for(let i=0;i<5;i++){
+      const x = 90 + i*155;
+      const bob = Math.sin(state.t*1.2 + i)*8;
+      ctx.drawImage(lan, x-38, 18+bob, 76, 76);
+    }
+  }
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = 'bold 44px Georgia,serif';
+  ctx.fillText('PAPER LANTERN HALL', W/2, 186);
+  ctx.strokeStyle = 'rgba(255,180,90,0.5)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(W/2-230, 206); ctx.lineTo(W/2+230, 206); ctx.stroke();
+
+  ctx.fillStyle = '#f0e2c8';
+  ctx.font = '15px system-ui';
+  ctx.fillText('Fight through three waves of the hall\u2019s guardians, then face the Masked Warlord.', W/2, 240);
+  ctx.fillText('Clear every opponent to win. If your HP reaches zero, you fall.', W/2, 264);
+
+  ctx.fillStyle = 'rgba(20,10,26,0.86)';
+  roundRect(W/2-262, 292, 524, 172, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,180,90,0.4)';
+  ctx.lineWidth = 1.5; ctx.stroke();
+
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = 'bold 15px system-ui';
+  ctx.fillText('CONTROLS', W/2, 318);
+
+  const rows = [
+    ['\u2190 / \u2192   or   A / D', 'Walk through the hall'],
+    ['\u2191   or   W', 'Jump'],
+    ['\u2193   or   S', 'Crouch (duck under strikes)'],
+    ['J', 'Punch \u2014 fast, short reach'],
+    ['K', 'Kick \u2014 slower, longer reach'],
+    ['H  \u2022  R', 'Toggle help  \u2022  Restart']
+  ];
+  ctx.textAlign = 'left';
+  for(let i=0;i<rows.length;i++){
+    ctx.fillStyle = '#ffd08a';
+    ctx.font = '14px system-ui';
+    ctx.fillText(rows[i][0], W/2-238, 346 + i*19);
+    ctx.fillStyle = '#d9c7a6';
+    ctx.fillText(rows[i][1], W/2-52, 346 + i*19);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.globalAlpha = 0.62 + 0.38*Math.sin(state.t*3);
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = 'bold 21px system-ui';
+  ctx.fillText('PRESS ENTER TO BEGIN', W/2, 508);
+  ctx.globalAlpha = 1;
+}
+
+function drawHelp(){
+  ctx.fillStyle = 'rgba(6,2,10,0.84)';
+  ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = 'rgba(24,12,30,0.96)';
+  roundRect(W/2-282, 84, 564, 432, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,180,90,0.5)';
+  ctx.lineWidth = 2; ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = 'bold 26px Georgia,serif';
+  ctx.fillText('HOW TO FIGHT', W/2, 130);
+
+  const rows = [
+    ['\u2190 / \u2192   or   A / D', 'Walk left and right'],
+    ['\u2191   or   W', 'Jump'],
+    ['\u2193   or   S', 'Crouch \u2014 ducks under high strikes'],
+    ['J', 'Punch \u2014 quick, short reach'],
+    ['K', 'Kick \u2014 slower, longer reach, more damage'],
+    ['H', 'Close this help'],
+    ['R', 'Restart the run'],
+    ['Enter', 'Start / skip the ending scene']
+  ];
+  ctx.textAlign = 'left';
+  for(let i=0;i<rows.length;i++){
+    ctx.fillStyle = '#ffd08a';
+    ctx.font = '15px system-ui';
+    ctx.fillText(rows[i][0], W/2-244, 182 + i*32);
+    ctx.fillStyle = '#e2d2b2';
+    ctx.fillText(rows[i][1], W/2-20, 182 + i*32);
+  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#c9b28a';
+  ctx.font = '13px system-ui';
+  ctx.fillText('A red ring means an enemy is winding up a strike \u2014 back off or duck.', W/2, 470);
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = 'bold 15px system-ui';
+  ctx.fillText('Press H to return to the fight', W/2, 496);
+}
+
+function drawScene(){
+  const bg = sprite('bg_hall');
+  if(bg && bg.complete && bg.naturalWidth > 0) ctx.drawImage(bg, 0, 0, W, H);
+  else { ctx.fillStyle = '#1a0f24'; ctx.fillRect(0,0,W,H); }
+  ctx.fillStyle = 'rgba(6,2,12,' + Math.min(0.86, state.sceneT*0.5) + ')';
+  ctx.fillRect(0,0,W,H);
+
+  const lan = sprite('prop_lantern');
+  if(lan && lan.complete && lan.naturalWidth > 0){
+    for(let i=0;i<state.sceneLanterns.length;i++){
+      const l = state.sceneLanterns[i];
+      const s = 76 * l.s;
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(lan, l.x - s/2, l.y - s/2, s, s);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.textAlign = 'center';
+  ctx.globalAlpha = Math.min(1, state.sceneT/1.2);
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = 'bold 38px Georgia,serif';
+  ctx.fillText('THE HALL FALLS SILENT', W/2, 206);
+
+  ctx.globalAlpha = Math.min(1, Math.max(0, (state.sceneT-1.3)/1.2));
+  ctx.fillStyle = '#f0e2c8';
+  ctx.font = '18px system-ui';
+  ctx.fillText('The Masked Warlord kneels. The paper lanterns lift', W/2, 268);
+  ctx.fillText('into the rafters, and the hall belongs to you.', W/2, 296);
+
+  ctx.globalAlpha = Math.min(1, Math.max(0, (state.sceneT-2.6)/1.2));
+  ctx.fillStyle = '#ffd08a';
+  ctx.font = 'bold 24px system-ui';
+  ctx.fillText('VICTORY', W/2, 366);
+
+  ctx.globalAlpha = 0.5 + 0.5*Math.sin(state.t*4);
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = 'bold 15px system-ui';
+  ctx.fillText('Press any key to skip', W/2, 524);
+  ctx.globalAlpha = 1;
+}
+
+function drawResult(win){
+  ctx.fillStyle = 'rgba(6,2,10,0.8)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = win ? '#ffcf7a' : '#ff6b6b';
+  ctx.font = 'bold 50px Georgia,serif';
+  ctx.fillText(win ? 'VICTORY' : 'KNOCKED OUT', W/2, 236);
+  ctx.fillStyle = '#f0e2c8';
+  ctx.font = '20px system-ui';
+  ctx.fillText('Score: ' + state.score, W/2, 298);
+  ctx.fillText('Hits landed: ' + state.hitsLanded, W/2, 330);
+  ctx.globalAlpha = 0.6 + 0.4*Math.sin(state.t*3.5);
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = 'bold 18px system-ui';
+  ctx.fillText('Press R or Enter to fight again', W/2, 404);
+  ctx.globalAlpha = 1;
+}
+
+/* ---------------- master draw ---------------- */
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  if(state.shake > 0){
+    const s = state.shake * 16;
+    ctx.translate((Math.random()-0.5)*s, (Math.random()-0.5)*s);
+  }
+  if(state.mode === 'title'){
+    drawTitle();
+  } else if(state.mode === 'scene'){
+    drawScene();
+  } else {
+    drawWorld();
+    if(state.mode === 'win') drawResult(true);
+    else if(state.mode === 'lose') drawResult(false);
+  }
+  ctx.restore();
+  drawHUD();
+  if(state.showHelp) drawHelp();
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last)/1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch(err){
+    console.error('game crashed:', err);
+  }
+  for(const k in pressed) pressed[k] = false;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body></html>

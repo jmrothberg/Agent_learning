@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coastline Sprint</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#07080f; overflow:hidden;
+    font:16px/1.4 system-ui,sans-serif; -webkit-tap-highlight-color:transparent;
+    user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#10162e; border-radius:14px;
+    box-shadow:0 18px 60px #000a, 0 0 0 1px #ffffff14;
+    max-width:98vw; max-height:96vh; touch-action:none; display:block; }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px;
+    font:12px/1.3 monospace; border-radius:6px; display:none; pointer-events:none; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="errOverlay"></div>
+<script src="./player-repair_assets/player-repair-textures.js"></script>
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 800, H = 600;
+const errBox = document.getElementById("errOverlay");
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+window.addEventListener("resize", fit);
+
+/* ---------------- input ---------------- */
+const KEYMAP = {
+  ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right",
+  KeyW:"up", KeyS:"down", KeyA:"left", KeyD:"right",
+  Space:"act", Enter:"act", KeyP:"pause", Escape:"pause",
+  KeyH:"help", KeyR:"restart"
+};
+const keys = Object.create(null);
+const pressed = Object.create(null);
+function onKey(e, down) {
+  const k = KEYMAP[e.code];
+  if (!k) return;
+  if (down) {
+    if (!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    e.preventDefault();
+  } else { keys[k] = false; }
+}
+window.addEventListener("keydown", e => onKey(e, true), { passive:false });
+window.addEventListener("keyup",   e => onKey(e, false), { passive:false });
+cvs.addEventListener("pointerdown", () => {
+  if (state.over) reset();
+  else if (!state.started) { pressed.act = true; }
+  startAudio();
+}, { passive:true });
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+const PATHS = {
+  car_player_idle:   "./game_assets/car_player_idle.png",
+  car_player_left:   "./game_assets/car_player_left.png",
+  car_player_right:  "./game_assets/car_player_right.png",
+  car_player_brake:  "./game_assets/car_player_brake.png",
+  car_rival_blue:    "./game_assets/car_rival_blue.png",
+  car_rival_yellow:  "./game_assets/car_rival_yellow.png",
+  car_rival_teal:    "./game_assets/car_rival_teal.png",
+  checkpoint_gate:   "./game_assets/checkpoint_gate.png",
+  palm_tree:         "./game_assets/palm_tree.png",
+  cliff_rock:        "./game_assets/cliff_rock.png"
+};
+let _assetsReady = false;
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const want = norm(key);
+    const names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets() {
+  const TEX = (typeof window !== "undefined" && window.CODING_BOX_TEXTURES) || null;
+  const entries = Object.entries(PATHS);
+  await Promise.all(entries.map(async ([name, src]) => {
+    const img = new Image();
+    img.src = (TEX && TEX[name]) ? TEX[name] : src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn("asset failed", name); }
+  }));
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+function drawSpriteBottom(key, cx, bottomY, w, h) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - w / 2, bottomY - h, w, h);
+  } else {
+    ctx.fillStyle = "#f0f"; ctx.fillRect(cx - w / 2, bottomY - h, w, h);
+    ctx.fillStyle = "#000"; ctx.font = "10px monospace"; ctx.textAlign = "left";
+    ctx.fillText("MISSING:" + key, cx - w / 2 + 2, bottomY - h + 12);
+  }
+}
+
+/* ---------------- audio ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ["engine",     "./game_sounds/engine.ogg",     true],
+    ["checkpoint", "./game_sounds/checkpoint.ogg", false],
+    ["crash",      "./game_sounds/crash.ogg",      false],
+    ["music",      "./game_sounds/music.ogg",      true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop;
+    a.volume = loop ? 0.35 : 0.6;
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+function play(name) {
+  const base = SOUNDS[name];
+  if (!base) return;
+  if (base.loop) { base.play().catch(()=>{}); return; }
+  try { const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(()=>{}); }
+  catch (e) {}
+}
+let _audioStarted = false;
+function startAudio() {
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+  if (SOUNDS.engine) SOUNDS.engine.play().catch(()=>{});
+}
+
+/* ---------------- state ---------------- */
+const HORIZON = 250;
+const A = H - HORIZON;
+const ROAD_HW = 330;
+const LANES = [-0.72, 0, 0.72];
+const RIVAL_SPRITES = ["car_rival_blue", "car_rival_yellow", "car_rival_teal"];
+
+/* ---- deterministic roadside pattern (seamless world wrap) ---- */
+const SCENERY_SPAN = 96;
+const SCENERY_COUNT = 24;
+const SCENERY_NEAR = 0.8;
+const SCENERY_BASE = [];
+const SCENERY_PROPS = [];
+for (let i = 0; i < SCENERY_COUNT; i++) {
+  SCENERY_BASE.push((i + 0.5) * (SCENERY_SPAN / SCENERY_COUNT));
+  const h = Math.imul(i + 1, 2654435761) >>> 0;
+  const r1 = ((h >>> 7) & 1023) / 1023;
+  const r2 = ((h >>> 17) & 1023) / 1023;
+  const r3 = ((h >>> 27) & 1023) / 1023;
+  SCENERY_PROPS.push({
+    side: r1 < 0.5 ? -1 : 1,
+    type: r2 < 0.62 ? "palm_tree" : "cliff_rock",
+    off: 1.1 + r3 * 0.9
+  });
+}
+function modWrap(v, m) { return ((v % m) + m) % m; }
+function sceneryDepth(i, scroll) {
+  return SCENERY_NEAR + modWrap(SCENERY_BASE[i] - scroll, SCENERY_SPAN);
+}
+window.sceneryLayout = function (scroll) {
+  const s = Number(scroll) || 0;
+  const out = [];
+  for (let i = 0; i < SCENERY_COUNT; i++) out.push(sceneryDepth(i, s));
+  return out;
+};
+
+const state = {
+  score: 0,
+  bonus: 0,
+  timeLeft: 45,
+  speed: 300,
+  cruise: 300,
+  maxSpeed: 340,
+  minSpeed: 55,
+  player: { x: 0 },
+  dist: 0,
+  curve: 0,
+  started: false,
+  over: false,
+  showHelp: true,
+  crashFlash: 0,
+  cpFlash: 0,
+  shake: 0,
+  gateZ: 70,
+  spawnT: 0.6,
+  t: 0,
+  worldScroll: 0,
+  tilePeriod: SCENERY_SPAN
+};
+window.state = state;
+window.gameState = state;
+
+const rivals = [];
+const scenery = [];
+function seedScenery() {
+  scenery.length = 0;
+  for (let i = 0; i < SCENERY_COUNT; i++) {
+    const p = SCENERY_PROPS[i];
+    scenery.push({
+      z: sceneryDepth(i, state.worldScroll),
+      side: p.side,
+      type: p.type,
+      off: p.off
+    });
+  }
+}
+function spawnRival(z) {
+  rivals.push({
+    z: z !== undefined ? z : 4 + Math.random() * 10,
+    lane: LANES[Math.floor(Math.random() * 3)],
+    spd: 150 + Math.random() * 110,
+    spr: RIVAL_SPRITES[Math.floor(Math.random() * 3)]
+  });
+}
+
+function reset() {
+  state.score = 0; state.bonus = 0; state.timeLeft = 45;
+  state.speed = 300; state.dist = 0; state.curve = 0; state.worldScroll = 0;
+  state.player.x = 0;
+  state.started = false; state.over = false; state.showHelp = true;
+  state.crashFlash = 0; state.cpFlash = 0; state.shake = 0;
+  state.gateZ = 70; state.spawnT = 0.6; state.t = 0;
+  rivals.length = 0;
+  seedScenery();
+  for (let i = 0; i < 4; i++) spawnRival(4 + i * 3 + Math.random() * 2);
+  paused = false;
+  errBox.style.display = "none"; errBox.textContent = "";
+  last = performance.now();
+}
+window.game = { reset: reset };
+
+let paused = false;
+window.addEventListener("blur", () => { paused = true; for (const k in keys) keys[k] = false; });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { paused = true; for (const k in keys) keys[k] = false; }
+  else last = performance.now();
+});
+
+/* ---------------- geometry ---------------- */
+function curveOff(z) {
+  return state.curve * 300 * Math.tanh(z * z * 0.00015);
+}
+
+/* ---------------- update ---------------- */
+function update(dt) {
+  if (pressed.restart) { reset(); return; }
+
+  if (state.over) {
+    if (pressed.act) reset();
+    return;
+  }
+  if (pressed.pause) paused = !paused;
+  if (pressed.help) state.showHelp = !state.showHelp;
+  if (paused) return;
+
+  if (!state.started) {
+    if (pressed.act || pressed.left || pressed.right || pressed.up || pressed.down) {
+      state.started = true;
+      state.showHelp = false;
+      startAudio();
+    }
+  }
+
+  // steering
+  const sr = 1.75;
+  if (keys.left)  state.player.x -= sr * dt;
+  if (keys.right) state.player.x += sr * dt;
+  state.player.x = Math.max(-1.1, Math.min(1.1, state.player.x));
+
+  // speed
+  if (keys.down)      state.speed -= 430 * dt;
+  else if (keys.up)   state.speed += 200 * dt;
+  else                state.speed += (state.cruise - state.speed) * 0.9 * dt;
+  state.speed = Math.max(state.minSpeed, Math.min(state.maxSpeed, state.speed));
+
+  if (state.crashFlash > 0) state.crashFlash -= dt;
+  if (state.cpFlash > 0) state.cpFlash -= dt * 2;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 45);
+
+  if (state.started) {
+    state.dist += state.speed * dt * 0.05;
+    state.score = Math.floor(state.dist * 2) + state.bonus;
+    state.timeLeft -= dt;
+    if (state.timeLeft <= 0) { state.timeLeft = 0; gameOver(); return; }
+    state.curve = Math.sin(state.dist * 0.02) * 0.9 + Math.sin(state.dist * 0.047) * 0.4;
+
+    // checkpoint gate
+    state.gateZ -= state.speed * dt * 0.03;
+    if (state.gateZ < 1) {
+      state.gateZ = 70;
+      state.bonus += 100;
+      state.timeLeft = Math.min(60, state.timeLeft + 9);
+      state.cpFlash = 1;
+      play("checkpoint");
+    }
+  } else {
+    state.curve = Math.sin(state.t * 0.5) * 0.55;
+  }
+  state.t += dt;
+
+  // rivals
+  state.spawnT -= dt;
+  if (state.spawnT <= 0) {
+    state.spawnT = 0.7 + Math.random() * 0.9;
+    if (rivals.length < 8) spawnRival();
+  }
+  for (let i = rivals.length - 1; i >= 0; i--) {
+    const r = rivals[i];
+    r.z -= (state.speed - r.spd) * dt * 0.06;
+    if (r.z > 135 || r.z < 0.45) { rivals.splice(i, 1); continue; }
+    if (state.started && r.z < 2.3 && Math.abs(r.lane - state.player.x) < 0.42) {
+      rivals.splice(i, 1);
+      state.crashFlash = 0.7;
+      state.shake = 15;
+      state.timeLeft = Math.max(0, state.timeLeft - 3);
+      state.speed *= 0.55;
+      play("crash");
+    }
+  }
+
+  // scenery — advance ONE world scroll and wrap every slot modulo the
+  // period, so the roadside pattern tiles seamlessly with no respawn cut.
+  state.worldScroll += state.speed * dt * 0.04;
+  if (state.worldScroll > 1e7) state.worldScroll -= 1e7;
+  for (let i = 0; i < scenery.length; i++) {
+    scenery[i].z = sceneryDepth(i, state.worldScroll);
+  }
+
+  // engine volume
+  if (SOUNDS.engine && _audioStarted) {
+    SOUNDS.engine.volume = 0.12 + (state.speed / state.maxSpeed) * 0.3;
+  }
+}
+
+/* ---------------- draw: world ---------------- */
+function drawSky() {
+  const skyG = ctx.createLinearGradient(0, 0, 0, HORIZON);
+  skyG.addColorStop(0, "#1a1038");
+  skyG.addColorStop(0.42, "#6d2a5e");
+  skyG.addColorStop(0.72, "#d9553a");
+  skyG.addColorStop(1, "#ffb066");
+  ctx.fillStyle = skyG;
+  ctx.fillRect(0, 0, W, HORIZON);
+
+  const sunX = W * 0.68, sunY = HORIZON - 44;
+  const sunG = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 130);
+  sunG.addColorStop(0, "rgba(255,240,190,0.95)");
+  sunG.addColorStop(0.22, "rgba(255,185,95,0.55)");
+  sunG.addColorStop(1, "rgba(255,120,60,0)");
+  ctx.fillStyle = sunG;
+  ctx.fillRect(sunX - 140, sunY - 140, 280, 280);
+  ctx.fillStyle = "#ffeab4";
+  ctx.beginPath(); ctx.arc(sunX, sunY, 34, 0, Math.PI * 2); ctx.fill();
+
+  // sea band
+  const seaG = ctx.createLinearGradient(0, HORIZON, 0, HORIZON + 38);
+  seaG.addColorStop(0, "#3fa0ad");
+  seaG.addColorStop(1, "#12525e");
+  ctx.fillStyle = seaG;
+  ctx.fillRect(0, HORIZON, W, 38);
+
+  // drifting whitecaps + sun glitter so the water reads as ocean
+  const st = state.t;
+  for (let i = 0; i < 26; i++) {
+    const hh = Math.imul(i + 3, 2246822519) >>> 0;
+    const rx = ((hh >>> 5) & 1023) / 1023;
+    const ry = ((hh >>> 15) & 1023) / 1023;
+    const ph = st * (0.35 + rx * 0.5) + ry * 6.283;
+    const sx = W * 0.5 + (rx - 0.35) * W * 1.15 + Math.sin(ph) * 14;
+    const sy = HORIZON + 4 + ry * 32;
+    const a = 0.16 + 0.40 * (0.5 + 0.5 * Math.sin(ph * 1.7));
+    ctx.fillStyle = "rgba(226,252,255," + a.toFixed(3) + ")";
+    ctx.fillRect(sx, sy, 10 + rx * 26, 1.6);
+  }
+
+  // ground
+  const gG = ctx.createLinearGradient(0, HORIZON + 38, 0, H);
+  gG.addColorStop(0, "#8a6a42");
+  gG.addColorStop(0.45, "#4c3a22");
+  gG.addColorStop(1, "#1d1710");
+  ctx.fillStyle = gG;
+  ctx.fillRect(0, HORIZON + 38, W, H - HORIZON - 38);
+}
+
+function drawRoad() {
+  const step = 2;
+  const tt = state.t;
+  for (let y = HORIZON + 1; y < H; y += step) {
+    const dz = y - HORIZON;
+    const z = A / dz;
+    const hw = ROAD_HW / z;
+    const cx = W / 2 + curveOff(z) - state.player.x * hw;
+    const t = dz / A;
+
+    const g = Math.floor(46 + 46 * (1 - t));
+    ctx.fillStyle = "rgb(" + (g - 4) + "," + (g - 4) + "," + (g + 6) + ")";
+    ctx.fillRect(cx - hw, y, hw * 2, step + 1);
+
+    const rw = Math.max(1, hw * 0.055);
+    const rb = Math.floor(z * 0.55 + state.dist * 0.9) % 2;
+    ctx.fillStyle = rb ? "#d94a3a" : "#f0e6d8";
+    ctx.fillRect(cx - hw - rw, y, rw, step + 1);
+    ctx.fillRect(cx + hw, y, rw, step + 1);
+
+    const cd = Math.floor(z * 0.42 + state.dist * 0.9) % 2;
+    if (cd) {
+      const lw = Math.max(1, hw * 0.035);
+      ctx.fillStyle = "#f2ead8";
+      ctx.fillRect(cx - lw / 2, y, lw, step + 1);
+    }
+
+    /* ---- shoreline on the sea side ---- */
+    const edgeR = cx + hw + rw;
+    const bw = hw * 0.62;
+    const sand = Math.floor(158 - 96 * t);
+    ctx.fillStyle = "rgb(" + (sand + 34) + "," + (sand + 10) + "," + Math.max(0, sand - 44) + ")";
+    ctx.fillRect(edgeR, y, bw, step + 1);
+
+    // wet-sand sheen near the road edge
+    ctx.fillStyle = "rgba(255,214,160," + (0.10 + 0.12 * (1 - t)).toFixed(3) + ")";
+    ctx.fillRect(edgeR, y, bw * 0.35, step + 1);
+
+    // animated foam line where sand meets water
+    const foam = Math.sin(z * 1.1 - tt * 2.4 + state.dist * 0.35);
+    if (foam > 0.15) {
+      const fw = Math.max(1, hw * (0.05 + 0.05 * foam));
+      ctx.fillStyle = "rgba(214,248,250,0.9)";
+      ctx.fillRect(edgeR + bw - fw, y, fw, step + 1);
+    }
+
+    // ocean beyond the beach
+    const wtr = Math.floor(128 - 78 * t);
+    const wx = edgeR + bw;
+    if (wx < W) {
+      ctx.fillStyle = "rgb(" + Math.floor(wtr * 0.22) + "," + wtr + "," + (wtr + 26) + ")";
+      ctx.fillRect(wx, y, W - wx + 2, step + 1);
+    }
+  }
+  const hz = ctx.createLinearGradient(0, HORIZON, 0, HORIZON + 78);
+  hz.addColorStop(0, "rgba(255,178,118,0.9)");
+  hz.addColorStop(1, "rgba(255,178,118,0)");
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, HORIZON, W, 78);
+}
+
+function drawScenery() {
+  const list = scenery.slice().sort((a, b) => b.z - a.z);
+  for (const s of list) {
+    const y = HORIZON + A / s.z;
+    if (y > H + 320) continue;
+    const hw = ROAD_HW / s.z;
+    const cx = W / 2 + curveOff(s.z) - state.player.x * hw;
+    const sx = cx + s.side * hw * s.off;
+    const base = s.type === "palm_tree" ? 320 : 220;
+    const size = base / s.z;
+    if (size < 0.5) continue;
+    // fade in from the vanishing point instead of popping at a hard cull
+    ctx.globalAlpha = Math.min(1, size / 12);
+    drawSpriteBottom(s.type, sx, y, size, size);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawGate() {
+  if (state.gateZ <= 1.1) return;
+  const gz = state.gateZ;
+  const y = HORIZON + A / gz;
+  if (y > H + 300) return;
+  const hw = ROAD_HW / gz;
+  const cx = W / 2 + curveOff(gz) - state.player.x * hw;
+  const gw = hw * 2.3;
+  const gh = gw * 0.78;
+  if (gw < 6) return;
+  drawSpriteBottom("checkpoint_gate", cx, y, gw, gh);
+}
+
+function drawRivals() {
+  const list = rivals.slice().sort((a, b) => b.z - a.z);
+  for (const r of list) {
+    if (r.z < 0.55) continue;
+    const y = HORIZON + A / r.z;
+    if (y > H + 200) continue;
+    const hw = ROAD_HW / r.z;
+    const cx = W / 2 + curveOff(r.z) - state.player.x * hw;
+    const sx = cx + r.lane * hw;
+    const size = 200 / r.z;
+    if (size < 0.8) continue;
+    ctx.globalAlpha = Math.min(1, size / 12);
+    drawSpriteBottom(r.spr, sx, y, size, size * 0.92);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function playerSpriteKey() {
+  if (keys.down) return "car_player_brake";
+  if (keys.left && !keys.right) return "car_player_left";
+  if (keys.right && !keys.left) return "car_player_right";
+  return "car_player_idle";
+}
+
+/* Measure where the car's tyres actually are inside the PNG so the
+   sprite can be planted on the road instead of floating on its
+   transparent padding. Falls back to a sensible inset if the canvas
+   is tainted (file:// PNGs) or the image is still decoding. */
+const _metrics = {};
+let _texTainted = false;
+function spriteMetrics(key) {
+  if (_metrics[key]) return _metrics[key];
+  const def = { bottom: 0.90, left: 0, right: 1, ok: false };
+  const img = sprite(key);
+  if (!img || !img.complete || !img.naturalWidth) return def;
+  if (_texTainted) { _metrics[key] = def; return def; }
+  try {
+    const cw = img.naturalWidth, ch = img.naturalHeight;
+    const oc = document.createElement("canvas");
+    oc.width = cw; oc.height = ch;
+    const octx = oc.getContext("2d");
+    octx.drawImage(img, 0, 0);
+    const d = octx.getImageData(0, 0, cw, ch).data;
+    let bottom = -1, left = cw, right = -1;
+    for (let y = 0; y < ch; y++) {
+      const row = y * cw * 4;
+      for (let x = 0; x < cw; x++) {
+        if (d[row + x * 4 + 3] > 24) {
+          if (y > bottom) bottom = y;
+          if (x < left) left = x;
+          if (x > right) right = x;
+        }
+      }
+    }
+    if (bottom < 0) { _metrics[key] = def; return def; }
+    const m = { bottom: (bottom + 1) / ch, left: left / cw, right: (right + 1) / cw, ok: true };
+    _metrics[key] = m;
+    return m;
+  } catch (e) {
+    _texTainted = true;
+    _metrics[key] = def;
+    return def;
+  }
+}
+
+function drawPlayer() {
+  const pw = 205, ph = 190;
+  const groundY = H - 26;                      // tyre contact line on the road
+  const steer = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  const roll = steer * 0.055;                  // body roll through the turn
+  const carX = W / 2 + state.player.x * 22;    // leans into the shoulder
+  const key = playerSpriteKey();
+  const m = spriteMetrics(key);
+
+  // shadow anchored to the SAME contact line as the tyres
+  const shW = pw * (0.30 + Math.min(0.09, state.speed / 7000));
+  ctx.save();
+  ctx.globalAlpha = 0.42;
+  ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.ellipse(carX, groundY + 2, shW, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.20;
+  ctx.beginPath();
+  ctx.ellipse(carX, groundY + 2, shW * 0.6, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // car pivots about the contact point so the tyres stay planted
+  ctx.save();
+  ctx.translate(carX, groundY);
+  ctx.rotate(roll);
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, -pw / 2, -ph * m.bottom, pw, ph);
+  } else {
+    ctx.fillStyle = "#f0f"; ctx.fillRect(-pw / 2, -ph * m.bottom, pw, ph);
+    ctx.fillStyle = "#000"; ctx.font = "10px monospace"; ctx.textAlign = "left";
+    ctx.fillText("MISSING:" + key, -pw / 2 + 2, -ph * m.bottom + 12);
+  }
+  ctx.restore();
+
+  state.player.carY = groundY;
+  state.player.shadowY = groundY + 2;
+  state.player.roll = roll;
+}
+
+/* ---------------- draw: HUD ---------------- */
+function drawHUD() {
+  ctx.save();
+  ctx.fillStyle = "rgba(8,10,24,0.55)";
+  ctx.fillRect(0, 0, W, 54);
+  ctx.fillStyle = "rgba(255,180,100,0.35)";
+  ctx.fillRect(0, 54, W, 2);
+
+  ctx.font = "bold 22px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ffe9b0";
+  ctx.fillText("SCORE " + state.score, 18, 36);
+
+  const tw = 250, tx = W / 2 - tw / 2, ty = 15;
+  ctx.fillStyle = "rgba(255,255,255,0.14)";
+  ctx.fillRect(tx, ty, tw, 24);
+  const frac = Math.max(0, Math.min(1, state.timeLeft / 45));
+  ctx.fillStyle = frac > 0.3 ? "#4be08a" : "#ff5a4a";
+  ctx.fillRect(tx, ty, tw * frac, 24);
+  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, 23);
+  ctx.fillStyle = "#0a0c18";
+  ctx.font = "bold 15px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("TIME " + state.timeLeft.toFixed(1), W / 2, ty + 17);
+
+  ctx.textAlign = "right";
+  ctx.font = "bold 22px ui-monospace, Menlo, monospace";
+  ctx.fillStyle = "#9fe8ff";
+  ctx.fillText(Math.round(state.speed) + " KM/H", W - 18, 36);
+
+  // bottom hint
+  ctx.textAlign = "center";
+  ctx.font = "13px ui-monospace, Menlo, monospace";
+  ctx.fillStyle = "rgba(255,255,255,0.62)";
+  ctx.fillText("[A]/[D] steer    [S] brake    [W] gas    [H] help    [P] pause", W / 2, H - 10);
+
+  if (state.cpFlash > 0) {
+    ctx.globalAlpha = Math.max(0, state.cpFlash);
+    ctx.fillStyle = "#7dffb0";
+    ctx.font = "bold 34px ui-monospace, Menlo, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("CHECKPOINT +9s", W / 2, 130);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function drawIntro() {
+  ctx.save();
+  ctx.fillStyle = "rgba(6,8,20,0.82)";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffb066";
+  ctx.font = "bold 48px ui-monospace, Menlo, monospace";
+  ctx.fillText("COASTLINE SPRINT", W / 2, 118);
+
+  ctx.fillStyle = "#9fe8ff";
+  ctx.font = "18px ui-monospace, Menlo, monospace";
+  ctx.fillText("Race the bending coast road. Weave past traffic.", W / 2, 162);
+  ctx.fillText("Blast through checkpoints before the clock hits zero.", W / 2, 188);
+
+  // panel
+  const px = 150, py = 228, pw = 500, ph = 210;
+  ctx.fillStyle = "rgba(30,38,72,0.9)";
+  ctx.strokeStyle = "rgba(255,180,100,0.5)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(px, py, pw, ph, 14);
+  else ctx.rect(px, py, pw, ph);
+  ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = "left";
+  ctx.font = "bold 17px ui-monospace, Menlo, monospace";
+  ctx.fillStyle = "#ffd9a0";
+  ctx.fillText("CONTROLS", px + 30, py + 40);
+
+  const rows = [
+    ["A / LEFT ARROW", "steer left"],
+    ["D / RIGHT ARROW", "steer right"],
+    ["W / UP ARROW", "accelerate"],
+    ["S / DOWN ARROW", "brake"],
+    ["H", "show / hide this help"],
+    ["P", "pause"],
+    ["R", "restart run"]
+  ];
+  ctx.font = "15px ui-monospace, Menlo, monospace";
+  for (let i = 0; i < rows.length; i++) {
+    const ry = py + 72 + i * 19;
+    ctx.fillStyle = "#8fd8ff";
+    ctx.fillText(rows[i][0], px + 30, ry);
+    ctx.fillStyle = "#d8e2ff";
+    ctx.fillText(rows[i][1], px + 250, ry);
+  }
+
+  ctx.textAlign = "center";
+  const pulse = 0.6 + 0.4 * Math.sin(performance.now() * 0.005);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = "#ffe9b0";
+  ctx.font = "bold 24px ui-monospace, Menlo, monospace";
+  ctx.fillText("PRESS SPACE OR ENTER TO START", W / 2, 500);
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawGameOver() {
+  ctx.save();
+  ctx.fillStyle = "rgba(6,8,20,0.78)";
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ff6a5a";
+  ctx.font = "bold 52px ui-monospace, Menlo, monospace";
+  ctx.fillText("TIME UP", W / 2, 230);
+  ctx.fillStyle = "#ffe9b0";
+  ctx.font = "bold 28px ui-monospace, Menlo, monospace";
+  ctx.fillText("SCORE " + state.score, W / 2, 292);
+  ctx.fillStyle = "#9fe8ff";
+  ctx.font = "18px ui-monospace, Menlo, monospace";
+  ctx.fillText("Distance " + Math.floor(state.dist) + " m", W / 2, 330);
+  const pulse = 0.6 + 0.4 * Math.sin(performance.now() * 0.005);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = "#ffe9b0";
+  ctx.font = "bold 22px ui-monospace, Menlo, monospace";
+  ctx.fillText("PRESS R OR CLICK TO RACE AGAIN", W / 2, 420);
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+/* ---------------- draw ---------------- */
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const sh = state.shake;
+  ctx.save();
+  if (sh > 0.2) {
+    ctx.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh * 0.6);
+  }
+
+  drawSky();
+  drawRoad();
+  drawScenery();
+  drawGate();
+  drawRivals();
+  drawPlayer();
+
+  ctx.restore();
+
+  // vignette
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.85);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (state.crashFlash > 0) {
+    ctx.fillStyle = "rgba(255,80,60," + (state.crashFlash * 0.45) + ")";
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  drawHUD();
+
+  if (state.over) drawGameOver();
+  else if (!state.started || state.showHelp) drawIntro();
+
+  if (paused && !state.over) {
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 40px ui-monospace, Menlo, monospace";
+    ctx.fillText("PAUSED", W / 2, H / 2);
+    ctx.font = "16px ui-monospace, Menlo, monospace";
+    ctx.fillStyle = "#9fe8ff";
+    ctx.fillText("press P to resume", W / 2, H / 2 + 34);
+  }
+}
+
+function gameOver() {
+  state.over = true;
+  if (SOUNDS.engine) { try { SOUNDS.engine.pause(); } catch (e) {} }
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+let rafHandle = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch (err) {
+    console.error("game crashed:", err);
+    errBox.textContent = "crash: " + (err && err.message || err);
+    errBox.style.display = "block";
+  } finally {
+    for (const k in pressed) pressed[k] = false;
+  }
+  rafHandle = requestAnimationFrame(frame);
+}
+
+seedScenery();
+for (let i = 0; i < 4; i++) spawnRival(4 + i * 3 + Math.random() * 2);
+loadAssets();
+rafHandle = requestAnimationFrame(frame);
+
+})();
+</script>
+</body></html>

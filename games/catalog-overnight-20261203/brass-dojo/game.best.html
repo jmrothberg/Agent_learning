@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brass Dojo</title>
+<style>
+  :root { color-scheme: dark; --brass:#d9a84e; --brass2:#f2cf82; --jade:#4fbf95; --jade2:#8ff0c4; --ink:#1a1208; }
+  html,body { margin:0; height:100%; background:#120c06; color:#f6e9cf;
+    font:16px/1.45 system-ui,"Segoe UI",sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#241708; border-radius:14px; box-shadow:0 18px 60px #000b, 0 0 0 2px #d9a84e33;
+    max-width:96vw; max-height:78vh; touch-action:none; display:block; }
+  #hud { position:fixed; top:10px; left:50%; transform:translateX(-50%);
+    display:flex; gap:18px; align-items:center; background:linear-gradient(#2b1c0aee,#1a1006ee);
+    border:1px solid #d9a84e55; padding:8px 20px; border-radius:12px; pointer-events:none;
+    font-variant-numeric:tabular-nums; box-shadow:0 6px 24px #0009; z-index:5; }
+  #hud .lab { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#c9a86a; }
+  #hud .val { font-size:20px; font-weight:700; color:#f6e9cf; line-height:1.05; }
+  #hud .val.jade { color:var(--jade2); }
+  #hud .val.warn { color:#ff9b6b; }
+  #bar { position:fixed; bottom:10px; left:50%; transform:translateX(-50%);
+    display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:center;
+    background:#1a1006dd; border:1px solid #d9a84e44; padding:7px 14px; border-radius:12px;
+    font-size:13px; color:#e2cfa8; z-index:5; max-width:96vw; }
+  #bar kbd { background:#3a2710; border:1px solid #d9a84e66; border-bottom-width:2px;
+    border-radius:5px; padding:1px 6px; font:inherit; font-size:12px; color:#f2cf82; }
+  #bar button { background:#3a2710; border:1px solid #d9a84e66; color:#f2cf82;
+    border-radius:8px; padding:4px 10px; font:inherit; font-size:13px; cursor:pointer; }
+  #bar button:hover { background:#4d3416; }
+  .ov { position:fixed; inset:0; display:grid; place-items:center; z-index:20;
+    background:radial-gradient(circle at 50% 40%, #2a1a08ee, #0a0703f5); backdrop-filter:blur(3px); }
+  .ov.hide { display:none; }
+  .card { background:linear-gradient(#2e1e0b,#1a1006); border:1px solid #d9a84e66;
+    border-radius:18px; padding:26px 34px; max-width:640px; text-align:center;
+    box-shadow:0 24px 70px #000c, inset 0 1px 0 #d9a84e33; }
+  .card h1 { margin:0 0 4px; font-size:34px; letter-spacing:.12em; color:var(--brass2);
+    text-transform:uppercase; text-shadow:0 2px 0 #0008, 0 0 22px #d9a84e55; }
+  .card h2 { margin:0 0 10px; font-size:24px; color:var(--brass2); letter-spacing:.08em; }
+  .card .sub { color:#a98f5f; font-size:12px; letter-spacing:.22em; text-transform:uppercase; margin-bottom:16px; }
+  .card p { margin:8px 0; color:#e6d6b4; font-size:15px; }
+  .keys { display:grid; grid-template-columns:1fr 1fr; gap:6px 18px; margin:16px 0 6px;
+    text-align:left; font-size:14px; color:#dcc79c; }
+  .keys b { color:var(--jade2); font-weight:600; }
+  .card .cta { margin-top:18px; background:linear-gradient(#4fbf95,#2c8a68); color:#08150f;
+    border:0; padding:12px 30px; border-radius:10px; font-size:16px; font-weight:800;
+    letter-spacing:.1em; text-transform:uppercase; cursor:pointer; box-shadow:0 6px 20px #4fbf9555; }
+  .card .cta:hover { filter:brightness(1.1); }
+  .card .hint { margin-top:12px; font-size:12px; color:#8f7a52; }
+  #help .card { max-width:560px; }
+  #modal .card .big { font-size:44px; font-weight:800; color:var(--jade2); margin:6px 0; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="600"></canvas></div>
+
+<div id="hud">
+  <div><div class="lab">Score</div><div class="val" id="score">0</div></div>
+  <div><div class="lab">Time</div><div class="val" id="time">60</div></div>
+  <div><div class="lab">Combo</div><div class="val jade" id="combo">&times;1</div></div>
+  <div><div class="lab">Core Hits</div><div class="val" id="cores">0</div></div>
+</div>
+
+<div id="bar">
+  <span><kbd>&larr;</kbd><kbd>&rarr;</kbd> walk</span>
+  <span><kbd>J</kbd> jab</span>
+  <span><kbd>K</kbd> kick</span>
+  <span><kbd>H</kbd> help</span>
+  <span><kbd>R</kbd> restart</span>
+  <button id="helpBtn">? Controls</button>
+</div>
+
+<div class="ov" id="title">
+  <div class="card">
+    <h1>Brass Dojo</h1>
+    <div class="sub">Sparring Challenge</div>
+    <p><b>Objective:</b> Score as many points as you can in <b>60 seconds</b> against the clockwork dummy.
+       Chain hits to build a <b>combo multiplier</b>, and strike the chest core while it <b>glows green</b>
+       for a huge bonus.</p>
+    <div class="keys">
+      <span><b>&larr; &rarr;</b> / <b>A D</b> &mdash; walk</span>
+      <span><b>J</b> / <b>Z</b> &mdash; jab (fast, 10 pts)</span>
+      <span><b>K</b> / <b>X</b> &mdash; kick (slow, 25 pts)</span>
+      <span><b>H</b> &mdash; help &nbsp; <b>R</b> &mdash; restart</span>
+    </div>
+    <p class="hint">Walk up to the dummy from either side &mdash; your fighter will face it automatically.</p>
+    <button class="cta" id="startBtn">Begin Sparring</button>
+    <div class="hint">or press Space</div>
+  </div>
+</div>
+
+<div class="ov hide" id="help">
+  <div class="card">
+    <h2>How to Spar</h2>
+    <div class="keys">
+      <span><b>&larr; &rarr;</b> / <b>A D</b> &mdash; walk left / right</span>
+      <span><b>J</b> / <b>Z</b> &mdash; jab (fast, 10 pts)</span>
+      <span><b>K</b> / <b>X</b> &mdash; kick (slow, 25 pts)</span>
+      <span><b>H</b> &mdash; open / close this help</span>
+      <span><b>R</b> &mdash; restart the round</span>
+      <span><b>Space</b> &mdash; begin sparring</span>
+    </div>
+    <p style="margin-top:14px"><b>Combos:</b> land hits within 1.6s of each other to raise your multiplier
+      (up to &times;2.25).</p>
+    <p><b>Core strike:</b> the jade core on the dummy's chest pulses. Hit while it flares bright green
+      for <b>&times;3 points + 50 bonus</b>.</p>
+    <button class="cta" id="helpClose">Back to the mat</button>
+  </div>
+</div>
+
+<div class="ov hide" id="modal">
+  <div class="card">
+    <h2 id="endTitle">Round Over</h2>
+    <div class="big" id="endScore">0</div>
+    <p id="endMsg">Final score</p>
+    <p class="hint" id="endRank">Novice</p>
+    <button class="cta" id="restart">Spar Again</button>
+    <div class="hint">or press R</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var cvs = document.getElementById("c");
+  var ctx = cvs.getContext("2d");
+  var W = 960, H = 600, GROUND = 505;
+
+  function fit() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width = W * dpr; cvs.height = H * dpr;
+    cvs.style.width = W + "px"; cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  addEventListener("resize", fit);
+
+  /* ---------------- assets ---------------- */
+  var ASSETS = {};
+  var _assetsReady = false;
+  var PATHS = {
+    'fighter_idle': './game_assets/fighter_idle.png',
+    'fighter_walk1': './game_assets/fighter_walk1.png',
+    'fighter_walk2': './game_assets/fighter_walk2.png',
+    'fighter_windup': './game_assets/fighter_windup.png',
+    'fighter_jab': './game_assets/fighter_jab.png',
+    'fighter_kick': './game_assets/fighter_kick.png',
+    'fighter_recover': './game_assets/fighter_recover.png',
+    'dummy_idle': './game_assets/dummy_idle.png',
+    'dummy_hit': './game_assets/dummy_hit.png',
+    'dojo_bg': './game_assets/dojo_bg.png'
+  };
+  var _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    var img = ASSETS[key];
+    if (!img) {
+      var norm = function (s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ''); };
+      var want = norm(key), names = Object.keys(ASSETS);
+      var hit = names.find(function (n) { return norm(n) === want; })
+             || names.find(function (n) { return norm(n).indexOf(want) >= 0 || want.indexOf(norm(n)) >= 0; });
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+    return img || null;
+  }
+  function loadAssets() {
+    var names = Object.keys(PATHS);
+    var pending = names.length;
+    if (!pending) { _assetsReady = true; window._assetsReady = true; return; }
+    names.forEach(function (name) {
+      var img = new Image();
+      img.onload = function () { done(); };
+      img.onerror = function () { console.warn('asset failed', name); done(); };
+      img.src = PATHS[name];
+      ASSETS[name] = img;
+      if (img.decode) img.decode().then(done, function () {});
+    });
+    var counted = {};
+    function done() {
+      // guard double-calls per image
+      if (pending <= 0) return;
+      pending--;
+      if (pending <= 0) {
+        for (var k in _spriteCache) delete _spriteCache[k];
+        _assetsReady = true; window._assetsReady = true;
+      }
+    }
+  }
+
+  /* ---------------- sounds ---------------- */
+  var SOUNDS = {};
+  function loadSounds() {
+    var entries = [
+      ['jab', './game_sounds/jab.ogg', false],
+      ['kick', './game_sounds/kick.ogg', false],
+      ['core', './game_sounds/core.ogg', false],
+      ['combo', './game_sounds/combo.ogg', false],
+      ['start', './game_sounds/start.ogg', false],
+      ['end', './game_sounds/end.ogg', false],
+      ['music', './game_sounds/music.ogg', true]
+    ];
+    entries.forEach(function (e) {
+      var a = new Audio(e[1]); a.loop = e[2]; a.preload = 'auto';
+      SOUNDS[e[0]] = a;
+    });
+  }
+  loadSounds();
+  function play(name) {
+    var base = SOUNDS[name]; if (!base) return;
+    try {
+      if (base.loop) { base.play().catch(function () {}); return; }
+      var inst = base.cloneNode(); inst.volume = 0.85; inst.play().catch(function () {});
+    } catch (e) {}
+  }
+  var _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) { try { SOUNDS.music.volume = 0.35; SOUNDS.music.play().catch(function () {}); } catch (e) {} }
+  }
+
+  /* ---------------- state ---------------- */
+  var state = {
+    started: false, over: false, paused: false,
+    score: 0, timeLeft: 60, combo: 0, comboTimer: 0, coreHits: 0,
+    lastHit: null, t: 0,
+    player: { x: 230, facing: 1, action: 'idle', attackType: 'jab', actionTimer: 0,
+              hasHit: false, moving: false, walkT: 0 },
+    dummy: { x: 660, hitTimer: 0, corePhase: 0, corePulse: 0 }
+  };
+  window.state = state;
+
+  var particles = [];
+  var hitPause = 0;
+  var floaters = [];
+
+  var elScore = document.getElementById('score');
+  var elTime = document.getElementById('time');
+  var elCombo = document.getElementById('combo');
+  var elCores = document.getElementById('cores');
+  var elTitle = document.getElementById('title');
+  var elHelp = document.getElementById('help');
+  var elModal = document.getElementById('modal');
+  var elEndScore = document.getElementById('endScore');
+  var elEndMsg = document.getElementById('endMsg');
+  var elEndRank = document.getElementById('endRank');
+
+  function reset() {
+    state.started = false; state.over = false; state.paused = false;
+    state.score = 0; state.timeLeft = 60; state.combo = 0; state.comboTimer = 0;
+    state.coreHits = 0; state.lastHit = null; state.t = 0;
+    state.player.x = 230; state.player.facing = 1; state.player.action = 'idle';
+    state.player.actionTimer = 0; state.player.hasHit = false;
+    state.player.moving = false; state.player.walkT = 0;
+    state.dummy.x = 660; state.dummy.hitTimer = 0; state.dummy.corePhase = 0; state.dummy.corePulse = 0;
+    particles.length = 0; floaters.length = 0; hitPause = 0;
+    elModal.classList.add('hide');
+    elHelp.classList.add('hide');
+    elTitle.classList.remove('hide');
+    syncHud();
+  }
+  function startGame() {
+    reset();
+    state.started = true;
+    elTitle.classList.add('hide');
+    elHelp.classList.add('hide');
+    elModal.classList.add('hide');
+    play('start');
+  }
+  window.game = { reset: reset, start: startGame };
+
+  function endGame() {
+    if (state.over) return;
+    state.over = true;
+    play('end');
+    elEndScore.textContent = state.score;
+    elEndMsg.textContent = 'Final score \u00b7 ' + state.coreHits + ' core hit' + (state.coreHits === 1 ? '' : 's');
+    var r = 'Novice';
+    if (state.score >= 1400) r = 'Grandmaster of the Brass Dojo';
+    else if (state.score >= 900) r = 'Master';
+    else if (state.score >= 550) r = 'Adept';
+    else if (state.score >= 250) r = 'Student';
+    elEndRank.textContent = r;
+    elModal.classList.remove('hide');
+  }
+
+  function syncHud() {
+    elScore.textContent = state.score;
+    elTime.textContent = Math.ceil(state.timeLeft);
+    elTime.className = 'val' + (state.timeLeft <= 10 ? ' warn' : '');
+    elCombo.textContent = '\u00d7' + (1 + Math.min(Math.max(state.combo - 1, 0), 5) * 0.25).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+    elCores.textContent = state.coreHits;
+  }
+
+  /* ---------------- input ---------------- */
+  var keys = Object.create(null);
+  var GAME_KEYS = { ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1, Space: 1,
+                    KeyA: 1, KeyD: 1, KeyJ: 1, KeyK: 1, KeyZ: 1, KeyX: 1, KeyH: 1, KeyR: 1 };
+
+  addEventListener('keydown', function (e) {
+    var code = e.code;
+    if (GAME_KEYS[code]) e.preventDefault();
+    _startAudio();
+    if (!keys[code]) {
+      if (code === 'Space') { if (!state.started || state.over) startGame(); }
+      if (code === 'KeyR') { reset(); }
+      if (code === 'KeyH') { toggleHelp(); }
+      if (code === 'KeyJ' || code === 'KeyZ') tryAttack('jab');
+      if (code === 'KeyK' || code === 'KeyX') tryAttack('kick');
+    }
+    keys[code] = true;
+  }, { passive: false });
+
+  addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  function toggleHelp() {
+    if (elHelp.classList.contains('hide')) { elHelp.classList.remove('hide'); }
+    else { elHelp.classList.add('hide'); }
+  }
+
+  document.getElementById('startBtn').addEventListener('click', function () { _startAudio(); startGame(); });
+  document.getElementById('helpBtn').addEventListener('click', function () { toggleHelp(); });
+  document.getElementById('helpClose').addEventListener('click', function () { elHelp.classList.add('hide'); });
+  document.getElementById('restart').addEventListener('click', function () { startGame(); });
+
+  cvs.addEventListener('pointerdown', function (e) {
+    _startAudio();
+    if (!state.started || state.over) { startGame(); return; }
+    var r = cvs.getBoundingClientRect();
+    var px = (e.clientX - r.left) / r.width * W;
+    if (px < state.player.x) tryAttack('jab'); else tryAttack('kick');
+  });
+
+  /* ---------------- combat ---------------- */
+  var TIMINGS = {
+    jab:  { windup: 0.07, active: 0.10, recover: 0.15, range: 150, base: 10 },
+    kick: { windup: 0.13, active: 0.12, recover: 0.22, range: 168, base: 25 }
+  };
+
+  function tryAttack(type) {
+    if (!state.started || state.over) return;
+    var p = state.player;
+    if (p.action !== 'idle') return;
+    p.action = 'windup';
+    p.attackType = type;
+    p.actionTimer = TIMINGS[type].windup;
+    p.hasHit = false;
+    play(type);
+  }
+
+  function spawnSparks(x, y, n, core) {
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * Math.PI * 2;
+      var sp = 90 + Math.random() * 240;
+      particles.push({
+        x: x, y: y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
+        life: 0.35 + Math.random() * 0.35, max: 0.7,
+        core: !!core, r: 1.5 + Math.random() * 2.5
+      });
+    }
+    if (particles.length > 220) particles.splice(0, particles.length - 220);
+  }
+
+  function resolveHit() {
+    var p = state.player, d = state.dummy;
+    var coreOpen = d.corePulse > 0.66;
+    state.combo++;
+    state.comboTimer = 1.6;
+    var base = TIMINGS[p.attackType].base;
+    var mult = 1 + Math.min(state.combo - 1, 5) * 0.25;
+    var pts = Math.round(base * mult);
+    if (coreOpen) { pts = pts * 3 + 50; state.coreHits++; play('core'); }
+    else if (state.combo >= 2) { play('combo'); }
+    state.score += pts;
+    state.lastHit = { pts: pts, core: coreOpen, t: 1.1 };
+
+    d.hitTimer = 0.35;
+    hitPause = 0.05;
+
+    var ix = (p.x + d.x) / 2;
+    var iy = GROUND - 110;
+    spawnSparks(ix, iy, coreOpen ? 26 : 14, coreOpen);
+    floaters.push({ x: ix, y: iy - 20, text: '+' + pts + (coreOpen ? ' CORE!' : ''),
+                    life: 1.0, max: 1.0, core: coreOpen });
+    if (floaters.length > 12) floaters.shift();
+  }
+
+  /* ---------------- update ---------------- */
+  function update(rawDt) {
+    var dt = rawDt;
+    if (hitPause > 0) { hitPause -= rawDt; dt = rawDt * 0.22; }
+
+    // particles & floaters always animate
+    for (var i = particles.length - 1; i >= 0; i--) {
+      var pt = particles[i];
+      pt.life -= rawDt;
+      if (pt.life <= 0) { particles.splice(i, 1); continue; }
+      pt.x += pt.vx * rawDt; pt.y += pt.vy * rawDt;
+      pt.vy += 620 * rawDt; pt.vx *= 0.985;
+    }
+    for (var f = floaters.length - 1; f >= 0; f--) {
+      floaters[f].life -= rawDt;
+      floaters[f].y -= 44 * rawDt;
+      if (floaters[f].life <= 0) floaters.splice(f, 1);
+    }
+
+    if (!state.started || state.over) return;
+
+    state.t += dt;
+    state.timeLeft -= dt;
+    if (state.timeLeft <= 0) { state.timeLeft = 0; syncHud(); endGame(); return; }
+
+    var p = state.player, d = state.dummy;
+
+    // --- attack timers FIRST (never below an early return) ---
+    if (p.action !== 'idle') {
+      p.actionTimer -= dt;
+      if (p.actionTimer <= 0) {
+        if (p.action === 'windup') {
+          p.action = 'active';
+          p.actionTimer = TIMINGS[p.attackType].active;
+        } else if (p.action === 'active') {
+          p.action = 'recover';
+          p.actionTimer = TIMINGS[p.attackType].recover;
+        } else {
+          p.action = 'idle';
+          p.actionTimer = 0;
+          p.hasHit = false;
+        }
+      }
+    }
+
+    // --- movement ---
+    var mv = 0;
+    if (keys.ArrowLeft || keys.KeyA) mv -= 1;
+    if (keys.ArrowRight || keys.KeyD) mv += 1;
+    p.moving = false;
+    if (p.action === 'idle' && mv !== 0) {
+      p.x += mv * 270 * dt;
+      p.moving = true;
+      p.walkT += dt;
+    }
+    p.x = Math.max(70, Math.min(890, p.x));
+
+    // --- facing: single derivation, only when free ---
+    if (p.action === 'idle') {
+      p.facing = (d.x >= p.x) ? 1 : -1;
+    }
+
+    // --- hit test during active window ---
+    if (p.action === 'active' && !p.hasHit) {
+      var dist = Math.abs(p.x - d.x);
+      if (dist < TIMINGS[p.attackType].range) { resolveHit(); p.hasHit = true; }
+    }
+
+    // --- combo decay ---
+    if (state.combo > 0) {
+      state.comboTimer -= dt;
+      if (state.comboTimer <= 0) { state.combo = 0; state.comboTimer = 0; }
+    }
+
+    // --- dummy ---
+    if (d.hitTimer > 0) d.hitTimer -= dt;
+    d.corePhase += dt * 2.3;
+    d.corePulse = (Math.sin(d.corePhase) + 1) / 2;
+
+    if (state.lastHit) { state.lastHit.t -= rawDt; if (state.lastHit.t <= 0) state.lastHit = null; }
+  }
+
+  /* ---------------- draw helpers ---------------- */
+  function drawSpriteFeet(key, cx, footY, w, h, flip) {
+    var img = sprite(key);
+    ctx.save();
+    ctx.translate(cx, footY);
+    if (flip) ctx.scale(-1, 1);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, -w / 2, -h, w, h);
+    } else {
+      ctx.fillStyle = '#f0f';
+      ctx.fillRect(-w / 2, -h, w, h);
+      ctx.fillStyle = '#000';
+      ctx.font = '12px monospace';
+      ctx.fillText('MISSING ' + key, -w / 2 + 4, -h + 16);
+    }
+    ctx.restore();
+  }
+
+  function shadow(cx, cy, w) {
+    var g = ctx.createRadialGradient(cx, cy, 2, cx, cy, w * 0.6);
+    g.addColorStop(0, 'rgba(0,0,0,0.55)');
+    g.addColorStop(0.6, 'rgba(0,0,0,0.26)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, 0.26);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, w * 0.6, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function fighterFrame() {
+    var p = state.player;
+    if (p.action === 'windup') return 'fighter_windup';
+    if (p.action === 'active') return p.attackType === 'jab' ? 'fighter_jab' : 'fighter_kick';
+    if (p.action === 'recover') return 'fighter_recover';
+    if (p.moving) return (Math.floor(p.walkT * 6) % 2 === 0) ? 'fighter_walk1' : 'fighter_walk2';
+    return 'fighter_idle';
+  }
+
+  /* ---------------- draw ---------------- */
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    // background
+    var bg = sprite('dojo_bg');
+    if (bg && bg.complete && bg.naturalWidth > 0) {
+      ctx.drawImage(bg, 0, 0, W, H);
+    } else {
+      var g = ctx.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, '#3a2610'); g.addColorStop(0.62, '#2a1a0a'); g.addColorStop(1, '#1a1006');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    // warm vignette + lantern light pool
+    var vg = ctx.createRadialGradient(W * 0.5, GROUND - 120, 60, W * 0.5, GROUND - 120, 560);
+    vg.addColorStop(0, 'rgba(255,196,110,0.13)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+    var p = state.player, d = state.dummy;
+
+    // shadows
+    shadow(d.x, GROUND + 4, 150);
+    shadow(p.x, GROUND + 4, 130);
+
+    // dummy
+    var rec = 0;
+    if (d.hitTimer > 0) {
+      var k = d.hitTimer / 0.35;
+      rec = Math.sin(k * Math.PI) * 16 * (d.x >= p.x ? 1 : -1);
+    }
+    var dkey = d.hitTimer > 0 ? 'dummy_hit' : 'dummy_idle';
+    drawSpriteFeet(dkey, d.x + rec, GROUND, 200, 200, false);
+
+    // jade core glow on the dummy chest
+    var pulse = d.corePulse;
+    var open = pulse > 0.66;
+    var gx = d.x + rec * 0.7, gy = GROUND - 108;
+    var rad = (open ? 34 : 20) + pulse * 12;
+    var cg = ctx.createRadialGradient(gx, gy, 0, gx, gy, rad * 2.1);
+    if (open) {
+      cg.addColorStop(0, 'rgba(180,255,220,0.95)');
+      cg.addColorStop(0.35, 'rgba(90,240,175,0.62)');
+      cg.addColorStop(1, 'rgba(70,220,160,0)');
+    } else {
+      cg.addColorStop(0, 'rgba(120,220,175,0.55)');
+      cg.addColorStop(0.4, 'rgba(70,180,140,0.26)');
+      cg.addColorStop(1, 'rgba(60,170,130,0)');
+    }
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.arc(gx, gy, rad * 2.1, 0, Math.PI * 2); ctx.fill();
+
+    if (open) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(160,255,215,' + (0.45 + pulse * 0.45).toFixed(2) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(gx, gy, 16 + pulse * 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+
+    // fighter
+    var fkey = fighterFrame();
+    var bob = (p.action === 'idle' && !p.moving) ? Math.sin(state.t * 2.2) * 2 : 0;
+    drawSpriteFeet(fkey, p.x, GROUND + bob, 190, 190, p.facing < 0);
+
+    // particles
+    for (var i = 0; i < particles.length; i++) {
+      var pt = particles[i];
+      var a = Math.max(0, pt.life / pt.max);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = pt.core ? '#9dffd0' : '#ffd479';
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r * a + 0.6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // floating score text
+    ctx.textAlign = 'center';
+    for (var f = 0; f < floaters.length; f++) {
+      var fl = floaters[f];
+      var al = Math.max(0, fl.life / fl.max);
+      ctx.globalAlpha = al;
+      ctx.font = 'bold 22px system-ui,sans-serif';
+      ctx.fillStyle = fl.core ? '#9dffd0' : '#ffd479';
+      ctx.strokeStyle = 'rgba(20,12,4,0.85)';
+      ctx.lineWidth = 4;
+      ctx.strokeText(fl.text, fl.x, fl.y);
+      ctx.fillText(fl.text, fl.x, fl.y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+
+    // combo banner
+    if (state.combo >= 2 && state.started && !state.over) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 26px system-ui,sans-serif';
+      ctx.fillStyle = '#8ff0c4';
+      ctx.strokeStyle = 'rgba(10,20,14,0.85)';
+      ctx.lineWidth = 5;
+      var txt = state.combo + ' HIT COMBO';
+      ctx.strokeText(txt, W / 2, 92);
+      ctx.fillText(txt, W / 2, 92);
+      ctx.restore();
+    }
+
+    // paused / idle hint
+    if (!state.started) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = '600 18px system-ui,sans-serif';
+      ctx.fillStyle = 'rgba(242,207,130,0.85)';
+      ctx.fillText('Press Space or click Begin Sparring', W / 2, H - 96);
+      ctx.restore();
+    }
+  }
+
+  /* ---------------- loop ---------------- */
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    if (dt < 0) dt = 0;
+    last = now;
+    try {
+      update(dt);
+      draw();
+      syncHud();
+    } catch (err) {
+      console.error('game crashed:', err);
+      try { endGame(); } catch (e) {}
+    }
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+  loadAssets();
+})();
+</script>
+</body></html>

@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Space Invaders</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1020; --fg:#e7ecff; --panel:#1a2348; --accent:#3b62ff; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#060a18; border-radius:12px; box-shadow:0 10px 40px #0008;
+    max-width:96vw; max-height:90vh; touch-action:none; }
+  #hud { position:fixed; top:12px; left:12px; background:#0008; padding:8px 12px;
+    border-radius:8px; pointer-events:none; font-variant-numeric:tabular-nums; }
+  #hud span { margin-right:14px; }
+  #help { position:fixed; bottom:12px; left:12px; opacity:.75; font-size:13px; pointer-events:none; }
+  #modal { position:fixed; inset:0; display:none; place-items:center; background:#000a; backdrop-filter:blur(4px); }
+  #modal .card { background:var(--panel); padding:24px 28px; border-radius:14px; text-align:center; box-shadow:0 20px 60px #000a; min-width:240px; }
+  #modal h2 { margin:0 0 8px; }
+  #pauseTag { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:#000c; padding:14px 22px; border-radius:10px; display:none; font-size:24px; pointer-events:none; }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%; overflow:auto;
+    background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace; border-radius:6px; display:none; pointer-events:none; }
+  button { background:var(--accent); color:#fff; border:0; padding:10px 18px; border-radius:8px; font-size:15px; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score: <b id="score">0</b></span>
+  <span>Lives: <b id="lives">3</b></span>
+  <span>Wave: <b id="wave">1</b></span>
+</div>
+<div id="help">ArrowLeft/Right move · Space fire · R restart</div>
+<div id="pauseTag">PAUSED</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg">Final score: <span id="endScore">0</span></p>
+  <button id="restart">Play again</button>
+</div></div>
+<div id="errOverlay"></div>
+<script>
+(() => {
+  "use strict";
+
+  // ---- DOM refs ---------------------------------------------------------
+  const cvs   = document.getElementById("c");
+  const ctx   = cvs.getContext("2d");
+  const W = 800, H = 600;
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const waveEl  = document.getElementById("wave");
+  const modal   = document.getElementById("modal");
+  const endTitle = document.getElementById("endTitle");
+  const endScoreEl = document.getElementById("endScore");
+  const pauseTag = document.getElementById("pauseTag");
+  const errBox  = document.getElementById("errOverlay");
+
+  // ---- DPR scaling ------------------------------------------------------
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width  = W * dpr;
+    cvs.height = H * dpr;
+    cvs.style.width  = W + "px";
+    cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // ---- Input ------------------------------------------------------------
+  const KEYMAP = {
+    ArrowLeft:"left", ArrowRight:"right", ArrowUp:"up", ArrowDown:"down",
+    KeyA:"left", KeyD:"right", KeyW:"up", KeyS:"down",
+    Space:"act", Enter:"act", KeyP:"pause", Escape:"pause", KeyR:"restart"
+  };
+  const keys = Object.create(null), pressed = Object.create(null);
+  function onKey(e, down) {
+    const k = KEYMAP[e.code];
+    if (!k) return;
+    if (down) { if (!keys[k]) pressed[k] = true; keys[k] = true; e.preventDefault(); }
+    else keys[k] = false;
+  }
+  window.addEventListener("keydown", e => onKey(e, true),  { passive:false });
+  window.addEventListener("keyup",   e => onKey(e, false), { passive:false });
+
+  // pointer drag for touch
+  let pointerDown = false, pointerX = null;
+  cvs.addEventListener("pointerdown", e => { pointerDown = true; pointerX = e.clientX; pressed.act = true; }, { passive:true });
+  cvs.addEventListener("pointermove", e => { if (pointerDown) pointerX = e.clientX; }, { passive:true });
+  window.addEventListener("pointerup", () => { pointerDown = false; pointerX = null; }, { passive:true });
+
+  // ---- Focus / visibility pause ----------------------------------------
+  let paused = false;
+  function clearKeys() { for (const k in keys) keys[k] = false; for (const k in pressed) pressed[k] = false; }
+  window.addEventListener("blur", () => { paused = true; clearKeys(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { paused = true; clearKeys(); } else last = performance.now();
+  });
+
+  // ---- Assets -----------------------------------------------------------
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    player: './player.png', crab_a: './crab_a.png', crab_b: './crab_b.png',
+    squid_a: './squid_a.png', squid_b: './squid_b.png',
+    octopus_a: './octopus_a.png', octopus_b: './octopus_b.png',
+    ufo: './ufo.png', bullet: './bullet.png', bomb: './bomb.png', bunker: './bunker.png'
+  };
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) { _spriteCache[key] = null; return null; }
+    _spriteCache[key] = img;
+    return img;
+  }
+  function drawEntity(key, x, y, w, h) {
+    const img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+    } else {
+      ctx.fillStyle = '#f0f'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+      ctx.fillText('MISSING ' + key, x - w / 2 + 2, y - h / 2 + 12);
+    }
+  }
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image(); img.src = src; ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true; window._assetsReady = true;
+  }
+
+  // ---- Sounds -----------------------------------------------------------
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['laser', './laser.ogg', false],
+      ['explosion', './explosion.ogg', false],
+      ['ufo', './ufo.ogg', false],
+      ['music', './music.ogg', true]
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src); a.loop = loop; SOUNDS[name] = a;
+    }
+  }
+  function play(name) {
+    const base = SOUNDS[name]; if (!base) return;
+    try {
+      if (base.loop) { base.play().catch(()=>{}); return; }
+      const inst = base.cloneNode(); inst.play().catch(()=>{});
+    } catch (e) {}
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+  }
+  window.addEventListener('keydown', _startAudio, { once:true });
+  window.addEventListener('pointerdown', _startAudio, { once:true });
+  loadSounds();
+
+  // ---- Starfield --------------------------------------------------------
+  const stars = [];
+  for (let i = 0; i < 90; i++) stars.push({ x: Math.random()*W, y: Math.random()*H, s: 0.5 + Math.random()*1.8, v: 6 + Math.random()*20 });
+
+  // ---- Game state -------------------------------------------------------
+  const COLS = 11, ROWS = 5;
+  const CELL_W = W / (COLS + 1), CELL_H = 52;
+  const TOP_Y = 70;
+  const state = {
+    score: 0, lives: 3, wave: 1, over: false, win: false, t: 0,
+    player: { x: W/2, y: H - 55, w: 46, h: 34 },
+    bullets: [], bombs: [], aliens: [], bunkers: [],
+    ufo: null, dir: 1, marchTimer: 0, fireCooldown: 0,
+    frameAnim: 0, ufoTimer: 8 + Math.random()*6, shake: 0
+  };
+  window.state = state;
+
+  function alienType(r) {
+    if (r === 0) return 'octopus';
+    if (r === 1 || r === 2) return 'squid';
+    return 'crab';
+  }
+  function alienPoints(r) {
+    if (r === 0) return 30;
+    if (r === 1 || r === 2) return 20;
+    return 10;
+  }
+  function buildWave() {
+    state.aliens = [];
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const type = alienType(r);
+        state.aliens.push({
+          type, col: c, row: r, alive: true,
+          x: CELL_W * (c + 1), y: TOP_Y + r * CELL_H,
+          w: 34, h: 28
+        });
+      }
+    }
+    state.dir = 1;
+    state.marchTimer = 0;
+    state.bombs = [];
+    state.bullets = [];
+    state.ufo = null;
+    state.ufoTimer = 6 + Math.random() * 8;
+  }
+  function buildBunkers() {
+    state.bunkers = [];
+    const count = 4;
+    for (let i = 0; i < count; i++) {
+      const bx = (W / (count + 1)) * (i + 1);
+      // grid of cells for destruction: 16x10 blocks
+      const cols = 22, rows = 12;
+      const grid = [];
+      for (let r = 0; r < rows; r++) { grid.push(new Array(cols).fill(1)); }
+      state.bunkers.push({ x: bx, y: H - 130, w: 110, h: 60, cols, rows, grid });
+    }
+  }
+
+  function reset() {
+    state.score = 0; state.lives = 3; state.wave = 1;
+    state.over = false; state.win = false; state.t = 0;
+    state.player.x = W/2; state.player.y = H - 55;
+    state.bullets = []; state.bombs = [];
+    state.fireCooldown = 0; state.frameAnim = 0; state.shake = 0;
+    buildWave(); buildBunkers();
+    paused = false;
+    modal.style.display = "none";
+    errBox.style.display = "none"; errBox.textContent = "";
+    last = performance.now();
+  }
+  window.game = { reset };
+
+  document.getElementById("restart").addEventListener("click", reset);
+
+  // ---- Update -----------------------------------------------------------
+  function update(dt) {
+    if (pressed.restart) reset();
+    if (state.over || state.win) return;
+    if (pressed.pause) paused = !paused;
+    if (paused) return;
+    state.t += dt;
+
+    // stars drift
+    for (const s of stars) { s.y += s.v * dt; if (s.y > H) { s.y = -2; s.x = Math.random()*W; } }
+
+    // player movement
+    const p = state.player;
+    const speed = 320;
+    if (keys.left)  p.x -= speed * dt;
+    if (keys.right) p.x += speed * dt;
+    // pointer drag: move toward pointer x
+    if (pointerDown && pointerX !== null) {
+      const rect = cvs.getBoundingClientRect();
+      const px = (pointerX - rect.left) * (W / rect.width);
+      const dx = px - p.x;
+      if (Math.abs(dx) > 4) p.x += Math.sign(dx) * Math.min(Math.abs(dx), speed * 1.4 * dt);
+    }
+    p.x = Math.max(p.w/2 + 4, Math.min(W - p.w/2 - 4, p.x));
+
+    // fire
+    state.fireCooldown -= dt;
+    if (pressed.act && state.fireCooldown <= 0) {
+      state.bullets.push({ x: p.x, y: p.y - p.h/2, vy: -560 });
+      state.fireCooldown = 0.32;
+      play('laser');
+    }
+
+    // bullets
+    for (let i = state.bullets.length - 1; i >= 0; i--) {
+      const b = state.bullets[i];
+      b.y += b.vy * dt;
+      if (b.y < -20) { state.bullets.splice(i, 1); continue; }
+      // hit aliens
+      let hit = false;
+      for (const a of state.aliens) {
+        if (!a.alive) continue;
+        if (Math.abs(b.x - a.x) < a.w/2 && Math.abs(b.y - a.y) < a.h/2) {
+          a.alive = false; hit = true;
+          state.score += alienPoints(a.row);
+          play('explosion');
+          break;
+        }
+      }
+      // hit UFO
+      if (!hit && state.ufo && state.ufo.active) {
+        const u = state.ufo;
+        if (Math.abs(b.x - u.x) < 42 && Math.abs(b.y - u.y) < 20) {
+          state.score += u.points; play('ufo');
+          state.ufo = null; hit = true;
+        }
+      }
+      // hit bunkers (bullets stop at bunker)
+      if (!hit) {
+        for (const bk of state.bunkers) {
+          if (b.y > bk.y && b.y < bk.y + bk.h) {
+            const lx = (b.x - (bk.x - bk.w/2)) / bk.w * bk.cols;
+            const ly = (b.y - bk.y) / bk.h * bk.rows;
+            if (lx >= 0 && lx < bk.cols && ly >= 0 && ly < bk.rows) {
+              bk.grid[Math.floor(ly)][Math.floor(lx)] = 0;
+              hit = true; break;
+            }
+          }
+        }
+      }
+      if (hit) state.bullets.splice(i, 1);
+    }
+
+    // aliens march
+    const alive = state.aliens.filter(a => a.alive);
+    if (alive.length > 0) {
+      const total = COLS * ROWS;
+      const speedFactor = 1 - (alive.length / total); // 0..~0.9
+      const baseDelay = 0.55 - speedFactor * 0.45; // faster as thinner
+      state.marchTimer -= dt;
+      if (state.marchTimer <= 0) {
+        state.marchTimer = Math.max(0.05, baseDelay);
+        // find bounds
+        let minX = Infinity, maxX = -Infinity;
+        for (const a of alive) { minX = Math.min(minX, a.x - a.w/2); maxX = Math.max(maxX, a.x + a.w/2); }
+        const step = 14 * state.dir;
+        if ((state.dir > 0 && maxX + step > W - 8) || (state.dir < 0 && minX + step < 8)) {
+          state.dir *= -1;
+          for (const a of alive) a.y += CELL_H * 0.55;
+          // check bottom
+          for (const a of alive) {
+            if (a.y + a.h/2 >= p.y - 10) { loseLife('Aliens reached the bottom!'); return; }
+          }
+        } else {
+          for (const a of alive) a.x += step;
+        }
+      }
+      // frame animation
+      state.frameAnim += dt;
+    }
+
+    // alien bombs (random dropper)
+    if (alive.length > 0 && Math.random() < dt * 1.6) {
+      const dropper = alive[Math.floor(Math.random() * alive.length)];
+      state.bombs.push({ x: dropper.x, y: dropper.y + dropper.h/2, vy: 40 });
+    }
+    for (let i = state.bombs.length - 1; i >= 0; i--) {
+      const b = state.bombs[i];
+      b.vy = Math.min(b.vy + 240 * dt, 200); b.y += b.vy * dt;
+      // hit bunker
+      let consumed = false;
+      for (const bk of state.bunkers) {
+        if (b.y > bk.y && b.y < bk.y + bk.h) {
+          const lx = (b.x - (bk.x - bk.w/2)) / bk.w * bk.cols;
+          const ly = (b.y - bk.y) / bk.h * bk.rows;
+          if (lx >= 0 && lx < bk.cols && ly >= 0 && ly < bk.rows) {
+            bk.grid[Math.floor(ly)][Math.floor(lx)] = 0;
+            consumed = true; break;
+          }
+        }
+      }
+      if (consumed) { state.bombs.splice(i, 1); continue; }
+      // hit player
+      if (Math.abs(b.x - p.x) < p.w/2 && Math.abs(b.y - p.y) < p.h/2 + 6) {
+        state.bombs.splice(i, 1);
+        loseLife('Bombed by aliens!'); return;
+      }
+      if (b.y > H + 20) state.bombs.splice(i, 1);
+    }
+
+    // UFO spawn / move
+    if (!state.ufo) {
+      state.ufoTimer -= dt;
+      if (state.ufoTimer <= 0 && alive.length > 0) {
+        const dir = Math.random() < 0.5 ? 1 : -1;
+        state.ufo = { x: dir > 0 ? -50 : W + 50, y: 30, dir, speed: 90 + Math.random()*60, points: 50 + Math.floor(Math.random()*5)*10, active: true };
+        play('ufo');
+      }
+    } else {
+      const u = state.ufo;
+      u.x += u.dir * u.speed * dt;
+      if (u.x < -80 || u.x > W + 80) state.ufo = null;
+    }
+
+    // wave clear
+    if (alive.length === 0) {
+      state.wave++;
+      state.score += 100 * state.wave;
+      if (state.wave > 5) { state.win = true; modal.style.display = "grid"; endTitle.textContent = "Victory!"; endScoreEl.textContent = state.score; }
+      else { buildWave(); buildBunkers(); }
+    }
+
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 4);
+  }
+
+  function loseLife(reason) {
+    state.lives--;
+    play('explosion');
+    state.shake = 1;
+    if (state.lives <= 0) {
+      state.over = true;
+      endTitle.textContent = "Game Over";
+      endScoreEl.textContent = state.score;
+      modal.style.display = "grid";
+    } else {
+      state.player.x = W/2;
+      state.bombs = [];
+      state.bullets = [];
+    }
+  }
+
+  // ---- Draw -------------------------------------------------------------
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    // shake
+    ctx.save();
+    if (state.shake > 0) {
+      const m = state.shake * 6;
+      ctx.translate((Math.random()-0.5)*m, (Math.random()-0.5)*m);
+    }
+
+    // starfield
+    for (const s of stars) {
+      ctx.fillStyle = `rgba(255,255,255,${0.3 + s.s/3})`;
+      ctx.fillRect(s.x, s.y, s.s, s.s);
+    }
+
+    // bunkers
+    for (const bk of state.bunkers) {
+      const cw = bk.w / bk.cols, ch = bk.h / bk.rows;
+      for (let r = 0; r < bk.rows; r++) {
+        for (let c = 0; c < bk.cols; c++) {
+          if (!bk.grid[r][c]) continue;
+          ctx.fillStyle = '#2fd35a';
+          ctx.fillRect(bk.x - bk.w/2 + c*cw, bk.y + r*ch, cw-1, ch-1);
+        }
+      }
+      // arched top overlay — draw bunker PNG as decorative cap? keep grid only.
+    }
+
+    // aliens
+    const animA = Math.floor(state.frameAnim * 2.5) % 2 === 0;
+    for (const a of state.aliens) {
+      if (!a.alive) continue;
+      const key = a.type + (animA ? '_a' : '_b');
+      drawEntity(key, a.x, a.y, a.w, a.h);
+    }
+
+    // UFO
+    if (state.ufo && state.ufo.active) drawEntity('ufo', state.ufo.x, state.ufo.y, 70, 30);
+
+    // bullets
+    for (const b of state.bullets) drawEntity('bullet', b.x, b.y, 10, 22);
+
+    // bombs
+    for (const b of state.bombs) drawEntity('bomb', b.x, b.y, 30, 30);
+
+    // player
+    const p = state.player;
+    drawEntity('player', p.x, p.y, p.w, p.h);
+
+    ctx.restore();
+  }
+
+  // ---- Frame loop -------------------------------------------------------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      livesEl.textContent = state.lives;
+      waveEl.textContent = state.wave;
+      pauseTag.style.display = paused && !state.over && !state.win ? "block" : "none";
+    } catch (err) {
+      console.error("game crashed:", err);
+      errBox.textContent = "crash: " + (err && err.message || err);
+      errBox.style.display = "block";
+    } finally {
+      for (const k in pressed) pressed[k] = false;
+    }
+    rafHandle = requestAnimationFrame(frame);
+  }
+  let rafHandle = 0;
+  loadAssets();
+  loadSounds();
+  reset();
+  rafHandle = requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

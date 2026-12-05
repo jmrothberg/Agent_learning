@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Copper Steps</title>
+<style>
+  :root { color-scheme: dark; --bg:#0a0f1a; --fg:#f3e6d0; --panel:#1c1712;
+          --accent:#e0912e; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0c1220; border-radius:14px; box-shadow:0 14px 50px #000a;
+    max-width:96vw; max-height:92vh; touch-action:none; }
+  #hud { position:fixed; top:14px; left:16px; background:#0009; padding:8px 14px;
+    border-radius:9px; pointer-events:none; font-variant-numeric:tabular-nums;
+    font-size:14px; letter-spacing:.3px; }
+  #hud span { margin-right:16px; }
+  #hud b { color:var(--accent); }
+  #helpbar { position:fixed; bottom:14px; left:50%; transform:translateX(-50%);
+    background:#0009; padding:7px 16px; border-radius:9px; font-size:12.5px;
+    opacity:.85; pointer-events:none; white-space:nowrap; }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000b; backdrop-filter:blur(5px); }
+  #modal .card { background:var(--panel); padding:26px 34px; border-radius:16px;
+    text-align:center; box-shadow:0 24px 70px #000b; min-width:260px;
+    border:1px solid #e0912e44; }
+  #modal h2 { margin:0 0 10px; color:var(--accent); }
+  #modal p { margin:6px 0; }
+  button { background:var(--accent); color:#1a1206; border:0; padding:11px 22px;
+    border-radius:9px; font-size:15px; font-weight:700; cursor:pointer; margin-top:12px; }
+  button:hover { filter:brightness(1.1); }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace;
+    border-radius:6px; display:none; pointer-events:none; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score <b id="score">0</b></span>
+  <span>Lives <b id="lives">3</b></span>
+  <span>Board <b id="board">1</b></span>
+</div>
+<div id="helpbar">← down-left · → down-right · ↑ up-right · ↓ up-left · Space escape · H help · R restart</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg">Final score: <span id="endScore">0</span></p>
+  <button id="restart">Play again</button>
+</div></div>
+<div id="errOverlay"></div>
+<script>
+(() => {
+  "use strict";
+
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const W = 800, H = 600;
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const boardEl = document.getElementById("board");
+  const modal = document.getElementById("modal");
+  const endTitle = document.getElementById("endTitle");
+  const endScoreEl = document.getElementById("endScore");
+  const errBox = document.getElementById("errOverlay");
+
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width = W * dpr; cvs.height = H * dpr;
+    cvs.style.width = W + "px"; cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // ---- geometry: triangle pyramid, rows widen downward ----
+  const ROWS = 6, TILE_W = 84, TILE_H = 44, DEPTH = 34;
+  const OX = 400, OY = 140;
+  const HOP_DUR = 0.22;
+  const MAX_BOARD = 5;
+
+  // top-face center of cube (i=row, j=col within row)
+  function cubeScreen(i, j) {
+    return { x: OX + (j - i / 2) * TILE_W, y: OY + i * TILE_H };
+  }
+  function validCube(i, j) { return i >= 0 && i < ROWS && j >= 0 && j <= i; }
+  function cubeAt(i, j) { return state.cubes.find(c => c.i === i && c.j === j); }
+
+  // ---- state ----
+  const state = {
+    score: 0, lives: 3, board: 1, escape: 3,
+    over: false, win: false, started: false, showHelp: false, t: 0,
+    cubes: [], enemies: [], particles: [], popups: [],
+    player: { i: 0, j: 0, hopping: false, hopT: 0, fromI: 0, fromJ: 0,
+              toI: 0, toJ: 0, facing: 1, fall: false, landT: 0, invuln: 0 }
+  };
+  window.state = state;
+
+  // ---- assets ----
+  const ASSETS = {};
+  const PATHS = {
+    'hopper_idle': './game_assets/hopper_idle.png',
+    'hopper_hop': './game_assets/hopper_hop.png',
+    'hopper_fall': './game_assets/hopper_fall.png',
+    'hopper_land': './game_assets/hopper_land.png',
+    'scarab_idle': './game_assets/scarab_idle.png',
+    'scarab_walk': './game_assets/scarab_walk.png',
+    'escape_token': './game_assets/escape_token.png'
+  };
+  let _assetsReady = false;
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+    return img || null;
+  }
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image(); img.src = src; ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn("asset failed", name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true; window._assetsReady = true;
+  }
+
+  // ---- sounds ----
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['hop', './game_sounds/hop.ogg', false],
+      ['land', './game_sounds/land.ogg', false],
+      ['crush', './game_sounds/crush.ogg', false],
+      ['hurt', './game_sounds/hurt.ogg', false],
+      ['escape', './game_sounds/escape.ogg', false],
+      ['boardclear', './game_sounds/boardclear.ogg', false],
+      ['music', './game_sounds/music.ogg', true]
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src); a.loop = loop; a.volume = loop ? 0.4 : 0.7; SOUNDS[name] = a;
+    }
+  }
+  function play(name) {
+    const base = SOUNDS[name]; if (!base) return;
+    if (base.loop) { base.play().catch(() => {}); return; }
+    try { const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(() => {}); } catch (e) {}
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+  }
+  window.addEventListener("keydown", _startAudio, { once: true });
+  window.addEventListener("pointerdown", _startAudio, { once: true });
+
+  // ---- input ----
+  const KEYMAP = {
+    ArrowRight: "downRight", KeyD: "downRight", Enter: "downRight",
+    ArrowLeft: "downLeft", KeyA: "downLeft",
+    ArrowUp: "upRight", KeyW: "upRight",
+    ArrowDown: "upLeft", KeyS: "upLeft",
+    Space: "escape", KeyE: "escape", KeyR: "restart", KeyH: "help"
+  };
+  const keys = Object.create(null);
+  const pressed = Object.create(null);
+  function onKey(e, down) {
+    const k = KEYMAP[e.code];
+    if (!k) return;
+    if (down) {
+      if (!keys[k]) pressed[k] = true;
+      keys[k] = true;
+      if (!state.started) state.started = true;
+      e.preventDefault();
+    } else {
+      keys[k] = false;
+    }
+  }
+  window.addEventListener("keydown", e => onKey(e, true), { passive: false });
+  window.addEventListener("keyup", e => onKey(e, false), { passive: false });
+  cvs.addEventListener("pointerdown", () => { state.started = true; pressed.escape = true; }, { passive: true });
+
+  // ---- board build ----
+  function buildBoard(board) {
+    state.cubes = [];
+    for (let i = 0; i < ROWS; i++) {
+      for (let j = 0; j <= i; j++) {
+        const need = (board >= 2 && ((i + j) % 3 === 0)) ? 2 : 1;
+        state.cubes.push({ i, j, hits: 0, need, colored: false });
+      }
+    }
+    const p = state.player;
+    p.i = 0; p.j = 0; p.hopping = false; p.hopT = 0;
+    p.fromI = 0; p.fromJ = 0; p.toI = 0; p.toJ = 0;
+    p.facing = 1; p.fall = false; p.landT = 0; p.invuln = 0;
+    state.enemies = [];
+    spawnEnemies(board);
+  }
+  function spawnEnemies(board) {
+    const n = Math.min(1 + board, 5);
+    const pool = state.cubes.filter(c => !(c.i === 0 && c.j === 0));
+    let tries = 0;
+    while (state.enemies.length < n && tries < 200) {
+      tries++;
+      const c = pool[Math.floor(Math.random() * pool.length)];
+      if (!c) continue;
+      if (state.enemies.some(e => e.i === c.i && e.j === c.j)) continue;
+      if (state.player.i === c.i && state.player.j === c.j) continue;
+      state.enemies.push({ i: c.i, j: c.j, t: Math.random() * 1.4, pose: "idle" });
+    }
+  }
+
+  // ---- hop directions (screen-diagonal) ----
+  const HOPS = {
+    downRight: (i, j) => ({ i: i + 1, j: j + 1 }),
+    downLeft:  (i, j) => ({ i: i + 1, j: j }),
+    upRight:   (i, j) => ({ i: i - 1, j: j }),
+    upLeft:    (i, j) => ({ i: i - 1, j: j - 1 })
+  };
+  function startHop(dir) {
+    const p = state.player;
+    if (p.hopping || state.over) return;
+    const d = HOPS[dir](p.i, p.j);
+    p.fromI = p.i; p.fromJ = p.j; p.toI = d.i; p.toJ = d.j;
+    p.hopping = true; p.hopT = 0; p.fall = !validCube(d.i, d.j);
+    p.facing = (dir === "downLeft" || dir === "upLeft") ? -1 : 1;
+    play("hop");
+  }
+  function landHop() {
+    const p = state.player;
+    p.hopping = false; p.hopT = 0;
+    if (p.fall) {
+      p.fall = false;
+      loseLife();
+      p.i = 0; p.j = 0; p.landT = 0.25; p.invuln = 1.2;
+      return;
+    }
+    p.i = p.toI; p.j = p.toJ; p.landT = 0.18;
+    const c = cubeAt(p.i, p.j);
+    if (c) {
+      c.hits++;
+      if (c.hits >= c.need && !c.colored) {
+        c.colored = true; state.score += 10; play("land");
+        burst(c.i, c.j, "#ffcf6b");
+        addPopup(c.i, c.j, "+10", "#ffe08a");
+      } else {
+        play("land");
+      }
+    }
+    const idx = state.enemies.findIndex(e => e.i === p.i && e.j === p.j);
+    if (idx >= 0) {
+      state.enemies.splice(idx, 1);
+      state.score += 25; play("crush");
+      burst(p.i, p.j, "#e0912e");
+      addPopup(p.i, p.j, "+25", "#ffb347");
+    }
+    checkBoardClear();
+  }
+  function useEscape() {
+    const p = state.player;
+    if (state.over || p.hopping) return;
+    if (state.escape <= 0) return;
+    state.escape--;
+    play("escape");
+    const lit = state.cubes.filter(c => c.colored);
+    let target = { i: 0, j: 0 };
+    if (lit.length) {
+      let best = null, bd = 1e9;
+      for (const c of lit) {
+        const d = Math.abs(c.i - p.i) + Math.abs(c.j - p.j);
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (best) target = best;
+    }
+    p.i = target.i; p.j = target.j; p.landT = 0.2; p.invuln = 0.8;
+    burst(p.i, p.j, "#4fd6c4");
+  }
+
+  function loseLife() {
+    state.lives--;
+    play("hurt");
+    if (state.lives <= 0) { state.lives = 0; state.over = true; gameOver("Game Over"); }
+  }
+  function checkBoardClear() {
+    if (!state.cubes.every(c => c.colored)) return;
+    state.score += 100;
+    play("boardclear");
+    if (state.board >= MAX_BOARD) { state.win = true; state.over = true; gameOver("You Win!"); return; }
+    state.board++;
+    state.escape = Math.min(5, state.escape + 1);
+    buildBoard(state.board);
+  }
+
+  // ---- particles ----
+  function burst(i, j, color) {
+    const s = cubeScreen(i, j);
+    for (let k = 0; k < 10; k++) {
+      const a = Math.random() * Math.PI * 2, sp = 40 + Math.random() * 90;
+      state.particles.push({ x: s.x, y: s.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+        life: 0.5 + Math.random() * 0.3, max: 0.8, color });
+    }
+  }
+  function addPopup(i, j, text, color) {
+    const s = cubeScreen(i, j);
+    state.popups.push({ x: s.x, y: s.y - 30, text, color, life: 0.9, max: 0.9 });
+  }
+  function updateParticles(dt) {
+    for (let k = state.particles.length - 1; k >= 0; k--) {
+      const p = state.particles[k];
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 140 * dt; p.life -= dt;
+      if (p.life <= 0) state.particles.splice(k, 1);
+    }
+    for (let k = state.popups.length - 1; k >= 0; k--) {
+      const q = state.popups[k];
+      q.y -= 42 * dt; q.life -= dt;
+      if (q.life <= 0) state.popups.splice(k, 1);
+    }
+  }
+
+  // ---- enemies ----
+  function updateEnemies(dt) {
+    if (!state.started) return;
+    const p = state.player;
+    for (const e of state.enemies) {
+      e.t += dt;
+      if (e.t > 1.3) {
+        e.t = 0;
+        const dirs = ["downRight", "downLeft", "upRight", "upLeft"];
+        const dir = dirs[Math.floor(Math.random() * 4)];
+        const d = HOPS[dir](e.i, e.j);
+        if (validCube(d.i, d.j)) { e.i = d.i; e.j = d.j; e.pose = "walk"; }
+      } else if (e.t > 0.65) { e.pose = "idle"; }
+    }
+    if (!p.hopping && p.invuln <= 0) {
+      const hit = state.enemies.find(e => e.i === p.i && e.j === p.j);
+      if (hit) {
+        loseLife();
+        p.i = 0; p.j = 0; p.landT = 0.2; p.invuln = 1.4;
+      }
+    }
+  }
+
+  // ---- update ----
+  function update(dt) {
+    state.t += dt;
+    if (pressed.restart) { reset(); return; }
+    if (pressed.help) state.showHelp = !state.showHelp;
+    if (state.over) return;
+
+    if (pressed.escape) useEscape();
+    if (pressed.downRight) startHop("downRight");
+    if (pressed.downLeft) startHop("downLeft");
+    if (pressed.upRight) startHop("upRight");
+    if (pressed.upLeft) startHop("upLeft");
+
+    const p = state.player;
+    if (p.hopping) {
+      p.hopT += dt / HOP_DUR;
+      if (p.hopT >= 1) { p.hopT = 1; landHop(); }
+    }
+    if (p.landT > 0) p.landT -= dt;
+    if (p.invuln > 0) p.invuln -= dt;
+    updateEnemies(dt);
+    updateParticles(dt);
+  }
+
+  // ---- draw ----
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#0a1224");
+    g.addColorStop(0.55, "#141024");
+    g.addColorStop(1, "#2a1a12");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    for (let k = 0; k < 40; k++) {
+      const x = (k * 137.5) % W, y = (k * 89.3) % (H * 0.5);
+      const tw = 0.3 + 0.3 * Math.sin(state.t * 2 + k);
+      ctx.globalAlpha = tw * 0.5;
+      ctx.fillStyle = "#cfe8ff";
+      ctx.fillRect(x, y, 2, 2);
+    }
+    ctx.restore();
+    // void shadow beneath the pyramid so the drop-off reads
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    const vg = ctx.createRadialGradient(OX, OY + ROWS * TILE_H * 0.7, 40, OX, OY + ROWS * TILE_H * 0.7, 360);
+    vg.addColorStop(0, "#000000");
+    vg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = vg;
+    ctx.fillRect(OX - 380, OY, 760, ROWS * TILE_H + 160);
+    ctx.restore();
+  }
+
+  function drawCube(c) {
+    const s = cubeScreen(c.i, c.j);
+    const hw = TILE_W / 2, hh = TILE_H / 2, d = DEPTH;
+    const topN = { x: s.x, y: s.y - hh };
+    const rightN = { x: s.x + hw, y: s.y };
+    const botN = { x: s.x, y: s.y + hh };
+    const leftN = { x: s.x - hw, y: s.y };
+    let topCol, leftCol, rightCol;
+    if (c.colored) {
+      topCol = "#ffe9a8"; leftCol = "#b06f14"; rightCol = "#f0a828";
+    } else {
+      topCol = "#4a3626"; leftCol = "#1a120c"; rightCol = "#2a1e14";
+    }
+    // left face
+    ctx.fillStyle = leftCol;
+    ctx.beginPath();
+    ctx.moveTo(leftN.x, leftN.y); ctx.lineTo(botN.x, botN.y);
+    ctx.lineTo(botN.x, botN.y + d); ctx.lineTo(leftN.x, leftN.y + d);
+    ctx.closePath(); ctx.fill();
+    // right face
+    ctx.fillStyle = rightCol;
+    ctx.beginPath();
+    ctx.moveTo(rightN.x, rightN.y); ctx.lineTo(botN.x, botN.y);
+    ctx.lineTo(botN.x, botN.y + d); ctx.lineTo(rightN.x, rightN.y + d);
+    ctx.closePath(); ctx.fill();
+    // top face
+    if (c.colored) { ctx.save(); ctx.shadowColor = "#ffb347"; ctx.shadowBlur = 16; }
+    const g = ctx.createLinearGradient(s.x - hw, s.y - hh, s.x + hw, s.y + hh);
+    g.addColorStop(0, topCol);
+    g.addColorStop(1, c.colored ? "#ffcf6b" : "#3a2a1c");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(topN.x, topN.y); ctx.lineTo(rightN.x, rightN.y);
+    ctx.lineTo(botN.x, botN.y); ctx.lineTo(leftN.x, leftN.y);
+    ctx.closePath(); ctx.fill();
+    if (c.colored) ctx.restore();
+    // top rim
+    ctx.strokeStyle = c.colored ? "rgba(255,220,150,0.9)" : "rgba(0,0,0,0.45)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(topN.x, topN.y); ctx.lineTo(rightN.x, rightN.y);
+    ctx.lineTo(botN.x, botN.y); ctx.lineTo(leftN.x, leftN.y);
+    ctx.closePath(); ctx.stroke();
+    // bright center diamond on lit tops so the color change is unmistakable
+    if (c.colored) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = "#fff4c8";
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - hh * 0.5); ctx.lineTo(s.x + hw * 0.5, s.y);
+      ctx.lineTo(s.x, s.y + hh * 0.5); ctx.lineTo(s.x - hw * 0.5, s.y);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    // target pip for cubes needing 2 hits
+    if (c.need > 1 && !c.colored) {
+      ctx.fillStyle = "rgba(224,145,46,0.9)";
+      ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, Math.PI * 2); ctx.fill();
+      if (c.hits > 0) { ctx.fillStyle = "#ffd27a"; ctx.beginPath(); ctx.arc(s.x, s.y, 2.5, 0, Math.PI * 2); ctx.fill(); }
+    }
+  }
+
+  function drawLandingHints() {
+    const p = state.player;
+    if (p.hopping || state.over || !state.started) return;
+    const hw = TILE_W / 2, hh = TILE_H / 2;
+    const pulse = 0.4 + 0.4 * Math.sin(state.t * 6);
+    for (const dir in HOPS) {
+      const d = HOPS[dir](p.i, p.j);
+      if (!validCube(d.i, d.j)) continue;
+      const s = cubeScreen(d.i, d.j);
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = "#7fe3d0";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - hh); ctx.lineTo(s.x + hw, s.y);
+      ctx.lineTo(s.x, s.y + hh); ctx.lineTo(s.x - hw, s.y);
+      ctx.closePath(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function playerPose() {
+    const p = state.player;
+    if (p.hopping) return p.fall ? "fall" : "hop";
+    if (p.landT > 0) return "land";
+    return "idle";
+  }
+  function playerScreen() {
+    const p = state.player;
+    if (p.hopping) {
+      const a = cubeScreen(p.fromI, p.fromJ), b = cubeScreen(p.toI, p.toJ);
+      const t = p.hopT;
+      const x = a.x + (b.x - a.x) * t;
+      let y = a.y + (b.y - a.y) * t - Math.sin(Math.PI * t) * 46;
+      if (p.fall) y += Math.sin(Math.PI * t) * 26;
+      return { x, y };
+    }
+    return cubeScreen(p.i, p.j);
+  }
+
+  function drawPlayer() {
+    const p = state.player;
+    const s = playerScreen();
+    const pose = playerPose();
+    const key = "hopper_" + pose;
+    const size = 78;
+    ctx.save(); ctx.globalAlpha = 0.32; ctx.fillStyle = "#000";
+    ctx.beginPath(); ctx.ellipse(s.x, s.y + 6, 22, 8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    const bob = pose === "idle" ? Math.sin(state.t * 4) * 2 : 0;
+    const wy = s.y - 14 + bob;
+    const img = sprite(key);
+    const blink = p.invuln > 0 && Math.floor(state.t * 14) % 2 === 0;
+    ctx.save();
+    if (blink) ctx.globalAlpha = 0.4;
+    ctx.translate(s.x, wy);
+    if (p.facing < 0) ctx.scale(-1, 1);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, -size / 2, -size / 2, size, size);
+    } else {
+      ctx.fillStyle = "#f0f"; ctx.fillRect(-size / 2, -size / 2, size, size);
+      ctx.fillStyle = "#000"; ctx.font = "11px monospace";
+      ctx.fillText("MISSING " + key, -size / 2 + 2, -size / 2 + 12);
+    }
+    ctx.restore();
+  }
+
+  function drawEnemies() {
+    for (const e of state.enemies) {
+      const s = cubeScreen(e.i, e.j);
+      const key = "scarab_" + e.pose;
+      const size = 54;
+      const bob = e.pose === "walk" ? Math.sin(state.t * 10) * 2 : Math.sin(state.t * 3 + e.i) * 1.2;
+      const img = sprite(key);
+      ctx.save();
+      ctx.globalAlpha = 0.3; ctx.fillStyle = "#000";
+      ctx.beginPath(); ctx.ellipse(s.x, s.y + 4, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, s.x - size / 2, s.y - 12 + bob - size / 2, size, size);
+      } else {
+        ctx.fillStyle = "#f0f"; ctx.fillRect(s.x - size / 2, s.y - 12 - size / 2, size, size);
+        ctx.fillStyle = "#000"; ctx.font = "10px monospace";
+        ctx.fillText("MISSING " + key, s.x - size / 2 + 2, s.y - 12 - size / 2 + 10);
+      }
+    }
+  }
+
+  function drawEdgeWarnings() {
+    const p = state.player;
+    if (p.hopping || state.over || !state.started) return;
+    const s = cubeScreen(p.i, p.j);
+    const pulse = 0.5 + 0.5 * Math.sin(state.t * 8);
+    for (const dir in HOPS) {
+      const d = HOPS[dir](p.i, p.j);
+      if (validCube(d.i, d.j)) continue;
+      const ds = cubeScreen(d.i, d.j);
+      let dx = ds.x - s.x, dy = ds.y - s.y;
+      const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+      const px = s.x + dx * 46, py = s.y + dy * 30;
+      ctx.save();
+      ctx.globalAlpha = 0.5 + 0.5 * pulse;
+      ctx.fillStyle = "#ff5a4d";
+      ctx.beginPath();
+      ctx.moveTo(px + dx * 10, py + dy * 10);
+      ctx.lineTo(px - dy * 8, py + dx * 8);
+      ctx.lineTo(px + dy * 8, py - dx * 8);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawParticles() {
+    for (const p of state.particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawPopups() {
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.font = "bold 20px system-ui, sans-serif";
+    for (const q of state.popups) {
+      ctx.globalAlpha = Math.max(0, q.life / q.max);
+      ctx.fillStyle = q.color;
+      ctx.fillText(q.text, q.x, q.y);
+    }
+    ctx.restore();
+    ctx.textAlign = "left";
+  }
+
+  function drawCanvasHUD() {
+    const img = sprite("escape_token");
+    const size = 30;
+    for (let k = 0; k < state.escape; k++) {
+      const x = W - 30 - k * 36, y = 30;
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
+      } else {
+        ctx.fillStyle = "#4fd6c4"; ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.fillStyle = "rgba(243,230,208,0.7)";
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("ESCAPES " + state.escape, W - 22, 58);
+    ctx.textAlign = "left";
+  }
+
+  function drawStartBanner() {
+    // compact banner at the bottom so the pyramid, cubes and hero stay visible
+    const bx = 90, by = 452, bw = W - 180, bh = 132;
+    ctx.save();
+    ctx.fillStyle = "rgba(8,10,18,0.72)";
+    ctx.strokeStyle = "rgba(224,145,46,0.5)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 14);
+    else ctx.rect(bx, by, bw, bh);
+    ctx.fill(); ctx.stroke();
+    const cx = W / 2;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#e0912e";
+    ctx.font = "bold 30px system-ui, sans-serif";
+    ctx.fillText("COPPER STEPS", cx, by + 38);
+    ctx.fillStyle = "#d8cbb6";
+    ctx.font = "14px system-ui, sans-serif";
+    ctx.fillText("Hop diagonally · light every top face · dodge the scarabs", cx, by + 64);
+    ctx.fillStyle = "#8fd6c4";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.fillText("← → ↑ ↓ / Enter to hop · Space escape · H help · R restart", cx, by + 86);
+    const pulse = 0.55 + 0.45 * Math.sin(state.t * 4);
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = "#ffcf6b";
+    ctx.font = "bold 17px system-ui, sans-serif";
+    ctx.fillText("Press any key to begin", cx, by + 114);
+    ctx.restore();
+    ctx.textAlign = "left";
+  }
+
+  function drawHelpOverlay() {
+    ctx.save();
+    ctx.fillStyle = "rgba(8,10,18,0.82)";
+    ctx.fillRect(0, 0, W, H);
+    const cx = W / 2;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#e0912e";
+    ctx.font = "bold 46px system-ui, sans-serif";
+    ctx.fillText("COPPER STEPS", cx, 140);
+    ctx.fillStyle = "#f3e6d0";
+    ctx.font = "17px system-ui, sans-serif";
+    ctx.fillText("Hop diagonally across the pyramid of cubes", cx, 190);
+    ctx.fillText("and light every top face. Dodge the scarabs!", cx, 216);
+    ctx.fillStyle = "#ffcf6b";
+    ctx.font = "bold 16px system-ui, sans-serif";
+    ctx.fillText("CONTROLS", cx, 268);
+    ctx.fillStyle = "#d8cbb6";
+    ctx.font = "15px system-ui, sans-serif";
+    ctx.fillText("← down-left    → down-right    ↑ up-right    ↓ up-left", cx, 296);
+    ctx.fillText("ENTER also hops down-right", cx, 320);
+    ctx.fillText("SPACE  use an escape token (limited)", cx, 344);
+    ctx.fillText("H  help    R  restart", cx, 368);
+    ctx.fillStyle = "#8fd6c4";
+    ctx.font = "14px system-ui, sans-serif";
+    ctx.fillText("Teal diamonds = safe next landing · red arrows = drop-off edge", cx, 404);
+    ctx.fillStyle = "#e0912e";
+    ctx.font = "bold 20px system-ui, sans-serif";
+    const pulse = 0.6 + 0.4 * Math.sin(state.t * 4);
+    ctx.globalAlpha = pulse;
+    ctx.fillText("Press any key to begin", cx, 470);
+    ctx.restore();
+    ctx.textAlign = "left";
+  }
+
+  function draw() {
+    drawBackground();
+    const sorted = state.cubes.slice().sort((a, b) => (a.i + a.j) - (b.i + b.j));
+    for (const c of sorted) drawCube(c);
+    drawLandingHints();
+    drawEdgeWarnings();
+    drawEnemies();
+    drawPlayer();
+    drawParticles();
+    drawPopups();
+    drawCanvasHUD();
+    if (!state.started) drawStartBanner();
+    else if (state.showHelp) drawHelpOverlay();
+  }
+
+  function gameOver(reason) {
+    state.over = true;
+    endTitle.textContent = reason || "Game Over";
+    endScoreEl.textContent = state.score;
+    modal.style.display = "grid";
+  }
+
+  // ---- reset ----
+  function reset() {
+    state.score = 0; state.lives = 3; state.board = 1; state.escape = 3;
+    state.over = false; state.win = false; state.started = false;
+    state.showHelp = false; state.t = 0; state.particles = []; state.popups = [];
+    buildBoard(1);
+    modal.style.display = "none";
+    errBox.style.display = "none"; errBox.textContent = "";
+    last = performance.now();
+  }
+  window.game = { reset };
+  window.__edgeInfo = () => {
+    const p = state.player; let n = 0;
+    for (const dir in HOPS) { const d = HOPS[dir](p.i, p.j); if (!validCube(d.i, d.j)) n++; }
+    return n;
+  };
+  document.getElementById("restart").addEventListener("click", reset);
+
+  // ---- loop ----
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      livesEl.textContent = state.lives;
+      boardEl.textContent = state.board;
+    } catch (err) {
+      console.error("game crashed:", err);
+      errBox.textContent = "crash: " + (err && err.message || err);
+      errBox.style.display = "block";
+    } finally {
+      for (const k in pressed) pressed[k] = false;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  buildBoard(1);
+  loadSounds();
+  loadAssets();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

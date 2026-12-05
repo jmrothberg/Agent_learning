@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Temple Ascent</title>
+<style>
+  :root { color-scheme: dark; --fg:#f2e9d8; --panel:#1d2436; --accent:#e8b45a; }
+  html,body { margin:0; height:100%; background:#0d1220; color:var(--fg);
+    font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#1b2440; border-radius:10px; box-shadow:0 12px 48px #000a;
+    max-width:97vw; max-height:92vh; touch-action:none; display:block; }
+  #hud { position:fixed; top:14px; left:14px; display:flex; gap:10px;
+    pointer-events:none; font-variant-numeric:tabular-nums; flex-wrap:wrap; }
+  .chip { background:#0b1020cc; border:1px solid #ffffff22; padding:7px 13px;
+    border-radius:9px; font-size:14px; letter-spacing:.3px; backdrop-filter:blur(6px); }
+  .chip b { color:var(--accent); }
+  #helpBtn { position:fixed; top:14px; right:14px; width:40px; height:40px;
+    border-radius:50%; background:#0b1020cc; border:1px solid #ffffff33;
+    color:var(--fg); font-size:19px; font-weight:700; cursor:pointer;
+    backdrop-filter:blur(6px); }
+  #helpBtn:hover { background:#243055; }
+  #strip { position:fixed; bottom:14px; left:50%; transform:translateX(-50%);
+    background:#0b1020cc; border:1px solid #ffffff22; padding:8px 16px;
+    border-radius:10px; font-size:13px; color:#cfd8ee; pointer-events:none;
+    backdrop-filter:blur(6px); white-space:nowrap; }
+  #strip kbd { background:#ffffff1a; border:1px solid #ffffff2e; border-radius:4px;
+    padding:1px 6px; font:inherit; font-size:12px; color:#fff; }
+  .overlay { position:fixed; inset:0; display:none; place-items:center;
+    background:radial-gradient(circle at 50% 35%, #1b2a4dcc, #05070ff2);
+    backdrop-filter:blur(5px); z-index:20; }
+  .overlay.show { display:grid; }
+  .card { background:linear-gradient(160deg,#232c46,#161c2e); padding:30px 36px;
+    border-radius:16px; max-width:600px; box-shadow:0 24px 70px #000c;
+    border:1px solid #ffffff1c; text-align:center; }
+  .card h1 { margin:0 0 4px; font-size:34px; letter-spacing:1.5px;
+    color:#f6d99a; text-shadow:0 2px 18px #e8b45a55; }
+  .card h2 { margin:0 0 10px; font-size:24px; color:#f6d99a; }
+  .card .sub { color:#9fb0d4; font-size:13px; letter-spacing:2.5px;
+    text-transform:uppercase; margin-bottom:18px; }
+  .card p { margin:0 0 14px; color:#cbd6ee; font-size:14.5px; }
+  .keys { display:grid; grid-template-columns:auto 1fr; gap:7px 16px;
+    text-align:left; margin:16px auto 20px; max-width:400px; font-size:14px; }
+  .keys kbd { background:#ffffff14; border:1px solid #ffffff2e; border-radius:5px;
+    padding:2px 8px; font:inherit; font-size:13px; color:#fff; display:inline-block;
+    min-width:20px; text-align:center; }
+  .keys span { color:#b9c6e2; }
+  button.big { background:linear-gradient(180deg,#e8b45a,#c48d33); color:#241a06;
+    border:0; padding:13px 34px; border-radius:10px; font-size:16px; font-weight:700;
+    letter-spacing:.6px; cursor:pointer; box-shadow:0 6px 20px #e8b45a44; }
+  button.big:hover { filter:brightness(1.08); }
+  #errOverlay { position:fixed; inset:auto 12px 70px 12px; max-height:26%;
+    overflow:auto; background:#400d; color:#fdd; padding:8px 12px;
+    font:12px/1.3 monospace; border-radius:6px; display:none; pointer-events:none; z-index:40; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="600"></canvas></div>
+
+<div id="hud">
+  <div class="chip">Shards <b id="hShards">0 / 6</b></div>
+  <div class="chip">Checkpoint <b id="hCp">Start</b></div>
+  <div class="chip">Time <b id="hTime">0.0s</b></div>
+</div>
+<button id="helpBtn" title="Controls (H)">?</button>
+<div id="strip">
+  <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp;·&nbsp;
+  <kbd>Space</kbd> jump &nbsp;·&nbsp; <kbd>Q</kbd><kbd>E</kbd> / drag camera &nbsp;·&nbsp;
+  <kbd>H</kbd> help &nbsp;·&nbsp; <kbd>R</kbd> restart
+</div>
+
+<div id="startOverlay" class="overlay show"><div class="card">
+  <h1>TEMPLE ASCENT</h1>
+  <div class="sub">A floating ruin</div>
+  <p><b>Objective:</b> climb the broken causeway, collect all <b>6 crystal shards</b>,
+     then step through the golden portal at the summit.</p>
+  <div class="keys">
+    <kbd>W A S D</kbd><span>Move (relative to the camera)</span>
+    <kbd>Space</kbd><span>Jump</span>
+    <kbd>Q / E</kbd><span>Rotate camera (or drag the view)</span>
+    <kbd>H</kbd><span>Show / hide controls</span>
+    <kbd>R</kbd><span>Restart the ascent</span>
+  </div>
+  <p style="font-size:13px;color:#93a3c4">Watch the orange beam on the bridge — it sweeps
+     side to side. Falling returns you to your last checkpoint.</p>
+  <button class="big" id="startBtn">Begin Ascent</button>
+</div></div>
+
+<div id="helpOverlay" class="overlay"><div class="card">
+  <h2>Controls</h2>
+  <div class="keys">
+    <kbd>W A S D</kbd><span>Move (relative to the camera)</span>
+    <kbd>Space</kbd><span>Jump</span>
+    <kbd>Q / E</kbd><span>Rotate camera (or drag the view)</span>
+    <kbd>H</kbd><span>Show / hide controls</span>
+    <kbd>R</kbd><span>Restart the ascent</span>
+  </div>
+  <p style="font-size:13px;color:#93a3c4">Collect 6 shards to light the portal.
+     The moving lift carries you while you stand on it.</p>
+  <button class="big" id="helpClose">Resume</button>
+</div></div>
+
+<div id="winOverlay" class="overlay"><div class="card">
+  <h1>ASCENT COMPLETE</h1>
+  <p>You gathered all six shards and passed through the portal.</p>
+  <p>Time: <b id="winTime">0.0s</b></p>
+  <button class="big" id="winBtn">Play Again</button>
+</div></div>
+
+<div id="errOverlay"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160/build/three.min.js"></script>
+<script src="./reviewed_assets/reviewed-textures.js"></script>
+<script>
+(function(){
+"use strict";
+
+// ---------- audio ----------
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ['jump','./game_sounds/jump.ogg',false],
+    ['land','./game_sounds/land.ogg',false],
+    ['pickup','./game_sounds/pickup.ogg',false],
+    ['fall','./game_sounds/fall.ogg',false],
+    ['win','./game_sounds/win.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(const [n,src,loop] of entries){
+    try { const a = new Audio(src); a.loop = loop; a.volume = loop?0.35:0.7; SOUNDS[n]=a; } catch(e){}
+  }
+}
+loadSounds();
+function play(name){
+  const base = SOUNDS[name]; if(!base) return;
+  try {
+    if(base.loop){ base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(()=>{});
+  } catch(e){}
+}
+let _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return; _audioStarted = true;
+  if(SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+// ---------- dom ----------
+const cvs = document.getElementById('c');
+const errBox = document.getElementById('errOverlay');
+const hShards = document.getElementById('hShards');
+const hCp = document.getElementById('hCp');
+const hTime = document.getElementById('hTime');
+const startOverlay = document.getElementById('startOverlay');
+const helpOverlay = document.getElementById('helpOverlay');
+const winOverlay = document.getElementById('winOverlay');
+const winTime = document.getElementById('winTime');
+
+// ---------- state ----------
+const state = {
+  started:false, over:false, won:false,
+  time:0, collected:0, landTimer:0,
+  camYaw:0,
+  checkpoint:{x:0,y:0,z:0,name:'Start'},
+  player:{x:0,y:0,z:0,vy:0,grounded:false,supportId:null},
+  platforms:[], shards:[], checkpoints:[]
+};
+window.state = state;
+
+// ---------- input ----------
+const keys = Object.create(null);
+const pressed = Object.create(null);
+const KEYMAP = {
+  ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+  KeyW:'up', KeyS:'down', KeyA:'left', KeyD:'right',
+  Space:'jump', KeyQ:'camL', KeyE:'camR', KeyH:'help', KeyR:'restart'
+};
+function onKey(e, down){
+  const k = KEYMAP[e.code];
+  if(!k) return;
+  if(down){
+    if(!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    if(!state.started && (k==='up'||k==='down'||k==='left'||k==='right'||k==='jump')) beginGame();
+    e.preventDefault();
+  } else {
+    keys[k] = false;
+  }
+}
+window.addEventListener('keydown', e=>onKey(e,true), {passive:false});
+window.addEventListener('keyup',   e=>onKey(e,false), {passive:false});
+window.addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; });
+
+// camera drag
+let dragging=false, lastPX=0;
+cvs.addEventListener('pointerdown', e=>{ dragging=true; lastPX=e.clientX; cvs.setPointerCapture(e.pointerId); });
+cvs.addEventListener('pointerup',   e=>{ dragging=false; });
+cvs.addEventListener('pointermove', e=>{
+  if(!dragging) return;
+  state.camYaw -= (e.clientX - lastPX) * 0.006;
+  lastPX = e.clientX;
+});
+
+// ---------- three setup ----------
+const W = 960, H = 600;
+let renderer, scene, camera, sun;
+const TEX = {};
+const stoneMats = [], bronzeMats = [];
+let texApplied = false;
+
+function loadTextures(){
+  const T = window.CODING_BOX_TEXTURES || {};
+  const loader = new THREE.TextureLoader();
+  const keysList = ['explorer_idle','explorer_run','explorer_jump','explorer_land',
+                    'shard','stone_top','bronze_plate','portal'];
+  let pending = 0;
+  for(const k of keysList){
+    if(typeof T[k] !== 'string') continue;
+    pending++;
+    loader.load(T[k], tex=>{
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      TEX[k] = tex;
+      pending--; if(pending===0) window._assetsReady = true;
+    }, undefined, ()=>{ pending--; if(pending===0) window._assetsReady = true; });
+  }
+  if(pending===0) window._assetsReady = true;
+}
+
+function ensureTexturePack(){
+  const T = window.CODING_BOX_TEXTURES;
+  if(T && Object.keys(T).length){ loadTextures(); return; }
+  const s = document.createElement('script');
+  s.src = './game_assets/game-textures.js';
+  s.onload = ()=>{ loadTextures(); };
+  s.onerror = ()=>{ window._assetsReady = true; };
+  document.head.appendChild(s);
+}
+
+function stoneMaterial(w,d){
+  const t = TEX.stone_top ? TEX.stone_top.clone() : null;
+  if(t){ t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+         t.repeat.set(Math.max(1,w/5), Math.max(1,d/5)); }
+  const m = new THREE.MeshStandardMaterial({ map:t, color:0xd9c9a8, roughness:0.95, metalness:0.02 });
+  m.userData.w = w; m.userData.d = d;
+  stoneMats.push(m);
+  return m;
+}
+function bronzeMaterial(){
+  const t = TEX.bronze_plate ? TEX.bronze_plate.clone() : null;
+  if(t){ t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1,1); }
+  const m = new THREE.MeshStandardMaterial({ map:t, color:0xa8823f, roughness:0.42, metalness:0.75 });
+  bronzeMats.push(m);
+  return m;
+}
+
+// ---------- level definition ----------
+const PLAT_DEFS = [
+  {id:0, x:0,  z:0,   w:12, d:12, y:0.0},
+  {id:1, x:0,  z:-11, w:6,  d:6,  y:0.5},
+  {id:2, x:4,  z:-19, w:6,  d:6,  y:1.0},
+  {id:3, x:-1, z:-27, w:6,  d:6,  y:1.5},
+  {id:4, x:0,  z:-36, w:5,  d:5,  y:2.0, moving:true, ax:6, speed:0.75},
+  {id:5, x:0,  z:-45, w:20, d:8,  y:2.5},
+  {id:6, x:7,  z:-54, w:6,  d:6,  y:3.0},
+  {id:7, x:0,  z:-61, w:7,  d:7,  y:3.5},
+  {id:8, x:0,  z:-70, w:12, d:12, y:4.0}
+];
+const SHARD_DEFS = [
+  {x:0,  y:0.5, z:-11},
+  {x:4,  y:1.0, z:-19},
+  {x:-1, y:1.5, z:-27},
+  {x:0,  y:2.5, z:-48.0},
+  {x:7,  y:3.0, z:-54},
+  {x:0,  y:3.5, z:-61}
+];
+const CP_DEFS = [
+  {x:0, y:0.0, z:0,   name:'Start'},
+  {x:0, y:2.5, z:-41.5, name:'Bridge'},
+  {x:0, y:3.5, z:-61,  name:'Summit'}
+];
+
+let playerSprite, shadowMesh, portalMesh, portalGlow, beamMesh;
+const shardMeshes = [], cpMeshes = [];
+
+function init(){
+  renderer = new THREE.WebGLRenderer({canvas:cvs, antialias:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 2));
+  renderer.setSize(W, H, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x28385c);
+  scene.fog = new THREE.Fog(0x28385c, 70, 175);
+
+  camera = new THREE.PerspectiveCamera(55, W/H, 0.1, 500);
+  camera.position.set(0, 6, 12);
+
+  const hemi = new THREE.HemisphereLight(0xb9d0ff, 0x6b4a2a, 0.9);
+  scene.add(hemi);
+  const amb = new THREE.AmbientLight(0x556699, 0.35);
+  scene.add(amb);
+
+  sun = new THREE.DirectionalLight(0xffe3b0, 2.1);
+  sun.position.set(38, 58, 26);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  const sc = sun.shadow.camera;
+  sc.left=-60; sc.right=60; sc.top=60; sc.bottom=-60; sc.near=1; sc.far=240;
+  sun.shadow.bias = -0.0006;
+  sun.target.position.set(0, 0, -35);
+  scene.add(sun); scene.add(sun.target);
+
+  // distant scenery
+  const farMat = new THREE.MeshStandardMaterial({color:0x3a4a70, roughness:1, metalness:0});
+  for(let i=0;i<14;i++){
+    const a = (i/14)*Math.PI*2;
+    const r = 90 + (i%3)*22;
+    const g = new THREE.Mesh(new THREE.BoxGeometry(10+(i%4)*7, 26+(i%5)*16, 10+(i%3)*8), farMat);
+    g.position.set(Math.cos(a)*r, -22 + (i%4)*9, -35 + Math.sin(a)*r);
+    g.rotation.y = a*1.7;
+    scene.add(g);
+  }
+
+  // platforms
+  for(const d of PLAT_DEFS){
+    const p = Object.assign({}, d);
+    p.dx = 0;
+    const h = 3.2;
+    const geo = new THREE.BoxGeometry(p.w, h, p.d);
+    const mesh = new THREE.Mesh(geo, stoneMaterial(p.w, p.d));
+    mesh.position.set(p.x, p.y - h/2, p.z);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    scene.add(mesh);
+    p.mesh = mesh;
+
+    // bronze trim ring on top edge
+    const trim = new THREE.Mesh(
+      new THREE.BoxGeometry(p.w+0.22, 0.22, p.d+0.22),
+      bronzeMaterial()
+    );
+    trim.position.set(p.x, p.y-0.11, p.z);
+    trim.castShadow = false; trim.receiveShadow = true;
+    scene.add(trim);
+    p.trim = trim;
+
+    state.platforms.push(p);
+  }
+
+  // decorative pillars
+  const pillarMat = new THREE.MeshStandardMaterial({color:0x8a7a5e, roughness:0.95});
+  const pillarSpots = [[-4.5,-4.5],[4.5,-4.5],[-4.5,4.5],[4.5,4.5],[-8,-45],[8,-45],[-4.5,-70],[4.5,-70]];
+  for(const [px,pz] of pillarSpots){
+    const base = state.platforms.find(q=>Math.abs(q.z-pz)<6 && Math.abs(q.x-px)<8);
+    const topY = base ? base.y : 0;
+    const hgt = 3.2 + Math.random()*1.6;
+    const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.42,0.55,hgt,8), pillarMat);
+    pil.position.set(px, topY + hgt/2, pz);
+    pil.castShadow = true; pil.receiveShadow = true;
+    scene.add(pil);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3,0.35,1.3), bronzeMaterial());
+    cap.position.set(px, topY + hgt + 0.15, pz);
+    cap.castShadow = true;
+    scene.add(cap);
+  }
+
+  // shards
+  const shardGeo = new THREE.PlaneGeometry(1.5, 1.5);
+  for(const s of SHARD_DEFS){
+    const mat = new THREE.MeshBasicMaterial({ map: TEX.shard||null, transparent:true,
+      color:0xffffff, side:THREE.DoubleSide, depthWrite:false });
+    const m = new THREE.Mesh(shardGeo, mat);
+    m.position.set(s.x, s.y + 1.35, s.z);
+    scene.add(m);
+    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.55,10,8),
+      new THREE.MeshBasicMaterial({color:0x6ff0e0, transparent:true, opacity:0.22, depthWrite:false}));
+    halo.position.copy(m.position);
+    scene.add(halo);
+    const sh = { x:s.x, y:s.y+1.35, z:s.z, taken:false, mesh:m, halo:halo };
+    shardMeshes.push(sh);
+    state.shards.push(sh);
+  }
+
+  // checkpoints
+  for(const c of CP_DEFS){
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.11, 8, 28),
+      new THREE.MeshBasicMaterial({color:0x7ad9ff, transparent:true, opacity:0.85}));
+    ring.rotation.x = -Math.PI/2;
+    ring.position.set(c.x, c.y + 0.08, c.z);
+    scene.add(ring);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(1.0, 24),
+      new THREE.MeshBasicMaterial({color:0x7ad9ff, transparent:true, opacity:0.16, depthWrite:false}));
+    disc.rotation.x = -Math.PI/2;
+    disc.position.set(c.x, c.y + 0.05, c.z);
+    scene.add(disc);
+    const cp = Object.assign({}, c, {ring, disc});
+    cpMeshes.push(cp);
+    state.checkpoints.push(cp);
+  }
+
+  // portal
+  const portalMat = new THREE.MeshBasicMaterial({ map: TEX.portal||null, transparent:true,
+    color:0xffffff, side:THREE.DoubleSide, depthWrite:false, opacity:0.55 });
+  portalMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 6.0), portalMat);
+  portalMesh.position.set(0, 4.0 + 3.0, -70);
+  scene.add(portalMesh);
+  portalGlow = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.16, 10, 36),
+    new THREE.MeshBasicMaterial({color:0x8a7a55, transparent:true, opacity:0.6}));
+  portalGlow.position.set(0, 4.0 + 3.0, -70);
+  scene.add(portalGlow);
+
+  // hazard beam
+  beamMesh = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.2, 6.0),
+    new THREE.MeshStandardMaterial({color:0xff7a2a, emissive:0xff5511, emissiveIntensity:1.5,
+      roughness:0.4, metalness:0.2, transparent:true, opacity:0.92}));
+  beamMesh.position.set(0, 2.5 + 1.1, -45);
+  beamMesh.castShadow = false;
+  scene.add(beamMesh);
+
+  // player sprite
+  const sprMat = new THREE.SpriteMaterial({ map: TEX.explorer_idle||null, transparent:true, depthWrite:false });
+  playerSprite = new THREE.Sprite(sprMat);
+  playerSprite.scale.set(1.55, 2.32, 1);
+  scene.add(playerSprite);
+
+  // blob shadow
+  shadowMesh = new THREE.Mesh(new THREE.CircleGeometry(0.72, 20),
+    new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.36, depthWrite:false}));
+  shadowMesh.rotation.x = -Math.PI/2;
+  scene.add(shadowMesh);
+
+  ensureTexturePack();
+  reset();
+}
+
+function applyTextures(){
+  if(texApplied) return;
+  if(!TEX.stone_top && !TEX.bronze_plate) return;
+  texApplied = true;
+  for(const m of stoneMats){
+    if(TEX.stone_top){ m.map = TEX.stone_top.clone(); m.map.needsUpdate = true;
+      m.map.wrapS = m.map.wrapT = THREE.RepeatWrapping;
+      m.map.repeat.set(Math.max(1,(m.userData.w||6)/5), Math.max(1,(m.userData.d||6)/5)); }
+    m.needsUpdate = true;
+  }
+  for(const m of bronzeMats){
+    if(TEX.bronze_plate){ m.map = TEX.bronze_plate.clone(); m.map.needsUpdate = true;
+      m.map.wrapS = m.map.wrapT = THREE.RepeatWrapping; }
+    m.needsUpdate = true;
+  }
+}
+
+function applyLateTextures(){
+  if(TEX.shard){
+    for(const s of state.shards){
+      if(s.mesh.material.map !== TEX.shard){
+        s.mesh.material.map = TEX.shard;
+        s.mesh.material.needsUpdate = true;
+      }
+    }
+  }
+  if(TEX.portal && portalMesh && portalMesh.material.map !== TEX.portal){
+    portalMesh.material.map = TEX.portal;
+    portalMesh.material.needsUpdate = true;
+  }
+  if(TEX.explorer_idle && playerSprite && !playerSprite.material.map){
+    playerSprite.material.map = TEX.explorer_idle;
+    playerSprite.material.needsUpdate = true;
+  }
+}
+
+// ---------- helpers ----------
+function overPlatform(p, plat, r){
+  return Math.abs(p.x - plat.x) < plat.w/2 + r && Math.abs(p.z - plat.z) < plat.d/2 + r;
+}
+function groundYAt(x, z, maxY){
+  let best = -999;
+  for(const plat of state.platforms){
+    if(Math.abs(x-plat.x) < plat.w/2 && Math.abs(z-plat.z) < plat.d/2){
+      if(plat.y <= maxY + 0.2 && plat.y > best) best = plat.y;
+    }
+  }
+  return best;
+}
+
+// ---------- reset ----------
+function reset(){
+  state.started = false;
+  state.over = false; state.won = false;
+  state.time = 0; state.collected = 0; state.landTimer = 0;
+  state.camYaw = 0;
+  state.checkpoint = {x:0, y:0, z:0, name:'Start'};
+  const p = state.player;
+  p.x = 0; p.y = 0; p.z = 0; p.vy = 0; p.grounded = true; p.supportId = 0;
+
+  for(const s of state.shards){ s.taken = false; s.mesh.visible = true; s.halo.visible = true; }
+  for(const plat of state.platforms){
+    plat.x = plat.defX !== undefined ? plat.defX : plat.x;
+    if(plat.moving){ plat.x = 0; plat.mesh.position.x = 0; plat.trim.position.x = 0; }
+    plat.dx = 0;
+  }
+  for(const cp of cpMeshes){
+    cp.ring.material.color.setHex(0x7ad9ff);
+    cp.ring.material.opacity = 0.85;
+  }
+  if(portalMesh){ portalMesh.material.opacity = 0.5; portalMesh.material.color.setHex(0xffffff); }
+  if(portalGlow){ portalGlow.material.color.setHex(0x8a7a55); }
+
+  startOverlay.classList.add('show');
+  helpOverlay.classList.remove('show');
+  winOverlay.classList.remove('show');
+  errBox.style.display = 'none'; errBox.textContent = '';
+
+  camera.position.set(0, 6, 12);
+  camera.lookAt(0, 1, 0);
+  updateHud();
+}
+
+function beginGame(){
+  state.started = true;
+  startOverlay.classList.remove('show');
+  _startAudio();
+}
+
+// ---------- respawn ----------
+function respawn(){
+  const cp = state.checkpoint;
+  const p = state.player;
+  p.x = cp.x; p.y = cp.y + 0.15; p.z = cp.z;
+  p.vy = 0; p.grounded = false; p.supportId = null;
+  state.landTimer = 0;
+  play('fall');
+}
+
+// ---------- update ----------
+function update(dt){
+  if(pressed.restart){ reset(); beginGame(); return; }
+  if(pressed.help){
+    if(state.started && !state.won) helpOverlay.classList.toggle('show');
+  }
+  if(!state.started || state.won) { pressed.jump=false; return; }
+
+  state.time += dt;
+  const p = state.player;
+
+  // camera orbit keys
+  if(keys.camL) state.camYaw += dt * 1.9;
+  if(keys.camR) state.camYaw -= dt * 1.9;
+
+  // --- advance moving platforms and record delta ---
+  for(const plat of state.platforms){
+    if(plat.moving){
+      const nx = plat.ax * Math.sin(state.time * plat.speed);
+      plat.dx = nx - plat.x;
+      plat.x = nx;
+      plat.mesh.position.x = nx;
+      plat.trim.position.x = nx;
+    } else plat.dx = 0;
+  }
+
+  // --- carry rider ---
+  if(p.grounded && p.supportId !== null){
+    const sup = state.platforms.find(q => q.id === p.supportId);
+    if(sup && sup.dx){ p.x += sup.dx; }
+  }
+
+  // --- camera relative movement ---
+  let ix = 0, iz = 0;
+  if(keys.up) iz -= 1;
+  if(keys.down) iz += 1;
+  if(keys.left) ix -= 1;
+  if(keys.right) ix += 1;
+  const fwdX = -Math.sin(state.camYaw), fwdZ = -Math.cos(state.camYaw);
+  const rgtX =  Math.cos(state.camYaw), rgtZ = -Math.sin(state.camYaw);
+  const fwd = -iz;
+  let mx = fwdX*fwd + rgtX*ix;
+  let mz = fwdZ*fwd + rgtZ*ix;
+  const mlen = Math.hypot(mx, mz);
+  const moving = mlen > 0.01;
+  const SPEED = 8.0;
+  if(moving){
+    mx /= mlen; mz /= mlen;
+    p.x += mx * SPEED * dt;
+    p.z += mz * SPEED * dt;
+  }
+
+  // --- jump ---
+  if(pressed.jump && p.grounded){
+    p.vy = 12.0;
+    p.grounded = false;
+    p.supportId = null;
+    play('jump');
+  }
+
+  // --- gravity + swept landing ---
+  const prevY = p.y;
+  p.vy += -24 * dt;
+  if(p.vy < -46) p.vy = -46;
+  let newY = p.y + p.vy * dt;
+
+  if(p.vy <= 0){
+    let landed = null;
+    for(const plat of state.platforms){
+      if(!overPlatform(p, plat, 0.3)) continue;
+      if(prevY >= plat.y - 0.001 && newY <= plat.y){
+        if(!landed || plat.y > landed.y) landed = plat;
+      }
+    }
+    if(landed){
+      newY = landed.y;
+      p.vy = 0;
+      if(!p.grounded){ play('land'); state.landTimer = 0.26; }
+      p.grounded = true;
+      p.supportId = landed.id;
+    }
+  }
+  p.y = newY;
+
+  // --- stay grounded / walk off edge ---
+  if(p.grounded){
+    const sup = state.platforms.find(q => q.id === p.supportId);
+    if(!sup || !overPlatform(p, sup, 0.28) || Math.abs(p.y - sup.y) > 0.35){
+      p.grounded = false;
+      p.supportId = null;
+    } else {
+      p.y = sup.y;
+    }
+  }
+
+  if(state.landTimer > 0) state.landTimer -= dt;
+
+  // --- hazard beam ---
+  const beamX = 9 * Math.sin(state.time * 1.1);
+  beamMesh.position.x = beamX;
+  const pulse = 0.85 + 0.35 * Math.abs(Math.cos(state.time * 1.1));
+  beamMesh.material.emissiveIntensity = pulse * 1.6;
+  if(Math.abs(p.x - beamX) < 1.35 && p.z > -48.2 && p.z < -41.8 && p.y > 1.2 && p.y < 5.6){
+    respawn();
+    return;
+  }
+
+  // --- fall ---
+  if(p.y < -22){ respawn(); return; }
+
+  // --- shards ---
+  for(const s of state.shards){
+    if(s.taken) continue;
+    const dx = p.x - s.x, dy = (p.y + 1.0) - s.y, dz = p.z - s.z;
+    if(dx*dx + dy*dy + dz*dz < 2.4){
+      s.taken = true; s.mesh.visible = false; s.halo.visible = false;
+      state.collected++;
+      play('pickup');
+      updateHud();
+    }
+  }
+
+  // --- checkpoints ---
+  for(const cp of state.checkpoints){
+    const dx = p.x - cp.x, dz = p.z - cp.z;
+    if(dx*dx + dz*dz < 3.2 && Math.abs(p.y - cp.y) < 1.6){
+      if(state.checkpoint.name !== cp.name){
+        state.checkpoint = {x:cp.x, y:cp.y, z:cp.z, name:cp.name};
+        updateHud();
+      }
+    }
+  }
+
+  // --- portal ---
+  const active = state.collected >= 6;
+  if(portalMesh){
+    portalMesh.material.opacity = active ? 0.95 : 0.42;
+    portalMesh.rotation.z = Math.sin(state.time*0.8) * 0.05;
+  }
+  if(portalGlow){
+    portalGlow.material.color.setHex(active ? 0xffcf6a : 0x6a6248);
+    portalGlow.material.opacity = active ? 0.95 : 0.5;
+    portalGlow.rotation.z = state.time * (active ? 1.2 : 0.25);
+  }
+  if(active){
+    const dx = p.x - 0, dz = p.z + 70;
+    if(dx*dx + dz*dz < 7.0 && p.y > 2.0){
+      state.won = true;
+      winTime.textContent = state.time.toFixed(1) + 's';
+      winOverlay.classList.add('show');
+      play('win');
+    }
+  }
+
+  updateHud();
+}
+
+function updateHud(){
+  hShards.textContent = state.collected + ' / 6';
+  hCp.textContent = state.checkpoint.name;
+  hTime.textContent = state.time.toFixed(1) + 's';
+}
+
+// ---------- render ----------
+let lastSpriteKey = '';
+function render(dt){
+  applyTextures();
+  applyLateTextures();
+  const p = state.player;
+
+  // sprite pose
+  let key = 'explorer_idle';
+  const moving = keys.up||keys.down||keys.left||keys.right;
+  if(!p.grounded) key = 'explorer_jump';
+  else if(state.landTimer > 0) key = 'explorer_land';
+  else if(moving) key = 'explorer_run';
+
+  if(key !== lastSpriteKey){
+    const t = TEX[key] || TEX.explorer_idle;
+    if(t && playerSprite.material.map !== t){
+      playerSprite.material.map = t;
+      playerSprite.material.needsUpdate = true;
+    }
+    lastSpriteKey = key;
+  } else if(!playerSprite.material.map && TEX.explorer_idle){
+    playerSprite.material.map = TEX.explorer_idle;
+    playerSprite.material.needsUpdate = true;
+  }
+
+  const bob = (key === 'explorer_idle') ? Math.sin(state.time*2.2)*0.045 : 0;
+  playerSprite.position.set(p.x, p.y + 1.16 + bob, p.z);
+
+  // blob shadow
+  const gy = groundYAt(p.x, p.z, p.y);
+  if(gy > -900){
+    const hAbove = Math.max(0, p.y - gy);
+    shadowMesh.visible = hAbove < 9;
+    shadowMesh.position.set(p.x, gy + 0.04, p.z);
+    const s = Math.max(0.35, 1 - hAbove*0.08);
+    shadowMesh.scale.set(s, s, s);
+    shadowMesh.material.opacity = 0.38 * Math.max(0.15, 1 - hAbove*0.11);
+  } else {
+    shadowMesh.visible = false;
+  }
+
+  // shard animation
+  for(const s of state.shards){
+    if(s.taken) continue;
+    s.mesh.rotation.y += dt * 2.0;
+    s.mesh.position.y = s.y + Math.sin(state.time*2.0 + s.x)*0.16;
+    s.halo.position.y = s.mesh.position.y;
+    s.halo.scale.setScalar(1 + Math.sin(state.time*3 + s.z)*0.12);
+  }
+
+  // checkpoint pulse
+  for(const cp of state.checkpoints){
+    const on = state.checkpoint.name === cp.name;
+    cp.ring.material.opacity = on ? 0.95 : 0.45;
+    cp.ring.material.color.setHex(on ? 0x8affd0 : 0x7ad9ff);
+    cp.ring.scale.setScalar(on ? 1 + Math.sin(state.time*3)*0.06 : 1);
+  }
+
+  // camera follow
+  const dist = 9.5, height = 5.2;
+  const tx = p.x + Math.sin(state.camYaw)*dist;
+  const tz = p.z + Math.cos(state.camYaw)*dist;
+  const ty = p.y + height;
+  const k = 1 - Math.pow(0.0015, Math.max(0.0001, dt));
+  camera.position.x += (tx - camera.position.x) * k;
+  camera.position.y += (ty - camera.position.y) * k;
+  camera.position.z += (tz - camera.position.z) * k;
+  camera.lookAt(p.x, p.y + 1.3, p.z);
+
+  renderer.render(scene, camera);
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    render(dt);
+  } catch(err){
+    console.error('game crashed:', err);
+    errBox.textContent = 'crash: ' + (err && err.message || err);
+    errBox.style.display = 'block';
+  } finally {
+    for(const k in pressed) pressed[k] = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- boot ----------
+document.getElementById('startBtn').addEventListener('click', beginGame);
+document.getElementById('helpClose').addEventListener('click', ()=>helpOverlay.classList.remove('show'));
+document.getElementById('helpBtn').addEventListener('click', ()=>{
+  if(state.started) helpOverlay.classList.toggle('show');
+});
+document.getElementById('winBtn').addEventListener('click', ()=>{ reset(); beginGame(); });
+
+window.game = { reset: reset, begin: beginGame };
+
+try {
+  init();
+} catch(err){
+  console.error('init failed:', err);
+  errBox.textContent = 'init failed: ' + (err && err.message || err);
+  errBox.style.display = 'block';
+}
+requestAnimationFrame(frame);
+
+})();
+</script>
+</body></html>

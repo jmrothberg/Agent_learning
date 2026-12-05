@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Angry Blocks</title>
+<style>
+  html,body{margin:0;background:#120e18;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{display:block;border-radius:12px;max-width:98vw;max-height:96vh;
+    box-shadow:0 24px 80px rgba(0,0,0,.85),0 0 0 1px #4a3a2a,0 0 70px rgba(255,170,70,.10);}
+  #help{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 40%,rgba(40,26,18,.72),rgba(8,6,14,.90));
+    cursor:pointer;}
+  #help.hidden{display:none;}
+  #help .panel{width:min(560px,90vw);background:linear-gradient(180deg,#2c2118,#1b1410);
+    border:2px solid #b98a4e;border-radius:16px;padding:26px 30px 22px;
+    box-shadow:0 20px 60px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,220,160,.18);
+    color:#f0e2c8;}
+  #help h1{margin:0 0 4px;font-size:30px;letter-spacing:2px;color:#ffd98a;
+    text-shadow:0 2px 0 #6b3f18,0 0 22px rgba(255,180,80,.35);font-family:Georgia,serif;}
+  #help .sub{margin:0 0 16px;color:#c9b391;font-size:14px;font-style:italic;}
+  #help h2{margin:16px 0 6px;font-size:13px;letter-spacing:2px;color:#8fd8ff;
+    text-transform:uppercase;font-family:ui-monospace,Menlo,monospace;}
+  #help p{margin:0 0 8px;font-size:14px;line-height:1.5;color:#e2d3b6;}
+  #help ul{margin:0;padding-left:0;list-style:none;}
+  #help li{font-size:14px;line-height:1.7;color:#e2d3b6;}
+  #help li b{display:inline-block;min-width:112px;color:#ffcf7a;font-family:ui-monospace,Menlo,monospace;}
+  #help .go{margin-top:18px;text-align:center;font-weight:bold;color:#ffd98a;
+    font-family:ui-monospace,Menlo,monospace;font-size:14px;animation:pulse 1.4s ease-in-out infinite;}
+  @keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="600"></canvas></div>
+
+<div id="help">
+  <div class="panel">
+    <h1>ANGRY BLOCKS</h1>
+    <p class="sub">A stone-slinging siege of a very smug tower.</p>
+    <h2>Objective</h2>
+    <p>Topple every stacked block out of the tower on the right. You get <b>6 shots</b>.
+       Clear all blocks to win — run out of shots and the tower wins.</p>
+    <h2>Controls</h2>
+    <ul>
+      <li><b>UP / DOWN</b> aim the launcher (also W / S)</li>
+      <li><b>DRAG</b> on the field to aim with the pointer</li>
+      <li><b>SPACE</b> launch the stone ball</li>
+      <li><b>R</b> restart &nbsp;·&nbsp; <b>H</b> reopen this help</li>
+    </ul>
+    <p class="go">Press SPACE to launch — or H to close this panel</p>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ================= canvas ================= */
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 960, H = 600;
+var GROUND_Y = 500;
+var GRAV = 900;
+var LAUNCH_X = 132, LAUNCH_Y = 445;
+var LAUNCH_SPEED = 780;
+var BALL_R = 15;
+
+var helpEl = document.getElementById('help');
+
+/* ================= audio ================= */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['launch','./game_sounds/launch.ogg',false],
+    ['impact','./game_sounds/impact.ogg',false],
+    ['clear','./game_sounds/clear.ogg',false],
+    ['lose','./game_sounds/lose.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    var e = entries[i];
+    try{
+      var a = new Audio(e[1]);
+      a.loop = e[2];
+      a.preload = 'auto';
+      SOUNDS[e[0]] = a;
+    }catch(err){}
+  }
+}
+loadSounds();
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.55;
+    inst.play().catch(function(){});
+  }catch(err){}
+}
+var _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try{ SOUNDS.music.play().catch(function(){}); }catch(e){} }
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ================= sprites ================= */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  'launcher': './game_assets/launcher.png',
+  'ball': './game_assets/ball.png',
+  'block_stone': './game_assets/block_stone.png',
+  'block_wood': './game_assets/block_wood.png',
+  'block_ice': './game_assets/block_ice.png',
+  'block_gold': './game_assets/block_gold.png',
+  'bg_sky': './game_assets/bg_sky.png',
+  'dust': './game_assets/dust.png'
+};
+var _spriteCache = {};
+async function loadAssets(){
+  var names = Object.keys(PATHS);
+  for(var i=0;i<names.length;i++){
+    var name = names[i];
+    var img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name, e); }
+  }
+  for(var k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key), names = Object.keys(ASSETS);
+    var hit = names.find(function(n){ return norm(n) === want; }) ||
+              names.find(function(n){ return norm(n).indexOf(want) >= 0 || want.indexOf(norm(n)) >= 0; });
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img){ _spriteCache[key] = img; }
+  else if(_assetsReady){
+    (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+    _spriteCache[key] = null;
+  }
+  return img || null;
+}
+function drawEntity(key, x, y, w, h){
+  var img = sprite(key);
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, x - w/2, y - h/2, w, h);
+    return true;
+  }
+  ctx.fillStyle = '#f0f'; ctx.fillRect(x - w/2, y - h/2, w, h);
+  ctx.fillStyle = '#000'; ctx.font = '11px monospace';
+  ctx.fillText('MISSING ' + key, x - w/2 + 2, y - h/2 + 13);
+  return false;
+}
+
+/* ================= state ================= */
+var state = {
+  mode: 'play',
+  angle: Math.PI/4,
+  angleMin: 0.10,
+  angleMax: 1.38,
+  shotsLeft: 6,
+  shotsMax: 6,
+  score: 0,
+  blocks: [],
+  balls: [],
+  particles: [],
+  rings: [],
+  targetsLeft: 0,
+  helpOpen: true,
+  time: 0,
+  shake: 0,
+  recoil: 0,
+  endTimer: 0,
+  hitPause: 0,
+  floats: [],
+  scorePop: 0
+};
+window.state = state;
+window.gameState = state;
+
+var keys = {};
+
+/* ================= world ================= */
+var BLOCK_SIZE = 48;
+
+function makeBlock(x, y, kind){
+  return {
+    x: x, y: y, w: BLOCK_SIZE, h: BLOCK_SIZE,
+    vx: 0, vy: 0, rot: 0, vrot: 0,
+    kind: kind, cleared: false, hit: 0,
+    supported: false,
+    startX: x, startY: y
+  };
+}
+
+/* Pyramid tower: wide base, narrowing tiers, gold crown on top.
+   Every tier sits DIRECTLY on the one below (48px cells, flush). */
+function buildBlocks(){
+  var blocks = [];
+  var cx = 738;
+  var rows = [4,3,2,1];
+  var kinds = ['stone','wood','ice'];
+  for(var r=0; r<rows.length; r++){
+    var n = rows[r];
+    var kind = (r === rows.length-1) ? 'gold' : kinds[r % 3];
+    for(var i=0;i<n;i++){
+      var bx = cx + (i - (n-1)/2) * BLOCK_SIZE;
+      var by = GROUND_Y - BLOCK_SIZE/2 - r*BLOCK_SIZE;
+      blocks.push(makeBlock(bx, by, kind));
+    }
+  }
+  state.blocks = blocks;
+  state.targetsLeft = blocks.length;
+}
+
+function reset(){
+  state.mode = 'play';
+  state.angle = Math.PI/4;
+  state.shotsLeft = state.shotsMax;
+  state.score = 0;
+  state.balls = [];
+  state.particles = [];
+  state.rings = [];
+  state.shake = 0;
+  state.recoil = 0;
+  state.endTimer = 0;
+  state.time = 0;
+  state.hitPause = 0;
+  state.floats = [];
+  state.scorePop = 0;
+  buildBlocks();
+  state.helpOpen = false;
+  if(helpEl) helpEl.classList.add('hidden');
+}
+window.game = {
+  reset: reset,
+  launch: function(){ launchBall(); },
+  openHelp: openHelp,
+  closeHelp: closeHelp
+};
+
+/* ================= help ================= */
+function openHelp(){
+  state.helpOpen = true;
+  if(helpEl) helpEl.classList.remove('hidden');
+}
+function closeHelp(){
+  state.helpOpen = false;
+  if(helpEl) helpEl.classList.add('hidden');
+}
+function toggleHelp(){
+  if(state.helpOpen) closeHelp(); else openHelp();
+}
+
+/* ================= aiming ================= */
+function aimBy(d){
+  state.angle = Math.max(state.angleMin, Math.min(state.angleMax, state.angle + d));
+}
+function aimTo(a){
+  if(!isFinite(a)) return;
+  state.angle = Math.max(state.angleMin, Math.min(state.angleMax, a));
+}
+function aimToPointer(e){
+  var r = cvs.getBoundingClientRect();
+  var x = (e.clientX - r.left) * (W / r.width);
+  var y = (e.clientY - r.top) * (H / r.height);
+  var dx = Math.max(24, x - LAUNCH_X);
+  var dy = LAUNCH_Y - y;
+  aimTo(Math.atan2(dy, dx));
+}
+
+/* ================= launching ================= */
+function launchBall(){
+  if(state.helpOpen) closeHelp();
+  if(state.mode !== 'play') return;
+  if(state.shotsLeft <= 0) return;
+  state.shotsLeft--;
+  state.endTimer = 0;
+  var a = state.angle;
+  var mx = LAUNCH_X + Math.cos(a)*46;
+  var my = LAUNCH_Y - Math.sin(a)*46;
+  state.balls.push({
+    x: mx, y: my,
+    vx: Math.cos(a)*LAUNCH_SPEED,
+    vy: -Math.sin(a)*LAUNCH_SPEED,
+    r: BALL_R, life: 0, bounces: 0, rot: 0
+  });
+  state.recoil = 1;
+  state.shake = Math.max(state.shake, 3);
+  play('launch');
+}
+
+/* ================= particles ================= */
+function spawnDust(x, y, n){
+  for(var i=0;i<n;i++){
+    state.particles.push({
+      x: x + (Math.random()-0.5)*26,
+      y: y + (Math.random()-0.5)*18,
+      vx: (Math.random()-0.5)*130,
+      vy: -Math.random()*90 - 20,
+      life: 0.55 + Math.random()*0.45,
+      max: 1,
+      size: 22 + Math.random()*22,
+      rot: Math.random()*6.2832
+    });
+  }
+}
+function spawnRing(x, y, rgb, maxR){
+  state.rings.push({ x:x, y:y, rgb:rgb, r:6, maxR:maxR, life:0.42, max:0.42 });
+}
+function triggerHitPause(sec){
+  state.hitPause = Math.max(state.hitPause, sec);
+}
+function spawnFloat(x, y, val, color){
+  state.floats.push({ x:x, y:y, val:String(val), color:color||'#ffe6b0', life:1.0, max:1.0, vy:-52 });
+}
+function updateFloats(dt){
+  for(var i=state.floats.length-1;i>=0;i--){
+    var f = state.floats[i];
+    f.life -= dt;
+    f.y += f.vy*dt;
+    f.vy *= 0.96;
+    if(f.life <= 0) state.floats.splice(i,1);
+  }
+}
+function updateParticles(dt){
+  for(var i=state.particles.length-1;i>=0;i--){
+    var p = state.particles[i];
+    p.vy += 180*dt;
+    p.x += p.vx*dt;
+    p.y += p.vy*dt;
+    p.vx *= 0.97;
+    p.life -= dt;
+    if(p.life <= 0) state.particles.splice(i,1);
+  }
+}
+function updateRings(dt){
+  for(var i=state.rings.length-1;i>=0;i--){
+    var r = state.rings[i];
+    r.life -= dt;
+    var t = 1 - Math.max(0, r.life)/r.max;
+    r.r = 6 + (r.maxR-6)*t;
+    if(r.life <= 0) state.rings.splice(i,1);
+  }
+}
+
+/* ================= ball physics ================= */
+function ballBlock(b, blk){
+  var hw = blk.w/2, hh = blk.h/2;
+  var cx = Math.max(blk.x-hw, Math.min(b.x, blk.x+hw));
+  var cy = Math.max(blk.y-hh, Math.min(b.y, blk.y+hh));
+  var dx = b.x - cx, dy = b.y - cy;
+  var d2 = dx*dx + dy*dy;
+  if(d2 > b.r*b.r) return false;
+  var d = Math.sqrt(d2);
+  var nx, ny;
+  if(d < 0.0001){ nx = 0; ny = -1; d = 0.0001; }
+  else { nx = dx/d; ny = dy/d; }
+  var overlap = b.r - d;
+  b.x += nx*(overlap + 0.6);
+  b.y += ny*(overlap + 0.6);
+
+  var vn = b.vx*nx + b.vy*ny;
+  if(vn < 0){
+    b.vx -= (1 + 0.42)*vn*nx;
+    b.vy -= (1 + 0.42)*vn*ny;
+  }
+  var sp = Math.sqrt(b.vx*b.vx + b.vy*b.vy);
+  var push = Math.min(560, sp*0.55);
+  blk.vx += -nx*push;
+  blk.vy += -ny*push;
+  var bs = Math.sqrt(blk.vx*blk.vx + blk.vy*blk.vy);
+  if(bs > 900){ blk.vx *= 900/bs; blk.vy *= 900/bs; }
+  blk.vrot += (Math.random()-0.5)*4;
+  blk.hit = 0.25;
+  spawnDust(b.x, b.y, 5);
+  spawnRing(b.x, b.y, '255,236,180', 48);
+  play('impact');
+  state.shake = Math.max(state.shake, 5);
+  triggerHitPause(0.05);
+  return true;
+}
+
+function updateBalls(dt){
+  var SUB = 4;
+  var sdt = dt/SUB;
+  for(var i=state.balls.length-1;i>=0;i--){
+    var b = state.balls[i];
+    var dead = false;
+    for(var s=0;s<SUB && !dead;s++){
+      b.vy += GRAV*sdt;
+      b.x += b.vx*sdt;
+      b.y += b.vy*sdt;
+      b.rot += b.vx*sdt*0.02;
+
+      if(b.y + b.r > GROUND_Y){
+        b.y = GROUND_Y - b.r;
+        if(b.vy > 120){ spawnDust(b.x, GROUND_Y-6, 3); play('impact'); }
+        b.vy = -b.vy*0.42;
+        b.vx *= 0.88;
+        b.bounces++;
+        if(Math.abs(b.vy) < 70) b.vy = 0;
+      }
+      for(var k=0;k<state.blocks.length;k++){
+        if(ballBlock(b, state.blocks[k])) break;
+      }
+      if(b.x - b.r < 0){ b.x = b.r; b.vx = Math.abs(b.vx)*0.5; }
+      if(b.x > W + 140 || b.y > H + 140 || b.y < -500) dead = true;
+    }
+    b.life += dt;
+    if(b.life > 7) dead = true;
+    if(b.bounces > 5 && Math.abs(b.vx) < 40 && Math.abs(b.vy) < 40) dead = true;
+    if(dead) state.balls.splice(i,1);
+  }
+}
+
+/* ================= block physics ================= */
+function resolvePair(a, b){
+  var ox = (a.w + b.w)/2 - Math.abs(a.x - b.x);
+  var oy = (a.h + b.h)/2 - Math.abs(a.y - b.y);
+  if(ox <= 0.5 || oy <= 0.5) return;
+  if(ox < oy){
+    var sx = (a.x < b.x) ? -1 : 1;
+    a.x += sx*ox*0.5;
+    b.x -= sx*ox*0.5;
+    var mx = (a.vx + b.vx)*0.5;
+    a.vx = mx*0.9;
+    b.vx = mx*0.9;
+  } else {
+    var sy = (a.y < b.y) ? -1 : 1;
+    a.y += sy*oy*0.5;
+    b.y -= sy*oy*0.5;
+    var my = (a.vy + b.vy)*0.5;
+    a.vy = my*0.6;
+    b.vy = my*0.6;
+    if(a.y < b.y) a.supported = true; else b.supported = true;
+  }
+}
+
+function updateBlocks(dt){
+  var SUB = 2;
+  var sdt = dt/SUB;
+  for(var z=0;z<state.blocks.length;z++) state.blocks[z].supported = false;
+  for(var s=0;s<SUB;s++){
+    for(var i=0;i<state.blocks.length;i++){
+      var blk = state.blocks[i];
+      blk.vy += GRAV*sdt;
+      blk.x += blk.vx*sdt;
+      blk.y += blk.vy*sdt;
+      blk.rot += blk.vrot*sdt;
+
+      if(blk.y + blk.h/2 > GROUND_Y){
+        blk.y = GROUND_Y - blk.h/2;
+        blk.supported = true;
+        if(blk.vy > 140){ spawnDust(blk.x, GROUND_Y-4, 2); }
+        blk.vy = blk.vy > 0 ? -blk.vy*0.22 : blk.vy;
+        if(Math.abs(blk.vy) < 55) blk.vy = 0;
+        blk.vx *= 0.90;
+        blk.vrot *= 0.85;
+        if(Math.abs(blk.vx) < 6) blk.vx = 0;
+      }
+      if(blk.x - blk.w/2 < 0){ blk.x = blk.w/2; blk.vx = Math.abs(blk.vx)*0.4; }
+      if(blk.x + blk.w/2 > W){ blk.x = W - blk.w/2; blk.vx = -Math.abs(blk.vx)*0.4; }
+      if(blk.hit > 0) blk.hit -= sdt;
+    }
+    for(var a=0;a<state.blocks.length;a++){
+      for(var b=a+1;b<state.blocks.length;b++){
+        resolvePair(state.blocks[a], state.blocks[b]);
+      }
+    }
+  }
+
+  // settle: supported pieces stop micro-jittering so tiers read as solid
+  for(var q=0;q<state.blocks.length;q++){
+    var bs = state.blocks[q];
+    if(bs.supported && Math.abs(bs.vy) < 20) bs.vy = 0;
+    if(bs.supported && Math.abs(bs.vx) < 12) bs.vx *= 0.7;
+    if(bs.supported && Math.abs(bs.vrot) < 0.5) bs.vrot *= 0.7;
+  }
+
+  for(var q2=0;q2<state.blocks.length;q2++){
+    var bl = state.blocks[q2];
+    if(bl.cleared) continue;
+    var dx = bl.x - bl.startX, dy = bl.y - bl.startY;
+    var dist = Math.sqrt(dx*dx + dy*dy);
+    if(dist > 64 || bl.y > H + 40 || bl.x < -60 || bl.x > W + 60){
+      bl.cleared = true;
+      state.score += 50;
+      state.targetsLeft--;
+      spawnDust(bl.x, bl.y, 8);
+      spawnRing(bl.x, bl.y, '255,210,120', 74);
+      spawnFloat(bl.x, bl.y - 22, '+50', '#ffd98a');
+      play('impact');
+      state.shake = Math.max(state.shake, 6);
+      triggerHitPause(0.12);
+      state.scorePop = 1;
+    }
+  }
+}
+
+/* ================= win / lose ================= */
+function winGame(){
+  state.mode = 'win';
+  state.score += 300;
+  play('clear');
+}
+function loseGame(){
+  state.mode = 'lose';
+  play('lose');
+}
+
+/* ================= update ================= */
+function update(dt){
+  state.time += dt;
+  if(state.shake > 0) state.shake = Math.max(0, state.shake - dt*30);
+  if(state.recoil > 0) state.recoil = Math.max(0, state.recoil - dt*4);
+  if(state.scorePop > 0) state.scorePop = Math.max(0, state.scorePop - dt*3.5);
+
+  // hit-pause: heavy impacts briefly slow the world for weight
+  var pdt = dt;
+  if(state.hitPause > 0){
+    state.hitPause -= dt;
+    pdt = dt * 0.06;
+  }
+
+  if(state.mode === 'play'){
+    if(keys['ArrowUp'] || keys['KeyW']) aimBy(0.9*dt);
+    if(keys['ArrowDown'] || keys['KeyS']) aimBy(-0.9*dt);
+  }
+
+  updateBalls(pdt);
+  updateBlocks(pdt);
+  updateParticles(dt);
+  updateRings(dt);
+  updateFloats(dt);
+
+  if(state.mode === 'play'){
+    if(state.targetsLeft <= 0){
+      winGame();
+    } else if(state.shotsLeft <= 0 && state.balls.length === 0){
+      state.endTimer += dt;
+      if(state.endTimer > 1.4) loseGame();
+    }
+  }
+}
+
+/* ================= drawing ================= */
+function drawBackground(){
+  var bg = sprite('bg_sky');
+  if(bg && bg.complete && bg.naturalWidth > 0){
+    ctx.drawImage(bg, 0, 0, W, H);
+  } else {
+    var g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#2b3a63');
+    g.addColorStop(0.55,'#8a5f6e');
+    g.addColorStop(1,'#e8a06a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  }
+  var gg = ctx.createLinearGradient(0, GROUND_Y, 0, H);
+  gg.addColorStop(0,'#5a4630');
+  gg.addColorStop(0.35,'#3d2f20');
+  gg.addColorStop(1,'#1d1610');
+  ctx.fillStyle = gg;
+  ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+  ctx.fillStyle = '#6f9450';
+  ctx.fillRect(0, GROUND_Y - 7, W, 8);
+  ctx.fillStyle = 'rgba(180,220,140,0.35)';
+  ctx.fillRect(0, GROUND_Y - 7, W, 2);
+  ctx.fillStyle = 'rgba(255,220,170,0.05)';
+  for(var i=0;i<26;i++){
+    var sx = (i*137) % W;
+    var sy = GROUND_Y + 22 + ((i*53) % 66);
+    ctx.fillRect(sx, sy, 5, 3);
+  }
+}
+
+function drawLauncher(){
+  var a = state.angle;
+  var kick = state.recoil * 6;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.30)';
+  ctx.beginPath(); ctx.ellipse(LAUNCH_X, GROUND_Y - 4, 62, 13, 0, 0, 6.2832); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(LAUNCH_X - kick*Math.cos(a), LAUNCH_Y + kick*Math.sin(a));
+  ctx.rotate(-a);
+  var img = sprite('launcher');
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, -78, -78, 156, 156);
+  } else {
+    ctx.fillStyle = '#8a6134';
+    ctx.fillRect(-40, -20, 110, 40);
+    ctx.fillStyle = '#c9a06a';
+    ctx.fillRect(-40, -20, 110, 8);
+    ctx.fillStyle = '#f0f';
+    ctx.font = '11px monospace';
+    ctx.fillText('MISSING launcher', -40, 4);
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = '#2a1d12';
+  ctx.beginPath(); ctx.arc(LAUNCH_X, LAUNCH_Y, 9, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = '#c9a06a';
+  ctx.beginPath(); ctx.arc(LAUNCH_X, LAUNCH_Y, 5, 0, 6.2832); ctx.fill();
+  ctx.restore();
+}
+
+function drawPreview(){
+  if(state.mode !== 'play' || state.shotsLeft <= 0) return;
+  var a = state.angle;
+  var x = LAUNCH_X + Math.cos(a)*46;
+  var y = LAUNCH_Y - Math.sin(a)*46;
+  var vx = Math.cos(a)*LAUNCH_SPEED;
+  var vy = -Math.sin(a)*LAUNCH_SPEED;
+  var dt = 0.022;
+  ctx.save();
+  for(var i=0;i<72;i++){
+    vy += GRAV*dt;
+    x += vx*dt;
+    y += vy*dt;
+    if(y > GROUND_Y || x > W + 20) break;
+    if(i % 2 === 0){
+      var al = 0.40 * (1 - i/72);
+      ctx.fillStyle = 'rgba(255,238,196,' + al.toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 6.2832); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawBlocks(){
+  for(var i=0;i<state.blocks.length;i++){
+    var blk = state.blocks[i];
+
+    // contact shadow: grounds each piece against the floor / piece below
+    ctx.save();
+    ctx.globalAlpha = blk.cleared ? 0.20 : 0.34;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.ellipse(blk.x, blk.y + blk.h/2 - 1, blk.w*0.54, 8, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(blk.x, blk.y);
+    ctx.rotate(blk.rot);
+    if(blk.cleared) ctx.globalAlpha = 0.55;
+    // draw slightly larger than the collision cell so sprite padding
+    // never shows as a gap between stacked tiers
+    var dw = blk.w * 1.22, dh = blk.h * 1.22;
+    var img = sprite('block_' + blk.kind);
+    if(img && img.complete && img.naturalWidth > 0){
+      ctx.drawImage(img, -dw/2, -dh/2, dw, dh);
+    } else {
+      ctx.fillStyle = '#c9a06a';
+      ctx.fillRect(-dw/2, -dh/2, dw, dh);
+      ctx.fillStyle = '#000';
+      ctx.font = '10px monospace';
+      ctx.fillText('MISSING', -dw/2 + 2, 2);
+    }
+    if(blk.hit > 0){
+      ctx.globalAlpha = Math.min(1, blk.hit*2.2);
+      ctx.fillStyle = 'rgba(255,245,210,0.85)';
+      ctx.fillRect(-dw/2, -dh/2, dw, dh);
+    }
+    ctx.restore();
+  }
+}
+
+function drawRings(){
+  for(var i=0;i<state.rings.length;i++){
+    var r = state.rings[i];
+    var al = Math.max(0, r.life / r.max);
+    ctx.save();
+    ctx.globalAlpha = al * 0.75;
+    ctx.strokeStyle = 'rgba(' + r.rgb + ',1)';
+    ctx.lineWidth = 3.5 * al + 1;
+    ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, 6.2832); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawBalls(){
+  for(var i=0;i<state.balls.length;i++){
+    var b = state.balls[i];
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot);
+    var img = sprite('ball');
+    if(img && img.complete && img.naturalWidth > 0){
+      ctx.drawImage(img, -b.r*1.35, -b.r*1.35, b.r*2.7, b.r*2.7);
+    } else {
+      ctx.fillStyle = '#9a9a9a';
+      ctx.beginPath(); ctx.arc(0,0,b.r,0,6.2832); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawParticles(){
+  for(var i=0;i<state.particles.length;i++){
+    var p = state.particles[i];
+    var al = Math.max(0, p.life / p.max);
+    ctx.save();
+    ctx.globalAlpha = al * 0.85;
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    var img = sprite('dust');
+    if(img && img.complete && img.naturalWidth > 0){
+      ctx.drawImage(img, -p.size/2, -p.size/2, p.size, p.size);
+    } else {
+      ctx.fillStyle = 'rgba(220,200,170,0.7)';
+      ctx.beginPath(); ctx.arc(0,0,p.size*0.35,0,6.2832); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawFloats(){
+  for(var i=0;i<state.floats.length;i++){
+    var f = state.floats[i];
+    var al = Math.max(0, f.life / f.max);
+    var pop = 1 + (1 - al) * 0.25;
+    ctx.save();
+    ctx.globalAlpha = al;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold ' + Math.round(22*pop) + 'px ui-monospace,Menlo,monospace';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(30,18,10,0.8)';
+    ctx.strokeText(f.val, f.x, f.y);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.val, f.x, f.y);
+    ctx.restore();
+  }
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(24,16,10,0.62)';
+  ctx.fillRect(0,0,W,48);
+  ctx.strokeStyle = 'rgba(255,200,120,0.22)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0,48.5); ctx.lineTo(W,48.5); ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  var sp = 1 + state.scorePop * 0.28;
+  ctx.font = 'bold ' + Math.round(20*sp) + 'px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = state.scorePop > 0 ? '#fff6d8' : '#ffe6b0';
+  ctx.fillText('SCORE ' + state.score, 20, 25);
+  ctx.font = 'bold 20px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#9fe8ff';
+  ctx.fillText('SHOTS ' + state.shotsLeft + '/' + state.shotsMax, 240, 25);
+  ctx.fillStyle = '#ffb066';
+  ctx.fillText('BLOCKS LEFT ' + state.targetsLeft, 470, 25);
+
+  ctx.fillStyle = 'rgba(24,16,10,0.62)';
+  ctx.fillRect(0, H-36, W, 36);
+  ctx.font = '13px ui-monospace,Menlo,monospace';
+  ctx.fillStyle = '#c9b391';
+  ctx.fillText('UP/DOWN or DRAG = aim    SPACE = launch    R = restart    H = help', 20, H-17);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255,220,160,0.55)';
+  ctx.fillText('AIM ' + Math.round(state.angle*180/Math.PI) + '\u00B0', W-20, H-17);
+  ctx.restore();
+}
+
+function drawOverlay(title, sub, color){
+  ctx.save();
+  ctx.fillStyle = 'rgba(14,9,16,0.82)';
+  ctx.fillRect(0,0,W,H);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  ctx.font = 'bold 46px Georgia,serif';
+  ctx.fillText(title, W/2, 220);
+  ctx.fillStyle = '#c9b391';
+  ctx.font = '16px ui-monospace,Menlo,monospace';
+  ctx.fillText(sub, W/2, 272);
+  ctx.fillStyle = '#ffe6b0';
+  ctx.font = 'bold 22px ui-monospace,Menlo,monospace';
+  ctx.fillText('SCORE  ' + state.score, W/2, 330);
+  var a = 0.55 + 0.45*Math.sin(state.time*3);
+  ctx.fillStyle = 'rgba(255,217,138,' + a.toFixed(3) + ')';
+  ctx.font = 'bold 18px ui-monospace,Menlo,monospace';
+  ctx.fillText('PRESS R TO PLAY AGAIN', W/2, 392);
+  ctx.restore();
+}
+
+function draw(){
+  ctx.save();
+  if(state.shake > 0){
+    ctx.translate((Math.random()-0.5)*state.shake, (Math.random()-0.5)*state.shake);
+  }
+  drawBackground();
+  drawLauncher();
+  drawBlocks();
+  drawRings();
+  drawBalls();
+  drawParticles();
+  drawFloats();
+  drawPreview();
+  ctx.restore();
+
+  var vg = ctx.createRadialGradient(W/2, H/2, H*0.36, W/2, H/2, H*0.92);
+  vg.addColorStop(0,'rgba(0,0,0,0)');
+  vg.addColorStop(1,'rgba(0,0,0,0.42)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0,0,W,H);
+
+  drawHUD();
+
+  if(state.mode === 'win') drawOverlay('TOWER TOPPLED!', 'Every block is off the stack.', '#8ff0c0');
+  else if(state.mode === 'lose') drawOverlay('OUT OF SHOTS', 'The tower stands. Try a different angle.', '#ff8f8f');
+}
+
+/* ================= input ================= */
+window.addEventListener('keydown', function(e){
+  var c = e.code;
+  if(c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' ||
+     c === 'ArrowRight' || c === 'Space'){
+    if(e.preventDefault) e.preventDefault();
+  }
+  keys[c] = true;
+
+  if(c === 'ArrowUp' || c === 'KeyW'){ aimBy(0.035); return; }
+  if(c === 'ArrowDown' || c === 'KeyS'){ aimBy(-0.035); return; }
+  if(c === 'Space'){ if(!e.repeat) launchBall(); return; }
+  if(c === 'KeyR'){ reset(); return; }
+  if(c === 'KeyH'){ toggleHelp(); return; }
+});
+window.addEventListener('keyup', function(e){ keys[e.code] = false; });
+window.addEventListener('blur', function(){ for(var k in keys) keys[k] = false; });
+
+var dragging = false;
+cvs.addEventListener('pointerdown', function(e){
+  _startAudio();
+  if(state.helpOpen) return;
+  dragging = true;
+  aimToPointer(e);
+  if(e.preventDefault) e.preventDefault();
+});
+window.addEventListener('pointermove', function(e){
+  if(dragging) aimToPointer(e);
+});
+window.addEventListener('pointerup', function(){ dragging = false; });
+window.addEventListener('pointercancel', function(){ dragging = false; });
+
+if(helpEl){
+  helpEl.addEventListener('pointerdown', function(e){
+    _startAudio();
+    closeHelp();
+    if(e.preventDefault) e.preventDefault();
+  });
+}
+
+/* ================= sizing ================= */
+function fit(){
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W*dpr);
+  cvs.height = Math.round(H*dpr);
+  cvs.style.width = W + 'px';
+  cvs.style.height = H + 'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ================= loop ================= */
+var last = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  try{
+    if(!last) last = now;
+    var dt = (now - last)/1000;
+    last = now;
+    if(!isFinite(dt) || dt < 0) dt = 0;
+    if(dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+  }catch(err){
+    console.error(err);
+  }
+}
+
+/* ================= boot ================= */
+buildBlocks();
+openHelp();
+requestAnimationFrame(loop);
+loadAssets();
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Iron Vault</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#07090c; color:#e8eef5;
+    font:15px/1.45 "Segoe UI",system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; }
+  canvas { display:block; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+  .panel { position:fixed; background:rgba(10,14,20,.82); border:1px solid #2b3a4a;
+    border-radius:10px; box-shadow:0 8px 30px #000a; }
+  #hud { top:14px; left:14px; padding:10px 14px; min-width:210px; pointer-events:none; }
+  #hud .row { display:flex; justify-content:space-between; gap:14px; font-size:13px;
+    letter-spacing:.5px; text-transform:uppercase; color:#8fa3b8; }
+  #hud .val { color:#ffcf6b; font-weight:700; }
+  #hpbar { height:9px; background:#1b2530; border-radius:5px; margin:6px 0 8px; overflow:hidden; }
+  #hpfill { height:100%; width:100%; background:linear-gradient(90deg,#e04b3a,#ff8a4b); transition:width .12s; }
+  #obj { top:14px; left:50%; transform:translateX(-50%); padding:9px 18px; text-align:center;
+    pointer-events:none; max-width:60vw; }
+  #obj .lbl { font-size:11px; letter-spacing:2px; color:#6f8296; text-transform:uppercase; }
+  #obj .txt { font-size:15px; color:#ffd98a; font-weight:600; }
+  #ctrls { bottom:14px; left:14px; padding:9px 13px; font-size:12px; color:#9fb3c7; pointer-events:none; }
+  #ctrls b { color:#ffcf6b; }
+  #mapwrap { top:14px; right:14px; padding:6px; pointer-events:none; }
+  #minimap { display:block; width:150px; height:150px; background:#080c11; border-radius:6px; }
+  #cross { position:fixed; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px;
+    pointer-events:none; z-index:5; }
+  #cross:before, #cross:after { content:""; position:absolute; background:#d8f7ff; opacity:.85; }
+  #cross:before { left:10px; top:0; width:2px; height:22px; }
+  #cross:after { top:10px; left:0; height:2px; width:22px; }
+  #hitmark { position:fixed; left:50%; top:50%; width:26px; height:26px; margin:-13px 0 0 -13px;
+    pointer-events:none; z-index:6; opacity:0; transition:opacity .1s;
+    background:radial-gradient(circle,transparent 40%,#ff5a3a 44%,transparent 52%); }
+  #vign { position:fixed; inset:0; pointer-events:none; z-index:4; opacity:0;
+    box-shadow:inset 0 0 160px 40px #b3201a; transition:opacity .25s; }
+  #flash { position:fixed; inset:0; pointer-events:none; z-index:3; opacity:0;
+    background:radial-gradient(circle at 50% 62%,rgba(255,190,90,.5),transparent 45%); transition:opacity .07s; }
+  #weapon { position:fixed; left:50%; bottom:-4%; width:min(46vh,420px); transform:translateX(-50%);
+    pointer-events:none; z-index:2; filter:drop-shadow(0 0 12px #000a); }
+  #overlay { position:fixed; inset:0; z-index:200; display:grid; place-items:center;
+    background:radial-gradient(circle at 50% 40%,#101a24,#05080b 80%); }
+  #overlay .card { max-width:720px; padding:30px 36px; text-align:left;
+    background:rgba(12,18,25,.94); border:1px solid #2e4052; border-radius:16px;
+    box-shadow:0 30px 80px #000c; }
+  #overlay h1 { margin:0 0 4px; font-size:38px; letter-spacing:5px; color:#ffcf6b;
+    text-shadow:0 0 24px rgba(255,180,70,.35); }
+  #overlay .sub { color:#7f93a8; letter-spacing:3px; font-size:11px; text-transform:uppercase; margin-bottom:16px; }
+  #overlay p { color:#b9c9d8; margin:9px 0; font-size:14px; }
+  #overlay .keys { display:grid; grid-template-columns:auto 1fr; gap:5px 14px; margin:14px 0;
+    font-size:13px; color:#a9bccd; }
+  #overlay .keys span:first-child { color:#ffcf6b; font-weight:700; text-align:right; }
+  .btn { display:inline-block; margin-top:16px; background:linear-gradient(180deg,#ffb347,#e08a1e);
+    color:#1a1206; border:0; padding:12px 26px; border-radius:9px; font-size:15px; font-weight:800;
+    letter-spacing:1px; cursor:pointer; text-transform:uppercase; }
+  .btn:hover { filter:brightness(1.12); }
+  .btn.ghost { background:#1c2836; color:#b9c9d8; margin-left:10px; }
+  #briefing { font-size:14px; color:#a9bccd; border-left:3px solid #ffcf6b; padding-left:14px; }
+  #toast { position:fixed; left:50%; top:64%; transform:translateX(-50%); z-index:50;
+    padding:10px 20px; background:rgba(10,16,22,.9); border:1px solid #3a5570; border-radius:8px;
+    color:#ffd98a; font-size:14px; opacity:0; transition:opacity .3s; pointer-events:none; }
+  #hint { position:fixed; left:50%; bottom:78px; transform:translateX(-50%); z-index:20;
+    padding:8px 16px; background:rgba(10,16,22,.86); border:1px solid #3a5570; border-radius:8px;
+    color:#ffd98a; font-size:13px; display:none; pointer-events:none; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="./finish-2_assets/finish-2-textures.js"></script>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="vign"></div>
+<div id="flash"></div>
+<div id="cross"></div>
+<div id="hitmark"></div>
+<img id="weapon" alt="">
+
+<div id="hud" class="panel">
+  <div class="row"><span>Integrity</span><span class="val" id="hpTxt">100</span></div>
+  <div id="hpbar"><div id="hpfill"></div></div>
+  <div class="row"><span>Ammo</span><span class="val" id="ammoTxt">24 / 24</span></div>
+  <div class="row"><span>Keycard</span><span class="val" id="cardTxt">—</span></div>
+</div>
+<div id="obj" class="panel"><div class="lbl">Objective</div><div class="txt" id="objTxt">Reach the loading bay</div></div>
+<div id="ctrls" class="panel">
+  <b>WASD</b> move &nbsp; <b>Arrows</b> turn &nbsp; <b>Mouse</b> look &nbsp; <b>Space/LMB</b> fire &nbsp; <b>R</b> reload &nbsp; <b>E</b> interact &nbsp; <b>H</b> help &nbsp; <b>P</b> pause
+</div>
+<div id="mapwrap" class="panel"><canvas id="minimap" width="150" height="150"></canvas></div>
+<div id="toast"></div>
+<div id="hint"></div>
+<button id="aimToggle" style="position:fixed;right:14px;bottom:14px;z-index:30;background:#1c2836;color:#b9c9d8;border:1px solid #3a5570;border-radius:8px;padding:9px 14px;font-size:12px;cursor:pointer;letter-spacing:.5px;">Mouse Aim: ON</button>
+<button id="restartBtn" style="position:fixed;right:14px;bottom:56px;z-index:30;background:#1c2836;color:#b9c9d8;border:1px solid #3a5570;border-radius:8px;padding:9px 14px;font-size:12px;cursor:pointer;letter-spacing:.5px;">Restart</button>
+
+<div id="overlay">
+  <div class="card">
+    <h1>IRON VAULT</h1>
+    <div class="sub">Facility 7 &middot; Extraction Protocol</div>
+    <div id="briefing">
+      <p>You are the last operator inside Facility 7. The reactor is venting and the vault is sealed.</p>
+      <p>Cross the <b>Loading Bay</b>, cut through the <b>Reactor Spine</b>, recover the <b>amber keycard</b>
+      to open the blast door, then hold the <b>Extraction Lift</b> until it cycles.</p>
+    </div>
+    <div class="keys">
+      <span>W A S D / Arrows</span><span>Move</span>
+      <span>Mouse (click to lock)</span><span>Look around</span>
+      <span>Space / Left Click</span><span>Fire rifle</span>
+      <span>R</span><span>Reload</span>
+      <span>E</span><span>Pick up / open door</span>
+      <span>H</span><span>Toggle controls help</span>
+      <span>P / Esc</span><span>Pause</span>
+    </div>
+    <p style="color:#7f93a8;font-size:12px">Objective: reach the extraction lift and survive the hold. If integrity hits zero, you fail.</p>
+    <button class="btn" id="startBtn">Start Mission</button>
+    <button class="btn ghost" id="skipBtn">Skip Briefing</button>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+const cvs = document.getElementById('c');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x080b0f);
+scene.fog = new THREE.FogExp2(0x070a0e, 0.016);
+
+const camera = new THREE.PerspectiveCamera(74, 1, 0.1, 300);
+camera.rotation.order = 'YXZ';
+const renderer = new THREE.WebGLRenderer({canvas:cvs, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1, 2));
+
+function fit(){
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w/h; camera.updateProjectionMatrix();
+  renderer.setSize(w,h,false);
+}
+fit(); addEventListener('resize', fit);
+
+/* ---------- textures ---------- */
+const TEX = {};
+function tex(key, rx, ry){
+  const src = (window.CODING_BOX_TEXTURES||{})[key];
+  if(!src) return null;
+  const t = new THREE.TextureLoader().load(src);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rx||1, ry||1);
+  return t;
+}
+function texOnce(key){
+  const src = (window.CODING_BOX_TEXTURES||{})[key];
+  if(!src) return null;
+  return new THREE.TextureLoader().load(src);
+}
+const floorTex = tex('floor_tile', 14, 14);
+const wallTex  = tex('wall_tile', 6, 2);
+
+/* ---------- sounds ---------- */
+const SOUNDS = {};
+const SND_ENTRIES = [['rifle','rifle',false],['hit','hit',false],['enemy_down','enemy_down',false],
+  ['pickup','pickup',false],['door','door',false],['hurt','hurt',false],
+  ['alarm','alarm',true],['music','music',true]];
+for(const [n,f,loop] of SND_ENTRIES){
+  const a = new Audio('./game_sounds/'+f+'.ogg');
+  a.loop = loop; a.volume = loop?0.35:0.6;
+  SOUNDS[n] = a;
+}
+function play(n){
+  const b = SOUNDS[n]; if(!b) return;
+  if(b.loop){ b.play().catch(()=>{}); return; }
+  try{ const i = b.cloneNode(); i.volume = b.volume; i.play().catch(()=>{}); }catch(e){}
+}
+let audioStarted = false;
+function startAudio(){
+  if(audioStarted) return; audioStarted = true;
+  if(SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+addEventListener('keydown', startAudio, {once:true});
+addEventListener('pointerdown', startAudio, {once:true});
+
+/* ---------- world layout ---------- */
+/* Areas: Bay (z 4..30), Spine (z -30..4), Deck (z -60..-30) */
+const WALLS = [];   // {x,z,w,d,h}
+function wall(x,z,w,d,h){ WALLS.push({x,z,w,d,h:h||4}); }
+const BOUND = {x0:-16, x1:16, z0:-62, z1:34};
+
+// outer shell
+wall(-17.5, -14, 3, 100, 5);   // west
+wall( 17.5, -14, 3, 100, 5);   // east
+wall(0, 35.5, 40, 3, 5);       // south (behind spawn)
+wall(0, -63.5, 40, 3, 5);      // north end
+
+// Bay dividers (z=4) with a doorway gap at x -3..3
+wall(-10.5, 4, 13, 1.2, 4);
+wall( 10.5, 4, 13, 1.2, 4);
+// Spine dividers (z=-30) doorway x -3..3
+wall(-10.5, -30, 13, 1.2, 4);
+wall( 10.5, -30, 13, 1.2, 4);
+// Spine interior pillars
+wall(-8, -12, 2, 2, 4); wall(8, -12, 2, 2, 4);
+wall(-8, -22, 2, 2, 4); wall(8, -22, 2, 2, 4);
+
+// Blast door (locked) at z=-30 gap: two sliding panels
+const doorL = {x:-1.6, z:-30, w:3.2, d:1.2, h:4};
+const doorR = {x: 1.6, z:-30, w:3.2, d:1.2, h:4};
+let doorOpen = false, doorAnim = 0;
+
+// build meshes
+const wallMat = new THREE.MeshStandardMaterial({color:0x8a97a6, map:wallTex, roughness:0.9, metalness:0.05, emissive:0x161c24, emissiveIntensity:0.85});
+const floorMat = new THREE.MeshStandardMaterial({color:0x7a8694, map:floorTex, roughness:0.95, metalness:0.05, emissive:0x121820, emissiveIntensity:0.7});
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 100), floorMat);
+floor.rotation.x = -Math.PI/2; floor.position.set(0,0,-14);
+scene.add(floor);
+const ceil = new THREE.Mesh(new THREE.PlaneGeometry(40,100), new THREE.MeshStandardMaterial({color:0x2a333d, roughness:1, emissive:0x0e1319, emissiveIntensity:0.6}));
+ceil.rotation.x = Math.PI/2; ceil.position.set(0,5,-14);
+scene.add(ceil);
+
+const wallGroup = new THREE.Group(); scene.add(wallGroup);
+for(const w of WALLS){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w.w, w.h, w.d), wallMat);
+  m.position.set(w.x, w.h/2, w.z);
+  wallGroup.add(m);
+}
+const doorMat = new THREE.MeshStandardMaterial({color:0xb87333, roughness:0.5, metalness:0.7, emissive:0x2a1400});
+const doorMeshL = new THREE.Mesh(new THREE.BoxGeometry(doorL.w, doorL.h, doorL.d), doorMat);
+doorMeshL.position.set(doorL.x, doorL.h/2, doorL.z); scene.add(doorMeshL);
+const doorMeshR = new THREE.Mesh(new THREE.BoxGeometry(doorR.w, doorR.h, doorR.d), doorMat);
+doorMeshR.position.set(doorR.x, doorR.h/2, doorR.z); scene.add(doorMeshR);
+
+/* ---------- lighting: dark but readable pools ---------- */
+scene.add(new THREE.AmbientLight(0x9fb4c8, 0.9));
+const hemi = new THREE.HemisphereLight(0xbcd6ff, 0x2a2018, 0.75);
+scene.add(hemi);
+// player headlamp so nearby walls and threats are always readable
+const headlamp = new THREE.PointLight(0xffe9c4, 1.6, 28, 1.3);
+headlamp.position.set(0, 0.2, 0);
+camera.add(headlamp);
+scene.add(camera);
+function lamp(x,z,color,intensity,dist,y){
+  const L = new THREE.PointLight(color, intensity, dist||18, 1.6);
+  L.position.set(x, y||3.4, z); scene.add(L);
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.16,8,8),
+    new THREE.MeshBasicMaterial({color:color}));
+  bulb.position.set(x, y||3.4, z); scene.add(bulb);
+  return L;
+}
+// bay lamps
+lamp(-8, 22, 0xffb14d, 1.5); lamp(8, 22, 0xffb14d, 1.5);
+lamp(-8, 10, 0xffb14d, 1.3); lamp(8, 10, 0xffb14d, 1.3);
+// doorway pools
+lamp(0, 4, 0xbfe4ff, 1.6, 14, 3.8);
+lamp(0, -30, 0xbfe4ff, 1.8, 14, 3.8);
+// spine reactor glow
+lamp(0, -16, 0x35e0c0, 2.2, 22, 2.6);
+lamp(0, -8, 0x35e0c0, 1.4, 16, 2.6);
+// deck
+lamp(-7, -44, 0xffb14d, 1.4); lamp(7, -44, 0xffb14d, 1.4);
+lamp(0, -56, 0xffd27a, 2.0, 22, 3.6);
+
+// reactor column visual
+const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.5,1.5,4.6,16),
+  new THREE.MeshStandardMaterial({color:0x1d3a3a, emissive:0x1e8f7c, emissiveIntensity:0.9, roughness:0.4, metalness:0.6}));
+reactor.position.set(0,2.3,-16); scene.add(reactor);
+
+/* ---------- extraction lift pad ---------- */
+const liftTex = texOnce('lift_pad');
+const liftMat = new THREE.MeshStandardMaterial({color:0x9a8a55, map:liftTex, roughness:0.7, metalness:0.4, emissive:0x1a1200});
+const lift = new THREE.Mesh(new THREE.BoxGeometry(7,0.35,7), liftMat);
+lift.position.set(0,0.18,-56); scene.add(lift);
+const liftGlow = new THREE.PointLight(0xffc04d, 2.4, 16, 1.4);
+liftGlow.position.set(0,2.4,-56); scene.add(liftGlow);
+
+/* ---------- sprites ---------- */
+const SPR = {};
+['enemy_drone','enemy_trooper','enemy_heavy','keycard'].forEach(k=>{
+  const s = texOnce(k);
+  if(s){ const m = new THREE.SpriteMaterial({map:s, transparent:true, depthWrite:false}); SPR[k]=m; }
+});
+
+/* ---------- game state ---------- */
+const state = {
+  mode: 'briefing',          // briefing | play | paused | win | lose
+  player: {x:0, y:1.65, z:28, yaw:0, pitch:0, hp:100},
+  enemies: [],
+  keycard: {taken:false, x:0, z:-16},
+  objective: {stage:'bay', hold:0},
+  ammo: 24, mag: 24, reloading:0,
+  fireCd: 0,
+  time: 0,
+  kills: 0,
+  mouseAim: true,
+  message: '',
+  grace: 0,
+  shake: 0
+};
+window.state = state;
+window.gameState = state;
+
+const ENEMY_DEFS = {
+  drone:   {hp:30, speed:2.2, dmg:5,  range:9,  cd:1.7, sprite:'enemy_drone',   scale:1.7, y:1.9},
+  trooper: {hp:55, speed:1.8, dmg:7,  range:11, cd:2.1, sprite:'enemy_trooper', scale:2.3, y:1.15},
+  heavy:   {hp:120,speed:1.2, dmg:10, range:13, cd:2.7, sprite:'enemy_heavy',   scale:2.9, y:1.5}
+};
+
+function spawnEnemy(type,x,z){
+  const d = ENEMY_DEFS[type];
+  const mat = SPR[d.sprite] ? SPR[d.sprite].clone() : null;
+  if(mat) mat.depthWrite = false;
+  const sp = new THREE.Sprite(mat || new THREE.SpriteMaterial({color:0xff5522}));
+  sp.scale.set(d.scale, d.scale, 1);
+  sp.position.set(x, d.y, z);
+  scene.add(sp);
+  const e = {type, x, z, hp:d.hp, maxhp:d.hp, cd:Math.random()*0.8, flash:0, dead:false, sprite:sp, def:d, bob:Math.random()*6};
+  state.enemies.push(e);
+  return e;
+}
+
+function buildEnemies(){
+  // Bay
+  spawnEnemy('trooper', -7, 12);
+  spawnEnemy('drone', 6, 8);
+  // Spine
+  spawnEnemy('trooper', -6, -6);
+  spawnEnemy('drone', 6, -14);
+  spawnEnemy('heavy', 0, -24);
+  // Deck
+  spawnEnemy('trooper', -6, -40);
+  spawnEnemy('drone', 5, -46);
+  spawnEnemy('heavy', 0, -52);
+}
+
+/* ---------- keycard mesh ---------- */
+let cardSprite = null;
+function makeCard(){
+  if(cardSprite) return;
+  const m = SPR['keycard'] ? SPR['keycard'].clone() : new THREE.SpriteMaterial({color:0xffcc44});
+  m.depthWrite = false;
+  cardSprite = new THREE.Sprite(m);
+  cardSprite.scale.set(1.1,1.1,1);
+  cardSprite.position.set(state.keycard.x, 1.4, state.keycard.z);
+  scene.add(cardSprite);
+}
+makeCard();
+
+/* ---------- input ---------- */
+const keys = Object.create(null);
+const MOVE = {KeyW:'f',ArrowUp:'f',KeyS:'b',ArrowDown:'b',KeyA:'l',KeyD:'r'};
+addEventListener('keydown', e=>{
+  if(state.mode==='briefing' && (e.code==='Enter'||e.code==='Space')){ e.preventDefault(); startGame(); return; }
+  if(MOVE[e.code]){ keys[MOVE[e.code]] = true; e.preventDefault(); }
+  if(e.code==='ArrowLeft'){ keys.turnL = true; e.preventDefault(); }
+  if(e.code==='ArrowRight'){ keys.turnR = true; e.preventDefault(); }
+  if(e.code==='Space'){ keys.fire = true; e.preventDefault(); }
+  if(e.code==='KeyR') doReload();
+  if(e.code==='KeyE') interact();
+  if(e.code==='KeyH') toggleHelp();
+  if(e.code==='KeyP') togglePause();
+  if(e.code==='Escape' && state.mode==='play') togglePause();
+}, {passive:false});
+addEventListener('keyup', e=>{
+  if(MOVE[e.code]) keys[MOVE[e.code]] = false;
+  if(e.code==='ArrowLeft') keys.turnL = false;
+  if(e.code==='ArrowRight') keys.turnR = false;
+  if(e.code==='Space') keys.fire = false;
+});
+addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; });
+
+function safeLock(){
+  if(document.pointerLockElement===cvs) return;
+  try{
+    const r = cvs.requestPointerLock();
+    if(r && typeof r.catch === 'function') r.catch(()=>{});
+  }catch(err){}
+}
+cvs.addEventListener('click', ()=>{
+  if(state.mode==='play' && state.mouseAim) safeLock();
+});
+addEventListener('mousemove', e=>{
+  if(state.mode!=='play') return;
+  if(!state.mouseAim) return;
+  if(document.pointerLockElement!==cvs && !keys.dragging) return;
+  state.player.yaw -= e.movementX * 0.0024;
+  state.player.pitch -= e.movementY * 0.0024;
+  const lim = Math.PI/2 - 0.02;
+  state.player.pitch = Math.max(-lim, Math.min(lim, state.player.pitch));
+});
+cvs.addEventListener('mousedown', e=>{
+  if(state.mode!=='play') return;
+  if(e.button===0){ keys.fire = true; if(state.mouseAim) safeLock(); }
+});
+addEventListener('mouseup', e=>{ if(e.button===0) keys.fire = false; });
+
+/* ---------- UI ---------- */
+const overlay = document.getElementById('overlay');
+const objTxt = document.getElementById('objTxt');
+const hpTxt = document.getElementById('hpTxt'), hpfill = document.getElementById('hpfill');
+const ammoTxt = document.getElementById('ammoTxt'), cardTxt = document.getElementById('cardTxt');
+const toastEl = document.getElementById('toast'), hintEl = document.getElementById('hint');
+const vign = document.getElementById('vign'), flashEl = document.getElementById('flash');
+const hitmark = document.getElementById('hitmark');
+const weaponImg = document.getElementById('weapon');
+const mm = document.getElementById('minimap'), mmx = mm.getContext('2d');
+
+(function loadWeapon(){
+  const src = (window.CODING_BOX_TEXTURES||{})['weapon_rifle'];
+  if(src) weaponImg.src = src;
+})();
+
+let toastT = 0;
+function toast(msg, t){ toastEl.textContent = msg; toastEl.style.opacity = 1; toastT = t||2.2; }
+let hintT = 0;
+function hint(msg, t){ hintEl.textContent = msg; hintEl.style.display='block'; hintT = t||4; }
+
+const aimBtn = document.getElementById('aimToggle');
+function updateAimBtn(){ if(aimBtn) aimBtn.textContent = 'Mouse Aim: ' + (state.mouseAim?'ON':'OFF'); }
+if(aimBtn) aimBtn.addEventListener('click', ()=>{
+  state.mouseAim = !state.mouseAim;
+  if(!state.mouseAim && document.pointerLockElement===cvs){ try{ document.exitPointerLock(); }catch(err){} }
+  updateAimBtn();
+});
+updateAimBtn();
+
+function toggleHelp(){
+  const c = document.getElementById('ctrls');
+  c.style.display = (c.style.display==='none') ? 'block' : 'none';
+}
+
+function updateHUD(){
+  hpTxt.textContent = Math.max(0, Math.round(state.player.hp));
+  hpfill.style.width = Math.max(0, state.player.hp) + '%';
+  ammoTxt.textContent = state.reloading>0 ? 'RELOAD' : (state.ammo + ' / ' + state.mag);
+  cardTxt.textContent = state.keycard.taken ? 'AMBER' : '—';
+  objTxt.textContent = objectiveText();
+}
+function objectiveText(){
+  const st = state.objective.stage;
+  if(st==='bay') return 'Cross the loading bay to the reactor spine';
+  if(st==='spine') return 'Recover the amber keycard (E)';
+  if(st==='door') return 'Open the blast door (E)';
+  if(st==='deck') return 'Reach the extraction lift';
+  if(st==='hold') return 'Hold the lift — ' + Math.ceil(10 - state.objective.hold) + 's';
+  if(st==='done') return 'Extraction complete';
+  return '';
+}
+
+/* ---------- combat ---------- */
+const ray = new THREE.Raycaster();
+const CENTER = new THREE.Vector2(0,0);
+function wallHitDistance(origin, dir, maxD){
+  // march against wall boxes using raycaster on wallGroup
+  ray.set(origin, dir); ray.far = maxD;
+  const hits = ray.intersectObjects(wallGroup.children, false);
+  let d = maxD;
+  if(hits.length) d = Math.min(d, hits[0].distance);
+  // closed door blocks
+  if(!doorOpen){
+    const dh = ray.intersectObjects([doorMeshL,doorMeshR], false);
+    if(dh.length) d = Math.min(d, dh[0].distance);
+  }
+  return d;
+}
+
+function fire(){
+  if(state.mode!=='play') return;
+  if(state.reloading>0 || state.fireCd>0) return;
+  if(state.ammo<=0){ doReload(); return; }
+  state.ammo--; state.fireCd = 0.14;
+  play('rifle');
+  flashEl.style.opacity = 0.85;
+  setTimeout(()=>{ flashEl.style.opacity = 0; }, 70);
+
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  const origin = camera.position.clone();
+  const maxD = 90;
+  const wd = wallHitDistance(origin, dir, maxD);
+
+  let best = null, bestD = wd;
+  for(const e of state.enemies){
+    if(e.dead) continue;
+    const ep = e.sprite.position;
+    const to = new THREE.Vector3(ep.x-origin.x, ep.y-origin.y, ep.z-origin.z);
+    const dist = to.length();
+    if(dist > maxD) continue;
+    const dot = to.clone().normalize().dot(dir);
+    if(dot < 0.985) continue;               // aim cone
+    if(dist < bestD){ bestD = dist; best = e; }
+  }
+  if(best){
+    const dmg = 22 + Math.random()*8;
+    best.hp -= dmg; best.flash = 0.15;
+    play('hit');
+    hitmark.style.opacity = 1;
+    setTimeout(()=>{ hitmark.style.opacity = 0; }, 110);
+    if(best.hp<=0) killEnemy(best);
+  }
+}
+
+function killEnemy(e){
+  e.dead = true;
+  play('enemy_down');
+  state.kills++;
+  scene.remove(e.sprite);
+  state.enemies = state.enemies.filter(x=>x!==e);
+}
+
+function doReload(){
+  if(state.mode!=='play') return;
+  if(state.reloading>0 || state.ammo===state.mag) return;
+  state.reloading = 1.1;
+}
+
+function hurtPlayer(n){
+  if(state.mode!=='play') return;
+  state.player.hp -= n;
+  state.shake = Math.min(0.5, state.shake + 0.22);
+  play('hurt');
+  vign.style.opacity = 0.9;
+  setTimeout(()=>{ vign.style.opacity = 0; }, 260);
+  if(state.player.hp<=0){ state.player.hp=0; endGame(false); }
+}
+
+/* ---------- interaction ---------- */
+function interact(){
+  if(state.mode!=='play') return;
+  const p = state.player;
+  // keycard
+  if(!state.keycard.taken){
+    const d = Math.hypot(p.x-state.keycard.x, p.z-state.keycard.z);
+    if(d < 3.2){
+      state.keycard.taken = true;
+      if(cardSprite){ scene.remove(cardSprite); cardSprite = null; }
+      play('pickup');
+      toast('Amber keycard acquired', 2.4);
+      if(state.objective.stage==='spine') state.objective.stage = 'door';
+      updateHUD();
+      return;
+    }
+  }
+  // door
+  if(!doorOpen){
+    const d = Math.hypot(p.x-0, p.z-(-30));
+    if(d < 5){
+      if(!state.keycard.taken){
+        state.message = 'Blast door sealed — amber keycard required';
+        toast(state.message, 2.6);
+        play('door');
+      } else {
+        doorOpen = true;
+        play('door');
+        toast('Blast door opening', 2.2);
+        if(state.objective.stage==='door') state.objective.stage = 'deck';
+        updateHUD();
+      }
+      return;
+    }
+  }
+}
+
+/* ---------- movement / collision ---------- */
+function blocked(x,z){
+  const r = 0.55;
+  if(x < BOUND.x0+r || x > BOUND.x1-r || z < BOUND.z0+r || z > BOUND.z1-r) return true;
+  for(const w of WALLS){
+    if(Math.abs(x-w.x) < w.w/2+r && Math.abs(z-w.z) < w.d/2+r) return true;
+  }
+  if(!doorOpen){
+    for(const d of [doorL,doorR]){
+      if(Math.abs(x-d.x) < d.w/2+r && Math.abs(z-d.z) < d.d/2+r) return true;
+    }
+  }
+  return false;
+}
+
+function update(dt){
+  state.time += dt;
+  if(state.grace > 0) state.grace -= dt;
+  if(state.mode!=='play') return;
+  const p = state.player;
+
+  // move
+  if(keys.turnL) p.yaw += 2.2*dt;
+  if(keys.turnR) p.yaw -= 2.2*dt;
+  const speed = 6.2;
+  let fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+  let rx = -Math.cos(p.yaw), rz = Math.sin(p.yaw);
+  let mx = 0, mz = 0;
+  if(keys.f){ mx += fx; mz += fz; }
+  if(keys.b){ mx -= fx; mz -= fz; }
+  if(keys.r){ mx += rx; mz += rz; }
+  if(keys.l){ mx -= rx; mz -= rz; }
+  const ml = Math.hypot(mx,mz);
+  if(ml>0){
+    mx = mx/ml*speed*dt; mz = mz/ml*speed*dt;
+    if(!blocked(p.x+mx, p.z)) p.x += mx;
+    if(!blocked(p.x, p.z+mz)) p.z += mz;
+  }
+
+  // camera sync (state -> camera, never reverse)
+  camera.position.set(p.x, p.y, p.z);
+  camera.rotation.y = p.yaw;
+  camera.rotation.x = p.pitch;
+  // damage screen shake
+  if(state.shake > 0){
+    state.shake = Math.max(0, state.shake - dt*1.8);
+    const s = state.shake * 0.5;
+    camera.position.x += (Math.random()-0.5)*s;
+    camera.position.y += (Math.random()-0.5)*s;
+    camera.rotation.z = (Math.random()-0.5)*s*0.12;
+  } else {
+    camera.rotation.z = 0;
+  }
+
+  // fire cooldown
+  if(state.fireCd>0) state.fireCd -= dt;
+  if(state.reloading>0){
+    state.reloading -= dt;
+    if(state.reloading<=0){ state.reloading=0; state.ammo = state.mag; }
+  }
+  if(keys.fire) fire();
+
+  // door anim
+  if(doorOpen && doorAnim < 1){
+    doorAnim = Math.min(1, doorAnim + dt*0.7);
+    doorMeshL.position.x = doorL.x - doorAnim*3.2;
+    doorMeshR.position.x = doorR.x + doorAnim*3.2;
+  }
+
+  // keycard bob
+  if(cardSprite){
+    cardSprite.position.y = 1.4 + Math.sin(state.time*2)*0.16;
+    cardSprite.material.rotation = state.time*0.8;
+  }
+
+  // enemies
+  for(const e of state.enemies){
+    if(e.dead) continue;
+    const d = e.def;
+    const dx = p.x - e.x, dz = p.z - e.z;
+    const dist = Math.hypot(dx,dz) || 0.001;
+    // face camera (billboard Y-locked)
+    e.sprite.lookAt(p.x, e.sprite.position.y, p.z);
+    e.bob += dt*3;
+    if(d.sprite==='enemy_drone') e.sprite.position.y = d.y + Math.sin(e.bob)*0.25;
+    // flash
+    if(e.flash>0){ e.flash -= dt; e.sprite.material.color.setHex(0xff6644); }
+    else e.sprite.material.color.setHex(0xffffff);
+
+    // move toward player if far
+    if(dist > 5 && dist < 34){
+      const nx = e.x + (dx/dist)*d.speed*dt;
+      const nz = e.z + (dz/dist)*d.speed*dt;
+      if(!blocked(nx, e.z)) e.x = nx;
+      if(!blocked(e.x, nz)) e.z = nz;
+      e.sprite.position.x = e.x; e.sprite.position.z = e.z;
+    }
+    // attack
+    e.cd -= dt;
+    if(state.grace <= 0 && dist < d.range && e.cd<=0){
+      e.cd = d.cd;
+      hurtPlayer(d.dmg * (0.7 + Math.random()*0.5));
+    }
+  }
+
+  // objective progression
+  const st = state.objective.stage;
+  if(st==='bay' && p.z < 3){ state.objective.stage='spine'; hint('Find the amber keycard in the reactor spine', 5); updateHUD(); }
+  if(st==='spine' && state.keycard.taken){ state.objective.stage='door'; }
+  if(st==='door' && doorOpen){ state.objective.stage='deck'; }
+  if(st==='deck' && p.z < -48){
+    state.objective.stage='hold'; hint('Hold the lift! Enemies inbound.', 4);
+    spawnEnemy('trooper', -5, -50); spawnEnemy('drone', 5, -52);
+    updateHUD();
+  }
+  if(st==='hold'){
+    state.objective.hold += dt;
+    liftGlow.intensity = 2.4 + Math.sin(state.time*6)*1.2;
+    if(state.objective.hold > 10){ state.objective.stage='done'; endGame(true); }
+    updateHUD();
+  }
+
+  // toast/hint timers
+  if(toastT>0){ toastT-=dt; if(toastT<=0) toastEl.style.opacity=0; }
+  if(hintT>0){ hintT-=dt; if(hintT<=0) hintEl.style.display='none'; }
+
+  updateHUD();
+}
+
+/* ---------- minimap ---------- */
+function drawMinimap(){
+  const p = state.player;
+  const S = 150, cx = S/2, cy = S/2, scale = 1.15;
+  mmx.clearRect(0,0,S,S);
+  mmx.fillStyle = '#080c11'; mmx.fillRect(0,0,S,S);
+  // walls
+  mmx.fillStyle = '#2c3d4d';
+  for(const w of WALLS){
+    const px = cx + (w.x-p.x)*scale, pz = cy + (w.z-p.z)*scale;
+    mmx.fillRect(px - w.w*scale/2, pz - w.d*scale/2, w.w*scale, w.d*scale);
+  }
+  // door
+  mmx.fillStyle = doorOpen ? '#3a5' : '#c87333';
+  mmx.fillRect(cx + (0-p.x)*scale - 2, cy + (-30-p.z)*scale - 1, 4, 2);
+  // lift
+  mmx.fillStyle = '#ffc04d';
+  mmx.fillRect(cx + (0-p.x)*scale - 3, cy + (-56-p.z)*scale - 3, 6, 6);
+  // keycard
+  if(!state.keycard.taken){
+    mmx.fillStyle = '#ffdd55';
+    mmx.fillRect(cx + (state.keycard.x-p.x)*scale - 2, cy + (state.keycard.z-p.z)*scale - 2, 4, 4);
+  }
+  // enemies
+  mmx.fillStyle = '#ff4a3a';
+  for(const e of state.enemies){
+    mmx.fillRect(cx + (e.x-p.x)*scale - 2, cy + (e.z-p.z)*scale - 2, 4, 4);
+  }
+  // player arrow (same basis as movement)
+  const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+  mmx.strokeStyle = '#8ef0ff'; mmx.lineWidth = 2;
+  mmx.beginPath(); mmx.moveTo(cx,cy); mmx.lineTo(cx + fx*11, cy + fz*11); mmx.stroke();
+  mmx.fillStyle = '#8ef0ff';
+  mmx.beginPath(); mmx.arc(cx,cy,3,0,Math.PI*2); mmx.fill();
+}
+
+/* ---------- flow ---------- */
+function startGame(){
+  overlay.style.display = 'none';
+  state.mode = 'play';
+  state.grace = 3;
+  startAudio();
+  if(state.mouseAim) safeLock();
+  hint('WASD move · Arrows turn · Space fire · E interact · H help', 5);
+  updateHUD();
+}
+function togglePause(){
+  if(state.mode==='play'){ state.mode='paused'; toast('PAUSED — press P to resume', 999); }
+  else if(state.mode==='paused'){ state.mode='play'; toastT=0; toastEl.style.opacity=0; }
+}
+function endGame(win){
+  state.mode = win ? 'win' : 'lose';
+  if(document.pointerLockElement===cvs) document.exitPointerLock();
+  overlay.style.display = 'grid';
+  overlay.querySelector('.card').innerHTML =
+    '<h1>'+(win?'EXTRACTED':'MISSION FAILED')+'</h1>'+
+    '<div class="sub">'+(win?'Facility 7 cleared':'Integrity compromised')+'</div>'+
+    '<p>'+(win?'You held the lift and escaped the vault.':'You went down inside the vault.')+'</p>'+
+    '<p style="color:#ffcf6b">Enemies eliminated: '+state.kills+'</p>'+
+    '<div class="keys"><span>R</span><span>Restart mission</span>'+
+    '<span>Enter</span><span>Restart mission</span></div>'+
+    '<button class="btn" id="againBtn">Restart Mission</button>';
+  document.getElementById('againBtn').onclick = reset;
+}
+
+function reset(){
+  // clear enemies
+  for(const e of state.enemies){ if(e.sprite) scene.remove(e.sprite); }
+  state.enemies = [];
+  // reset player
+  state.player = {x:0, y:1.65, z:28, yaw:0, pitch:0, hp:100};
+  state.keycard = {taken:false, x:0, z:-16};
+  state.objective = {stage:'bay', hold:0};
+  state.ammo = 24; state.mag = 24; state.reloading = 0; state.fireCd = 0;
+  state.kills = 0; state.time = 0; state.grace = 0;
+  doorOpen = false; doorAnim = 0;
+  doorMeshL.position.x = doorL.x; doorMeshR.position.x = doorR.x;
+  if(cardSprite){ scene.remove(cardSprite); cardSprite = null; }
+  makeCard();
+  buildEnemies();
+  // reset overlay to briefing
+  state.mode = 'briefing';
+  overlay.style.display = 'grid';
+  overlay.querySelector('.card').innerHTML =
+    '<h1>IRON VAULT</h1>'+
+    '<div class="sub">Facility 7 &middot; Extraction Protocol</div>'+
+    '<div id="briefing"><p>You are the last operator inside Facility 7. The reactor is venting and the vault is sealed.</p>'+
+    '<p>Cross the <b>Loading Bay</b>, cut through the <b>Reactor Spine</b>, recover the <b>amber keycard</b> to open the blast door, then hold the <b>Extraction Lift</b> until it cycles.</p></div>'+
+    '<div class="keys"><span>W A S D / Arrows</span><span>Move</span>'+
+    '<span>Mouse (click to lock)</span><span>Look around</span>'+
+    '<span>Space / Left Click</span><span>Fire rifle</span>'+
+    '<span>R</span><span>Reload</span>'+
+    '<span>E</span><span>Pick up / open door</span>'+
+    '<span>H</span><span>Toggle controls help</span>'+
+    '<span>P / Esc</span><span>Pause</span></div>'+
+    '<p style="color:#7f93a8;font-size:12px">Objective: reach the extraction lift and survive the hold. If integrity hits zero, you fail.</p>'+
+    '<button class="btn" id="startBtn">Start Mission</button>'+
+    '<button class="btn ghost" id="skipBtn">Skip Briefing</button>';
+  document.getElementById('startBtn').onclick = startGame;
+  document.getElementById('skipBtn').onclick = startGame;
+  camera.position.set(state.player.x, state.player.y, state.player.z);
+  camera.rotation.y = state.player.yaw; camera.rotation.x = 0;
+  updateHUD();
+}
+window.game = {reset, startGame, scene};
+window.game.gotoDoor = function(){
+  state.player.x = 0; state.player.z = -26; state.player.yaw = 0; state.player.pitch = 0;
+  camera.position.set(0, state.player.y, state.player.z);
+  camera.rotation.y = 0; camera.rotation.x = 0;
+};
+
+// restart keys
+addEventListener('keydown', e=>{
+  if((state.mode==='win'||state.mode==='lose') && (e.code==='KeyR'||e.code==='Enter')) reset();
+});
+
+/* test hook: aim at nearest living enemy */
+window.state.__testAim = function(){
+  const p = state.player;
+  let best=null, bd=1e9;
+  for(const e of state.enemies){
+    const d = Math.hypot(e.x-p.x, e.z-p.z);
+    if(d<bd){ bd=d; best=e; }
+  }
+  if(!best) return false;
+  const dx = best.x-p.x, dz = best.z-p.z, dy = (best.sprite.position.y)-p.y;
+  p.yaw = Math.atan2(-dx, -dz);
+  p.pitch = Math.atan2(dy, Math.hypot(dx,dz));
+  camera.position.set(p.x,p.y,p.z);
+  camera.rotation.y = p.yaw; camera.rotation.x = p.pitch;
+  camera.updateMatrixWorld(true);
+  return true;
+};
+
+/* ---------- boot ---------- */
+document.getElementById('startBtn').onclick = startGame;
+document.getElementById('skipBtn').onclick = startGame;
+const restartBtnEl = document.getElementById('restartBtn');
+if(restartBtnEl) restartBtnEl.onclick = reset;
+buildEnemies();
+camera.position.set(state.player.x, state.player.y, state.player.z);
+camera.rotation.y = state.player.yaw;
+updateHUD();
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.05, (now-last)/1000);
+  last = now;
+  try{
+    update(dt);
+    renderer.render(scene, camera);
+    drawMinimap();
+  }catch(err){ console.error('frame error', err); }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

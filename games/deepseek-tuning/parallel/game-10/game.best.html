@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Breakout</title>
+<style>html,body{margin:0;background:#000}canvas{background:#0a0a14;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+var keys = {l:0, r:0, u:0, d:0, f:0};
+var mouseX = 320, mouseOn = 0;
+var frameN = 0;
+
+/* ---------- PIXEL MAPS (one shared palette per unit) ---------- */
+var BALLPAL = ['#000000', '#8899aa', '#ffffff'];
+var BALL = [
+  [0,0,1,1,0,0],
+  [0,1,2,2,1,0],
+  [1,2,2,2,2,1],
+  [1,2,2,2,2,1],
+  [0,1,2,2,1,0],
+  [0,0,1,1,0,0]
+];
+
+var PADPAL = ['#000000', '#aaffff', '#22cccc', '#0a6666'];
+var PAD_L = [
+  [0,0,1,1],
+  [0,1,2,2],
+  [1,2,2,2],
+  [1,2,2,2],
+  [0,3,3,3]
+];
+var PAD_R = [
+  [1,1,0,0],
+  [2,2,1,0],
+  [2,2,2,1],
+  [2,2,2,1],
+  [3,3,3,0]
+];
+
+var BRICK1 = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,2,2,2,2,2,2,2,2,2,2,2,2,2,3],
+  [1,2,2,2,2,2,2,2,2,2,2,2,2,2,3],
+  [1,2,2,2,2,2,2,2,2,2,2,2,2,2,3],
+  [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3]
+];
+var BRICK2 = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,2,2,3,2,2,2,2,2,2,2,2,2,2,3],
+  [1,2,3,2,2,2,2,2,2,2,2,2,2,2,3],
+  [1,3,2,2,2,2,2,2,2,2,2,2,2,2,3],
+  [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3]
+];
+
+var POW_WPAL = ['#000000', '#ffffff', '#22cccc'];
+var POW_W = [
+  [0,1,1,1,1,1,1,0],
+  [1,2,2,2,2,2,2,1],
+  [1,2,2,2,2,2,2,1],
+  [1,1,1,1,1,1,1,1],
+  [1,1,1,1,1,1,1,1],
+  [1,2,2,2,2,2,2,1],
+  [1,2,2,2,2,2,2,1],
+  [0,1,1,1,1,1,1,0]
+];
+var POW_MPAL = ['#000000', '#ffffff', '#cc44cc'];
+var POW_M = [
+  [0,1,1,1,1,1,1,0],
+  [1,2,2,2,2,2,2,1],
+  [1,2,2,2,2,2,2,1],
+  [1,1,2,1,2,1,2,1],
+  [1,1,2,1,2,1,2,1],
+  [1,2,2,2,2,2,2,1],
+  [1,2,2,2,2,2,2,1],
+  [0,1,1,1,1,1,1,0]
+];
+
+var BRICK_PALS = [
+  ['#000000', '#ff8888', '#e22222', '#800000'],
+  ['#000000', '#ffcc88', '#f08000', '#844000'],
+  ['#000000', '#ffff88', '#eeee00', '#888800'],
+  ['#000000', '#88ff88', '#22cc22', '#006600'],
+  ['#000000', '#88ffff', '#00cccc', '#006666'],
+  ['#000000', '#ff88ff', '#cc00cc', '#660066']
+];
+
+/* run-length blit: one fillRect per horizontal color run */
+function blit(map, x, y, s, pal) {
+  var r, c, n, row, v, st;
+  for (r = 0; r < map.length; r++) {
+    row = map[r];
+    n = row.length;
+    c = 0;
+    while (c < n) {
+      v = row[c];
+      if (v === 0) { c++; continue; }
+      st = c;
+      while (c < n && row[c] === v) c++;
+      ctx.fillStyle = pal[v];
+      ctx.fillRect(x + st * s, y + r * s, (c - st) * s, s);
+    }
+  }
+}
+
+/* ---------- STATE ---------- */
+var BALLS = [];
+var POW_POOL = [];
+var bi, pi;
+for (bi = 0; bi < 4; bi++) {
+  BALLS.push({x: 320, y: 400, vx: 0, vy: 0, r: 6, on: 0, glued: 0, serveT: 0});
+}
+for (pi = 0; pi < 6; pi++) {
+  POW_POOL.push({x: 0, y: 0, on: 0, type: 0});
+}
+
+var state = {
+  score: 0,
+  lives: 3,
+  over: 0,
+  win: 0,
+  wideT: 0,
+  paddle: {x: 256, y: 440, w: 128, h: 20},
+  ball: BALLS[0],
+  balls: BALLS,
+  bricks: [],
+  powers: POW_POOL
+};
+window.state = state;
+
+function makeBricks() {
+  var r, c;
+  state.bricks.length = 0;
+  for (r = 0; r < 6; r++) {
+    for (c = 0; c < 10; c++) {
+      state.bricks.push({
+        x: 2 + c * 64,
+        y: 64 + r * 24,
+        w: 60,
+        h: 20,
+        alive: 1,
+        hp: (r === 0) ? 2 : 1,
+        maxHp: (r === 0) ? 2 : 1,
+        pal: BRICK_PALS[r]
+      });
+    }
+  }
+}
+
+function serve() {
+  var i;
+  for (i = 0; i < 4; i++) { BALLS[i].on = 0; BALLS[i].glued = 0; }
+  var b = BALLS[0];
+  b.on = 1;
+  b.glued = 1;
+  b.serveT = 0;
+  b.vx = 0;
+  b.vy = 0;
+  b.x = state.paddle.x + state.paddle.w * 0.5;
+  b.y = state.paddle.y - b.r - 2;
+  state.ball = b;
+}
+
+function launch(b) {
+  var dir = (Math.random() < 0.5) ? -1 : 1;
+  b.glued = 0;
+  b.vx = 130 * dir;
+  b.vy = -290;
+}
+
+function loseLife() {
+  state.lives--;
+  if (state.lives <= 0) {
+    state.lives = 0;
+    state.over = 1;
+    return;
+  }
+  serve();
+}
+
+function spawnExtra() {
+  var i, nb, src;
+  src = state.ball;
+  for (i = 1; i < 4; i++) {
+    nb = BALLS[i];
+    if (!nb.on) {
+      nb.on = 1;
+      nb.glued = 0;
+      nb.x = src.x;
+      nb.y = src.y;
+      nb.vx = -src.vx * 0.9 + (i * 40 - 60);
+      nb.vy = src.vy;
+      if (nb.vy > -120) nb.vy = -220;
+      return;
+    }
+  }
+}
+
+function tryDrop(br) {
+  if (Math.random() > 0.16) return;
+  var i, pw;
+  for (i = 0; i < POW_POOL.length; i++) {
+    pw = POW_POOL[i];
+    if (!pw.on) {
+      pw.on = 1;
+      pw.x = br.x + 22;
+      pw.y = br.y + 2;
+      pw.type = (Math.random() < 0.5) ? 0 : 1;
+      return;
+    }
+  }
+}
+
+function reset() {
+  var i;
+  state.score = 0;
+  state.lives = 3;
+  state.over = 0;
+  state.win = 0;
+  state.wideT = 0;
+  state.paddle.w = 128;
+  state.paddle.x = 256;
+  makeBricks();
+  for (i = 0; i < POW_POOL.length; i++) POW_POOL[i].on = 0;
+  serve();
+}
+window.game = {reset: reset};
+
+/* ---------- PHYSICS ---------- */
+function moveBall(b, dt) {
+  var p = state.paddle, i, br, ox, oy, rel, sp;
+
+  b.x += b.vx * dt;
+  b.y += b.vy * dt;
+
+  if (b.x - b.r < 0) { b.x = b.r; b.vx = -b.vx; }
+  if (b.x + b.r > 640) { b.x = 640 - b.r; b.vx = -b.vx; }
+  if (b.y - b.r < 40) { b.y = 40 + b.r; b.vy = -b.vy; }
+
+  /* paddle */
+  if (b.vy > 0 && b.y + b.r >= p.y && b.y - b.r <= p.y + p.h &&
+      b.x + b.r >= p.x && b.x - b.r <= p.x + p.w) {
+    b.y = p.y - b.r;
+    rel = (b.x - (p.x + p.w * 0.5)) / (p.w * 0.5);
+    if (rel < -1) rel = -1;
+    if (rel > 1) rel = 1;
+    sp = Math.sqrt(b.vx * b.vx + b.vy * b.vy) * 1.02;
+    if (sp > 560) sp = 560;
+    if (sp < 300) sp = 300;
+    b.vx = rel * sp * 0.82;
+    b.vy = -Math.sqrt(sp * sp - b.vx * b.vx);
+  }
+
+  /* bricks - max one per step */
+  for (i = 0; i < state.bricks.length; i++) {
+    br = state.bricks[i];
+    if (!br.alive) continue;
+    if (b.x + b.r > br.x && b.x - b.r < br.x + br.w &&
+        b.y + b.r > br.y && b.y - b.r < br.y + br.h) {
+      br.hp--;
+      if (br.hp <= 0) {
+        br.alive = 0;
+        state.score += 10;
+        tryDrop(br);
+      } else {
+        state.score += 5;
+      }
+      ox = Math.min(b.x + b.r - br.x, br.x + br.w - (b.x - b.r));
+      oy = Math.min(b.y + b.r - br.y, br.y + br.h - (b.y - b.r));
+      if (ox < oy) {
+        b.vx = -b.vx;
+        b.x += (b.x < br.x + br.w * 0.5) ? -ox : ox;
+      } else {
+        b.vy = -b.vy;
+        b.y += (b.y < br.y + br.h * 0.5) ? -oy : oy;
+      }
+      break;
+    }
+  }
+}
+
+function stepBall(b, dt) {
+  var mv = Math.max(Math.abs(b.vx), Math.abs(b.vy)) * dt;
+  var n = Math.floor(mv / 6) + 1;
+  if (n > 10) n = 10;
+  var sdt = dt / n;
+  var s;
+  for (s = 0; s < n; s++) moveBall(b, sdt);
+}
+
+function updateBalls(dt) {
+  var i, b, anyOn = 0;
+  var p = state.paddle;
+  for (i = 0; i < 4; i++) {
+    b = BALLS[i];
+    if (!b.on) continue;
+    if (b.glued) {
+      b.x = p.x + p.w * 0.5;
+      b.y = p.y - b.r - 2;
+      b.serveT += dt;
+      if (b.serveT > 0.15) launch(b);
+      anyOn = 1;
+      continue;
+    }
+    stepBall(b, dt);
+    if (b.y - b.r > 480) { b.on = 0; }
+    else anyOn = 1;
+  }
+  if (!anyOn) loseLife();
+}
+
+function updatePowers(dt) {
+  var i, pw, p = state.paddle;
+  for (i = 0; i < POW_POOL.length; i++) {
+    pw = POW_POOL[i];
+    if (!pw.on) continue;
+    pw.y += 140 * dt;
+    if (pw.y > 480) { pw.on = 0; continue; }
+    if (pw.y + 16 >= p.y && pw.y <= p.y + p.h &&
+        pw.x + 16 >= p.x && pw.x <= p.x + p.w) {
+      pw.on = 0;
+      state.score += 25;
+      if (pw.type === 0) {
+        state.wideT = 12;
+      } else {
+        spawnExtra();
+        spawnExtra();
+      }
+    }
+  }
+}
+
+function update(dt) {
+  var p = state.paddle;
+  var i, alive;
+
+  if (state.over || state.win) return;
+
+  if (keys.l) p.x -= 560 * dt;
+  if (keys.r) p.x += 560 * dt;
+  if (mouseOn) p.x = mouseX - p.w * 0.5;
+
+  if (state.wideT > 0) {
+    state.wideT -= dt;
+    if (state.wideT < 0) state.wideT = 0;
+  }
+  p.w = (state.wideT > 0) ? 192 : 128;
+
+  if (p.x < 0) p.x = 0;
+  if (p.x > 640 - p.w) p.x = 640 - p.w;
+
+  updateBalls(dt);
+  updatePowers(dt);
+
+  alive = 0;
+  for (i = 0; i < state.bricks.length; i++) {
+    if (state.bricks[i].alive) alive++;
+  }
+  if (alive === 0) state.win = 1;
+}
+
+/* ---------- DRAW ---------- */
+function drawPaddle(p) {
+  var x = Math.round(p.x), y = p.y, w = p.w;
+  var midW = w - 32;
+  ctx.fillStyle = PADPAL[1];
+  ctx.fillRect(x + 16, y, midW, 4);
+  ctx.fillStyle = PADPAL[2];
+  ctx.fillRect(x + 16, y + 4, midW, 12);
+  ctx.fillStyle = PADPAL[3];
+  ctx.fillRect(x + 16, y + 16, midW, 4);
+  blit(PAD_L, x, y, 4, PADPAL);
+  blit(PAD_R, x + w - 16, y, 4, PADPAL);
+}
+
+function draw() {
+  var i, br, pw, b;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+
+  ctx.fillStyle = "#0a0a14";
+  ctx.fillRect(0, 0, 640, 480);
+
+  /* playfield frame */
+  ctx.fillStyle = "#1c1c34";
+  ctx.fillRect(0, 36, 640, 4);
+  ctx.fillRect(0, 36, 4, 444);
+  ctx.fillRect(636, 36, 4, 444);
+  ctx.fillStyle = "#2a2a4a";
+  ctx.fillRect(4, 40, 2, 440);
+  ctx.fillRect(634, 40, 2, 440);
+
+  /* bricks */
+  for (i = 0; i < state.bricks.length; i++) {
+    br = state.bricks[i];
+    if (!br.alive) continue;
+    if (br.hp < br.maxHp) blit(BRICK2, br.x, br.y, 4, br.pal);
+    else blit(BRICK1, br.x, br.y, 4, br.pal);
+  }
+
+  /* powerups */
+  for (i = 0; i < POW_POOL.length; i++) {
+    pw = POW_POOL[i];
+    if (!pw.on) continue;
+    if (pw.type === 0) blit(POW_W, pw.x, pw.y, 2, POW_WPAL);
+    else blit(POW_M, pw.x, pw.y, 2, POW_MPAL);
+  }
+
+  /* paddle */
+  drawPaddle(state.paddle);
+
+  /* balls */
+  for (i = 0; i < 4; i++) {
+    b = BALLS[i];
+    if (!b.on) continue;
+    blit(BALL, Math.round(b.x) - 6, Math.round(b.y) - 6, 2, BALLPAL);
+  }
+
+  /* HUD */
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("SCORE " + state.score, 8, 26);
+  ctx.fillText("LIVES " + state.lives, 480, 26);
+
+  /* overlays */
+  if (state.over) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 196, 640, 88);
+    ctx.fillStyle = "#ff4444";
+    ctx.font = "32px monospace";
+    ctx.fillText("GAME OVER", 176, 240);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "16px monospace";
+    ctx.fillText("PRESS R TO RESTART", 176, 272);
+  }
+  if (state.win) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 196, 640, 88);
+    ctx.fillStyle = "#44ff44";
+    ctx.font = "32px monospace";
+    ctx.fillText("YOU WIN", 208, 240);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "16px monospace";
+    ctx.fillText("PRESS R TO RESTART", 176, 272);
+  }
+  ctx.textAlign = "left";
+}
+
+/* ---------- INPUT ---------- */
+function onKey(e, down) {
+  var k = e.keyCode || 0;
+  if (k === 27) return;
+  if (k === 37 || e.key === "ArrowLeft") { keys.l = down; if (down) mouseOn = 0; }
+  if (k === 39 || e.key === "ArrowRight") { keys.r = down; if (down) mouseOn = 0; }
+  if (k === 38 || e.key === "ArrowUp") keys.u = down;
+  if (k === 40 || e.key === "ArrowDown") keys.d = down;
+  if (k === 32 || e.key === " ") keys.f = down;
+}
+
+window.addEventListener("keydown", function(e) {
+  var k = e.keyCode || 0;
+  if (k === 27) return;
+  if (k === 82 || e.key === "r" || e.key === "R") { reset(); return; }
+  if (k === 32 || k === 13 || e.key === " " || e.key === "Enter") {
+    var i;
+    for (i = 0; i < 4; i++) {
+      if (BALLS[i].on && BALLS[i].glued) launch(BALLS[i]);
+    }
+  }
+  onKey(e, 1);
+});
+window.addEventListener("keyup", function(e) { onKey(e, 0); });
+
+canvas.addEventListener("mousemove", function(e) {
+  var mx = (e.offsetX !== undefined) ? e.offsetX : e.clientX;
+  mouseX = mx;
+  mouseOn = 1;
+});
+
+/* ---------- LOOP ---------- */
+var lastT = Date.now();
+function frame() {
+  var n = Date.now();
+  var dt = (n - lastT) / 1000;
+  lastT = n;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  frameN = frameN + 1;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+makeBricks();
+serve();
+requestAnimationFrame(frame);
+</script>
+</body></html>

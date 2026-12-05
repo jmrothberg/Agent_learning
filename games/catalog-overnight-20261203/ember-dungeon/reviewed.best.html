@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ember Dungeon</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#05060a; font-family:"Trebuchet MS",Verdana,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  #stage { position:relative; line-height:0; }
+  canvas { display:block; background:#08090e; border-radius:10px;
+    box-shadow:0 0 70px rgba(255,150,60,.13), 0 0 0 1px #2a2118;
+    max-width:96vw; max-height:88vh; }
+  #ui { position:absolute; inset:0; pointer-events:none; }
+  .panel { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:radial-gradient(circle at 50% 42%, rgba(46,28,12,.94), rgba(4,4,9,.975) 72%);
+    color:#f0e2c8; text-align:center; padding:22px 26px; box-sizing:border-box;
+    pointer-events:auto; border-radius:10px; overflow:auto; }
+  .hidden { display:none !important; }
+  h1 { font-size:clamp(22px,4.2vw,42px); letter-spacing:.14em; margin:0 0 4px; color:#ffb454;
+    text-shadow:0 0 20px rgba(255,140,40,.65); }
+  .sub { color:#c9a97a; font-size:clamp(10px,1.4vw,14px); letter-spacing:.2em; margin-bottom:14px; text-transform:uppercase; }
+  .obj { color:#ffe0a8; font-size:clamp(11px,1.6vw,16px); max-width:660px; line-height:1.5; margin-bottom:14px; }
+  .obj b { color:#ffc46a; }
+  .keys { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 24px;
+    font-size:clamp(12px,1.5vw,15px); color:#e2d0b0; margin-bottom:16px; max-width:680px; text-align:left; }
+  .keys div { display:flex; gap:7px; align-items:center; }
+  kbd { background:#241a10; border:1px solid #6b4c2a; border-bottom-width:2px; border-radius:4px;
+    padding:1px 7px; color:#ffcf8a; font-family:monospace; font-size:.92em; display:inline-block; text-align:center; }
+  button { pointer-events:auto; font-family:inherit; font-size:clamp(11px,1.5vw,15px); letter-spacing:.12em;
+    text-transform:uppercase; background:linear-gradient(#7a3f12,#4a2408); color:#ffe3b0;
+    border:1px solid #c47a2c; border-radius:8px; padding:10px 26px; cursor:pointer;
+    box-shadow:0 0 22px rgba(255,140,40,.28); }
+  button:hover { background:linear-gradient(#9a5218,#5c2d0a); }
+  #helpBtn { position:absolute; right:10px; top:10px; pointer-events:auto; width:34px; height:34px;
+    padding:0; border-radius:50%; font-size:16px; line-height:1; }
+  #hint { position:absolute; left:0; right:0; bottom:0; display:flex; flex-wrap:wrap;
+    align-items:center; justify-content:center; gap:6px 20px;
+    padding:8px 14px; box-sizing:border-box;
+    background:linear-gradient(rgba(6,5,9,.55), rgba(6,5,9,.92));
+    border-top:1px solid rgba(200,140,70,.38);
+    color:#ffe6bd; font-size:clamp(13px,1.55vw,17px); font-weight:600;
+    letter-spacing:.06em; pointer-events:none; text-shadow:0 1px 4px #000;
+    border-radius:0 0 10px 10px; }
+  #hint span { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+  #hint kbd { font-size:.95em; padding:2px 8px; }
+  .endTitle { font-size:clamp(20px,3.6vw,36px); letter-spacing:.16em; margin:0 0 10px; }
+  .win .endTitle { color:#8ef0a0; text-shadow:0 0 22px rgba(120,255,160,.5); }
+  .lose .endTitle { color:#ff7a5a; text-shadow:0 0 22px rgba(255,90,60,.45); }
+  .endMsg { color:#e0cba8; font-size:clamp(11px,1.6vw,16px); max-width:560px; line-height:1.5; margin-bottom:18px; }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+  <canvas id="c" width="800" height="600"></canvas>
+  <div id="ui">
+
+    <div id="title" class="panel">
+      <h1>EMBER DUNGEON</h1>
+      <div class="sub">Carry the flame &middot; Find the key &middot; Escape</div>
+      <div class="obj">
+        Your torch is the only light in these ruins. Explore the corridors, find the <b>brass key</b>,
+        then unlock the <b>iron gate</b> to escape. Two creatures stalk the dark &mdash; the slow stone
+        <b>Husk</b> and the fast, floating <b>Shade</b>. Wall sconces refill your torch.
+      </div>
+      <div class="keys">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd> Move</div>
+        <div><kbd>Shift</kbd> Sprint (burns torch faster)</div>
+        <div><kbd>E</kbd> Unlock the gate</div>
+        <div><kbd>H</kbd> Show / hide controls</div>
+        <div><kbd>R</kbd> Restart</div>
+        <div><kbd>?</kbd> button reopens this help</div>
+      </div>
+      <button id="beginBtn">Begin</button>
+    </div>
+
+    <div id="help" class="panel hidden">
+      <h1 style="font-size:clamp(18px,3vw,30px)">CONTROLS</h1>
+      <div class="sub">Ember Dungeon</div>
+      <div class="keys">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd> Move</div>
+        <div><kbd>Shift</kbd> Sprint (burns torch faster)</div>
+        <div><kbd>E</kbd> Unlock the gate (needs key)</div>
+        <div><kbd>H</kbd> Close this help</div>
+        <div><kbd>R</kbd> Restart from the beginning</div>
+        <div>Torch fuel drains &mdash; stand by a sconce to refill</div>
+      </div>
+      <div class="obj" style="margin-bottom:16px">
+        Find the <b>brass key</b> in the eastern chamber, then reach the <b>iron gate</b> in the south-east
+        and press <b>E</b>. Three hearts. Lose them all, or let the torch die, and the dark wins.
+      </div>
+      <button id="closeHelpBtn">Back to the dungeon</button>
+    </div>
+
+    <div id="end" class="panel hidden">
+      <div class="endTitle" id="endTitle">ESCAPED</div>
+      <div class="endMsg" id="endMsg"></div>
+      <button id="restartBtn">Restart</button>
+    </div>
+
+    <button id="helpBtn" class="hidden">?</button>
+    <div id="hint" class="hidden">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd> Move</span>
+      <span><kbd>Shift</kbd> Sprint</span>
+      <span><kbd>E</kbd> Unlock gate</span>
+      <span><kbd>H</kbd> Controls</span>
+      <span><kbd>R</kbd> Restart</span>
+    </div>
+  </div>
+</div></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var cvs = document.getElementById("c");
+  var ctx = cvs.getContext("2d");
+  var W = 800, H = 600, TS = 40, COLS = 20, ROWS = 15;
+
+  var DPR = Math.min(2, window.devicePixelRatio || 1);
+  cvs.width = Math.round(W * DPR);
+  cvs.height = Math.round(H * DPR);
+  cvs.style.width = W + "px";
+  cvs.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  var lightCvs = document.createElement("canvas");
+  lightCvs.width = Math.round(W * DPR);
+  lightCvs.height = Math.round(H * DPR);
+  var lctx = lightCvs.getContext("2d");
+  lctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  /* ---------------- assets ---------------- */
+  var ASSETS = {};
+  var _assetsReady = false;
+  var PATHS = {
+    "hero_idle": "./game_assets/hero_idle.png",
+    "hero_walk1": "./game_assets/hero_walk1.png",
+    "hero_walk2": "./game_assets/hero_walk2.png",
+    "enemy_husk": "./game_assets/enemy_husk.png",
+    "enemy_shade": "./game_assets/enemy_shade.png",
+    "item_key": "./game_assets/item_key.png",
+    "prop_gate": "./game_assets/prop_gate.png",
+    "prop_torch": "./game_assets/prop_torch.png",
+    "tile_floor": "./game_assets/tile_floor.png",
+    "tile_wall": "./game_assets/tile_wall.png"
+  };
+
+  var _spriteCache = {};
+  function normKey(s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ""); }
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) { delete _spriteCache[key]; }
+      else { return _spriteCache[key]; }
+    }
+    var img = ASSETS[key];
+    if (!img) {
+      var want = normKey(key);
+      var names = Object.keys(ASSETS);
+      var hit = null;
+      for (var i = 0; i < names.length; i++) {
+        if (normKey(names[i]) === want) { hit = names[i]; break; }
+      }
+      if (!hit) {
+        for (var j = 0; j < names.length; j++) {
+          var nn = normKey(names[j]);
+          if (nn.indexOf(want) >= 0 || want.indexOf(nn) >= 0) { hit = names[j]; break; }
+        }
+      }
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) { _spriteCache[key] = img; }
+    else if (_assetsReady) {
+      window.__assetMisses = window.__assetMisses || {};
+      window.__assetMisses[key] = 1;
+      _spriteCache[key] = null;
+    }
+    return img || null;
+  }
+
+  function loadAssets() {
+    var names = Object.keys(PATHS);
+    var done = 0;
+    names.forEach(function (name) {
+      var img = new Image();
+      img.onload = function () { tick(); };
+      img.onerror = function () { tick(); };
+      img.src = PATHS[name];
+      ASSETS[name] = img;
+      if (img.decode) { img.decode().then(tick, tick); }
+    });
+    function tick() {
+      done++;
+      if (done >= names.length) {
+        for (var k in _spriteCache) { delete _spriteCache[k]; }
+        _assetsReady = true;
+        window._assetsReady = true;
+      }
+    }
+  }
+
+  function drawEntity(key, x, y, w, h, flip) {
+    var img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      if (flip) {
+        ctx.save();
+        ctx.translate(x, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(img, -w / 2, y - h / 2, w, h);
+        ctx.restore();
+      } else {
+        ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+      }
+    } else {
+      ctx.fillStyle = "#f0f";
+      ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.fillStyle = "#000";
+      ctx.font = "10px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("MISSING", x, y + 3);
+      ctx.textAlign = "left";
+    }
+  }
+
+  /* ---------------- sounds ---------------- */
+  var SOUNDS = {};
+  function loadSounds() {
+    var entries = [
+      ["step", "./game_sounds/step.ogg", false],
+      ["pickup", "./game_sounds/pickup.ogg", false],
+      ["hit", "./game_sounds/hit.ogg", false],
+      ["gate", "./game_sounds/gate.ogg", false],
+      ["win", "./game_sounds/win.ogg", false],
+      ["lose", "./game_sounds/lose.ogg", false],
+      ["music", "./game_sounds/music.ogg", true]
+    ];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      try {
+        var a = new Audio(e[1]);
+        a.loop = e[2];
+        a.volume = e[2] ? 0.32 : 0.55;
+        SOUNDS[e[0]] = a;
+      } catch (err) { /* ignore */ }
+    }
+  }
+  function play(name) {
+    var b = SOUNDS[name];
+    if (!b) return;
+    try {
+      if (b.loop) { b.currentTime = 0; b.play().catch(function () {}); return; }
+      var inst = b.cloneNode();
+      inst.volume = b.volume;
+      inst.play().catch(function () {});
+    } catch (err) { /* ignore */ }
+  }
+  var _audioStarted = false;
+  function startAudio() {
+    if (_audioStarted) return;
+    _audioStarted = true;
+    var m = SOUNDS["music"];
+    if (m) { m.play().catch(function () {}); }
+  }
+  window.addEventListener("keydown", startAudio, { once: true });
+  window.addEventListener("pointerdown", startAudio, { once: true });
+
+  /* ---------------- map ---------------- */
+  var MAP = [
+    "####################",
+    "#........#.........#",
+    "#.S......#.........#",
+    "#..####..#..####...#",
+    "#..#.....#.....#...#",
+    "#..#..........#....#",
+    "#....####.#...#....#",
+    "#..#..#...#...#....#",
+    "#..#..#.K.#........#",
+    "#..#..#...#..####..#",
+    "#..#..#####..#.....#",
+    "#............#.....#",
+    "#..####......#..G..#",
+    "#..................#",
+    "####################"
+  ];
+
+  var TORCH_TILES = [[4, 2], [13, 4], [9, 9], [17, 11], [2, 13]];
+  var START = { x: 2 * TS + TS / 2, y: 2 * TS + TS / 2 };
+
+  function tileCenter(c, r) { return { x: c * TS + TS / 2, y: r * TS + TS / 2 }; }
+
+  var state = {
+    mode: "title",
+    player: { x: START.x, y: START.y, r: 12, face: 1, animT: 0, invuln: 0 },
+    enemies: [],
+    torches: [],
+    key: { x: 0, y: 0, taken: false },
+    gate: { x: 0, y: 0, open: false },
+    lives: 3,
+    fuel: 100,
+    keyFound: false,
+    time: 0,
+    flicker: 0,
+    winTimer: 0,
+    nearGate: false,
+    isWall: null
+  };
+  window.state = state;
+
+  function isWallTile(cx, cy) {
+    if (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS) return true;
+    var ch = MAP[cy].charAt(cx);
+    if (ch === "#") return true;
+    if (ch === "G" && !state.gate.open) return true;
+    return false;
+  }
+  state.isWall = isWallTile;
+
+  function hitsWall(x, y, r) {
+    var c0 = Math.floor((x - r) / TS), c1 = Math.floor((x + r) / TS);
+    var r0 = Math.floor((y - r) / TS), r1 = Math.floor((y + r) / TS);
+    for (var ry = r0; ry <= r1; ry++) {
+      for (var cx = c0; cx <= c1; cx++) {
+        if (isWallTile(cx, ry)) return true;
+      }
+    }
+    return false;
+  }
+
+  function makeEnemies() {
+    return [
+      { type: "husk", x: 3 * TS + 20, y: 13 * TS + 20, r: 14, speed: 52,
+        wp: [[3, 13], [11, 13]], wi: 1, bob: 0 },
+      { type: "husk", x: 14 * TS + 20, y: 11 * TS + 20, r: 14, speed: 52,
+        wp: [[14, 11], [18, 11]], wi: 1, bob: 0 },
+      { type: "shade", x: 17 * TS + 20, y: 8 * TS + 20, r: 13, speed: 94,
+        home: [17, 8], bob: 0, aggro: 235 }
+    ];
+  }
+
+  function buildTorches() {
+    var out = [];
+    for (var i = 0; i < TORCH_TILES.length; i++) {
+      var t = TORCH_TILES[i];
+      var p = tileCenter(t[0], t[1]);
+      out.push({ x: p.x, y: p.y, r: 96, ph: i * 1.7 });
+    }
+    return out;
+  }
+
+  function findChar(ch) {
+    for (var r = 0; r < ROWS; r++) {
+      var c = MAP[r].indexOf(ch);
+      if (c >= 0) return tileCenter(c, r);
+    }
+    return { x: W / 2, y: H / 2 };
+  }
+
+  var helpOpen = false;
+  var stepAcc = 0;
+  var _uiSig = "";
+
+  function reset() {
+    state.mode = "title";
+    state.lives = 3;
+    state.fuel = 100;
+    state.keyFound = false;
+    state.time = 0;
+    state.flicker = 0;
+    state.winTimer = 0;
+    state.nearGate = false;
+    state.gate.open = false;
+    state.key.taken = false;
+    var kp = findChar("K");
+    state.key.x = kp.x; state.key.y = kp.y;
+    var gp = findChar("G");
+    state.gate.x = gp.x; state.gate.y = gp.y;
+    state.player.x = START.x;
+    state.player.y = START.y;
+    state.player.face = 1;
+    state.player.animT = 0;
+    state.player.invuln = 0;
+    state.enemies = makeEnemies();
+    state.torches = buildTorches();
+    helpOpen = false;
+    stepAcc = 0;
+    _uiSig = "";
+  }
+
+  function startGame() {
+    if (state.mode !== "title") return;
+    state.mode = "play";
+    helpOpen = false;
+    _uiSig = "";
+    startAudio();
+  }
+
+  window.game = {
+    reset: reset,
+    start: startGame,
+    state: state
+  };
+
+  /* ---------------- input ---------------- */
+  var keys = {};
+  var GAME_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    "KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyE", "KeyR", "KeyH",
+    "ShiftLeft", "ShiftRight", "Enter"];
+
+  window.addEventListener("keydown", function (e) {
+    if (GAME_KEYS.indexOf(e.code) >= 0) e.preventDefault();
+    if (e.repeat) { keys[e.code] = true; return; }
+    keys[e.code] = true;
+
+    if (state.mode === "title") {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "KeyW", "KeyA",
+           "KeyS", "KeyD", "Enter", "Space"].indexOf(e.code) >= 0) {
+        startGame();
+      }
+    }
+    if (e.code === "KeyR") { reset(); startGame(); }
+    if (e.code === "KeyH") {
+      if (state.mode === "play") { helpOpen = !helpOpen; _uiSig = ""; }
+    }
+    if (e.code === "KeyE") { tryGate(); }
+  });
+  window.addEventListener("keyup", function (e) { keys[e.code] = false; });
+
+  function tryGate() {
+    if (state.mode !== "play") return;
+    if (state.gate.open) return;
+    var p = state.player;
+    var d = Math.hypot(p.x - state.gate.x, p.y - state.gate.y);
+    if (d < 72 && state.keyFound) {
+      state.gate.open = true;
+      state.winTimer = 0;
+      play("gate");
+    }
+  }
+
+  /* ---------------- update ---------------- */
+  function stepToward(e, tx, ty, dt) {
+    var dx = tx - e.x, dy = ty - e.y;
+    var d = Math.hypot(dx, dy);
+    if (d < 0.5) return;
+    var sp = e.speed * dt;
+    var vx = dx / d * sp, vy = dy / d * sp;
+    if (!hitsWall(e.x + vx, e.y, e.r)) e.x += vx;
+    if (!hitsWall(e.x, e.y + vy, e.r)) e.y += vy;
+  }
+
+  function hitPlayer(e) {
+    var p = state.player;
+    if (p.invuln > 0) return;
+    state.lives--;
+    p.invuln = 1.4;
+    play("hit");
+    var dx = p.x - e.x, dy = p.y - e.y;
+    var d = Math.hypot(dx, dy) || 1;
+    var kx = dx / d * 40, ky = dy / d * 40;
+    if (!hitsWall(p.x + kx, p.y, p.r)) p.x += kx;
+    if (!hitsWall(p.x, p.y + ky, p.r)) p.y += ky;
+    if (state.lives <= 0) {
+      state.lives = 0;
+      state.mode = "lose";
+      play("lose");
+    }
+  }
+
+  function update(dt) {
+    state.flicker += dt;
+
+    if (state.mode !== "play") return;
+
+    state.time += dt;
+    var p = state.player;
+    if (p.invuln > 0) p.invuln -= dt;
+
+    var dx = 0, dy = 0;
+    if (keys["ArrowLeft"] || keys["KeyA"]) dx -= 1;
+    if (keys["ArrowRight"] || keys["KeyD"]) dx += 1;
+    if (keys["ArrowUp"] || keys["KeyW"]) dy -= 1;
+    if (keys["ArrowDown"] || keys["KeyS"]) dy += 1;
+
+    var sprinting = (keys["ShiftLeft"] || keys["ShiftRight"]) && state.fuel > 4;
+    var speed = sprinting ? 224 : 150;
+
+    if (dx !== 0 || dy !== 0) {
+      var m = Math.hypot(dx, dy);
+      dx /= m; dy /= m;
+      if (dx !== 0) p.face = dx > 0 ? 1 : -1;
+      var nx = p.x + dx * speed * dt;
+      var ny = p.y + dy * speed * dt;
+      if (!hitsWall(nx, p.y, p.r)) p.x = nx;
+      if (!hitsWall(p.x, ny, p.r)) p.y = ny;
+      p.animT += dt * (sprinting ? 11 : 8);
+      stepAcc += dt;
+      if (stepAcc > 0.33) { stepAcc = 0; play("step"); }
+    } else {
+      p.animT = 0;
+      stepAcc = 0;
+    }
+
+    /* torch fuel */
+    state.fuel -= (sprinting ? 2.4 : 1.1) * dt;
+    for (var i = 0; i < state.torches.length; i++) {
+      var t = state.torches[i];
+      if (Math.hypot(p.x - t.x, p.y - t.y) < 82) state.fuel += 11 * dt;
+    }
+    if (state.fuel > 100) state.fuel = 100;
+    if (state.fuel < 0) state.fuel = 0;
+    if (state.fuel <= 0) {
+      state.mode = "lose";
+      play("lose");
+      return;
+    }
+
+    /* key pickup */
+    if (!state.key.taken) {
+      if (Math.hypot(p.x - state.key.x, p.y - state.key.y) < 30) {
+        state.key.taken = true;
+        state.keyFound = true;
+        play("pickup");
+      }
+    }
+
+    /* gate proximity */
+    state.nearGate = Math.hypot(p.x - state.gate.x, p.y - state.gate.y) < 72;
+
+    /* gate opening -> victory */
+    if (state.gate.open) {
+      state.winTimer += dt;
+      if (state.winTimer > 0.55) {
+        state.mode = "win";
+        play("win");
+        return;
+      }
+    }
+
+    /* enemies */
+    for (var k = 0; k < state.enemies.length; k++) {
+      var e = state.enemies[k];
+      e.bob += dt;
+      if (e.type === "husk") {
+        var wp = e.wp[e.wi];
+        var tx = wp[0] * TS + TS / 2;
+        var ty = wp[1] * TS + TS / 2;
+        if (Math.hypot(tx - e.x, ty - e.y) < 9) {
+          e.wi = (e.wi + 1) % e.wp.length;
+        }
+        stepToward(e, tx, ty, dt);
+      } else {
+        var d2 = Math.hypot(p.x - e.x, p.y - e.y);
+        var gx, gy;
+        if (d2 < e.aggro) { gx = p.x; gy = p.y; }
+        else { gx = e.home[0] * TS + TS / 2; gy = e.home[1] * TS + TS / 2; }
+        stepToward(e, gx, gy, dt);
+      }
+      if (Math.hypot(p.x - e.x, p.y - e.y) < e.r + p.r) hitPlayer(e);
+      if (state.mode !== "play") return;
+    }
+  }
+
+  /* ---------------- render ---------------- */
+  function punch(x, y, r, strength) {
+    var g = lctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(0,0,0," + strength + ")");
+    g.addColorStop(0.45, "rgba(0,0,0," + (strength * 0.84) + ")");
+    g.addColorStop(0.78, "rgba(0,0,0," + (strength * 0.34) + ")");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    lctx.fillStyle = g;
+    lctx.beginPath();
+    lctx.arc(x, y, r, 0, Math.PI * 2);
+    lctx.fill();
+  }
+
+  function playerLightRadius() {
+    var flick = 1 + Math.sin(state.flicker * 9.1) * 0.05 + Math.sin(state.flicker * 23.7) * 0.03;
+    return (50 + state.fuel * 0.68) * flick;
+  }
+
+  function drawLighting() {
+    lctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    lctx.globalCompositeOperation = "source-over";
+    lctx.clearRect(0, 0, W, H);
+    lctx.fillStyle = "rgba(3,4,10,0.94)";
+    lctx.fillRect(0, 0, W, H);
+    lctx.globalCompositeOperation = "destination-out";
+
+    var p = state.player;
+    punch(p.x, p.y, playerLightRadius(), 1);
+
+    for (var i = 0; i < state.torches.length; i++) {
+      var t = state.torches[i];
+      var tr = t.r * (1 + Math.sin(state.flicker * 7.3 + t.ph) * 0.09);
+      punch(t.x, t.y - 6, tr, 0.95);
+    }
+    lctx.globalCompositeOperation = "source-over";
+
+    ctx.drawImage(lightCvs, 0, 0, W, H);
+  }
+
+  function drawWarm() {
+    ctx.globalCompositeOperation = "lighter";
+    var p = state.player;
+    var pr = playerLightRadius();
+    var g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, pr);
+    g.addColorStop(0, "rgba(255,172,72,0.20)");
+    g.addColorStop(0.5, "rgba(255,140,50,0.09)");
+    g.addColorStop(1, "rgba(255,120,40,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, pr, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (var i = 0; i < state.torches.length; i++) {
+      var t = state.torches[i];
+      var tr = t.r * 1.18;
+      var gg = ctx.createRadialGradient(t.x, t.y - 6, 0, t.x, t.y - 6, tr);
+      gg.addColorStop(0, "rgba(255,152,52,0.26)");
+      gg.addColorStop(0.5, "rgba(255,120,40,0.11)");
+      gg.addColorStop(1, "rgba(255,100,30,0)");
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y - 6, tr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  function heart(cx, cy, s, filled) {
+    var top = cy - s * 0.42;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + s * 0.55);
+    ctx.bezierCurveTo(cx - s * 1.0, cy - s * 0.15, cx - s * 0.45, top - s * 0.45, cx, top + s * 0.1);
+    ctx.bezierCurveTo(cx + s * 0.45, top - s * 0.45, cx + s * 1.0, cy - s * 0.15, cx, cy + s * 0.55);
+    ctx.closePath();
+    ctx.fillStyle = filled ? "#e8503a" : "rgba(110,60,55,0.35)";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = filled ? "#ffb08a" : "rgba(170,110,100,0.4)";
+    ctx.stroke();
+  }
+
+  function drawHUD() {
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+
+    for (var i = 0; i < 3; i++) heart(28 + i * 30, 20, 15, i < state.lives);
+
+    ctx.fillStyle = "rgba(8,7,6,0.72)";
+    ctx.fillRect(16, 42, 170, 14);
+    var fw = 166 * (state.fuel / 100);
+    if (fw > 0) {
+      var g2 = ctx.createLinearGradient(18, 0, 184, 0);
+      g2.addColorStop(0, "#ff5a10");
+      g2.addColorStop(0.55, "#ffab3d");
+      g2.addColorStop(1, "#ffe9b8");
+      ctx.fillStyle = g2;
+      ctx.fillRect(18, 44, fw, 10);
+    }
+    ctx.strokeStyle = "rgba(160,110,60,0.85)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(16.5, 42.5, 169, 13);
+    ctx.fillStyle = "#d8b98a";
+    ctx.font = "bold 11px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("TORCH", 194, 54);
+
+    ctx.textAlign = "right";
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = state.keyFound ? "#8ef0a0" : "#e8c07a";
+    ctx.fillText(state.keyFound ? "KEY: ACQUIRED" : "KEY: MISSING", 784, 26);
+    ctx.fillStyle = state.gate.open ? "#8ef0a0" : "#e8c07a";
+    ctx.fillText(state.gate.open ? "GATE: OPEN" : "GATE: LOCKED", 784, 46);
+
+    if (state.nearGate && !state.gate.open) {
+      ctx.textAlign = "center";
+      ctx.font = "bold 15px monospace";
+      ctx.fillStyle = state.keyFound ? "#ffe08a" : "#c08a6a";
+      ctx.fillText(state.keyFound ? "PRESS  E  TO UNLOCK THE GATE" : "THE GATE IS LOCKED \u2014 FIND THE KEY", W / 2, H - 62);
+    }
+    ctx.textAlign = "left";
+  }
+
+  function render() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#04050a";
+    ctx.fillRect(0, 0, W, H);
+
+    for (var r = 0; r < ROWS; r++) {
+      for (var c = 0; c < COLS; c++) {
+        var ch = MAP[r].charAt(c);
+        var key = ch === "#" ? "tile_wall" : "tile_floor";
+        var img = sprite(key);
+        if (img && img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, c * TS, r * TS, TS, TS);
+        } else {
+          ctx.fillStyle = ch === "#" ? "#232a3a" : "#141821";
+          ctx.fillRect(c * TS, r * TS, TS, TS);
+        }
+      }
+    }
+
+    if (state.gate.open) ctx.globalAlpha = 0.4;
+    drawEntity("prop_gate", state.gate.x, state.gate.y, 80, 80);
+    ctx.globalAlpha = 1;
+
+    for (var i = 0; i < state.torches.length; i++) {
+      var t = state.torches[i];
+      drawEntity("prop_torch", t.x, t.y - 8, 34, 46);
+    }
+
+    if (!state.key.taken) {
+      var bob = Math.sin(state.flicker * 2.4) * 3;
+      drawEntity("item_key", state.key.x, state.key.y + bob, 32, 32);
+    }
+
+    for (var k = 0; k < state.enemies.length; k++) {
+      var e = state.enemies[k];
+      if (e.type === "husk") {
+        drawEntity("enemy_husk", e.x, e.y + Math.sin(e.bob * 3) * 1.5, 46, 46);
+      } else {
+        drawEntity("enemy_shade", e.x, e.y + Math.sin(e.bob * 2.2) * 4, 44, 54);
+      }
+    }
+
+    var p = state.player;
+    var hk = "hero_idle";
+    if (p.animT > 0) hk = (Math.floor(p.animT) % 2 === 0) ? "hero_walk1" : "hero_walk2";
+    if (p.invuln > 0 && Math.floor(p.invuln * 14) % 2 === 0) ctx.globalAlpha = 0.45;
+    drawEntity(hk, p.x, p.y, 54, 54, p.face < 0);
+    ctx.globalAlpha = 1;
+
+    drawLighting();
+    drawWarm();
+    drawHUD();
+  }
+
+  /* ---------------- UI ---------------- */
+  var elTitle = document.getElementById("title");
+  var elHelp = document.getElementById("help");
+  var elEnd = document.getElementById("end");
+  var elEndTitle = document.getElementById("endTitle");
+  var elEndMsg = document.getElementById("endMsg");
+  var elHelpBtn = document.getElementById("helpBtn");
+  var elHint = document.getElementById("hint");
+
+  function syncUI() {
+    var sig = state.mode + "|" + helpOpen;
+    if (sig === _uiSig) return;
+    _uiSig = sig;
+
+    elTitle.classList.toggle("hidden", state.mode !== "title");
+    elEnd.classList.toggle("hidden", !(state.mode === "win" || state.mode === "lose"));
+    elHelp.classList.toggle("hidden", !(helpOpen && state.mode === "play"));
+    elHelpBtn.classList.toggle("hidden", state.mode !== "play");
+    elHint.classList.toggle("hidden", state.mode !== "play");
+
+    if (state.mode === "win") {
+      elEnd.className = "panel win";
+      elEndTitle.textContent = "ESCAPED";
+      elEndMsg.textContent = "You carried the flame out of the ruin. The iron gate grinds shut behind you. Press Restart (or R) to delve again.";
+    } else if (state.mode === "lose") {
+      elEnd.className = "panel lose";
+      elEndTitle.textContent = "THE DARK TAKES YOU";
+      elEndMsg.textContent = "Your torch guttered out, or the creatures found you. The ruin keeps its secrets. Press Restart (or R) to try again.";
+    } else {
+      elEnd.className = "panel hidden";
+    }
+  }
+
+  document.getElementById("beginBtn").addEventListener("click", function () { startGame(); });
+  document.getElementById("closeHelpBtn").addEventListener("click", function () {
+    helpOpen = false; _uiSig = "";
+  });
+  document.getElementById("restartBtn").addEventListener("click", function () {
+    reset(); startGame();
+  });
+  elHelpBtn.addEventListener("click", function () {
+    if (state.mode === "play") { helpOpen = !helpOpen; _uiSig = ""; }
+  });
+
+  /* ---------------- loop ---------------- */
+  var last = performance.now();
+  function loop(now) {
+    try {
+      var dt = (now - last) / 1000;
+      last = now;
+      if (!isFinite(dt) || dt < 0) dt = 0;
+      if (dt > 0.05) dt = 0.05;
+      update(dt);
+      render();
+      syncUI();
+    } catch (err) {
+      console.error("frame error", err);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  reset();
+  requestAnimationFrame(loop);
+  loadAssets();
+  loadSounds();
+})();
+</script>
+</body>
+</html>

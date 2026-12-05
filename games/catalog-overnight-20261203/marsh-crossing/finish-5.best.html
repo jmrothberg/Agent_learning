@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marsh Crossing</title>
+<style>
+  :root{ color-scheme:dark; --bg:#07131a; --fg:#e8f4f2; --panel:#12262e; --accent:#5fd08a; }
+  html,body{ margin:0; height:100%; background:radial-gradient(circle at 50% 18%, #123243, #050d12 72%); color:var(--fg);
+    font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap{ position:fixed; inset:0; display:grid; place-items:center; }
+  canvas{ background:#08171d; border-radius:14px; box-shadow:0 18px 60px #000a, 0 0 0 1px #ffffff12;
+    max-width:96vw; max-height:88vh; touch-action:none; display:block; }
+  #hud{ position:fixed; top:14px; left:50%; transform:translateX(-50%); display:flex; gap:18px;
+    background:#04121acc; border:1px solid #ffffff14; padding:8px 18px; border-radius:999px;
+    font-size:14px; letter-spacing:.02em; pointer-events:none; backdrop-filter:blur(6px);
+    font-variant-numeric:tabular-nums; z-index:15; }
+  #hud b{ color:var(--accent); }
+  #helpbar{ position:fixed; bottom:10px; left:50%; transform:translateX(-50%); font-size:12.5px;
+    opacity:.75; pointer-events:none; white-space:nowrap; z-index:15; }
+  #helpbar kbd{ background:#ffffff18; border-radius:4px; padding:1px 5px; font:inherit; }
+  .overlay{ position:fixed; inset:0; display:grid; place-items:center; background:#020a0ecc;
+    backdrop-filter:blur(6px); z-index:20; }
+  .overlay.hidden{ display:none; }
+  .card{ background:linear-gradient(180deg,#16323d,#0d2029); border:1px solid #ffffff1a;
+    padding:26px 30px; border-radius:18px; max-width:540px; text-align:center; box-shadow:0 24px 70px #000b; }
+  .card h1{ margin:0 0 6px; font-size:30px; letter-spacing:.03em; color:#a9f0c4; }
+  .card h2{ margin:0 0 10px; font-size:24px; color:#a9f0c4; }
+  .card p{ margin:8px 0; font-size:14.5px; color:#cfe6e2; }
+  .ctrls{ margin:14px 0; display:grid; gap:6px; font-size:14px; color:#d8eeea; }
+  kbd{ background:#ffffff1f; border:1px solid #ffffff2a; border-bottom-width:2px; border-radius:5px;
+    padding:1px 6px; font:inherit; font-size:13px; }
+  .warn{ color:#ffcf8a !important; font-size:13.5px !important; }
+  button{ margin-top:14px; background:linear-gradient(180deg,#6fe0a0,#3fae74); color:#06231a; border:0;
+    padding:11px 26px; border-radius:10px; font-size:16px; font-weight:700; cursor:pointer; }
+  button:hover{ filter:brightness(1.08); }
+  #errOverlay{ position:fixed; inset:auto 12px 12px 12px; max-height:26%; overflow:auto; background:#400;
+    color:#fdd; padding:8px 12px; font:12px/1.3 monospace; border-radius:6px; display:none;
+    pointer-events:none; z-index:30; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score <b id="score">0</b></span>
+  <span>Lives <b id="lives">3</b></span>
+  <span>Homes <b id="homes">0/5</b></span>
+  <span>Time <b id="time">30</b></span>
+</div>
+<div id="helpbar"><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> / <kbd>WASD</kbd> hop &middot; <kbd>Space</kbd> start &middot; <kbd>R</kbd> restart &middot; <kbd>H</kbd> help</div>
+
+<div id="title" class="overlay">
+  <div class="card">
+    <h1>Marsh Crossing</h1>
+    <p>Guide the little frog from the muddy bank, across the busy road, then hop the drifting logs and rafts to fill <b>5 lily-pad homes</b> before the timer runs out.</p>
+    <div class="ctrls">
+      <div><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> &mdash; hop one square</div>
+      <div><kbd>Space</kbd> start &middot; <kbd>R</kbd> restart &middot; <kbd>H</kbd> help</div>
+    </div>
+    <p class="warn">Cars squash you. Open water drowns you. Ride the logs!</p>
+    <button id="startBtn">Start crossing</button>
+  </div>
+</div>
+
+<div id="helpPanel" class="overlay hidden">
+  <div class="card">
+    <h2>How to play</h2>
+    <p>Reach the top row and land on an empty lily pad to fill a home. Fill all 5 to win.</p>
+    <div class="ctrls">
+      <div><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> / <kbd>WASD</kbd> &mdash; hop one square</div>
+      <div><kbd>Space</kbd> &mdash; start / resume &middot; <kbd>R</kbd> &mdash; restart</div>
+      <div><kbd>H</kbd> &mdash; close this help</div>
+    </div>
+    <p class="warn">Road: dodge the traffic. River: stay on a log, raft or turtle. The timer running out costs a life.</p>
+    <button id="helpBtn">Back to game</button>
+  </div>
+</div>
+
+<div id="modal" class="overlay hidden">
+  <div class="card">
+    <h2 id="endTitle">Game Over</h2>
+    <p id="endMsg">Final score: <b id="endScore">0</b></p>
+    <button id="restart">Play again</button>
+  </div>
+</div>
+<div id="errOverlay"></div>
+
+<script>
+(() => {
+"use strict";
+
+// ---------------- canvas / DPR ----------------
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 800, H = 600;
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+window.addEventListener("resize", fit);
+
+const errBox = document.getElementById("errOverlay");
+
+// ---------------- assets ----------------
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  frog_idle: "./game_assets/frog_idle.png",
+  frog_hop:  "./game_assets/frog_hop.png",
+  car_red:   "./game_assets/car_red.png",
+  truck_blue:"./game_assets/truck_blue.png",
+  car_yellow:"./game_assets/car_yellow.png",
+  log:       "./game_assets/log.png",
+  raft:      "./game_assets/raft.png",
+  turtle:    "./game_assets/turtle.png",
+  lily_home: "./game_assets/lily_home.png",
+  reed:      "./game_assets/reed.png"
+};
+const _spriteCache = {};
+function sprite(key){
+  if (_spriteCache[key] !== undefined){
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit){
+      const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+      let best = 0, ties = [];
+      for (const n of names){
+        const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best){ best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) hit = ties[0];
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady){ (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets(){
+  for (const [k, path] of Object.entries(PATHS)){
+    const img = new Image();
+    img.src = path;
+    ASSETS[k] = img;
+    try { await img.decode(); } catch (e) { /* labeled fallback at draw */ }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+function drawEntity(key, cx, cy, w, h, flip){
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    if (flip){
+      ctx.save(); ctx.translate(cx, cy); ctx.scale(-1, 1);
+      ctx.drawImage(img, -w/2, -h/2, w, h); ctx.restore();
+    } else {
+      ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+    }
+  } else {
+    ctx.fillStyle = "#f0f"; ctx.fillRect(cx - w/2, cy - h/2, w, h);
+    ctx.fillStyle = "#000"; ctx.font = "10px monospace";
+    ctx.fillText("MISSING:" + key, cx - w/2 + 2, cy);
+  }
+}
+
+// ---------------- sounds ----------------
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ["hop", "./game_sounds/hop.ogg", false],
+    ["splash", "./game_sounds/splash.ogg", false],
+    ["hit", "./game_sounds/hit.ogg", false],
+    ["home", "./game_sounds/home.ogg", false],
+    ["lose", "./game_sounds/lose.ogg", false],
+    ["music", "./game_sounds/music.ogg", true]
+  ];
+  for (const [n, src, loop] of entries){
+    const a = new Audio(src);
+    a.loop = loop;
+    a.volume = loop ? 0.32 : 0.6;
+    SOUNDS[n] = a;
+  }
+}
+function play(name){
+  const b = SOUNDS[name];
+  if (!b) return;
+  try {
+    if (b.loop){ b.play().catch(() => {}); return; }
+    const inst = b.cloneNode();
+    inst.volume = b.volume;
+    inst.play().catch(() => {});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio(){
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+}
+loadSounds();
+
+// ---------------- grid ----------------
+const COLS = 13, ROWS = 13;
+const cellW = W / COLS;
+const rowH = 44;
+const gridTop = 24;
+function rowY(r){ return gridTop + r * rowH + rowH / 2; }
+function colX(c){ return c * cellW + cellW / 2; }
+function colFromX(x){ return Math.max(0, Math.min(COLS - 1, Math.floor(x / cellW))); }
+
+const RIVER_ROWS = [1,2,3,4,5,6,7];
+const ROAD_ROWS  = [9,10,11];
+const ASPECT = {
+  // Rideable surfaces share a wide, consistent footprint so a raft never
+  // reads as a pencil-thin mark beside a log.
+  log: 2.95, raft: 2.95, turtle: 2.5,
+  car_red: 96/64, car_yellow: 96/64, truck_blue: 144/64
+};
+const LANE_CFG = {
+  1:  {kind:"river", dir: 1, speed: 55, count: 3, types:["log","raft","log"]},
+  2:  {kind:"river", dir:-1, speed: 78, count: 3, types:["turtle","turtle","log"]},
+  3:  {kind:"river", dir: 1, speed: 44, count: 2, types:["log","raft"]},
+  4:  {kind:"river", dir:-1, speed: 92, count: 4, types:["log","turtle","log","raft"]},
+  5:  {kind:"river", dir: 1, speed: 66, count: 3, types:["raft","log","turtle"]},
+  6:  {kind:"river", dir:-1, speed: 50, count: 3, types:["log","log","raft"]},
+  7:  {kind:"river", dir: 1, speed: 70, count: 3, types:["log","raft","turtle"]},
+  9:  {kind:"road",  dir:-1, speed: 112, count: 3, types:["car_red","car_yellow","car_red"]},
+  10: {kind:"road",  dir: 1, speed: 142, count: 2, types:["truck_blue","truck_blue"]},
+  11: {kind:"road",  dir:-1, speed: 96, count: 3, types:["car_yellow","car_red","car_yellow"]}
+};
+
+function buildLanes(){
+  const lanes = [];
+  for (let r = 0; r < ROWS; r++){
+    lanes.push({ row: r, kind: "bank", dir: 1, speed: 0, obstacles: [] });
+  }
+  for (const r in LANE_CFG){
+    const c = LANE_CFG[r];
+    const lane = { row: +r, kind: c.kind, dir: c.dir, speed: c.speed, obstacles: [] };
+    const spacing = W / c.count;
+    const h = rowH * 0.95;
+    const phase = (((+r) * 0.41 + 0.17) % 1) * spacing;
+    for (let i = 0; i < c.count; i++){
+      const type = c.types[i % c.types.length];
+      const w = h * (ASPECT[type] || 2);
+      lane.obstacles.push({
+        x: (i * spacing + spacing * 0.5 + phase) % W,
+        w: w, h: h, type: type,
+        bob: Math.random() * Math.PI * 2
+      });
+    }
+    lanes[+r] = lane;
+  }
+  return lanes;
+}
+
+// ---------------- state ----------------
+const state = {
+  phase: "title",           // title | playing | over | won
+  score: 0,
+  lives: 3,
+  homesFilled: 0,
+  homes: [false, false, false, false, false],
+  timeLeft: 30,
+  t: 0,
+  deaths: 0,
+  shake: 0,
+  flash: 0,
+  pops: [],
+  lanes: [],
+  cellW: cellW,
+  rowH: rowH,
+  rowY: rowY,
+  colX: colX,
+  player: {
+    row: 12, col: 6, x: colX(6), y: rowY(12),
+    hopT: 1, targetRow: 12,
+    hopFromX: 0, hopFromY: 0, hopToX: 0, hopToY: 0
+  }
+};
+state.lanes = buildLanes();
+window.state = state;
+
+const HOME_X = [0,1,2,3,4].map(i => cellW * (1.5 + i * 2.5));
+function nearestHome(x){
+  for (let i = 0; i < 5; i++) if (Math.abs(x - HOME_X[i]) < cellW * 0.85) return i;
+  return -1;
+}
+
+// ---------------- input ----------------
+const KEYMAP = {
+  ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right",
+  KeyW:"up", KeyS:"down", KeyA:"left", KeyD:"right",
+  Space:"act", Enter:"act"
+};
+const keys = Object.create(null);
+const pressed = Object.create(null);
+function onKey(e, down){
+  const k = KEYMAP[e.code];
+  if (!k) return;
+  if (down){
+    if (!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    e.preventDefault();
+  } else {
+    keys[k] = false;
+  }
+}
+window.addEventListener("keydown", e => onKey(e, true), { passive: false });
+window.addEventListener("keyup", e => onKey(e, false), { passive: false });
+window.addEventListener("keydown", _startAudio, { once: true });
+window.addEventListener("pointerdown", _startAudio, { once: true });
+cvs.addEventListener("pointerdown", () => { pressed.act = true; }, { passive: true });
+
+window.addEventListener("keydown", e => {
+  if (e.code === "KeyR"){ e.preventDefault(); reset(true); }
+  else if (e.code === "KeyH"){ e.preventDefault(); toggleHelp(); }
+});
+
+let helpOpen = false;
+const helpPanel = document.getElementById("helpPanel");
+function toggleHelp(){
+  helpOpen = !helpOpen;
+  helpPanel.classList.toggle("hidden", !helpOpen);
+}
+document.getElementById("helpBtn").addEventListener("click", () => { helpOpen = false; helpPanel.classList.add("hidden"); });
+
+// ---------------- game flow ----------------
+const titleEl = document.getElementById("title");
+const modalEl = document.getElementById("modal");
+const endTitleEl = document.getElementById("endTitle");
+const endMsgEl = document.getElementById("endMsg");
+const scoreEl = document.getElementById("score");
+const livesEl = document.getElementById("lives");
+const homesEl = document.getElementById("homes");
+const timeEl = document.getElementById("time");
+
+function startGame(){
+  if (state.phase !== "title") return;
+  state.phase = "playing";
+  state.timeLeft = 30;
+  titleEl.classList.add("hidden");
+  _startAudio();
+}
+document.getElementById("startBtn").addEventListener("click", startGame);
+
+function respawn(){
+  const p = state.player;
+  p.row = 12; p.col = 6;
+  p.x = colX(6); p.y = rowY(12);
+  p.hopT = 1; p.targetRow = 12;
+  state.timeLeft = 30;
+}
+
+function loseLife(msg, snd){
+  state.lives--;
+  state.deaths++;
+  state.shake = 1;
+  state.flash = 1;
+  play(snd || "splash");
+  respawn();
+  if (state.lives <= 0){
+    state.lives = 0;
+    gameOver(msg);
+  }
+}
+
+function gameOver(msg){
+  state.phase = "over";
+  endTitleEl.textContent = "Game Over";
+  endMsgEl.innerHTML = "Final score: <b>" + state.score + "</b><br><span style='opacity:.8'>" + (msg || "") + "</span>";
+  modalEl.classList.remove("hidden");
+  play("lose");
+}
+
+function winGame(){
+  state.phase = "won";
+  endTitleEl.textContent = "Every Home Filled!";
+  endMsgEl.innerHTML = "Final score: <b>" + state.score + "</b>";
+  modalEl.classList.remove("hidden");
+  play("home");
+}
+
+function reset(autostart){
+  state.score = 0;
+  state.lives = 3;
+  state.homesFilled = 0;
+  state.homes = [false, false, false, false, false];
+  state.timeLeft = 30;
+  state.t = 0;
+  state.deaths = 0;
+  state.lanes = buildLanes();
+  respawn();
+  state.player.hopT = 1;
+  modalEl.classList.add("hidden");
+  helpOpen = false;
+  helpPanel.classList.add("hidden");
+  errBox.style.display = "none";
+  if (autostart){
+    state.phase = "playing";
+    titleEl.classList.add("hidden");
+    _startAudio();
+  } else {
+    state.phase = "title";
+    titleEl.classList.remove("hidden");
+  }
+  last = performance.now();
+}
+window.game = { reset: reset };
+document.getElementById("restart").addEventListener("click", () => reset(true));
+
+// ---------------- hop logic ----------------
+function tryHop(dr, dc){
+  const p = state.player;
+  if (state.phase !== "playing") return;
+  if (p.hopT < 1){
+    // Complete any in-flight hop instantly instead of returning early, so a
+    // hop left mid-flight can never permanently swallow input (control lock).
+    p.hopT = 1;
+    p.row = p.targetRow;
+    p.col = colFromX(p.hopToX);
+    p.x = p.hopToX;
+    p.y = p.hopToY;
+  }
+  let nr = p.row, nc = p.col, tx;
+  if (dr !== 0){
+    nr = p.row + dr;
+    if (nr < 0 || nr > ROWS - 1) return;
+    nc = colFromX(p.x);
+    tx = p.x;
+  } else if (dc !== 0){
+    nc = p.col + dc;
+    nr = p.row;
+    if (nc < 0 || nc > COLS - 1){
+      // Bounded banks: the frog STOPS at the edge instead of wrapping to the
+      // far side. Return without consuming the hop so the very next press in
+      // the opposite direction moves immediately (never trapped at an edge).
+      return;
+    }
+    tx = colX(nc);
+  } else return;
+  p.col = nc;
+  p.hopFromX = p.x; p.hopFromY = p.y;
+  p.hopToX = tx; p.hopToY = rowY(nr);
+  p.targetRow = nr;
+  p.hopT = 0;
+  play("hop");
+}
+
+function updateHop(dt){
+  const p = state.player;
+  if (p.hopT >= 1) return;
+  p.hopT += dt / 0.16;
+  if (p.hopT >= 1){
+    p.hopT = 1;
+    p.row = p.targetRow;
+    p.col = colFromX(p.hopToX);
+    p.x = p.hopToX;
+    p.y = p.hopToY;
+    onLand();
+  } else {
+    const t = p.hopT;
+    p.x = p.hopFromX + (p.hopToX - p.hopFromX) * t;
+    p.y = p.hopFromY + (p.hopToY - p.hopFromY) * t - Math.sin(Math.PI * t) * 16;
+  }
+}
+
+function onLand(){
+  const p = state.player;
+  if (p.row === 0) checkGoal();
+}
+
+function checkGoal(){
+  const p = state.player;
+  const idx = nearestHome(p.x);
+  if (idx >= 0 && !state.homes[idx]){
+    state.homes[idx] = true;
+    state.homesFilled++;
+    state.score += 100;
+    state.pops.push({ x: p.x, y: rowY(0), t: 0, text: "+100" });
+    play("home");
+    if (state.homesFilled >= 5){ winGame(); return; }
+    respawn();
+  } else {
+    loseLife("You missed the lily pad!", "splash");
+  }
+}
+
+// ---------------- lanes ----------------
+function updateLanes(dt){
+  for (const lane of state.lanes){
+    if (!lane) continue;
+    for (const o of lane.obstacles){
+      o.x += lane.dir * lane.speed * dt;
+      if (lane.dir > 0 && o.x - o.w/2 > W) o.x = -o.w/2;
+      if (lane.dir < 0 && o.x + o.w/2 < 0) o.x = W + o.w/2;
+    }
+  }
+}
+
+function updateSafety(dt){
+  const p = state.player;
+  if (p.hopT < 1) return;
+  const lane = state.lanes[p.row];
+  if (!lane) return;
+  if (lane.kind === "road"){
+    for (const o of lane.obstacles){
+      if (Math.abs(p.x - o.x) < o.w * 0.5 + 14){
+        loseLife("Squashed on the road!", "hit");
+        return;
+      }
+    }
+  } else if (lane.kind === "river"){
+    let on = null;
+    for (const o of lane.obstacles){
+      if (Math.abs(p.x - o.x) < o.w * 0.5 - 6){ on = o; break; }
+    }
+    if (on){
+      p.x += lane.dir * lane.speed * dt;
+      p.col = colFromX(p.x);
+      if (p.x < -cellW * 0.5 || p.x > W + cellW * 0.5){
+        loseLife("Swept downstream!", "splash");
+      }
+    } else {
+      loseLife("Splash! Into the marsh.", "splash");
+    }
+  }
+}
+
+// ---------------- update ----------------
+function update(dt){
+  state.t += dt;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 2.6);
+  if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 2.2);
+  for (const pop of state.pops) pop.t += dt;
+  if (state.pops.length) state.pops = state.pops.filter(pop => pop.t < 1);
+  if (helpOpen) return;
+  updateLanes(dt);
+
+  if (state.phase === "title"){
+    if (pressed.up || pressed.down || pressed.left || pressed.right || pressed.act) startGame();
+  }
+
+  // Never leave the player without a control surface: after game over or a
+  // win, any hop key (or Space/Enter) starts a fresh crossing immediately.
+  // Do NOT return here — fall through so the SAME keypress also performs the
+  // hop, otherwise the restart consumes the input and control looks dead.
+  if (state.phase === "over" || state.phase === "won"){
+    if (pressed.up || pressed.down || pressed.left || pressed.right || pressed.act){
+      reset(true);
+    }
+  }
+
+  if (state.phase === "playing"){
+    if (pressed.up) tryHop(-1, 0);
+    else if (pressed.down) tryHop(1, 0);
+    else if (pressed.left) tryHop(0, -1);
+    else if (pressed.right) tryHop(0, 1);
+
+    updateHop(dt);
+    updateSafety(dt);
+
+    if (state.phase === "playing"){
+      state.timeLeft -= dt;
+      if (state.timeLeft <= 0){
+        state.timeLeft = 30;
+        loseLife("Out of time!", "lose");
+      }
+    }
+  }
+}
+
+// ---------------- draw ----------------
+function drawBackground(){
+  // top bank (row 0)
+  let g = ctx.createLinearGradient(0, gridTop, 0, gridTop + rowH);
+  g.addColorStop(0, "#16301c"); g.addColorStop(1, "#2b5531");
+  ctx.fillStyle = g; ctx.fillRect(0, gridTop, W, rowH);
+
+  // water rows 1..7
+  const wy = gridTop + rowH, wh = rowH * 7;
+  g = ctx.createLinearGradient(0, wy, 0, wy + wh);
+  g.addColorStop(0, "#0a2f3c"); g.addColorStop(0.45, "#10495a"); g.addColorStop(1, "#0a2f3c");
+  ctx.fillStyle = g; ctx.fillRect(0, wy, W, wh);
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(150,225,235,0.10)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 44; i++){
+    const yy = wy + ((i * 13 + state.t * 14) % wh);
+    const xx = (i * 97 + Math.sin(state.t * 0.8 + i) * 34 + W) % W;
+    ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + 24, yy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // median row 8
+  const my = gridTop + rowH * 8;
+  g = ctx.createLinearGradient(0, my, 0, my + rowH);
+  g.addColorStop(0, "#3b3524"); g.addColorStop(1, "#4a422c");
+  ctx.fillStyle = g; ctx.fillRect(0, my, W, rowH);
+
+  // road rows 9..11
+  const ry = gridTop + rowH * 9, rh = rowH * 3;
+  g = ctx.createLinearGradient(0, ry, 0, ry + rh);
+  g.addColorStop(0, "#232329"); g.addColorStop(0.5, "#2c2c34"); g.addColorStop(1, "#232329");
+  ctx.fillStyle = g; ctx.fillRect(0, ry, W, rh);
+  ctx.save();
+  ctx.strokeStyle = "rgba(240,230,180,0.30)";
+  ctx.lineWidth = 3; ctx.setLineDash([22, 20]);
+  for (let i = 1; i < 3; i++){
+    const yy = ry + rowH * i;
+    ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(W, yy); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "rgba(240,230,180,0.45)";
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, ry + 1.5); ctx.lineTo(W, ry + 1.5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, ry + rh - 1.5); ctx.lineTo(W, ry + rh - 1.5); ctx.stroke();
+  ctx.restore();
+
+  // start bank row 12
+  const sy = gridTop + rowH * 12;
+  g = ctx.createLinearGradient(0, sy, 0, sy + rowH);
+  g.addColorStop(0, "#2b5531"); g.addColorStop(1, "#16301c");
+  ctx.fillStyle = g; ctx.fillRect(0, sy, W, rowH);
+}
+
+const REED_X = [26, 148, 302, 468, 622, 764];
+function drawReeds(){
+  for (const x of REED_X){
+    drawEntity("reed", x, rowY(0) + 4, 34, rowH * 1.15);
+    drawEntity("reed", x + 16, rowY(12) - 2, 34, rowH * 1.15);
+  }
+}
+
+function drawHomes(){
+  const y = rowY(0);
+  for (let i = 0; i < 5; i++){
+    const x = HOME_X[i];
+    const filled = state.homes[i];
+    ctx.save();
+    if (filled){ ctx.shadowColor = "#ffe27a"; ctx.shadowBlur = 20; }
+    drawEntity("lily_home", x, y, cellW * 1.45, rowH * 0.98);
+    ctx.restore();
+    if (filled){
+      ctx.save();
+      ctx.globalAlpha = 0.55; ctx.strokeStyle = "#ffe27a"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(x, y, cellW * 0.52, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+// Readable rideable surfaces: every log / raft / turtle gets a solid deck
+// drawn at its EXACT collision bounds (the same bounds updateSafety uses),
+// with a bright rim so the landing zone is judgeable before hopping.
+const SURFACE_STYLE = {
+  log:    { fill:"#4e3620", edge:"#d0a469", hi:"#f0d3a0" },
+  raft:   { fill:"#6a4526", edge:"#f0c583", hi:"#ffe3b0" },
+  turtle: { fill:"#2c5738", edge:"#8ed79c", hi:"#c2f0ca" }
+};
+function roundRectPath(x, y, w, h, r){
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+function drawSurfaceDeck(o, y){
+  const st = SURFACE_STYLE[o.type] || SURFACE_STYLE.log;
+  const x = o.x - o.w / 2, top = y - o.h / 2;
+  const r = Math.min(14, o.h * 0.32);
+  ctx.save();
+  // drop shadow so the surface floats above the water
+  ctx.globalAlpha = 0.4; ctx.fillStyle = "#000";
+  roundRectPath(x + 2, top + 4, o.w, o.h, r); ctx.fill();
+  ctx.globalAlpha = 1;
+  // solid deck body drawn at the EXACT collision bounds
+  roundRectPath(x, top, o.w, o.h, r);
+  ctx.fillStyle = st.fill; ctx.fill();
+  // plank seams across the deck
+  ctx.save();
+  roundRectPath(x, top, o.w, o.h, r); ctx.clip();
+  ctx.strokeStyle = st.edge; ctx.globalAlpha = 0.3; ctx.lineWidth = 1.5;
+  for (let px = x + 14; px < x + o.w; px += 16){
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, top + o.h); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.restore();
+}
+// Crisp rim drawn ON TOP of the sprite so the landing footprint is always
+// readable no matter how the source art is padded.
+function drawSurfaceEdge(o, y){
+  const st = SURFACE_STYLE[o.type] || SURFACE_STYLE.log;
+  const x = o.x - o.w / 2, top = y - o.h / 2;
+  const r = Math.min(14, o.h * 0.32);
+  ctx.save();
+  roundRectPath(x, top, o.w, o.h, r);
+  ctx.strokeStyle = st.edge; ctx.lineWidth = 3; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + r, top + 2.5);
+  ctx.lineTo(x + o.w - r, top + 2.5);
+  ctx.strokeStyle = st.hi; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+}
+function drawObstacles(){
+  for (const lane of state.lanes){
+    if (!lane) continue;
+    const y = rowY(lane.row);
+    for (const o of lane.obstacles){
+      const bob = lane.kind === "river" ? Math.sin(state.t * 2.2 + o.bob) * 2.5 : 0;
+      if (lane.kind === "river"){
+        drawSurfaceDeck(o, y + bob);
+        // Draw the rideable art CLIPPED to the exact landing deck and
+        // overscanned so thin source art (rafts, logs) still fills the whole
+        // footprint the player can actually land on — no more pencil-thin
+        // marks inside the outlined backing.
+        const img = sprite(o.type);
+        if (img && img.complete && img.naturalWidth > 0){
+          const dx = o.x - o.w / 2, dtop = y + bob - o.h / 2;
+          const rr = Math.min(14, o.h * 0.32);
+          ctx.save();
+          roundRectPath(dx, dtop, o.w, o.h, rr); ctx.clip();
+          const dw = o.w * 1.2, dh = o.h * 2.4;
+          ctx.drawImage(img, o.x - dw / 2, (y + bob) - dh / 2, dw, dh);
+          ctx.restore();
+        } else {
+          drawEntity(o.type, o.x, y + bob, o.w, o.h, lane.dir < 0);
+        }
+        drawSurfaceEdge(o, y + bob);
+      } else {
+        drawEntity(o.type, o.x, y + bob, o.w, o.h, lane.dir < 0);
+      }
+    }
+  }
+}
+
+function drawPlayer(){
+  const p = state.player;
+  const key = p.hopT < 1 ? "frog_hop" : "frog_idle";
+  const w = cellW * 0.95, h = rowH * 0.95;
+  ctx.save();
+  ctx.globalAlpha = 0.28; ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.ellipse(p.x, rowY(p.row) + rowH * 0.30, w * 0.30, h * 0.13, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  drawEntity(key, p.x, p.y, w, h);
+}
+
+function drawPops(){
+  if (!state.pops.length) return;
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.font = "bold 20px system-ui, sans-serif";
+  for (const pop of state.pops){
+    ctx.globalAlpha = Math.max(0, 1 - pop.t);
+    ctx.fillStyle = "#ffe27a";
+    ctx.fillText(pop.text, pop.x, pop.y - pop.t * 30);
+  }
+  ctx.restore();
+}
+
+function drawVignette(){
+  const g = ctx.createRadialGradient(W/2, H/2, H * 0.34, W/2, H/2, H * 0.88);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+function draw(){
+  ctx.clearRect(0, 0, W, H);
+  // Impact feedback: a short decaying screen shake on every lost life.
+  const sh = state.shake;
+  ctx.save();
+  if (sh > 0){
+    const mag = sh * 9;
+    ctx.translate((Math.random() * 2 - 1) * mag, (Math.random() * 2 - 1) * mag);
+  }
+  drawBackground();
+  drawReeds();
+  drawHomes();
+  drawObstacles();
+  drawPlayer();
+  ctx.restore();
+  // Red flash overlay on damage, drawn outside the shake so it stays put.
+  if (state.flash > 0){
+    ctx.save();
+    ctx.globalAlpha = state.flash * 0.42;
+    ctx.fillStyle = "#ff3b3b";
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  drawPops();
+  drawVignette();
+}
+
+// ---------------- loop ----------------
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+    scoreEl.textContent = state.score;
+    livesEl.textContent = state.lives;
+    homesEl.textContent = state.homesFilled + "/5";
+    timeEl.textContent = Math.max(0, Math.ceil(state.timeLeft));
+  } catch (err){
+    console.error("game crashed:", err);
+    errBox.textContent = "crash: " + (err && err.message || err);
+    errBox.style.display = "block";
+  } finally {
+    for (const k in pressed) pressed[k] = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body></html>

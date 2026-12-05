@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Citadel Leap</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#07090f; color:#e7ecff;
+    font:16px/1.45 system-ui,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0d1220; border-radius:10px; box-shadow:0 18px 60px #000c, 0 0 0 1px #2b3a5c inset;
+    max-width:98vw; max-height:92vh; touch-action:none; display:block; }
+  .overlay { position:fixed; inset:0; display:grid; place-items:center; z-index:20; }
+  #title { background:radial-gradient(ellipse at 50% 40%, #101a33ee, #05070cf7 70%); }
+  .card { background:linear-gradient(180deg,#16203a,#0e1526); border:1px solid #33456e;
+    padding:26px 34px; border-radius:16px; text-align:center; max-width:640px;
+    box-shadow:0 24px 80px #000b, 0 0 0 1px #4a6ba8 inset; }
+  h1 { margin:0 0 4px; font-size:40px; letter-spacing:5px; font-weight:800;
+    background:linear-gradient(180deg,#ffe6a8,#e0a13c 60%,#9a5f18);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    text-shadow:0 2px 0 #00000055; }
+  .sub { color:#8fa6cf; font-size:13px; letter-spacing:2px; text-transform:uppercase; margin-bottom:16px; }
+  .obj { color:#c9d8f5; font-size:15px; margin:0 0 16px; }
+  .keys { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; text-align:left;
+    font-size:14px; color:#a9bcdd; margin:0 auto 18px; max-width:420px; }
+  .keys b { color:#ffd98a; font-family:ui-monospace,monospace; font-size:13px;
+    background:#1d2846; border:1px solid #3a4f7d; border-radius:6px; padding:2px 8px;
+    display:inline-block; text-align:center; min-width:74px; }
+  .go { color:#ffe6a8; font-size:15px; letter-spacing:1px; animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.55} 50%{opacity:1} }
+  #helpbar { position:fixed; bottom:10px; left:50%; transform:translateX(-50%);
+    background:#0a1120cc; border:1px solid #2b3a5c; border-radius:10px;
+    padding:6px 14px; font-size:12.5px; color:#9db2d6; letter-spacing:.4px;
+    pointer-events:none; white-space:nowrap; z-index:10; }
+  #helpbar b { color:#ffd98a; font-family:ui-monospace,monospace; }
+  #helpfull { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:#0d1526f2; border:1px solid #3a4f7d; border-radius:14px; padding:20px 26px;
+    z-index:30; box-shadow:0 20px 70px #000c; }
+  #helpfull h3 { margin:0 0 12px; color:#ffd98a; letter-spacing:2px; font-size:16px; }
+  #endcard { display:none; background:#05070cd0; }
+  #endcard h2 { margin:0 0 8px; font-size:34px; letter-spacing:4px; }
+  #endcard p { color:#a9bcdd; margin:4px 0; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
+
+<div id="title" class="overlay">
+  <div class="card">
+    <h1>CITADEL LEAP</h1>
+    <div class="sub">A Dungeon Run in Four Rooms</div>
+    <p class="obj">Climb the citadel. Leap the gaps, catch the ledges, dodge the traps,
+      cut down the skeleton guard, and reach the great door in the fourth hall.</p>
+    <div class="keys">
+      <span><b>A / D</b> or <b>&larr; &rarr;</b></span><span>Run left and right</span>
+      <span><b>Space</b></span><span>Jump</span>
+      <span><b>W</b> or <b>&uarr;</b></span><span>Climb up from a ledge hang</span>
+      <span><b>S</b> or <b>&darr;</b></span><span>Drop from a ledge hang</span>
+      <span><b>J</b> or <b>X</b></span><span>Sword strike</span>
+      <span><b>H</b></span><span>Show / hide controls</span>
+      <span><b>R</b></span><span>Restart the run</span>
+    </div>
+    <div class="go">Press SPACE or ENTER to begin</div>
+  </div>
+</div>
+
+<div id="helpfull">
+  <h3>CONTROLS</h3>
+  <div class="keys">
+    <span><b>A / D</b> or <b>&larr; &rarr;</b></span><span>Run left and right</span>
+    <span><b>Space</b></span><span>Jump</span>
+    <span><b>W</b> or <b>&uarr;</b></span><span>Climb up from a ledge hang</span>
+    <span><b>S</b> or <b>&darr;</b></span><span>Drop from a ledge hang</span>
+    <span><b>J</b> or <b>X</b></span><span>Sword strike</span>
+    <span><b>H</b></span><span>Close this panel</span>
+    <span><b>R</b></span><span>Restart the run</span>
+  </div>
+</div>
+
+<div id="helpbar"><b>&larr;&rarr;</b> run &nbsp;·&nbsp; <b>Space</b> jump &nbsp;·&nbsp; <b>&uarr;</b> climb &nbsp;·&nbsp; <b>&darr;</b> drop &nbsp;·&nbsp; <b>J</b> sword &nbsp;·&nbsp; <b>H</b> help</div>
+
+<div id="endcard" class="overlay">
+  <div class="card">
+    <h2 id="endTitle">Victory</h2>
+    <p id="endMsg">You reached the heart of the citadel.</p>
+    <p id="endStats">Score: 0</p>
+    <p class="go" style="margin-top:14px">Press R to run it again</p>
+  </div>
+</div>
+
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d", { willReadFrequently: true });
+const W = 960, H = 540;
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+fit();
+addEventListener("resize", fit);
+
+/* ---------------- ASSETS ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  hero_idle: './game_assets/hero_idle.png',
+  hero_run1: './game_assets/hero_run1.png',
+  hero_run2: './game_assets/hero_run2.png',
+  hero_jump: './game_assets/hero_jump.png',
+  hero_hang: './game_assets/hero_hang.png',
+  hero_land: './game_assets/hero_land.png',
+  hero_climb: './game_assets/hero_climb.png',
+  hero_attack: './game_assets/hero_attack.png',
+  foe_idle: './game_assets/foe_idle.png',
+  foe_walk: './game_assets/foe_walk.png',
+  foe_attack: './game_assets/foe_attack.png',
+  prop_spikes: './game_assets/prop_spikes.png',
+  prop_torch: './game_assets/prop_torch.png',
+  prop_door: './game_assets/prop_door.png',
+  bg_crypt: './game_assets/bg_crypt.png',
+  bg_hall: './game_assets/bg_hall.png',
+  bg_bridge: './game_assets/bg_bridge.png'
+};
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    const hit = names.find(n => norm(n) === want) ||
+                names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets() {
+  const entries = Object.entries(PATHS);
+  await Promise.all(entries.map(async ([name, src]) => {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name); }
+  }));
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+/* ---------------- SOUNDS ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['jump', './game_sounds/jump.ogg', false],
+    ['sword', './game_sounds/sword.ogg', false],
+    ['hurt', './game_sounds/hurt.ogg', false],
+    ['pickup', './game_sounds/pickup.ogg', false],
+    ['win', './game_sounds/win.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop; a.volume = loop ? 0.35 : 0.6;
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+function play(name) {
+  const base = SOUNDS[name]; if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(()=>{});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+window.addEventListener("keydown", _startAudio, { once: true });
+window.addEventListener("pointerdown", _startAudio, { once: true });
+
+/* ---------------- ROOM DATA ---------------- */
+const ROOMS = [
+  { name: 'The Crypt', bg: 'bg_crypt',
+    platforms: [
+      { x: 0, y: 470, w: 900, h: 70 },
+      { x: 1050, y: 470, w: 1150, h: 70 },
+      { x: 700, y: 360, w: 180, h: 24 },
+      { x: 1250, y: 370, w: 200, h: 24 },
+      { x: 1560, y: 300, w: 180, h: 24 }
+    ],
+    spikes: [ { x: 1360, y: 440, w: 96 }, { x: 1720, y: 440, w: 96 } ],
+    saws: [ { x: 1600, y: 415, r: 26, ax: 1560, bx: 1660, spd: 105, dir: 1 } ],
+    foes: [ { x: 1300, y: 414, x0: 1160, x1: 1500 } ],
+    torches: [ { x: 300, y: 280 }, { x: 880, y: 280 }, { x: 1620, y: 220 } ],
+    door: { x: 2050, y: 350, w: 90, h: 120 }
+  },
+  { name: 'The Hall of Banners', bg: 'bg_hall',
+    platforms: [
+      { x: 0, y: 470, w: 600, h: 70 },
+      { x: 740, y: 470, w: 400, h: 70 },
+      { x: 1280, y: 470, w: 920, h: 70 },
+      { x: 380, y: 350, w: 160, h: 24 },
+      { x: 960, y: 340, w: 150, h: 24 },
+      { x: 1600, y: 330, w: 170, h: 24 }
+    ],
+    spikes: [ { x: 1420, y: 440, w: 96 }, { x: 1780, y: 440, w: 96 } ],
+    saws: [ { x: 950, y: 410, r: 24, ax: 900, bx: 1000, spd: 120, dir: 1 } ],
+    foes: [ { x: 1350, y: 414, x0: 1300, x1: 1650 }, { x: 1880, y: 414, x0: 1720, x1: 2020 } ],
+    torches: [ { x: 240, y: 280 }, { x: 800, y: 280 }, { x: 1500, y: 280 } ],
+    door: { x: 2050, y: 350, w: 90, h: 120 }
+  },
+  { name: 'The Shattered Bridge', bg: 'bg_bridge',
+    platforms: [
+      { x: 0, y: 470, w: 420, h: 70 },
+      { x: 560, y: 430, w: 200, h: 24 },
+      { x: 860, y: 380, w: 200, h: 24 },
+      { x: 1160, y: 440, w: 200, h: 24 },
+      { x: 1460, y: 390, w: 220, h: 24 },
+      { x: 1780, y: 470, w: 420, h: 70 }
+    ],
+    spikes: [ { x: 1850, y: 440, w: 96 } ],
+    saws: [ { x: 1010, y: 350, r: 22, ax: 975, bx: 1055, spd: 130, dir: 1 },
+            { x: 1300, y: 350, r: 22, ax: 1270, bx: 1340, spd: 110, dir: -1 } ],
+    foes: [ { x: 1950, y: 414, x0: 1810, x1: 2020 } ],
+    torches: [ { x: 180, y: 280 }, { x: 640, y: 300 }, { x: 1520, y: 260 } ],
+    door: { x: 2050, y: 350, w: 90, h: 120 }
+  },
+  { name: 'The Citadel Heart', bg: 'bg_hall',
+    platforms: [
+      { x: 0, y: 470, w: 800, h: 70 },
+      { x: 940, y: 470, w: 1260, h: 70 },
+      { x: 820, y: 380, w: 100, h: 24 },
+      { x: 1200, y: 340, w: 180, h: 24 },
+      { x: 1560, y: 400, w: 180, h: 24 }
+    ],
+    spikes: [ { x: 1010, y: 440, w: 96 }, { x: 1330, y: 440, w: 96 } ],
+    saws: [ { x: 1200, y: 415, r: 22, ax: 1150, bx: 1260, spd: 120, dir: 1 } ],
+    foes: [ { x: 1450, y: 414, x0: 1360, x1: 1620 }, { x: 1820, y: 414, x0: 1700, x1: 2000 } ],
+    torches: [ { x: 200, y: 280 }, { x: 1000, y: 280 }, { x: 1700, y: 280 } ],
+    door: { x: 2050, y: 350, w: 90, h: 120 }
+  }
+];
+const ROOM_W = 2200;
+
+/* ---------------- STATE ---------------- */
+const GRAV = 1900, RUN = 285, JUMP = 690;
+
+const state = {
+  mode: 'title',
+  frame: 0,
+  roomIndex: 0,
+  hp: 3, maxHp: 3,
+  score: 0,
+  time: 0,
+  camera: { x: 0 },
+  foes: [],
+  saws: [],
+  shake: 0,
+  particles: [],
+  helpOpen: false,
+  player: {
+    x: 60, y: 414, w: 34, h: 56, vx: 0, vy: 0,
+    onGround: true, face: 1, state: 'idle',
+    attackTimer: 0, climbTimer: 0, landTimer: 0, invuln: 0,
+    hang: null, hangSide: 'left', climb: null
+  }
+};
+window.state = state;
+state.ledges = ROOMS[0].platforms.filter(pl => pl.h <= 30).map(pl => ({ x: pl.x, y: pl.y, w: pl.w, h: pl.h, front: true, grabX: pl.x, grabY: pl.y, frontEdgeY: pl.y }));
+state.worldWidth = ROOM_W;
+window.__poseSprite = (name) => heroKey({ state: name });
+
+/* ---------------- INPUT ---------------- */
+const keys = Object.create(null);
+const just = Object.create(null);
+const KEYMAP = {
+  ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+  KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right',
+  Space: 'act', KeyJ: 'atk', KeyX: 'atk', KeyH: 'help', KeyR: 'restart',
+  Enter: 'start', KeyP: 'pause'
+};
+const BLOCK = ['up', 'down', 'left', 'right', 'act', 'atk', 'start'];
+
+addEventListener("keydown", e => {
+  const k = KEYMAP[e.code];
+  if (!k) return;
+  if (BLOCK.includes(k)) e.preventDefault();
+  if (!keys[k]) just[k] = true;
+  keys[k] = true;
+
+  if (k === 'help') {
+    state.helpOpen = !state.helpOpen;
+    document.getElementById('helpfull').style.display = state.helpOpen ? 'block' : 'none';
+  }
+  if (state.mode === 'title' && (k === 'act' || k === 'start' || k === 'up' || k === 'down' || k === 'left' || k === 'right' || k === 'atk')) {
+    startGame();
+  } else if ((state.mode === 'win' || state.mode === 'lose') && (k === 'restart' || k === 'act' || k === 'start')) {
+    startGame();
+  } else if (state.mode === 'play' && k === 'restart') {
+    startGame();
+  }
+}, { passive: false });
+
+addEventListener("keyup", e => {
+  const k = KEYMAP[e.code];
+  if (k) keys[k] = false;
+}, { passive: false });
+
+cvs.addEventListener('pointerdown', () => {
+  if (state.mode === 'title') startGame();
+  else if (state.mode === 'play') just.atk = true;
+});
+
+/* ---------------- HELPERS ---------------- */
+function overlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+function rectOverlap(a, b) { return overlap(a, b); }
+
+/* ---------------- GAME FLOW ---------------- */
+function loadRoom(i) {
+  state.roomIndex = i;
+  const room = ROOMS[i];
+  state.foes = room.foes.map(f => ({
+    x: f.x, y: f.y, w: 36, h: 56, x0: f.x0, x1: f.x1,
+    dir: -1, state: 'idle', atkTimer: 0, hitDone: false, dead: false, t: 0
+  }));
+  state.saws = room.saws.map(s => ({ x: s.x, y: s.y, r: s.r, ax: s.ax, bx: s.bx, spd: s.spd, dir: s.dir }));
+  const p = state.player;
+  p.x = 60; p.y = 414; p.vx = 0; p.vy = 0; p.onGround = true; p.face = 1;
+  p.hang = null; p.climb = null; p.attackTimer = 0; p.climbTimer = 0; p.landTimer = 0; p.invuln = 1.0;
+  p.state = 'idle';
+  state.ledges = room.platforms.filter(pl => pl.h <= 30).map(pl => ({ x: pl.x, y: pl.y, w: pl.w, h: pl.h, front: true, grabX: pl.x, grabY: pl.y, frontEdgeY: pl.y }));
+  state.camera.x = 0;
+}
+
+function startGame() {
+  state.mode = 'play';
+  state.hp = 3;
+  state.score = 0;
+  state.time = 0;
+  state.helpOpen = false;
+  document.getElementById('title').style.display = 'none';
+  document.getElementById('endcard').style.display = 'none';
+  document.getElementById('helpfull').style.display = 'none';
+  loadRoom(0);
+}
+
+function endGame(win) {
+  state.mode = win ? 'win' : 'lose';
+  document.getElementById('endTitle').textContent = win ? 'CITADEL CLEARED' : 'YOU HAVE FALLEN';
+  document.getElementById('endMsg').textContent = win
+    ? 'You reached the heart of the citadel.'
+    : 'The dungeon claims another challenger.';
+  document.getElementById('endStats').textContent =
+    'Score: ' + state.score + '   ·   Time: ' + state.time.toFixed(1) + 's';
+  document.getElementById('endcard').style.display = 'grid';
+  if (win) play('win');
+}
+
+window.game = { reset: startGame, start: startGame };
+
+/* ---------------- DAMAGE ---------------- */
+function hurt(srcX) {
+  const p = state.player;
+  if (p.invuln > 0 || state.mode !== 'play') return;
+  state.hp -= 1;
+  p.invuln = 1.25;
+  p.hang = null;
+  p.vx = ((p.x + p.w / 2) < srcX) ? -270 : 270;
+  p.vy = -270;
+  p.onGround = false;
+  state.shake = 11;
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 90 + Math.random() * 190;
+    state.particles.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90,
+      life: 0.45 + Math.random() * 0.3, maxLife: 0.75, color: '#ff6a4a', size: 3 + Math.random() * 3 });
+  }
+  play('hurt');
+  if (state.hp <= 0) { state.hp = 0; endGame(false); }
+}
+
+function pitFall() {
+  const p = state.player;
+  if (p.invuln > 0) return;
+  state.hp -= 1;
+  play('hurt');
+  if (state.hp <= 0) { state.hp = 0; endGame(false); return; }
+  p.x = 60; p.y = 414; p.vx = 0; p.vy = 0; p.onGround = true;
+  p.hang = null; p.invuln = 1.3;
+  state.camera.x = 0;
+}
+
+/* ---------------- UPDATE ---------------- */
+function update(dt) {
+  state.frame++;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 55);
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const pt = state.particles[i];
+    pt.life -= dt;
+    if (pt.life <= 0) { state.particles.splice(i, 1); continue; }
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+    pt.vy += (pt.grav === undefined ? 900 : pt.grav) * dt;
+    pt.vx *= 0.985;
+  }
+  if (state.mode !== 'play') return;
+  state.time += dt;
+
+  const room = ROOMS[state.roomIndex];
+  const p = state.player;
+
+  if (p.invuln > 0) p.invuln -= dt;
+  if (p.attackTimer > 0) p.attackTimer -= dt;
+  if (p.climbTimer > 0) p.climbTimer -= dt;
+  if (p.landTimer > 0) p.landTimer -= dt;
+
+  /* ---- climb ascent branch (animated, distinct from hang) ---- */
+  if (p.climb) {
+    p.vx = 0; p.vy = 0;
+    p.climb.t += dt;
+    const k = Math.min(1, p.climb.t / p.climb.dur);
+    const e = k * k * (3 - 2 * k);
+    p.y = p.climb.fromY + (p.climb.toY - p.climb.fromY) * e;
+    p.x = p.climb.fromX + (p.climb.toX - p.climb.fromX) * e;
+    if (k >= 1) {
+      p.y = p.climb.toY; p.x = p.climb.toX;
+      p.climb = null; p.onGround = true; p.vy = 0; p.vx = 0;
+    }
+  } else if (p.hang) {
+    p.vx = 0; p.vy = 0;
+    if (just.up || just.act) {
+      const pl = p.hang;
+      const toY = pl.y - p.h;
+      const toX = (p.hangSide === 'left') ? pl.x + 6 : pl.x + pl.w - p.w - 6;
+      p.climb = { fromY: p.y, toY, fromX: p.x, toX, t: 0, dur: 0.36 };
+      p.hang = null; p.onGround = false;
+      play('jump');
+    } else if (just.down || just.left || just.right) {
+      p.hang = null;
+      p.y += 10;
+      p.vx = just.left ? -170 : just.right ? 170 : ((p.hangSide === 'left') ? -130 : 130);
+      p.vy = 60;
+    }
+  } else {
+    /* ---- horizontal ---- */
+    let ax = 0;
+    if (keys.left) ax -= 1;
+    if (keys.right) ax += 1;
+    if (ax !== 0) p.face = ax;
+    const targetVx = ax * RUN;
+    const lerp = p.onGround ? Math.min(1, dt * 18) : Math.min(1, dt * 6);
+    p.vx += (targetVx - p.vx) * lerp;
+
+    /* ---- jump ---- */
+    if (just.act && p.onGround) {
+      p.vy = -JUMP; p.onGround = false; play('jump');
+    }
+    /* ---- attack ---- */
+    if (just.atk && p.attackTimer <= 0) {
+      p.attackTimer = 0.30; play('sword');
+    }
+
+    /* ---- gravity ---- */
+    p.vy += GRAV * dt;
+    if (p.vy > 1500) p.vy = 1500;
+
+    const prevVy = p.vy;
+
+    /* ---- integrate X ---- */
+    p.x += p.vx * dt;
+    for (const pl of room.platforms) {
+      if (overlap(p, pl)) {
+        if (p.vx > 0) p.x = pl.x - p.w;
+        else if (p.vx < 0) p.x = pl.x + pl.w;
+        p.vx = 0;
+      }
+    }
+    if (p.x < 0) { p.x = 0; p.vx = 0; }
+    if (p.x + p.w > ROOM_W) { p.x = ROOM_W - p.w; p.vx = 0; }
+
+    /* ---- integrate Y ---- */
+    const prevFeet = p.y + p.h;
+    p.y += p.vy * dt;
+    p.onGround = false;
+    for (const pl of room.platforms) {
+      if (overlap(p, pl)) {
+        if (p.vy > 0) {
+          p.y = pl.y - p.h; p.vy = 0; p.onGround = true;
+          if (prevVy > 420) p.landTimer = 0.18;
+        } else if (p.vy < 0) {
+          p.y = pl.y + pl.h; p.vy = 0;
+        }
+      }
+    }
+
+    /* ---- ledge grab: catch the lit lip while falling ---- */
+    if (!p.onGround && p.vy > 0 && !p.hang && p.attackTimer <= 0) {
+      for (const pl of room.platforms) {
+        if (pl.h > 30) continue;
+        if (prevFeet <= pl.y + 6) continue;          // came from above -> that's a landing
+        if (p.y < pl.y - 34 || p.y > pl.y + 26) continue;
+        if (p.y + p.h < pl.y + 12) continue;         // body must hang below the lip
+        const cx = p.x + p.w / 2;
+        if (cx < pl.x - 30 || cx > pl.x + pl.w + 30) continue;
+        const side = (cx < pl.x + pl.w / 2) ? 'left' : 'right';
+        p.hang = pl; p.hangSide = side;
+        p.x = side === 'left' ? pl.x - p.w + 4 : pl.x + pl.w - 4;
+        p.y = pl.y + 2;
+        p.vx = 0; p.vy = 0; p.onGround = false;
+        break;
+      }
+    }
+
+    /* ---- pit ---- */
+    if (p.y > 700) pitFall();
+  }
+
+  /* ---- pose ---- */
+  if (p.attackTimer > 0) p.state = 'attack';
+  else if (p.climb) p.state = 'climb';
+  else if (p.hang) p.state = 'hang';
+  else if (p.climbTimer > 0) p.state = 'climb';
+  else if (p.landTimer > 0 && p.onGround) p.state = 'land';
+  else if (!p.onGround) p.state = (p.vy < 0) ? 'jump' : 'fall';
+  else if (Math.abs(p.vx) > 25) p.state = 'run';
+  else p.state = 'idle';
+
+  /* ---- saws ---- */
+  for (const s of state.saws) {
+    s.x += s.dir * s.spd * dt;
+    if (s.x > s.bx) { s.x = s.bx; s.dir = -1; }
+    if (s.x < s.ax) { s.x = s.ax; s.dir = 1; }
+  }
+
+  /* ---- foes ---- */
+  for (const f of state.foes) {
+    if (f.dead) continue;
+    f.t += dt;
+    const dx = (p.x + p.w / 2) - (f.x + f.w / 2);
+    const dy = Math.abs((p.y + p.h / 2) - (f.y + f.h / 2));
+
+    if (f.atkTimer > 0) {
+      f.atkTimer -= dt;
+      f.state = 'attack';
+      if (!f.hitDone && f.atkTimer < 0.30 && f.atkTimer > 0.12 && Math.abs(dx) < 64 && dy < 74) {
+        f.hitDone = true;
+        hurt(f.x + f.w / 2);
+      }
+    } else if (Math.abs(dx) < 250 && dy < 90) {
+      f.dir = dx > 0 ? 1 : -1;
+      if (Math.abs(dx) < 54) {
+        f.atkTimer = 0.55; f.hitDone = false; f.state = 'attack';
+      } else {
+        f.x += f.dir * 92 * dt; f.state = 'walk';
+      }
+    } else {
+      f.x += f.dir * 55 * dt; f.state = 'walk';
+      if (f.x < f.x0) { f.x = f.x0; f.dir = 1; }
+      if (f.x + f.w > f.x1) { f.x = f.x1 - f.w; f.dir = -1; }
+    }
+    if (f.x < 0) f.x = 0;
+    if (f.x + f.w > ROOM_W) f.x = ROOM_W - f.w;
+
+    /* sword hit on foe */
+    if (p.attackTimer > 0.05 && p.attackTimer < 0.26) {
+      const hx = p.face > 0 ? p.x + p.w - 4 : p.x - 44;
+      if (rectOverlap({ x: hx, y: p.y + 4, w: 48, h: 46 }, f)) {
+        f.dead = true;
+        state.score += 100;
+        state.shake = 6;
+        for (let i = 0; i < 14; i++) {
+          const a = Math.random() * Math.PI * 2, sp = 70 + Math.random() * 210;
+          state.particles.push({ x: f.x + f.w / 2, y: f.y + f.h / 2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
+            life: 0.5 + Math.random() * 0.35, maxLife: 0.85, color: i % 3 === 0 ? '#ffe6a8' : '#9fe8ff', size: 2 + Math.random() * 3 });
+        }
+        state.particles.push({ x: f.x + f.w / 2, y: f.y + 6, vx: 0, vy: -60, grav: 0,
+          life: 0.9, maxLife: 0.9, text: '+100', color: '#ffe6a8', size: 16 });
+        play('pickup');
+      }
+    }
+  }
+
+  /* ---- hazards ---- */
+  for (const s of room.spikes) {
+    if (rectOverlap(p, { x: s.x, y: s.y, w: s.w, h: 30 })) hurt(s.x + s.w / 2);
+  }
+  for (const s of state.saws) {
+    const dx = (p.x + p.w / 2) - s.x;
+    const dy = (p.y + p.h / 2) - s.y;
+    if (dx * dx + dy * dy < (s.r + 24) * (s.r + 24)) hurt(s.x);
+  }
+
+  /* ---- door ---- */
+  const d = room.door;
+  if (rectOverlap(p, { x: d.x, y: d.y, w: d.w, h: d.h })) {
+    if (state.roomIndex < ROOMS.length - 1) {
+      state.score += 50;
+      play('pickup');
+      loadRoom(state.roomIndex + 1);
+    } else {
+      endGame(true);
+    }
+  }
+
+  /* ---- camera ---- */
+  const targetCam = Math.max(0, Math.min(ROOM_W - W, p.x + p.w / 2 - W / 2));
+  state.camera.x += (targetCam - state.camera.x) * Math.min(1, dt * 8);
+}
+
+/* ---------------- DRAW ---------------- */
+function drawSprite(key, cx, bottom, w, h, flip) {
+  const img = sprite(key);
+  ctx.save();
+  if (flip) { ctx.translate(cx, 0); ctx.scale(-1, 1); ctx.translate(-cx, 0); }
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - w / 2, bottom - h, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(cx - w / 2, bottom - h, w, h);
+    ctx.fillStyle = '#000';
+    ctx.font = '10px monospace';
+    ctx.fillText('MISSING ' + key, cx - w / 2 + 2, bottom - h + 12);
+  }
+  ctx.restore();
+}
+
+function heroKey(p) {
+  switch (p.state) {
+    case 'attack': return 'hero_attack';
+    case 'hang': return 'hero_hang';
+    case 'climb': return 'hero_climb';
+    case 'land': return 'hero_land';
+    case 'jump': case 'fall': return 'hero_jump';
+    case 'run': return (Math.floor(state.frame / 6) % 2 === 0) ? 'hero_run1' : 'hero_run2';
+    default: return 'hero_idle';
+  }
+}
+
+function drawGrabMarker(gx, gy) {
+  const pulse = 0.55 + 0.45 * Math.sin(state.frame * 0.12 + gx * 0.05);
+  const g = ctx.createRadialGradient(gx, gy, 2, gx, gy, 36);
+  g.addColorStop(0, 'rgba(150,240,255,' + (0.80 * pulse) + ')');
+  g.addColorStop(0.5, 'rgba(120,220,255,' + (0.32 * pulse) + ')');
+  g.addColorStop(1, 'rgba(120,230,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(gx, gy, 36, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(215,250,255,' + (0.95 * pulse) + ')';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(gx, gy, 9, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = 'rgba(235,255,255,' + (0.92 * pulse) + ')';
+  ctx.beginPath();
+  ctx.moveTo(gx, gy - 5);
+  ctx.lineTo(gx - 5, gy + 4);
+  ctx.lineTo(gx + 5, gy + 4);
+  ctx.closePath(); ctx.fill();
+}
+
+function drawPlatform(pl, cam) {
+  const x = pl.x - cam, y = pl.y;
+  const g = ctx.createLinearGradient(0, y, 0, y + pl.h);
+  g.addColorStop(0, '#4a5f88');
+  g.addColorStop(0.12, '#33456b');
+  g.addColorStop(0.6, '#212c47');
+  g.addColorStop(1, '#111827');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, pl.w, pl.h);
+  ctx.fillStyle = '#8fb2e0';
+  ctx.fillRect(x, y, pl.w, 3);
+  ctx.fillStyle = 'rgba(255,220,150,0.16)';
+  ctx.fillRect(x, y + 3, pl.w, 2);
+  ctx.strokeStyle = 'rgba(0,0,0,0.30)';
+  ctx.lineWidth = 1;
+  for (let bx = x + 44; bx < x + pl.w; bx += 44) {
+    ctx.beginPath(); ctx.moveTo(bx, y + 5); ctx.lineTo(bx, y + pl.h - 3); ctx.stroke();
+  }
+  if (pl.h > 40) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+    for (let by = y + 26; by < y + pl.h; by += 26) {
+      ctx.beginPath(); ctx.moveTo(x, by); ctx.lineTo(x + pl.w, by); ctx.stroke();
+    }
+  }
+  if (pl.h <= 30) {
+    const lip = ctx.createLinearGradient(0, y - 3, 0, y + 9);
+    lip.addColorStop(0, 'rgba(255,244,205,0.98)');
+    lip.addColorStop(0.45, '#ffcf7a');
+    lip.addColorStop(1, 'rgba(255,170,80,0.12)');
+    ctx.fillStyle = lip;
+    ctx.fillRect(x, y - 3, pl.w, 10);
+    ctx.fillStyle = '#fff6d8';
+    ctx.fillRect(x, y - 3, pl.w, 2);
+    ctx.fillStyle = 'rgba(120,220,255,0.60)';
+    ctx.fillRect(x, y + 7, pl.w, 2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y - 3.5, pl.w - 1, 12);
+    drawGrabMarker(x + 3, y + 1);
+    drawGrabMarker(x + pl.w - 3, y + 1);
+  }
+  ctx.fillStyle = '#080c15';
+  ctx.fillRect(x, y + pl.h - 4, pl.w, 4);
+}
+
+function draw() {
+  const room = ROOMS[state.roomIndex];
+  const cam = state.camera.x;
+  const p = state.player;
+
+  ctx.clearRect(0, 0, W, H);
+
+  ctx.save();
+  if (state.shake > 0.2) {
+    const s = state.shake;
+    ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+  }
+
+  /* background with parallax */
+  const bg = sprite(room.bg);
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    const px = -cam * 0.25;
+    for (let i = 0; i < 2; i++) ctx.drawImage(bg, px + i * 1080, 0, 1080, H);
+  } else {
+    ctx.fillStyle = '#141c30';
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.fillStyle = 'rgba(6,9,20,0.42)';
+  ctx.fillRect(0, 0, W, H);
+
+  /* torches (glow behind gameplay) */
+  for (const t of room.torches) {
+    const tx = t.x - cam;
+    if (tx < -160 || tx > W + 160) continue;
+    const flick = 0.85 + 0.15 * Math.sin(state.frame * 0.13 + t.x);
+    const g = ctx.createRadialGradient(tx + 24, t.y + 34, 6, tx + 24, t.y + 34, 130 * flick);
+    g.addColorStop(0, 'rgba(255,178,72,0.34)');
+    g.addColorStop(0.5, 'rgba(255,140,50,0.13)');
+    g.addColorStop(1, 'rgba(255,120,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(tx + 24, t.y + 34, 130 * flick, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* platforms */
+  for (const pl of room.platforms) {
+    if (pl.x - cam > W + 60 || pl.x + pl.w - cam < -60) continue;
+    drawPlatform(pl, cam);
+  }
+
+  /* torches */
+  for (const t of room.torches) {
+    const tx = t.x - cam;
+    if (tx < -100 || tx > W + 100) continue;
+    drawSprite('prop_torch', tx + 24, t.y + 66, 48, 66, false);
+  }
+
+  /* door */
+  const d = room.door;
+  const dx = d.x - cam;
+  if (dx > -160 && dx < W + 160) {
+    const dg = ctx.createRadialGradient(dx + d.w / 2, d.y + d.h / 2, 10, dx + d.w / 2, d.y + d.h / 2, 150);
+    dg.addColorStop(0, 'rgba(120,220,255,0.30)');
+    dg.addColorStop(1, 'rgba(120,220,255,0)');
+    ctx.fillStyle = dg;
+    ctx.beginPath(); ctx.arc(dx + d.w / 2, d.y + d.h / 2, 150, 0, Math.PI * 2); ctx.fill();
+    drawSprite('prop_door', dx + d.w / 2, d.y + d.h, d.w + 20, d.h + 16, false);
+  }
+
+  /* spikes */
+  for (const s of room.spikes) {
+    const sx = s.x - cam;
+    if (sx > W + 80 || sx + s.w < -80) continue;
+    drawSprite('prop_spikes', sx + s.w / 2, s.y + 30, s.w, 34, false);
+  }
+
+  /* saws */
+  for (const s of state.saws) {
+    const sx = s.x - cam;
+    if (sx < -80 || sx > W + 80) continue;
+    ctx.save();
+    ctx.translate(sx, s.y);
+    ctx.rotate(state.frame * 0.16 * s.dir);
+    ctx.fillStyle = '#8d9bb5';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const rr = (i % 2 === 0) ? s.r : s.r * 0.7;
+      ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#2b3448';
+    ctx.beginPath(); ctx.arc(0, 0, s.r * 0.32, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  /* foes */
+  for (const f of state.foes) {
+    if (f.dead) continue;
+    const fx = f.x - cam;
+    if (fx < -140 || fx > W + 140) continue;
+    let key = 'foe_idle';
+    if (f.state === 'attack') key = 'foe_attack';
+    else if (f.state === 'walk') key = 'foe_walk';
+    drawSprite(key, fx + f.w / 2, f.y + f.h + 4, 92, 96, f.dir > 0);
+  }
+
+  /* player */
+  const pcx = p.x + p.w / 2 - cam;
+  if (p.invuln > 0 && Math.floor(state.frame / 4) % 2 === 0) {
+    ctx.globalAlpha = 0.45;
+  }
+  if (p.state === 'hang' && p.hang) {
+    const lipY = p.hang.y;
+    const sway = Math.sin(state.frame * 0.09) * 0.05;
+    ctx.save();
+    ctx.translate(pcx, lipY);
+    ctx.rotate(sway);
+    ctx.translate(-pcx, -lipY);
+    ctx.fillStyle = 'rgba(120,220,255,0.20)';
+    ctx.beginPath(); ctx.ellipse(pcx, lipY + 8, 30, 11, 0, 0, Math.PI * 2); ctx.fill();
+    drawSprite('hero_hang', pcx, lipY + 94, 96, 100, p.face < 0);
+    ctx.restore();
+  } else if (p.state === 'climb') {
+    drawSprite('hero_climb', pcx, p.y + p.h + 4, 96, 100, p.face < 0);
+  } else {
+    drawSprite(heroKey(p), pcx, p.y + p.h + 4, 96, 100, p.face < 0);
+  }
+  ctx.globalAlpha = 1;
+
+  /* attack arc */
+  if (p.attackTimer > 0.05) {
+    const a = 1 - (p.attackTimer / 0.30);
+    ctx.save();
+    ctx.globalAlpha = 0.55 * (1 - a);
+    ctx.strokeStyle = '#bfe6ff';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    const cx = pcx + (p.face > 0 ? 26 : -26);
+    const cy = p.y + p.h / 2;
+    ctx.arc(cx, cy, 42, p.face > 0 ? -0.9 : Math.PI - 0.9, p.face > 0 ? 0.9 : Math.PI + 0.9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* particles + floating score */
+  for (const pt of state.particles) {
+    const px = pt.x - cam, k = Math.max(0, pt.life / pt.maxLife);
+    ctx.globalAlpha = k;
+    if (pt.text) {
+      ctx.fillStyle = pt.color;
+      ctx.font = 'bold ' + pt.size + 'px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pt.text, px, pt.y);
+    } else {
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(px - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  /* vignette */
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.34, W / 2, H / 2, H * 0.92);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.62)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  /* HUD */
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,13,26,0.72)';
+  ctx.fillRect(12, 12, 250, 46);
+  ctx.strokeStyle = 'rgba(120,160,220,0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(12.5, 12.5, 249, 45);
+
+  for (let i = 0; i < state.maxHp; i++) {
+    const hx = 26 + i * 26, hy = 24;
+    ctx.fillStyle = i < state.hp ? '#e8543f' : '#333c52';
+    ctx.beginPath();
+    ctx.moveTo(hx + 8, hy + 16);
+    ctx.bezierCurveTo(hx - 4, hy + 6, hx + 1, hy - 3, hx + 8, hy + 4);
+    ctx.bezierCurveTo(hx + 15, hy - 3, hx + 20, hy + 6, hx + 8, hy + 16);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ffe6a8';
+  ctx.font = 'bold 15px system-ui,sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SCORE ' + state.score, 118, 34);
+  ctx.fillStyle = '#8fa6cf';
+  ctx.font = '11px system-ui,sans-serif';
+  ctx.fillText('ROOM ' + (state.roomIndex + 1) + '/' + ROOMS.length + '  ·  ' + room.name.toUpperCase(), 118, 50);
+  ctx.restore();
+
+  /* help hint during play */
+  if (state.mode === 'play') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(200,220,255,0.55)';
+    ctx.font = '12px system-ui,sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('H — controls', W - 18, 30);
+    ctx.restore();
+  }
+}
+
+/* ---------------- LOOP ---------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch (err) {
+    console.error('game crashed:', err);
+  }
+  for (const k in just) just[k] = false;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body></html>

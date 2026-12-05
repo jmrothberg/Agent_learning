@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Belt Drifter</title>
+<style>
+  :root { color-scheme: dark; --bg:#05060f; --fg:#e7ecff; --panel:#141a3a;
+          --accent:#3b62ff; --cyan:#5ff; --amber:#fa4; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#05060f; border-radius:12px; box-shadow:0 10px 40px #000a, 0 0 60px #1a2a6a55;
+    max-width:96vw; max-height:90vh; touch-action:none; }
+  #hud { position:fixed; top:12px; left:12px; background:#0008; padding:8px 14px;
+    border-radius:8px; pointer-events:none; font-variant-numeric:tabular-nums;
+    letter-spacing:.5px; }
+  #hud span { margin-right:16px; }
+  #hud b { color:var(--cyan); }
+  #help { position:fixed; bottom:12px; left:12px; right:12px; opacity:.82; font-size:13px;
+    pointer-events:none; text-align:center; text-shadow:0 1px 3px #000;
+    color:#bcd0ff; }
+  #help kbd { background:#1c2450; border:1px solid #33406e; border-radius:4px;
+    padding:1px 6px; font:12px monospace; color:#dfe8ff; }
+  #intro { position:fixed; inset:0; display:grid; place-items:center;
+    background:radial-gradient(circle at 50% 40%, #0a1230cc, #04060fdd);
+    backdrop-filter:blur(3px); z-index:20; }
+  #intro .card { background:linear-gradient(160deg,#141a3a,#0c1030);
+    padding:30px 38px; border-radius:16px; text-align:center;
+    box-shadow:0 20px 70px #000c, 0 0 0 1px #2a3a7a inset; max-width:460px; }
+  #intro h1 { margin:0 0 6px; font-size:34px; letter-spacing:3px;
+    color:#dff; text-shadow:0 0 18px #4ff8, 0 0 6px #4ff; }
+  #intro .sub { color:#9fb2e8; margin:0 0 18px; font-size:14px; letter-spacing:1px; }
+  #intro .obj { color:#cfe0ff; margin:0 0 18px; font-size:14px; line-height:1.6; }
+  #intro .ctrls { display:grid; grid-template-columns:1fr 1fr; gap:8px 20px;
+    font-size:13px; color:#b9c8f0; text-align:left; margin:0 auto 20px; max-width:340px; }
+  #intro .ctrls kbd { background:#1c2450; border:1px solid #33406e; border-radius:4px;
+    padding:1px 7px; font:12px monospace; color:#dfe8ff; }
+  #intro .go { color:var(--cyan); font-size:15px; letter-spacing:1px;
+    animation:pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.5;} 50%{opacity:1;} }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000a; backdrop-filter:blur(4px); z-index:15; }
+  #modal .card { background:var(--panel); padding:26px 32px; border-radius:14px;
+    text-align:center; box-shadow:0 20px 60px #000a; min-width:260px; }
+  #modal h2 { margin:0 0 8px; color:#ff6b8a; letter-spacing:2px; }
+  #pauseTag { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:#000c; padding:14px 26px; border-radius:10px; display:none;
+    font-size:24px; letter-spacing:4px; pointer-events:none; color:var(--cyan); }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace;
+    border-radius:6px; display:none; pointer-events:none; z-index:30; }
+  button { background:var(--accent); color:#fff; border:0; padding:10px 20px;
+    border-radius:8px; font-size:15px; cursor:pointer; letter-spacing:1px; }
+  button:hover { filter:brightness(1.12); }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score: <b id="score">0</b></span>
+  <span>Lives: <b id="lives">3</b></span>
+  <span>Wave: <b id="wave">1</b></span>
+</div>
+<div id="help">Rotate <kbd>←</kbd><kbd>→</kbd> · Thrust <kbd>↑</kbd> · Fire <kbd>Space</kbd> · Pause <kbd>P</kbd> · Restart <kbd>R</kbd> · Help <kbd>H</kbd></div>
+<div id="pauseTag">PAUSED</div>
+<div id="intro"><div class="card">
+  <h1>BELT DRIFTER</h1>
+  <p class="sub">A VECTOR ASTEROID RUN</p>
+  <p class="obj">Pilot your ship through a wraparound asteroid belt.<br>
+     Blast the drifting rocks — they split into smaller pieces.<br>
+     Survive the waves. Don't get hit.</p>
+  <div class="ctrls">
+    <div>Rotate</div><div><kbd>←</kbd> <kbd>→</kbd></div>
+    <div>Thrust</div><div><kbd>↑</kbd> / <kbd>W</kbd></div>
+    <div>Fire</div><div><kbd>Space</kbd></div>
+    <div>Pause / Restart</div><div><kbd>P</kbd> / <kbd>R</kbd></div>
+  </div>
+  <p class="go">Press any key or click to launch</p>
+</div></div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">GAME OVER</h2>
+  <p>Final score: <b id="endScore">0</b></p>
+  <button id="restart">Play again</button>
+</div></div>
+<div id="errOverlay"></div>
+<script>
+(() => {
+  "use strict";
+
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const W = 800, H = 600;
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const waveEl  = document.getElementById("wave");
+  const modal   = document.getElementById("modal");
+  const endTitle = document.getElementById("endTitle");
+  const endScoreEl = document.getElementById("endScore");
+  const pauseTag = document.getElementById("pauseTag");
+  const introEl = document.getElementById("intro");
+  const helpEl  = document.getElementById("help");
+  const errBox  = document.getElementById("errOverlay");
+
+  // ---- DPR scaling -----------------------------------------------------
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width  = W * dpr;
+    cvs.height = H * dpr;
+    cvs.style.width  = W + "px";
+    cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // ---- Asset loader ----------------------------------------------------
+  const ASSETS = {};
+  const PATHS = {
+    ship: "./game_assets/ship.png",
+    rock_large: "./game_assets/rock_large.png",
+    rock_medium: "./game_assets/rock_medium.png",
+    rock_small: "./game_assets/rock_small.png",
+    nebula: "./game_assets/nebula.png",
+  };
+  let _assetsReady = false;
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+    return img || null;
+  }
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn("asset failed", name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+  }
+
+  // ---- Sound loader ----------------------------------------------------
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ["laser", "./game_sounds/laser.ogg", false],
+      ["explosion", "./game_sounds/explosion.ogg", false],
+      ["thrust", "./game_sounds/thrust.ogg", true],
+      ["hit", "./game_sounds/hit.ogg", false],
+      ["music", "./game_sounds/music.ogg", true],
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src);
+      a.loop = loop;
+      a.volume = name === "music" ? 0.35 : (name === "thrust" ? 0.3 : 0.5);
+      SOUNDS[name] = a;
+    }
+  }
+  loadSounds();
+  function play(name) {
+    const base = SOUNDS[name]; if (!base) return;
+    if (base.loop) { base.play().catch(() => {}); return; }
+    try { const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(() => {}); } catch (e) {}
+  }
+  let _audioStarted = false;
+  function startMusic() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+  }
+  let thrustAudioOn = false;
+  function updateThrustAudio(on) {
+    const t = SOUNDS.thrust; if (!t) return;
+    if (on && !thrustAudioOn) { t.play().catch(() => {}); thrustAudioOn = true; }
+    else if (!on && thrustAudioOn) { try { t.pause(); } catch (e) {} thrustAudioOn = false; }
+  }
+
+  // ---- State -----------------------------------------------------------
+  const state = {
+    score: 0, lives: 3, wave: 1, over: false, started: false, paused: false, t: 0,
+    fireCd: 0,
+    player: { x: W / 2, y: H / 2, vx: 0, vy: 0, angle: -Math.PI / 2, r: 13, invuln: 0, thrusting: false },
+    rocks: [], bullets: [], particles: [], stars: [],
+  };
+  window.state = state;
+
+  const SCORE_BY_SIZE = { 3: 20, 2: 50, 1: 100 };
+  const RADIUS_BY_SIZE = { 3: 42, 2: 26, 1: 15 };
+
+  // ---- Stars -----------------------------------------------------------
+  function makeStars() {
+    state.stars = [];
+    for (let i = 0; i < 150; i++) {
+      state.stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        r: Math.random() * 1.3 + 0.3, z: Math.random() * 0.6 + 0.4,
+        ph: Math.random() * 6.283, hue: Math.random() < 0.15 ? "#a9c4ff" : "#eaf2ff",
+      });
+    }
+  }
+
+  // ---- Rocks -----------------------------------------------------------
+  // Every rock gets its OWN cached irregular silhouette (8-13 jittered
+  // vertices) so no two rocks share an outline. Built once at spawn,
+  // never per frame (that would flicker and burn CPU).
+  const ROCK_RIMS = ["#9fe9ff", "#bfe4ff", "#8fd0ff", "#d6f2ff", "#a8c8ff"];
+  function makeRockVerts() {
+    const n = 9 + Math.floor(Math.random() * 6);          // 9..14 vertices
+    const verts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (Math.random() - 0.5) * (Math.PI / n) * 1.5;
+      verts.push({ a, r: 0.42 + Math.random() * 0.58 });   // 0.42..1.00
+    }
+    // Force two deep notches and two sharp peaks so every outline is
+    // unmistakably ragged (never a rounded token) and no two match.
+    const idx = [];
+    for (let i = 0; i < n; i++) idx.push(i);
+    for (let i = idx.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = idx[i]; idx[i] = idx[j]; idx[j] = t;
+    }
+    verts[idx[0]].r = 0.34 + Math.random() * 0.10;
+    verts[idx[1]].r = 0.36 + Math.random() * 0.10;
+    verts[idx[2]].r = 0.94 + Math.random() * 0.06;
+    verts[idx[3]].r = 0.92 + Math.random() * 0.08;
+    return verts;
+  }
+  function spawnRock(x, y, size) {
+    const r = RADIUS_BY_SIZE[size];
+    const spd = (4 - size) * 22 + 18 + Math.random() * 20;
+    const a = Math.random() * Math.PI * 2;
+    let spin = (Math.random() - 0.5) * 3.2;
+    if (Math.abs(spin) < 0.6) spin = spin < 0 ? -0.6 : 0.6;   // always visibly spinning
+    return {
+      x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+      r, size, ang: Math.random() * 6.283, spin,
+      verts: makeRockVerts(),
+      rim: ROCK_RIMS[Math.floor(Math.random() * ROCK_RIMS.length)],
+      tint: 0.32 + Math.random() * 0.3,
+    };
+  }
+  function spawnWave() {
+    const n = Math.min(3 + state.wave, 10);
+    for (let i = 0; i < n; i++) {
+      let x, y, tries = 0;
+      do { x = Math.random() * W; y = Math.random() * H; tries++; }
+      while (tries < 25 && Math.hypot(x - state.player.x, y - state.player.y) < 170);
+      state.rocks.push(spawnRock(x, y, 3));
+    }
+  }
+
+  // ---- Particles -------------------------------------------------------
+  function spawnBurst(x, y, count, color) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 40 + Math.random() * 220;
+      state.particles.push({
+        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.4 + Math.random() * 0.5, max: 0.9,
+        size: 1 + Math.random() * 2.5, color: color || "#ffb347",
+      });
+    }
+  }
+
+  // ---- Reset / new game ------------------------------------------------
+  function reset(started) {
+    state.score = 0; state.lives = 3; state.wave = 1;
+    state.over = false; state.paused = false; state.t = 0; state.fireCd = 0;
+    state.player.x = W / 2; state.player.y = H / 2;
+    state.player.vx = 0; state.player.vy = 0;
+    state.player.angle = -Math.PI / 2; state.player.invuln = 2.2;
+    state.player.thrusting = false;
+    state.rocks.length = 0; state.bullets.length = 0; state.particles.length = 0;
+    state.started = started !== false;
+    if (state.started) { introEl.style.display = "none"; startMusic(); }
+    modal.style.display = "none";
+    errBox.style.display = "none"; errBox.textContent = "";
+    updateThrustAudio(false);
+    spawnWave();
+  }
+  window.game = { reset: () => reset(true), start: () => reset(true), state };
+
+  // ---- Input -----------------------------------------------------------
+  const KEYMAP = {
+    ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+    KeyW: "up", KeyS: "down", KeyA: "left", KeyD: "right",
+    Space: "act", Enter: "act", KeyP: "pause", Escape: "pause",
+    KeyR: "restart", KeyH: "help",
+  };
+  const keys = Object.create(null);
+  const pressed = Object.create(null);
+  function onKey(e, down) {
+    // Any key relaunches after game over so control is never permanently lost.
+    if (down && state.over) { reset(true); return; }
+    if (down && !state.started) { state.started = true; introEl.style.display = "none"; startMusic(); }
+    const k = KEYMAP[e.code];
+    if (!k) return;
+    if (down) {
+      if (!keys[k]) pressed[k] = true;
+      keys[k] = true;
+      e.preventDefault();
+    } else {
+      keys[k] = false;
+    }
+  }
+  window.addEventListener("keydown", e => onKey(e, true), { passive: false });
+  window.addEventListener("keyup", e => onKey(e, false), { passive: false });
+  cvs.addEventListener("pointerdown", () => {
+    if (!state.started) { state.started = true; introEl.style.display = "none"; startMusic(); }
+    pressed.act = true;
+  }, { passive: true });
+  window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; updateThrustAudio(false); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { for (const k in keys) keys[k] = false; updateThrustAudio(false); } });
+
+  document.getElementById("restart").addEventListener("click", () => reset(true));
+
+  // ---- Fire ------------------------------------------------------------
+  function fire() {
+    const p = state.player;
+    const nx = Math.cos(p.angle), ny = Math.sin(p.angle);
+    state.bullets.push({
+      x: p.x + nx * p.r * 1.4, y: p.y + ny * p.r * 1.4,
+      vx: nx * 560 + p.vx * 0.3, vy: ny * 560 + p.vy * 0.3,
+      r: 2.6, life: 0.9,
+    });
+    play("laser");
+  }
+
+  // ---- Rock destruction ------------------------------------------------
+  function destroyRock(idx) {
+    const rk = state.rocks[idx];
+    if (!rk) return;
+    state.score += SCORE_BY_SIZE[rk.size] || 10;
+    spawnBurst(rk.x, rk.y, 12 + rk.size * 4, rk.size === 3 ? "#ffcf6b" : "#ffb347");
+    // angular debris shards flung outward so the breakup reads clearly
+    for (let i = 0; i < 6 + rk.size * 3; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 70 + Math.random() * 190;
+      state.particles.push({
+        x: rk.x, y: rk.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.35 + Math.random() * 0.35, max: 0.7, rot: a,
+        size: 1.6 + Math.random() * 2.2, color: "#ffd27a", shard: true,
+      });
+    }
+    play("explosion");
+    if (rk.size > 1) {
+      for (let i = 0; i < 2; i++) {
+        const nr = spawnRock(rk.x, rk.y, rk.size - 1);
+        const a = Math.random() * Math.PI * 2;
+        const sp = 55 + Math.random() * 55;
+        nr.vx = Math.cos(a) * sp; nr.vy = Math.sin(a) * sp;
+        // fragments get their own ragged outline, rim colour and spin so
+        // they never look like the parent or like starfield dots
+        nr.verts = makeRockVerts();
+        nr.rim = ROCK_RIMS[Math.floor(Math.random() * ROCK_RIMS.length)];
+        nr.spin = (Math.random() < 0.5 ? -1 : 1) * (0.9 + Math.random() * 2.2);
+        nr.ang = Math.random() * 6.283;
+        state.rocks.push(nr);
+      }
+    }
+    state.rocks.splice(idx, 1);
+  }
+
+  function loseLife() {
+    state.lives--;
+    play("hit");
+    spawnBurst(state.player.x, state.player.y, 26, "#5ff");
+    if (state.lives <= 0) {
+      gameOver();
+    } else {
+      state.player.x = W / 2; state.player.y = H / 2;
+      state.player.vx = 0; state.player.vy = 0;
+      state.player.angle = -Math.PI / 2; state.player.invuln = 2.2;
+    }
+  }
+
+  function gameOver() {
+    state.over = true;
+    endTitle.textContent = "GAME OVER";
+    endScoreEl.textContent = state.score;
+    modal.style.display = "grid";
+    updateThrustAudio(false);
+  }
+
+  // ---- Update ----------------------------------------------------------
+  function wrap(o) {
+    if (o.x < 0) o.x += W; else if (o.x > W) o.x -= W;
+    if (o.y < 0) o.y += H; else if (o.y > H) o.y -= H;
+  }
+
+  function update(dt) {
+    state.t += dt;
+    if (pressed.restart) { reset(true); return; }
+    if (pressed.help) { helpEl.style.display = helpEl.style.display === "none" ? "" : "none"; }
+    if (state.over) {
+      // Keep the belt drifting behind the game-over card: the scene stays
+      // alive (no frozen canvas) and the rock field is still inspectable.
+      for (const rk of state.rocks) {
+        rk.x += rk.vx * dt; rk.y += rk.vy * dt; rk.ang += rk.spin * dt; wrap(rk);
+      }
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const pt = state.particles[i];
+        pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+        pt.vx *= 0.96; pt.vy *= 0.96;
+        pt.life -= dt;
+        if (pt.life <= 0) state.particles.splice(i, 1);
+      }
+      return;
+    }
+    if (pressed.pause) state.paused = !state.paused;
+    if (!state.started || state.paused) { updateThrustAudio(false); return; }
+
+    const p = state.player;
+    if (p.invuln > 0) p.invuln -= dt;
+    if (state.fireCd > 0) state.fireCd -= dt;
+
+    // rotation
+    if (keys.left) p.angle -= 3.4 * dt;
+    if (keys.right) p.angle += 3.4 * dt;
+
+    // thrust along facing
+    p.thrusting = !!keys.up;
+    if (keys.up) {
+      p.vx += Math.cos(p.angle) * 340 * dt;
+      p.vy += Math.sin(p.angle) * 340 * dt;
+    }
+    updateThrustAudio(p.thrusting);
+
+    // drag
+    const f = Math.max(0, 1 - 0.55 * dt);
+    p.vx *= f; p.vy *= f;
+
+    // speed cap
+    const sp = Math.hypot(p.vx, p.vy);
+    if (sp > 440) { p.vx = p.vx / sp * 440; p.vy = p.vy / sp * 440; }
+
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    wrap(p);
+
+    // engine flame particles
+    if (p.thrusting && Math.random() < 0.7) {
+      const bx = p.x - Math.cos(p.angle) * p.r * 1.2;
+      const by = p.y - Math.sin(p.angle) * p.r * 1.2;
+      state.particles.push({
+        x: bx, y: by,
+        vx: -Math.cos(p.angle) * 90 + (Math.random() - 0.5) * 40,
+        vy: -Math.sin(p.angle) * 90 + (Math.random() - 0.5) * 40,
+        life: 0.25 + Math.random() * 0.2, max: 0.45,
+        size: 1 + Math.random() * 1.8, color: "#7ff",
+      });
+    }
+
+    // fire
+    if (keys.act && state.fireCd <= 0 && state.bullets.length < 6) {
+      fire();
+      state.fireCd = 0.16;
+    }
+
+    // bullets
+    for (let i = state.bullets.length - 1; i >= 0; i--) {
+      const b = state.bullets[i];
+      b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+      wrap(b);
+      if (b.life <= 0) state.bullets.splice(i, 1);
+    }
+
+    // rocks
+    for (const rk of state.rocks) {
+      rk.x += rk.vx * dt; rk.y += rk.vy * dt;
+      rk.ang += rk.spin * dt;
+      wrap(rk);
+    }
+
+    // bullet-rock collisions
+    for (let i = state.rocks.length - 1; i >= 0; i--) {
+      const rk = state.rocks[i];
+      for (let j = state.bullets.length - 1; j >= 0; j--) {
+        const b = state.bullets[j];
+        if (Math.hypot(b.x - rk.x, b.y - rk.y) < rk.r + b.r) {
+          state.bullets.splice(j, 1);
+          destroyRock(i);
+          break;
+        }
+      }
+    }
+
+    // ship-rock collisions
+    if (p.invuln <= 0) {
+      for (let i = state.rocks.length - 1; i >= 0; i--) {
+        const rk = state.rocks[i];
+        if (Math.hypot(p.x - rk.x, p.y - rk.y) < rk.r + p.r * 0.7) {
+          loseLife();
+          break;
+        }
+      }
+    }
+
+    // particles
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const pt = state.particles[i];
+      pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+      pt.vx *= 0.96; pt.vy *= 0.96;
+      pt.life -= dt;
+      if (pt.life <= 0) state.particles.splice(i, 1);
+    }
+
+    // wave progression
+    if (state.rocks.length === 0 && !state.over) {
+      state.wave++;
+      spawnWave();
+    }
+  }
+
+  // ---- Draw ------------------------------------------------------------
+  function drawShip() {
+    const p = state.player;
+    if (p.invuln > 0 && Math.floor(state.t * 12) % 2 === 0) return;
+    const size = p.r * 2.7;
+    const img = sprite("ship");
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.shadowColor = "#5ff"; ctx.shadowBlur = 18;
+      ctx.drawImage(img, -size / 2, -size / 2, size, size);
+    } else {
+      ctx.shadowColor = "#5ff"; ctx.shadowBlur = 14;
+      ctx.fillStyle = "#dff";
+      ctx.beginPath();
+      ctx.moveTo(p.r * 1.4, 0);
+      ctx.lineTo(-p.r, -p.r);
+      ctx.lineTo(-p.r * 0.5, 0);
+      ctx.lineTo(-p.r, p.r);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Build this rock's unique outline path in local (already rotated) space.
+  function rockPath(rk) {
+    const v = rk.verts;
+    ctx.beginPath();
+    if (!v || !v.length) { ctx.arc(0, 0, rk.r, 0, 6.283); return; }
+    for (let i = 0; i < v.length; i++) {
+      const px = Math.cos(v[i].a) * v[i].r * rk.r * 1.06;
+      const py = Math.sin(v[i].a) * v[i].r * rk.r * 1.06;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawRocks() {
+    for (const rk of state.rocks) {
+      const key = rk.size === 3 ? "rock_large" : rk.size === 2 ? "rock_medium" : "rock_small";
+      const d = rk.r * 2.75;
+      const img = sprite(key);
+      const rim = rk.rim || "#9fe9ff";
+      ctx.save();
+      ctx.translate(rk.x, rk.y);
+      ctx.rotate(rk.ang);
+
+      // --- body: sprite clipped to THIS rock's own ragged silhouette ---
+      ctx.save();
+      rockPath(rk);
+      ctx.clip();
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, -d / 2, -d / 2, d, d);
+      } else {
+        ctx.fillStyle = "#3a4a6a";
+        ctx.fillRect(-d / 2, -d / 2, d, d);
+      }
+      // Cool blue-grey wash so the art reads as rock, never a gold token.
+      ctx.globalCompositeOperation = "multiply";
+      ctx.globalAlpha = rk.tint || 0.42;
+      ctx.fillStyle = "#6f8fc0";
+      ctx.fillRect(-d / 2, -d / 2, d, d);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      // Facet chords give the chunk interior structure and read as rock.
+      ctx.strokeStyle = "#0a1226";
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-rk.r * 0.72, -rk.r * 0.24);
+      ctx.lineTo(rk.r * 0.14, rk.r * 0.06);
+      ctx.lineTo(rk.r * 0.82, -rk.r * 0.52);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-rk.r * 0.22, rk.r * 0.92);
+      ctx.lineTo(rk.r * 0.05, rk.r * 0.06);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.restore();
+
+      // --- luminous rim traces the unique outline, rotating with the body ---
+      ctx.shadowColor = rim; ctx.shadowBlur = 16;
+      ctx.strokeStyle = rim;
+      ctx.lineWidth = rk.size === 3 ? 2.0 : rk.size === 2 ? 1.7 : 1.5;
+      rockPath(rk);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = "#ffffff";
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 0.8;
+      rockPath(rk);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+  }
+
+  function drawBullets() {
+    ctx.save();
+    ctx.shadowColor = "#8ff"; ctx.shadowBlur = 12;
+    ctx.fillStyle = "#eaffff";
+    for (const b of state.bullets) {
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    ctx.save();
+    for (const pt of state.particles) {
+      const a = Math.max(0, pt.life / pt.max);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = pt.color;
+      if (pt.shard) {
+        // angular fragment debris — never round, so it can't read as a star
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate((pt.rot || 0) + pt.life * 6);
+        ctx.beginPath();
+        ctx.moveTo(pt.size * 1.8, 0);
+        ctx.lineTo(-pt.size, pt.size * 1.1);
+        ctx.lineTo(-pt.size * 0.4, -pt.size * 1.3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.size, 0, 6.283); ctx.fill();
+      }
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#05060f");
+    g.addColorStop(0.55, "#0a0e24");
+    g.addColorStop(1, "#140a26");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+    const neb = sprite("nebula");
+    if (neb && neb.complete && neb.naturalWidth > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.5; ctx.drawImage(neb, 0, 0, W, H);
+      ctx.globalAlpha = 0.22; ctx.drawImage(neb, -W * 0.3, -H * 0.2, W * 1.2, H * 1.2);
+      ctx.restore();
+    }
+
+    // stars
+    for (const s of state.stars) {
+      const a = 0.35 + 0.65 * Math.abs(Math.sin(state.t * 1.3 + s.ph));
+      ctx.globalAlpha = a * s.z;
+      ctx.fillStyle = s.hue;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.283); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    drawRocks();
+    drawBullets();
+    drawParticles();
+    if (!state.over) drawShip();
+  }
+
+  // ---- Frame loop ------------------------------------------------------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      livesEl.textContent = state.lives;
+      waveEl.textContent = state.wave;
+      pauseTag.style.display = state.paused && !state.over && state.started ? "block" : "none";
+    } catch (err) {
+      console.error("game crashed:", err);
+      errBox.textContent = "crash: " + (err && err.message || err);
+      errBox.style.display = "block";
+    } finally {
+      for (const k in pressed) pressed[k] = false;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---- Init ------------------------------------------------------------
+  makeStars();
+  reset(false);       // sets up rocks but keeps intro showing (started=false)
+  state.started = false;
+  introEl.style.display = "grid";
+  requestAnimationFrame(frame);
+  loadAssets();
+})();
+</script>
+</body></html>

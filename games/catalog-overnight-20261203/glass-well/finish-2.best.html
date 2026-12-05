@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Glass Well</title>
+<style>
+  :root { color-scheme: dark; --bg:#070a18; --fg:#e7ecff; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; user-select:none;
+    -webkit-tap-highlight-color:transparent; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0a0e22; border-radius:14px; box-shadow:0 10px 50px #000a, 0 0 90px #3b2bff33;
+    max-width:96vw; max-height:92vh; touch-action:none; }
+  #hud { position:fixed; top:10px; left:12px; background:#0008; padding:6px 12px;
+    border-radius:8px; pointer-events:none; font-variant-numeric:tabular-nums; font-size:14px; }
+  #hud span { margin-right:14px; }
+  #helpBtn { position:fixed; top:10px; right:12px; width:34px; height:34px; border-radius:50%;
+    background:#1a2450; color:#cfd8ff; border:1px solid #3a4a8a; font-size:18px; font-weight:700;
+    cursor:pointer; z-index:20; }
+  #pauseTag { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:#000c; padding:14px 22px; border-radius:10px; display:none;
+    font-size:24px; pointer-events:none; letter-spacing:2px; }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000a; backdrop-filter:blur(5px); z-index:30; }
+  #modal .card { background:linear-gradient(160deg,#1b2450,#101736); padding:26px 32px;
+    border-radius:16px; text-align:center; box-shadow:0 20px 70px #000c; min-width:280px;
+    border:1px solid #33427e; }
+  #modal h2 { margin:0 0 6px; letter-spacing:1px; color:#ffd6e8; }
+  #modal p { margin:6px 0; color:#b9c6f0; }
+  #modal .big { font-size:34px; font-weight:800; color:#fff; }
+  #modal button { background:linear-gradient(90deg,#5b7bff,#a45bff); color:#fff; border:0;
+    padding:11px 26px; border-radius:9px; font-size:15px; font-weight:700; cursor:pointer; margin-top:12px; }
+  #helpOverlay { position:fixed; inset:0; display:grid; place-items:center;
+    background:#04060fdd; backdrop-filter:blur(6px); z-index:40; }
+  #helpOverlay .helpCard { background:linear-gradient(160deg,#1b2450,#0d1330);
+    border:1px solid #33427e; border-radius:18px; padding:26px 30px; max-width:640px;
+    box-shadow:0 24px 80px #000c; }
+  #helpOverlay h1 { margin:0 0 4px; font-size:30px; letter-spacing:4px;
+    background:linear-gradient(90deg,#7ee8ff,#b28bff,#ff8bd0); -webkit-background-clip:text;
+    background-clip:text; color:transparent; }
+  #helpOverlay .sub { margin:0 0 16px; color:#9fb0e0; }
+  #helpOverlay .cols { display:flex; gap:26px; flex-wrap:wrap; }
+  #helpOverlay .cols > div { flex:1 1 220px; }
+  #helpOverlay h3 { margin:0 0 6px; font-size:13px; letter-spacing:2px; color:#7ee8ff; }
+  #helpOverlay p { margin:0; color:#c3cff5; font-size:14px; }
+  #helpOverlay ul { margin:0; padding:0; list-style:none; }
+  #helpOverlay li { font-size:14px; color:#c3cff5; padding:2px 0; }
+  #helpOverlay li b { color:#fff; }
+  #startBtn { margin-top:20px; background:linear-gradient(90deg,#5b7bff,#a45bff); color:#fff;
+    border:0; padding:12px 34px; border-radius:10px; font-size:16px; font-weight:700;
+    cursor:pointer; letter-spacing:1px; }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:28%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace;
+    border-radius:6px; display:none; pointer-events:none; z-index:50; }
+  #touch { display:none; position:fixed; bottom:10px; left:0; right:0; justify-content:center;
+    gap:8px; z-index:15; }
+  #touch button { width:52px; height:52px; border-radius:12px; background:#1a2450cc;
+    color:#cfd8ff; border:1px solid #3a4a8a; font-size:20px; font-weight:700; }
+  @media (pointer:coarse) { #touch { display:flex; } }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score <b id="score">0</b></span>
+  <span>Lines <b id="lines">0</b></span>
+  <span>Level <b id="level">1</b></span>
+</div>
+<button id="helpBtn" title="Help (H)">?</button>
+<div id="pauseTag">PAUSED</div>
+<div id="touch">
+  <button data-k="left">&#9664;</button>
+  <button data-k="rotCW">&#8635;</button>
+  <button data-k="down">&#9660;</button>
+  <button data-k="rotCCW">&#8634;</button>
+  <button data-k="right">&#9654;</button>
+  <button data-k="hardDrop">&#10515;</button>
+</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">WELL OVERFLOWED</h2>
+  <p>Final score</p>
+  <p class="big" id="endScore">0</p>
+  <p>Lines cleared: <b id="endLines">0</b></p>
+  <button id="restart">Play again</button>
+</div></div>
+<div id="helpOverlay"><div class="helpCard">
+  <h1>GLASS WELL</h1>
+  <p class="sub">Stack the falling glass blocks. Fill a row to shatter it.</p>
+  <div class="cols">
+    <div>
+      <h3>OBJECTIVE</h3>
+      <p>Clear rows without overflowing the well. Every 10 lines raises your level and speeds the fall.</p>
+    </div>
+    <div>
+      <h3>CONTROLS</h3>
+      <ul>
+        <li><b>&larr; &rarr;</b> move</li>
+        <li><b>&uarr; / X</b> rotate</li>
+        <li><b>Z</b> rotate back</li>
+        <li><b>&darr;</b> soft drop</li>
+        <li><b>Space</b> hard drop</li>
+        <li><b>P</b> pause &middot; <b>R</b> restart &middot; <b>H</b> help</li>
+      </ul>
+    </div>
+  </div>
+  <button id="startBtn">Start</button>
+</div></div>
+<div id="errOverlay"></div>
+<script>
+(function () {
+  "use strict";
+
+  var cvs = document.getElementById("c");
+  var ctx = cvs.getContext("2d");
+  var W = 800, H = 600;
+  var scoreEl = document.getElementById("score");
+  var linesEl = document.getElementById("lines");
+  var levelEl = document.getElementById("level");
+  var modal = document.getElementById("modal");
+  var endTitle = document.getElementById("endTitle");
+  var endScoreEl = document.getElementById("endScore");
+  var endLinesEl = document.getElementById("endLines");
+  var pauseTag = document.getElementById("pauseTag");
+  var errBox = document.getElementById("errOverlay");
+  var helpOverlay = document.getElementById("helpOverlay");
+
+  function fit() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width = W * dpr; cvs.height = H * dpr;
+    cvs.style.width = W + "px"; cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // ---------- assets ----------
+  var ASSETS = {};
+  var PATHS = {
+    block_cyan: "./game_assets/block_cyan.png",
+    block_magenta: "./game_assets/block_magenta.png",
+    block_amber: "./game_assets/block_amber.png",
+    block_lime: "./game_assets/block_lime.png",
+    block_violet: "./game_assets/block_violet.png",
+    block_rose: "./game_assets/block_rose.png",
+    block_ice: "./game_assets/block_ice.png",
+    well_frame: "./game_assets/well_frame.png"
+  };
+  var _assetsReady = false;
+  var _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    var img = ASSETS[key];
+    if (!img) {
+      var norm = function (s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ""); };
+      var want = norm(key), names = Object.keys(ASSETS), hit = null;
+      for (var i = 0; i < names.length; i++) {
+        if (norm(names[i]) === want) { hit = names[i]; break; }
+      }
+      if (!hit) for (var j = 0; j < names.length; j++) {
+        if (norm(names[j]).indexOf(want) >= 0 || want.indexOf(norm(names[j])) >= 0) { hit = names[j]; break; }
+      }
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+    return img || null;
+  }
+  function loadAssets() {
+    var names = Object.keys(PATHS);
+    var remaining = names.length;
+    names.forEach(function (name) {
+      var img = new Image();
+      img.onload = function () { if (--remaining <= 0) { _assetsReady = true; window._assetsReady = true; } };
+      img.onerror = function () { if (--remaining <= 0) { _assetsReady = true; window._assetsReady = true; } };
+      img.src = PATHS[name];
+      ASSETS[name] = img;
+    });
+  }
+
+  // ---------- sounds ----------
+  var SOUNDS = {};
+  function loadSounds() {
+    var entries = [
+      ["move", "./game_sounds/move.ogg", false],
+      ["rotate", "./game_sounds/rotate.ogg", false],
+      ["lock", "./game_sounds/lock.ogg", false],
+      ["clear", "./game_sounds/clear.ogg", false],
+      ["gameover", "./game_sounds/gameover.ogg", false],
+      ["music", "./game_sounds/music.ogg", true]
+    ];
+    for (var i = 0; i < entries.length; i++) {
+      var a = new Audio(entries[i][1]); a.loop = entries[i][2]; a.volume = entries[i][2] ? 0.35 : 0.6;
+      SOUNDS[entries[i][0]] = a;
+    }
+  }
+  function play(name) {
+    var base = SOUNDS[name]; if (!base) return;
+    if (base.loop) { base.play().catch(function () {}); return; }
+    try { var inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(function () {}); } catch (e) {}
+  }
+  var _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(function () {});
+  }
+  window.addEventListener("keydown", _startAudio, { once: true });
+  window.addEventListener("pointerdown", _startAudio, { once: true });
+
+  // ---------- constants ----------
+  var COLS = 10, ROWS = 20, CELL = 28;
+  var BW = COLS * CELL, BH = ROWS * CELL;
+  var BX = 40, BY = 20;
+
+  var SHAPES = {
+    I: [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+    O: [[1,1],[1,1]],
+    T: [[0,1,0],[1,1,1],[0,0,0]],
+    S: [[0,1,1],[1,1,0],[0,0,0]],
+    Z: [[1,1,0],[0,1,1],[0,0,0]],
+    J: [[1,0,0],[1,1,1],[0,0,0]],
+    L: [[0,0,1],[1,1,1],[0,0,0]]
+  };
+  var TYPE_SPRITE = {
+    I: "block_cyan", O: "block_amber", T: "block_violet",
+    S: "block_lime", Z: "block_rose", J: "block_ice", L: "block_magenta"
+  };
+
+  // ---------- state ----------
+  var pieceId = 0;
+  var state = {
+    board: [], piece: null, next: "T", bag: [],
+    score: 0, lines: 0, level: 1, over: false, paused: true,
+    dropTimer: 0, dropInterval: 0.8, piecesLocked: 0,
+    dasDir: 0, dasTimer: 0, t: 0,
+    mode: "title", ghostY: 0
+  };
+  window.state = state;
+  window.gameState = state;
+
+  var stars = [];
+  for (var si = 0; si < 90; si++) {
+    stars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.6 + 0.4,
+                 a: Math.random() * 0.6 + 0.2, p: Math.random() * 6.28 });
+  }
+
+  // ---------- input ----------
+  var KEYMAP = {
+    ArrowLeft: "left", ArrowRight: "right", ArrowDown: "down", ArrowUp: "rotCW",
+    KeyA: "left", KeyD: "right", KeyS: "down", KeyW: "rotCW",
+    KeyZ: "rotCCW", KeyX: "rotCW",
+    Space: "hardDrop", Enter: "start",
+    KeyP: "pause", Escape: "pause",
+    KeyR: "restart", KeyH: "help"
+  };
+  var keys = {}, pressed = {}, released = {};
+
+  var helpVisible = true;
+  function hideHelp() {
+    helpVisible = false;
+    helpOverlay.style.display = "none";
+    state.paused = false;
+    pauseTag.style.display = "none";
+  }
+  function showHelp() {
+    helpVisible = true;
+    helpOverlay.style.display = "grid";
+    state.paused = true;
+    pauseTag.style.display = "none";
+  }
+  function toggleHelp() { if (helpVisible) hideHelp(); else showHelp(); }
+
+  function onKey(e, down) {
+    var k = KEYMAP[e.code];
+    if (down && helpVisible && k && k !== "help") hideHelp();
+    if (!k) return;
+    if (down) {
+      if (!keys[k]) pressed[k] = true;
+      keys[k] = true;
+      e.preventDefault();
+    } else {
+      if (keys[k]) released[k] = true;
+      keys[k] = false;
+    }
+  }
+  window.addEventListener("keydown", function (e) { onKey(e, true); }, { passive: false });
+  window.addEventListener("keyup", function (e) { onKey(e, false); }, { passive: false });
+  window.addEventListener("blur", function () { for (var k in keys) keys[k] = false; });
+
+  var touchBtns = document.querySelectorAll("#touch button");
+  for (var ti = 0; ti < touchBtns.length; ti++) {
+    (function (btn) {
+      var k = btn.getAttribute("data-k");
+      btn.addEventListener("pointerdown", function (e) {
+        e.preventDefault();
+        if (helpVisible) hideHelp();
+        pressed[k] = true; keys[k] = true;
+      });
+      btn.addEventListener("pointerup", function (e) { e.preventDefault(); keys[k] = false; });
+      btn.addEventListener("pointerleave", function () { keys[k] = false; });
+    })(touchBtns[ti]);
+  }
+
+  document.getElementById("helpBtn").addEventListener("click", function () { if (!helpVisible) showHelp(); });
+  document.getElementById("startBtn").addEventListener("click", function () { hideHelp(); });
+  document.getElementById("restart").addEventListener("click", function () { reset(); });
+
+  // ---------- game logic ----------
+  function nextType() {
+    if (!state.bag || state.bag.length === 0) {
+      state.bag = Object.keys(SHAPES).slice();
+      for (var i = state.bag.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var tmp = state.bag[i]; state.bag[i] = state.bag[j]; state.bag[j] = tmp;
+      }
+    }
+    return state.bag.pop();
+  }
+
+  function collide(mat, px, py) {
+    for (var r = 0; r < mat.length; r++) {
+      for (var c = 0; c < mat[r].length; c++) {
+        if (!mat[r][c]) continue;
+        var x = px + c, y = py + r;
+        if (x < 0 || x >= COLS || y >= ROWS) return true;
+        if (y >= 0 && state.board[y][x]) return true;
+      }
+    }
+    return false;
+  }
+
+  function rotCW(m) {
+    var N = m.length, out = [];
+    for (var r = 0; r < N; r++) {
+      var row = [];
+      for (var c = 0; c < N; c++) row.push(m[N - 1 - c][r]);
+      out.push(row);
+    }
+    return out;
+  }
+
+  function spawn() {
+    var type = state.next;
+    state.next = nextType();
+    var mat = SHAPES[type].map(function (r) { return r.slice(); });
+    var p = { type: type, mat: mat, x: Math.floor((COLS - mat[0].length) / 2), y: 0, id: ++pieceId, rot: 0 };
+    state.piece = p;
+    state.dropTimer = 0;
+    state.ghostY = 0;
+    if (collide(mat, p.x, p.y)) gameOver();
+  }
+
+  function move(dx) {
+    var p = state.piece; if (!p) return;
+    if (!collide(p.mat, p.x + dx, p.y)) { p.x += dx; play("move"); }
+  }
+
+  function rotate(dir) {
+    var p = state.piece; if (!p) return;
+    var m = p.mat;
+    var times = dir > 0 ? 1 : 3;
+    for (var i = 0; i < times; i++) m = rotCW(m);
+    var kicks = [0, -1, 1, -2, 2];
+    var step = dir > 0 ? 1 : 3;
+    for (var a = 0; a < kicks.length; a++) {
+      if (!collide(m, p.x + kicks[a], p.y)) { p.mat = m; p.x += kicks[a]; p.rot = ((p.rot || 0) + step) % 4; play("rotate"); return; }
+    }
+    for (var b = 0; b < kicks.length; b++) {
+      if (!collide(m, p.x + kicks[b], p.y - 1)) { p.mat = m; p.x += kicks[b]; p.y -= 1; p.rot = ((p.rot || 0) + step) % 4; play("rotate"); return; }
+    }
+  }
+
+  function lock() {
+    var p = state.piece; if (!p) return;
+    for (var r = 0; r < p.mat.length; r++) {
+      for (var c = 0; c < p.mat[r].length; c++) {
+        if (!p.mat[r][c]) continue;
+        var x = p.x + c, y = p.y + r;
+        if (y >= 0 && y < ROWS && x >= 0 && x < COLS) state.board[y][x] = p.type;
+      }
+    }
+    state.piecesLocked++;
+    play("lock");
+    clearLines();
+    spawn();
+  }
+
+  function clearLines() {
+    var cleared = 0;
+    for (var y = ROWS - 1; y >= 0; y--) {
+      var full = true;
+      for (var c = 0; c < COLS; c++) if (!state.board[y][c]) { full = false; break; }
+      if (full) {
+        state.board.splice(y, 1);
+        state.board.unshift(new Array(COLS).fill(0));
+        cleared++; y++;
+      }
+    }
+    if (cleared > 0) {
+      var table = [0, 100, 300, 500, 800];
+      state.score += (table[cleared] || 800) * state.level;
+      state.lines += cleared;
+      state.level = Math.floor(state.lines / 10) + 1;
+      state.dropInterval = Math.max(0.08, 0.8 - (state.level - 1) * 0.07);
+      play("clear");
+    }
+  }
+
+  function hardDrop() {
+    var p = state.piece; if (!p) return;
+    while (!collide(p.mat, p.x, p.y + 1)) p.y++;
+    lock();
+  }
+
+  function gameOver() {
+    state.over = true;
+    state.mode = "over";
+    play("gameover");
+    endTitle.textContent = "WELL OVERFLOWED";
+    endScoreEl.textContent = state.score;
+    endLinesEl.textContent = state.lines;
+    modal.style.display = "grid";
+    pauseTag.style.display = "none";
+  }
+
+  var last = performance.now();
+  function reset() {
+    state.board = [];
+    for (var r = 0; r < ROWS; r++) state.board.push(new Array(COLS).fill(0));
+    state.score = 0; state.lines = 0; state.level = 1;
+    state.over = false; state.paused = false; state.t = 0;
+    state.dropTimer = 0; state.dropInterval = 0.8;
+    state.piecesLocked = 0; state.dasDir = 0; state.dasTimer = 0;
+    state.bag = [];
+    state.piece = null;
+    state.ghostY = 0;
+    state.next = nextType();
+    spawn();
+    modal.style.display = "none";
+    pauseTag.style.display = "none";
+    errBox.style.display = "none"; errBox.textContent = "";
+    helpVisible = false;
+    helpOverlay.style.display = "none";
+    last = performance.now();
+  }
+  window.game = { reset: reset };
+
+  // ---------- update ----------
+  function update(dt) {
+    if (pressed.restart) { reset(); return; }
+    if (pressed.help) { toggleHelp(); }
+    if (pressed.start) {
+      if (helpVisible) hideHelp();
+      else if (state.over) { reset(); return; }
+    }
+    if (state.over) return;
+    if (pressed.pause) {
+      state.paused = !state.paused;
+      pauseTag.style.display = state.paused ? "block" : "none";
+    }
+    if (state.paused) return;
+    state.t += dt;
+    var p = state.piece;
+    if (!p) return;
+
+    if (pressed.left) { move(-1); state.dasDir = -1; state.dasTimer = 0.16; }
+    if (pressed.right) { move(1); state.dasDir = 1; state.dasTimer = 0.16; }
+    if (keys.left && state.dasDir === -1) {
+      state.dasTimer -= dt;
+      if (state.dasTimer <= 0) { move(-1); state.dasTimer = 0.05; }
+    } else if (keys.right && state.dasDir === 1) {
+      state.dasTimer -= dt;
+      if (state.dasTimer <= 0) { move(1); state.dasTimer = 0.05; }
+    } else if (!keys.left && !keys.right) {
+      state.dasDir = 0;
+    }
+
+    if (pressed.rotCW) rotate(1);
+    if (pressed.rotCCW) rotate(-1);
+    if (pressed.hardDrop) { hardDrop(); return; }
+
+    var interval = keys.down ? Math.min(state.dropInterval, 0.04) : state.dropInterval;
+    state.dropTimer += dt;
+    if (state.dropTimer >= interval) {
+      state.dropTimer = 0;
+      if (!collide(p.mat, p.x, p.y + 1)) p.y++;
+      else lock();
+    }
+  }
+
+  // ---------- draw ----------
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawBlock(key, x, y, size) {
+    var img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x, y, size, size);
+    } else {
+      ctx.fillStyle = "#2c3a72"; ctx.fillRect(x, y, size, size);
+      ctx.strokeStyle = "#7a9aff"; ctx.lineWidth = 1.5; ctx.strokeRect(x + 1.5, y + 1.5, size - 3, size - 3);
+    }
+  }
+
+  // Draws a tetromino as ONE joined mass: shared translucent body behind the
+  // cells, each colored gem inset inside it, and a single continuous outer
+  // outline around the union so the silhouette reads as a solid shape.
+  function drawShape(mat, type, ox, oy, size) {
+    var key = TYPE_SPRITE[type];
+    var cells = [];
+    for (var r = 0; r < mat.length; r++) for (var c = 0; c < mat[r].length; c++) {
+      if (mat[r][c]) cells.push([c, r]);
+    }
+    if (!cells.length) return;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(205,228,255,0.18)";
+    for (var i = 0; i < cells.length; i++) {
+      ctx.fillRect(ox + cells[i][0] * size + 1, oy + cells[i][1] * size + 1, size - 2, size - 2);
+    }
+    ctx.restore();
+
+    var INSET = Math.max(1, Math.round(size * 0.08));
+    for (var k = 0; k < cells.length; k++) {
+      drawBlock(key, ox + cells[k][0] * size + INSET, oy + cells[k][1] * size + INSET, size - INSET * 2);
+    }
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(238,246,255,0.92)";
+    ctx.lineWidth = Math.max(1.5, size * 0.09);
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    var occ = function (c, r) { return r >= 0 && r < mat.length && c >= 0 && c < mat[r].length && !!mat[r][c]; };
+    for (var m = 0; m < cells.length; m++) {
+      var cc = cells[m][0], rr2 = cells[m][1];
+      var x = ox + cc * size, y = oy + rr2 * size;
+      if (!occ(cc, rr2 - 1)) { ctx.moveTo(x, y); ctx.lineTo(x + size, y); }
+      if (!occ(cc, rr2 + 1)) { ctx.moveTo(x, y + size); ctx.lineTo(x + size, y + size); }
+      if (!occ(cc - 1, rr2)) { ctx.moveTo(x, y); ctx.lineTo(x, y + size); }
+      if (!occ(cc + 1, rr2)) { ctx.moveTo(x + size, y); ctx.lineTo(x + size, y + size); }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  window.drawShape = drawShape;
+
+  function drawMini(type, cx, cy, size) {
+    if (!type || !SHAPES[type]) return;
+    var mat = SHAPES[type];
+    var minR = 99, maxR = -1, minC = 99, maxC = -1;
+    for (var r = 0; r < mat.length; r++) for (var c = 0; c < mat[r].length; c++) {
+      if (mat[r][c]) { if (r < minR) minR = r; if (r > maxR) maxR = r; if (c < minC) minC = c; if (c > maxC) maxC = c; }
+    }
+    if (maxR < 0) return;
+    var w = (maxC - minC + 1) * size, h = (maxR - minR + 1) * size;
+    drawShape(mat, type, cx - w / 2 - minC * size, cy - h / 2 - minR * size, size);
+  }
+
+  function drawPanel() {
+    var px = 380;
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = "rgba(18,24,58,0.85)";
+    rr(px, 40, 190, 140, 12); ctx.fill();
+    ctx.strokeStyle = "rgba(130,150,255,0.35)"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = "#8fa8ff"; ctx.font = "bold 15px system-ui,sans-serif";
+    ctx.fillText("NEXT", px + 16, 66);
+    drawMini(state.next, px + 95, 128, 26);
+
+    ctx.fillStyle = "rgba(18,24,58,0.85)";
+    rr(px, 200, 190, 150, 12); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#8fa8ff"; ctx.font = "bold 14px system-ui,sans-serif";
+    ctx.fillText("SCORE", px + 16, 226);
+    ctx.fillStyle = "#eaf0ff"; ctx.font = "bold 26px system-ui,sans-serif";
+    ctx.fillText(String(state.score), px + 16, 258);
+    ctx.fillStyle = "#8fa8ff"; ctx.font = "bold 14px system-ui,sans-serif";
+    ctx.fillText("LINES", px + 16, 290);
+    ctx.fillText("LEVEL", px + 108, 290);
+    ctx.fillStyle = "#eaf0ff"; ctx.font = "bold 20px system-ui,sans-serif";
+    ctx.fillText(String(state.lines), px + 16, 316);
+    ctx.fillText(String(state.level), px + 108, 316);
+
+    ctx.fillStyle = "rgba(18,24,58,0.7)";
+    rr(px, 370, 190, 200, 12); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#8fa8ff"; ctx.font = "bold 13px system-ui,sans-serif";
+    ctx.fillText("CONTROLS", px + 16, 394);
+    ctx.fillStyle = "#c3cff5"; ctx.font = "13px system-ui,sans-serif";
+    var lines = ["\u2190 \u2192  move", "\u2191 / X  rotate", "Z  rotate back",
+                 "\u2193  soft drop", "Space  hard drop", "P  pause", "R  restart", "H  help"];
+    for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], px + 16, 418 + i * 18);
+  }
+
+  function draw() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#080c22"); g.addColorStop(0.5, "#111a3e"); g.addColorStop(1, "#06091a");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+    for (var i = 0; i < stars.length; i++) {
+      var s = stars[i];
+      var tw = 0.5 + 0.5 * Math.sin(state.t * 2 + s.p);
+      ctx.globalAlpha = s.a * (0.35 + 0.65 * tw);
+      ctx.fillStyle = "#cfe3ff";
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    var rg = ctx.createRadialGradient(BX + BW / 2, BY + BH / 2, 30, BX + BW / 2, BY + BH / 2, 430);
+    rg.addColorStop(0, "rgba(120,90,255,0.20)");
+    rg.addColorStop(1, "rgba(120,90,255,0)");
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+
+    var wf = sprite("well_frame");
+    var FW = 26, FH = 14;
+    if (wf && wf.complete && wf.naturalWidth > 0) {
+      ctx.drawImage(wf, BX - FW, BY - FH, BW + FW * 2, BH + FH * 2);
+    } else {
+      ctx.strokeStyle = "rgba(140,170,255,0.45)";
+      ctx.lineWidth = 6;
+      ctx.strokeRect(BX - FW, BY - FH, BW + FW * 2, BH + FH * 2);
+    }
+
+    ctx.fillStyle = "rgba(8,10,26,0.92)";
+    ctx.fillRect(BX, BY, BW, BH);
+
+    ctx.strokeStyle = "rgba(120,140,255,0.10)";
+    ctx.lineWidth = 1;
+    for (var c = 1; c < COLS; c++) {
+      ctx.beginPath(); ctx.moveTo(BX + c * CELL, BY); ctx.lineTo(BX + c * CELL, BY + BH); ctx.stroke();
+    }
+    for (var r = 1; r < ROWS; r++) {
+      ctx.beginPath(); ctx.moveTo(BX, BY + r * CELL); ctx.lineTo(BX + BW, BY + r * CELL); ctx.stroke();
+    }
+
+    for (var br = 0; br < ROWS; br++) {
+      for (var bc = 0; bc < COLS; bc++) {
+        var v = state.board[br][bc];
+        if (v) drawBlock(TYPE_SPRITE[v], BX + bc * CELL, BY + br * CELL, CELL);
+      }
+    }
+
+    var p = state.piece;
+    if (p && !state.over) {
+      var gy = p.y;
+      while (!collide(p.mat, p.x, gy + 1)) gy++;
+      state.ghostY = gy;
+
+      // GHOST — dashed outline only, cool white-blue, no gem art.
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(160,220,255,0.95)";
+      ctx.fillStyle = "rgba(120,200,255,0.10)";
+      for (var gr = 0; gr < p.mat.length; gr++) for (var gc = 0; gc < p.mat[gr].length; gc++) {
+        if (!p.mat[gr][gc]) continue;
+        var gx = BX + (p.x + gc) * CELL, gyy = BY + (gy + gr) * CELL;
+        ctx.fillRect(gx + 3, gyy + 3, CELL - 6, CELL - 6);
+        ctx.strokeRect(gx + 3, gyy + 3, CELL - 6, CELL - 6);
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      var pcx = BX + (p.x + p.mat[0].length / 2) * CELL;
+      var pcy = BY + (p.y + p.mat.length / 2) * CELL;
+      var pg = ctx.createRadialGradient(pcx, pcy, 4, pcx, pcy, CELL * 3.4);
+      pg.addColorStop(0, "rgba(170,190,255,0.30)");
+      pg.addColorStop(1, "rgba(170,190,255,0)");
+      ctx.fillStyle = pg;
+      ctx.fillRect(pcx - CELL * 3.4, pcy - CELL * 3.4, CELL * 6.8, CELL * 6.8);
+      drawShape(p.mat, p.type, BX + p.x * CELL, BY + p.y * CELL, CELL);
+    }
+
+    drawPanel();
+
+    ctx.strokeStyle = "rgba(140,170,255,0.35)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(BX, BY, BW, BH);
+    ctx.textAlign = "left";
+  }
+
+  // ---------- frame ----------
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      state.mode = state.over ? "over" : helpVisible ? "title" : state.paused ? "paused" : "playing";
+      draw();
+      scoreEl.textContent = state.score;
+      linesEl.textContent = state.lines;
+      levelEl.textContent = state.level;
+    } catch (err) {
+      console.error("game crashed:", err);
+      errBox.textContent = "crash: " + (err && err.message || err);
+      errBox.style.display = "block";
+    } finally {
+      for (var k in pressed) pressed[k] = false;
+      for (var k2 in released) released[k2] = false;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- init ----------
+  loadSounds();
+  loadAssets();
+  reset();
+  state.paused = true;
+  helpVisible = true;
+  helpOverlay.style.display = "grid";
+  requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

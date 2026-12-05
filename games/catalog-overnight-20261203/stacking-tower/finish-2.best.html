@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stacking Tower</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin:0; height:100%; background:#070a16; color:#e7ecff;
+    font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+    overflow:hidden; user-select:none; -webkit-user-select:none;
+  }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas {
+    width:min(800px, 96vw); height:auto; aspect-ratio:4/3;
+    background:#0d1230; border-radius:14px; display:block;
+    box-shadow:0 18px 60px #000c, 0 0 0 1px #ffffff14;
+    touch-action:none;
+  }
+
+  /* ---------- HUD ---------- */
+  #hud {
+    position:fixed; top:14px; left:14px; z-index:10;
+    display:flex; gap:10px; pointer-events:none;
+  }
+  .pill {
+    background:linear-gradient(180deg,#1b2450ee,#101736ee);
+    border:1px solid #ffffff1f; border-radius:11px;
+    padding:7px 13px; min-width:78px;
+    box-shadow:0 6px 18px #0008, inset 0 1px 0 #ffffff14;
+  }
+  .pill .lbl {
+    display:block; font-size:10px; letter-spacing:.16em;
+    color:#8fa4d8; font-weight:700;
+  }
+  .pill .val {
+    display:block; font-size:21px; font-weight:800; line-height:1.15;
+    color:#fff; font-variant-numeric:tabular-nums;
+    text-shadow:0 0 14px #6fa8ff66;
+  }
+  #lives { color:#ff7b8a; letter-spacing:2px; text-shadow:0 0 14px #ff4d6a66; }
+
+  #helpBtn {
+    position:fixed; top:14px; right:14px; z-index:11;
+    width:42px; height:42px; border-radius:12px; cursor:pointer;
+    background:linear-gradient(180deg,#2a3568,#161d3e);
+    border:1px solid #ffffff26; color:#cfe0ff;
+    font-size:19px; font-weight:800; line-height:1;
+    box-shadow:0 6px 18px #0008;
+  }
+  #helpBtn:hover { filter:brightness(1.25); }
+
+  /* ---------- Help overlay ---------- */
+  #help {
+    position:fixed; inset:0; z-index:30;
+    display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(circle at 50% 40%, #101a3ce8, #04060ff2 70%);
+    backdrop-filter:blur(7px); -webkit-backdrop-filter:blur(7px);
+    padding:18px;
+  }
+  #help.hidden { display:none; }
+  .card {
+    width:min(560px, 94vw); max-height:92vh; overflow:auto;
+    background:linear-gradient(180deg,#1a2350f2,#0e1430f2);
+    border:1px solid #ffffff26; border-radius:18px;
+    padding:26px 28px 24px; text-align:center;
+    box-shadow:0 30px 80px #000c, inset 0 1px 0 #ffffff1a;
+  }
+  .card h1 {
+    margin:0 0 4px; font-size:29px; letter-spacing:.06em;
+    background:linear-gradient(180deg,#ffe6a8,#ffb347);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    font-weight:900;
+  }
+  .card h2 {
+    margin:0 0 14px; font-size:12px; letter-spacing:.28em;
+    color:#7f93c8; font-weight:700; text-transform:uppercase;
+  }
+  .card p { margin:0 0 14px; color:#c2cee9; font-size:14.5px; }
+  .keys { display:grid; gap:8px; margin:16px 0 18px; text-align:left; }
+  .krow {
+    display:flex; align-items:center; gap:12px;
+    background:#ffffff0a; border:1px solid #ffffff14;
+    border-radius:10px; padding:8px 12px;
+  }
+  .krow .cap {
+    flex:0 0 auto; min-width:96px;
+    font:700 12px/1 ui-monospace,monospace; letter-spacing:.08em;
+    color:#0a1024; background:linear-gradient(180deg,#cfe0ff,#93b2ee);
+    border-radius:6px; padding:6px 9px; text-align:center;
+    box-shadow:0 2px 0 #00000055;
+  }
+  .krow .desc { font-size:13.5px; color:#b9c7e6; }
+  .btn {
+    display:inline-block; margin-top:4px;
+    background:linear-gradient(180deg,#5b86ff,#2f52d8);
+    border:1px solid #ffffff33; color:#fff;
+    padding:13px 30px; border-radius:12px; cursor:pointer;
+    font-size:16px; font-weight:800; letter-spacing:.05em;
+    box-shadow:0 10px 26px #2f52d866, inset 0 1px 0 #ffffff40;
+  }
+  .btn:hover { filter:brightness(1.12); }
+  .hint { margin-top:12px; font-size:12px; color:#7f93c8; letter-spacing:.06em; }
+
+  /* ---------- Game over modal ---------- */
+  #modal {
+    position:fixed; inset:0; z-index:25; display:none;
+    align-items:center; justify-content:center;
+    background:#03050ee0; backdrop-filter:blur(6px);
+    padding:18px;
+  }
+  #modal.show { display:flex; }
+  #modal .card { width:min(430px,92vw); }
+  #modal h1 { background:linear-gradient(180deg,#ffd0d0,#ff6b6b); }
+  .big { font-size:44px; font-weight:900; color:#fff; line-height:1.1;
+    text-shadow:0 0 26px #6fa8ff88; }
+  .sub { font-size:12px; letter-spacing:.2em; color:#8fa4d8; font-weight:700; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+
+<div id="hud">
+  <div class="pill"><span class="lbl">SCORE</span><span class="val" id="score">0</span></div>
+  <div class="pill"><span class="lbl">HEIGHT</span><span class="val" id="height">0</span></div>
+  <div class="pill"><span class="lbl">LIVES</span><span class="val" id="lives">♥♥♥</span></div>
+</div>
+
+<button id="helpBtn" title="Controls (H)">?</button>
+
+<div id="help">
+  <div class="card">
+    <h1>STACKING TOWER</h1>
+    <h2>The Crane Job</h2>
+    <p><b>Objective:</b> A crane swings a cargo block over your tower.
+       Release it at the right moment to stack as high as you can.
+       Dead-centre drops score big; sloppy ones wobble, and a complete
+       miss costs a life.</p>
+    <div class="keys">
+      <div class="krow"><span class="cap">SPACE</span><span class="desc">Drop the block (or click / tap the site)</span></div>
+      <div class="krow"><span class="cap">R</span><span class="desc">Restart the tower from scratch</span></div>
+      <div class="krow"><span class="cap">H</span><span class="desc">Open / close this help panel</span></div>
+      <div class="krow"><span class="cap">P</span><span class="desc">Pause the crane</span></div>
+    </div>
+    <p style="margin-bottom:6px"><b>You have 3 lives.</b> Every block that
+       topples off the tower or misses it entirely costs one. The crane
+       swings faster the higher you build.</p>
+    <button class="btn" id="startBtn">START BUILDING</button>
+    <div class="hint">Press SPACE to begin</div>
+  </div>
+</div>
+
+<div id="modal">
+  <div class="card">
+    <h1>TOWER DOWN</h1>
+    <h2>Final Report</h2>
+    <div class="sub">SCORE</div>
+    <div class="big" id="endScore">0</div>
+    <p style="margin-top:14px">Best: <b id="endBest">0</b> &nbsp;·&nbsp; Height: <b id="endHeight">0</b></p>
+    <button class="btn" id="restartBtn">PLAY AGAIN</button>
+    <div class="hint">Press SPACE or R to restart</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* =========================================================
+     CANVAS / DPR
+     ========================================================= */
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const W = 800, H = 600;
+
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width = Math.round(W * dpr);
+    cvs.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+  }
+  fit();
+  addEventListener("resize", fit);
+
+  /* =========================================================
+     ASSETS
+     ========================================================= */
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    block_cargo:   "./game_assets/block_cargo.png",
+    crane_trolley: "./game_assets/crane_trolley.png",
+    skyline:       "./game_assets/skyline.png",
+    ground_yard:   "./game_assets/ground_yard.png"
+  };
+
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn("asset failed", name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+  }
+
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      if (!hit) {
+        const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+        let best = 0, ties = [];
+        for (const n of names) {
+          const nn = norm(n); let sc = 0;
+          for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+          if (sc > best) { best = sc; ties = [n]; }
+          else if (sc === best && sc > 0) ties.push(n);
+        }
+        if (ties.length === 1) hit = ties[0];
+        else if (ties.length > 1) {
+          const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || [];
+          let tb = -1, tbHit = ties[0];
+          for (const n of ties) {
+            const nn = norm(n); let sc2 = 0;
+            for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+            if (sc2 > tb) { tb = sc2; tbHit = n; }
+          }
+          hit = tbHit;
+        }
+      }
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) {
+      _spriteCache[key] = img;
+    } else if (_assetsReady) {
+      (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+      _spriteCache[key] = null;
+    }
+    return img || null;
+  }
+
+  function drawEntity(key, x, y, w, h) {
+    const img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+    } else {
+      ctx.fillStyle = "#f0f";
+      ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.fillStyle = "#000";
+      ctx.font = "11px monospace";
+      ctx.fillText("MISSING " + key, x - w / 2 + 3, y - h / 2 + 14);
+    }
+  }
+
+  /* ---- cargo block: crate body fills the whole logical box so stacked
+     blocks always sit flush (the PNG's transparent padding can no longer
+     leave visible air gaps), with the generated crate art drawn on top. */
+  function drawBlock(cx, cy, w, h) {
+    const x0 = cx - w / 2, y0 = cy - h / 2;
+    ctx.fillStyle = "#6d411c";
+    ctx.fillRect(x0, y0, w, h);
+    ctx.fillStyle = "#9a6231";
+    ctx.fillRect(x0 + 3, y0 + 3, w - 6, h - 6);
+    ctx.strokeStyle = "rgba(38,20,6,0.85)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x0 + 1, y0 + 1, w - 2, h - 2);
+
+    const img = sprite("block_cargo");
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x0, y0, w, h);
+    }
+  }
+
+  /* =========================================================
+     SOUNDS
+     ========================================================= */
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ["drop",   "./game_sounds/drop.ogg",   false],
+      ["place",  "./game_sounds/place.ogg",  false],
+      ["topple", "./game_sounds/topple.ogg", false],
+      ["lose",   "./game_sounds/lose.ogg",   false],
+      ["music",  "./game_sounds/music.ogg",  true]
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src);
+      a.loop = loop;
+      a.volume = loop ? 0.30 : 0.55;
+      a.preload = "auto";
+      SOUNDS[name] = a;
+    }
+  }
+  loadSounds();
+
+  function play(name) {
+    const base = SOUNDS[name];
+    if (!base) return;
+    if (base.loop) { base.play().catch(function () {}); return; }
+    try {
+      const inst = base.cloneNode();
+      inst.volume = base.volume;
+      inst.play().catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return;
+    _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(function () {});
+  }
+  window.addEventListener("keydown", _startAudio, { once: true });
+  window.addEventListener("pointerdown", _startAudio, { once: true });
+
+  /* =========================================================
+     CONSTANTS
+     ========================================================= */
+  const GROUND_Y = 520;
+  const BLOCK_W = 110;
+  const BLOCK_H = 56;
+  const FOUNDATION_W = 170;
+  const GRAVITY = 1400;
+  const AMP = 250;
+  const HOLD_SCREEN_Y = 205;
+  const DESIRED_TOP_SCREEN = 430;
+  const TROLLEY_Y = 78;
+
+  /* =========================================================
+     STATE
+     ========================================================= */
+  const state = {
+    started: false,
+    over: false,
+    paused: false,
+    t: 0,
+    score: 0,
+    lives: 3,
+    best: 0,
+    blocks: [],
+    active: null,
+    debris: [],
+    craneT: 0,
+    craneX: 400,
+    craneVx: 0,
+    cameraY: 34,
+    combo: 0,
+    flash: null,
+    shakeT: 0,
+    wobble: 0,
+    wobblePhase: 0,
+    swayTop: 0,
+    lastWobblePeak: 0,
+    clock: 0
+  };
+  window.state = state;
+
+  function loadBest() {
+    try {
+      const v = localStorage.getItem("stackingTowerBest");
+      if (v !== null) state.best = parseInt(v, 10) || 0;
+    } catch (e) { /* localStorage unavailable */ }
+  }
+  function saveBest() {
+    try { localStorage.setItem("stackingTowerBest", String(state.best)); }
+    catch (e) { /* ignore */ }
+  }
+  loadBest();
+
+  /* =========================================================
+     DOM REFS
+     ========================================================= */
+  const helpEl = document.getElementById("help");
+  const modalEl = document.getElementById("modal");
+  const scoreEl = document.getElementById("score");
+  const heightEl = document.getElementById("height");
+  const livesEl = document.getElementById("lives");
+  const endScoreEl = document.getElementById("endScore");
+  const endBestEl = document.getElementById("endBest");
+  const endHeightEl = document.getElementById("endHeight");
+
+  function showHelp() { helpEl.classList.remove("hidden"); }
+  function hideHelp() { helpEl.classList.add("hidden"); }
+  function showModal() { modalEl.classList.add("show"); }
+  function hideModal() { modalEl.classList.remove("show"); }
+
+  /* =========================================================
+     RESET / START
+     ========================================================= */
+  function reset() {
+    state.started = true;
+    state.over = false;
+    state.paused = false;
+    state.t = 0;
+    state.score = 0;
+    state.lives = 3;
+    state.combo = 0;
+    state.blocks = [{ x: 400, y: GROUND_Y - BLOCK_H / 2, w: FOUNDATION_W, h: BLOCK_H }];
+    state.active = null;
+    state.debris = [];
+    state.craneT = 0;
+    state.craneX = 400;
+    state.craneVx = 0;
+    state.cameraY = (GROUND_Y - BLOCK_H) - DESIRED_TOP_SCREEN;
+    state.flash = null;
+    state.shakeT = 0;
+    state.wobble = 0;
+    state.wobblePhase = 0;
+    state.swayTop = 0;
+    state.lastWobblePeak = 0;
+    hideHelp();
+    hideModal();
+    _hudCache = "";
+    updateHUD();
+  }
+
+  function start() {
+    if (!state.started || state.over) reset();
+  }
+
+  window.game = { reset: reset, start: start, drop: drop, gameOver: gameOver, loseLife: loseLife };
+
+  /* =========================================================
+     HUD
+     ========================================================= */
+  let _hudCache = "";
+  function updateHUD() {
+    const s = state.score;
+    const h = Math.max(0, state.blocks.length - 1);
+    const l = state.lives;
+    const key = s + "|" + h + "|" + l;
+    if (key === _hudCache) return;
+    _hudCache = key;
+    scoreEl.textContent = String(s);
+    heightEl.textContent = String(h);
+    let hearts = "";
+    for (let i = 0; i < 3; i++) hearts += (i < l ? "\u2665" : "\u2661");
+    livesEl.textContent = hearts;
+  }
+
+  /* =========================================================
+     GAMEPLAY
+     ========================================================= */
+  function drop() {
+    if (!state.started || state.over || state.paused) return;
+    if (state.active) return;
+    const worldY = state.cameraY + HOLD_SCREEN_Y;
+    state.active = {
+      x: state.craneX,
+      y: worldY,
+      vx: state.craneVx * 0.09,
+      vy: 0
+    };
+    play("drop");
+  }
+
+  function loseLife() {
+    state.lives -= 1;
+    state.combo = 0;
+    if (state.lives <= 0) {
+      state.lives = 0;
+      gameOver();
+    }
+  }
+
+  function gameOver() {
+    if (state.over) return;
+    state.over = true;
+    if (state.score > state.best) {
+      state.best = state.score;
+      saveBest();
+    }
+    endScoreEl.textContent = String(state.score);
+    endBestEl.textContent = String(state.best);
+    endHeightEl.textContent = String(Math.max(0, state.blocks.length - 1));
+    showModal();
+    play("lose");
+  }
+
+  function resolveLanding(b) {
+    const n = state.blocks.length;
+    const below = state.blocks[n - 1];
+    const left = Math.max(b.x - BLOCK_W / 2, below.x - below.w / 2);
+    const right = Math.min(b.x + BLOCK_W / 2, below.x + below.w / 2);
+    const overlap = Math.max(0, right - left);
+    const ratio = overlap / BLOCK_W;
+
+    state.active = null;
+
+    if (ratio >= 0.5) {
+      // ---- it rests on the stack ----
+      let nx = b.x;
+      const dx = nx - below.x;
+      if (Math.abs(dx) < 9) nx = below.x;   // forgiveness snap
+
+      state.blocks.push({ x: nx, y: below.y - BLOCK_H, w: BLOCK_W, h: BLOCK_H });
+
+      const ad = Math.abs(nx - below.x);
+      let pts, label, color;
+      if (ad < 8)       { pts = 100; label = "PERFECT"; color = "#7CFFB2"; state.combo++; }
+      else if (ad < 22) { pts = 60;  label = "GREAT";   color = "#8FD8FF"; state.combo++; }
+      else if (ad < 42) { pts = 30;  label = "GOOD";    color = "#FFD37C"; state.combo = 0; }
+      else              { pts = 15;  label = "WOBBLY";  color = "#FF9C7C"; state.combo = 0; }
+
+      pts += Math.min(state.combo, 6) * 10;
+      state.score += pts;
+      state.flash = { text: label + "  +" + pts, t: 1.15, color: color };
+      play("place");
+
+      // visible tower wobble — the sloppier the drop, the bigger the sway
+      state.wobble = Math.min(20, 3 + ad * 0.65);
+      state.wobblePhase = 0;
+      state.lastWobblePeak = state.wobble;
+    } else {
+      // ---- it topples off ----
+      const dir = (b.x < below.x) ? -1 : 1;
+      state.debris.push({
+        x: b.x,
+        y: b.y,
+        vx: dir * 170 + b.vx * 0.4,
+        vy: Math.min(b.vy * 0.25, 120) - 90,
+        life: 1.8
+      });
+      state.flash = { text: "MISSED!", t: 1.2, color: "#FF6B6B" };
+      state.shakeT = 0.34;
+      state.wobble = Math.min(16, state.wobble + 7);
+      state.wobblePhase = 0;
+      play("topple");
+      loseLife();
+    }
+  }
+
+  function update(dt) {
+    if (!state.started || state.over || state.paused) return;
+
+    state.t += dt;
+    if (state.shakeT > 0) state.shakeT = Math.max(0, state.shakeT - dt);
+
+    // ---- tower wobble decay (draw-time only; never moves resting blocks) ----
+    if (state.wobble > 0.02) {
+      state.wobblePhase += dt * 12.5;
+      state.wobble *= Math.exp(-1.7 * dt);
+      if (state.wobble < 0.02) state.wobble = 0;
+    }
+
+    const n = state.blocks.length;
+
+    // ---- crane swing (holds still until the first player block is placed) ----
+    if (n >= 2) {
+      const w = Math.min(3.4, 2.2 + n * 0.075);
+      state.craneT += w * dt;
+      state.craneX = 400 + Math.sin(state.craneT) * AMP;
+      state.craneVx = AMP * w * Math.cos(state.craneT);
+    } else {
+      state.craneX = 400;
+      state.craneVx = 0;
+    }
+
+    // ---- camera ----
+    const stackTop = GROUND_Y - n * BLOCK_H;
+    const camTarget = stackTop - DESIRED_TOP_SCREEN;
+    state.cameraY += (camTarget - state.cameraY) * Math.min(1, dt * 7);
+
+    // ---- active falling block ----
+    if (state.active) {
+      const b = state.active;
+      b.vy += GRAVITY * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      const topSurf = GROUND_Y - n * BLOCK_H;
+      if (b.vy > 0 && b.y + BLOCK_H / 2 >= topSurf) {
+        resolveLanding(b);
+      }
+    }
+
+    // ---- debris ----
+    for (let i = state.debris.length - 1; i >= 0; i--) {
+      const d = state.debris[i];
+      d.vy += GRAVITY * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.y + BLOCK_H / 2 > GROUND_Y) {
+        d.y = GROUND_Y - BLOCK_H / 2;
+        d.vy = 0;
+        d.vx *= 0.72;
+      }
+      d.life -= dt;
+      if (d.life <= 0) state.debris.splice(i, 1);
+    }
+
+    // ---- flash text ----
+    if (state.flash) {
+      state.flash.t -= dt;
+      if (state.flash.t <= 0) state.flash = null;
+    }
+  }
+
+  /* =========================================================
+     DRAW
+     ========================================================= */
+  function drawCrane(cam) {
+    const cx = state.craneX;
+
+    // overhead rail
+    ctx.fillStyle = "rgba(110,132,186,0.30)";
+    ctx.fillRect(0, TROLLEY_Y - 48, W, 11);
+    ctx.fillStyle = "rgba(196,216,255,0.22)";
+    ctx.fillRect(0, TROLLEY_Y - 48, W, 3);
+    ctx.fillStyle = "rgba(0,0,0,0.22)";
+    ctx.fillRect(0, TROLLEY_Y - 37, W, 3);
+
+    const holdScreenY = state.active ? (state.active.y - cam) : HOLD_SCREEN_Y;
+
+    // cable
+    ctx.strokeStyle = "#d8b04a";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(cx, TROLLEY_Y + 26);
+    ctx.lineTo(cx, holdScreenY - BLOCK_H / 2 - 2);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(255,240,190,0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 1, TROLLEY_Y + 26);
+    ctx.lineTo(cx - 1, holdScreenY - BLOCK_H / 2 - 2);
+    ctx.stroke();
+
+    // trolley
+    drawEntity("crane_trolley", cx, TROLLEY_Y, 170, 110);
+
+    // held block (only while not released)
+    if (!state.active) {
+      const bob = Math.sin(state.clock * 2.4) * 2.5;
+      drawBlock(cx, holdScreenY + bob, BLOCK_W, BLOCK_H);
+    }
+  }
+
+  function draw() {
+    const cam = state.cameraY;
+
+    let shakeX = 0, shakeY = 0;
+    if (state.shakeT > 0) {
+      const s = state.shakeT * 26;
+      shakeX = (Math.random() - 0.5) * s;
+      shakeY = (Math.random() - 0.5) * s;
+    }
+
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+
+    // ---------- sky ----------
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+    skyGrad.addColorStop(0.00, "#12173a");
+    skyGrad.addColorStop(0.45, "#26214c");
+    skyGrad.addColorStop(0.78, "#4a2f4e");
+    skyGrad.addColorStop(1.00, "#6b3b45");
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+
+    // warm crane glow
+    const glow = ctx.createRadialGradient(400, 130, 20, 400, 130, 430);
+    glow.addColorStop(0, "rgba(255,176,88,0.20)");
+    glow.addColorStop(1, "rgba(255,176,88,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(-30, -30, W + 60, H + 60);
+
+    // ---------- skyline (parallax) ----------
+    const skyBottom = GROUND_Y - cam * 0.45;
+    const sky = sprite("skyline");
+    const skyH = 340, skyW = W + 80;
+    if (sky && sky.complete && sky.naturalWidth > 0) {
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(sky, -40, skyBottom - skyH, skyW, skyH);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.fillStyle = "#1b1f44";
+      ctx.fillRect(-40, skyBottom - 210, skyW, 210);
+    }
+
+    // haze between skyline and ground
+    if (skyBottom - 30 < H) {
+      const hz = ctx.createLinearGradient(0, skyBottom - 60, 0, H);
+      hz.addColorStop(0, "rgba(18,20,48,0)");
+      hz.addColorStop(1, "rgba(10,12,30,1)");
+      ctx.fillStyle = hz;
+      ctx.fillRect(-40, skyBottom - 60, W + 80, H - skyBottom + 90);
+    }
+
+    // ---------- ground ----------
+    const groundScreenY = GROUND_Y - cam;
+    const gy = sprite("ground_yard");
+    if (gy && gy.complete && gy.naturalWidth > 0) {
+      ctx.drawImage(gy, -20, groundScreenY - 4, W + 40, 140);
+    } else {
+      ctx.fillStyle = "#3a3f5c";
+      ctx.fillRect(-20, groundScreenY - 4, W + 40, 140);
+    }
+
+    // ---------- drop guide ----------
+    if (!state.active && state.started && !state.over) {
+      const topScreen = (GROUND_Y - state.blocks.length * BLOCK_H) - cam;
+      ctx.save();
+      ctx.setLineDash([7, 9]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(180,214,255,0.22)";
+      ctx.beginPath();
+      ctx.moveTo(state.craneX, HOLD_SCREEN_Y + BLOCK_H / 2 + 4);
+      ctx.lineTo(state.craneX, topScreen);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ---------- settled blocks (flush stack + visible wobble) ----------
+    const nB = state.blocks.length;
+    for (let i = 0; i < nB; i++) {
+      const b = state.blocks[i];
+      const sy = b.y - cam;
+      if (sy < -170 || sy > H + 170) continue;
+      const frac = nB > 1 ? i / (nB - 1) : 0;
+      const sway = state.wobble > 0 ? Math.sin(state.wobblePhase) * state.wobble * frac : 0;
+      const tilt = state.wobble > 0 ? Math.sin(state.wobblePhase + 0.7) * state.wobble * 0.0024 * frac : 0;
+      if (i === nB - 1) state.swayTop = sway;   // rendered sway of the top block
+      ctx.save();
+      ctx.translate(b.x + sway, sy);
+      ctx.rotate(tilt);
+      drawBlock(0, 0, b.w || BLOCK_W, BLOCK_H);
+      ctx.restore();
+    }
+
+    // ---------- debris ----------
+    for (let i = 0; i < state.debris.length; i++) {
+      const d = state.debris[i];
+      ctx.globalAlpha = Math.max(0, Math.min(1, d.life / 0.75));
+      drawBlock(d.x, d.y - cam, BLOCK_W, BLOCK_H);
+      ctx.globalAlpha = 1;
+    }
+
+    // ---------- active falling block ----------
+    if (state.active) {
+      drawBlock(state.active.x, state.active.y - cam, BLOCK_W, BLOCK_H);
+    }
+
+    // ---------- crane ----------
+    drawCrane(cam);
+
+    ctx.restore();
+
+    // ---------- flash text ----------
+    if (state.flash) {
+      const a = Math.max(0, Math.min(1, state.flash.t / 0.42));
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 34px system-ui, -apple-system, sans-serif";
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = "rgba(4,6,18,0.85)";
+      ctx.strokeText(state.flash.text, 400, 300);
+      ctx.fillStyle = state.flash.color;
+      ctx.fillText(state.flash.text, 400, 300);
+      ctx.restore();
+    }
+
+    // ---------- paused banner ----------
+    if (state.paused && state.started && !state.over) {
+      ctx.save();
+      ctx.fillStyle = "rgba(4,6,18,0.55)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 40px system-ui, sans-serif";
+      ctx.fillStyle = "#dbe7ff";
+      ctx.fillText("PAUSED", 400, 300);
+      ctx.font = "600 15px system-ui, sans-serif";
+      ctx.fillStyle = "#93a8d6";
+      ctx.fillText("Press P to resume", 400, 340);
+      ctx.restore();
+    }
+  }
+
+  /* =========================================================
+     INPUT
+     ========================================================= */
+  window.addEventListener("keydown", function (e) {
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!state.started) { reset(); return; }
+      if (state.over) { reset(); return; }
+      if (!helpEl.classList.contains("hidden")) { hideHelp(); state.paused = false; return; }
+      if (state.paused) { state.paused = false; return; }
+      drop();
+      return;
+    }
+    if (e.code === "KeyR") {
+      e.preventDefault();
+      reset();
+      return;
+    }
+    if (e.code === "KeyH") {
+      e.preventDefault();
+      toggleHelp();
+      return;
+    }
+    if (e.code === "KeyP") {
+      e.preventDefault();
+      if (state.started && !state.over) state.paused = !state.paused;
+      return;
+    }
+  }, { passive: false });
+
+  function toggleHelp() {
+    if (helpEl.classList.contains("hidden")) {
+      showHelp();
+      if (state.started && !state.over) state.paused = true;
+    } else {
+      hideHelp();
+      if (state.started && !state.over) state.paused = false;
+    }
+  }
+
+  cvs.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    if (!state.started) { reset(); return; }
+    if (state.over) { reset(); return; }
+    if (!helpEl.classList.contains("hidden")) { hideHelp(); state.paused = false; return; }
+    if (state.paused) { state.paused = false; return; }
+    drop();
+  }, { passive: false });
+
+  document.getElementById("startBtn").addEventListener("click", function (e) {
+    e.stopPropagation();
+    reset();
+  });
+  document.getElementById("restartBtn").addEventListener("click", function (e) {
+    e.stopPropagation();
+    reset();
+  });
+  modalEl.addEventListener("pointerdown", function (e) {
+    if (e.target === modalEl) { e.preventDefault(); reset(); }
+  });
+  document.getElementById("helpBtn").addEventListener("click", function (e) {
+    e.stopPropagation();
+    toggleHelp();
+  });
+  helpEl.addEventListener("pointerdown", function (e) {
+    if (e.target !== helpEl) return;
+    if (!state.started || state.over) { reset(); return; }
+    hideHelp();
+    state.paused = false;
+  });
+
+  /* =========================================================
+     MAIN LOOP
+     ========================================================= */
+  let last = performance.now();
+  function frame(now) {
+    let dt = (now - last) / 1000;
+    last = now;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    dt = Math.min(0.05, dt);
+
+    state.clock += dt;
+    try {
+      update(dt);
+      draw();
+      updateHUD();
+      window.__frames = (window.__frames || 0) + 1;
+    } catch (err) {
+      console.error("game crashed:", err);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // initial visual setup so the help screen has a live scene behind it
+  state.blocks = [{ x: 400, y: GROUND_Y - BLOCK_H / 2, w: FOUNDATION_W, h: BLOCK_H }];
+  state.cameraY = (GROUND_Y - BLOCK_H) - DESIRED_TOP_SCREEN;
+  updateHUD();
+
+  requestAnimationFrame(frame);
+  loadAssets();
+})();
+</script>
+</body>
+</html>

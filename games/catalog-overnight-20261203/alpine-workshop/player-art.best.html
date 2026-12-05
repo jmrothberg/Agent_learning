@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alpine Workshop</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#0c1018; font-family:system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; }
+  canvas { display:block; }
+  #hud { position:fixed; top:12px; left:12px; background:rgba(10,16,24,0.72); padding:10px 14px; border-radius:10px; pointer-events:none; color:#eaf2ff; font-size:14px; line-height:1.5; box-shadow:0 2px 10px rgba(0,0,0,.4); }
+  #hud b { color:#ffd97a; }
+  #hint { position:fixed; bottom:12px; left:50%; transform:translateX(-50%); background:rgba(10,16,24,0.72); padding:6px 14px; border-radius:8px; pointer-events:none; color:#cfe0f5; font-size:13px; }
+  #crosshair { position:fixed; top:50%; left:50%; width:16px; height:16px; transform:translate(-50%,-50%); pointer-events:none; }
+  #crosshair::before, #crosshair::after { content:''; position:absolute; background:#fff; box-shadow:0 0 2px #000; }
+  #crosshair::before { top:7px; left:0; width:16px; height:2px; }
+  #crosshair::after { top:0; left:7px; width:2px; height:16px; }
+  #hotbar { position:fixed; bottom:44px; left:50%; transform:translateX(-50%); pointer-events:none; }
+  #help { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(6,10,16,0.78); z-index:20; }
+  #help .panel { background:linear-gradient(180deg,#182436,#0e1622); border:1px solid #2c3e57; border-radius:16px; padding:26px 34px; max-width:560px; color:#eaf2ff; box-shadow:0 12px 40px rgba(0,0,0,.6); }
+  #help h1 { margin:0 0 6px; font-size:26px; letter-spacing:.5px; color:#ffd97a; }
+  #help h2 { margin:16px 0 6px; font-size:15px; color:#8fd0ff; text-transform:uppercase; letter-spacing:1px; }
+  #help p { margin:4px 0; font-size:14px; line-height:1.6; color:#cfe0f5; }
+  #help .keys { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; font-size:14px; }
+  #help .keys span:first-child { color:#ffd97a; font-family:monospace; }
+  #startBtn { margin-top:20px; padding:12px 26px; font-size:16px; font-weight:600; border:none; border-radius:10px; background:#ffd97a; color:#1a1206; cursor:pointer; }
+  #startBtn:hover { background:#ffe8a8; }
+  #banner { position:fixed; top:22%; left:50%; transform:translateX(-50%); background:rgba(20,40,20,0.9); border:2px solid #7ee08a; color:#d8ffd8; padding:16px 30px; border-radius:14px; font-size:22px; font-weight:700; display:none; pointer-events:none; box-shadow:0 8px 30px rgba(0,0,0,.6); }
+</style>
+<script src="./player-repair_assets/player-repair-textures.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>if(!window.THREE){document.write('<scr'+'ipt src="https://unpkg.com/three@0.128.0/build/three.min.js"><\/scr'+'ipt>');}</script>
+<script>if(!window.THREE){document.write('<scr'+'ipt src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"><\/scr'+'ipt>');}</script>
+</head>
+<body>
+<div id="wrap"></div>
+<div id="hud"></div>
+<div id="hint">Click to lock mouse · WASD move · Space jump · LMB break · RMB place · 1-8 select · H help · Press R to restart</div>
+<div id="crosshair"></div>
+<canvas id="hotbar" width="448" height="64"></canvas>
+<div id="banner">Workshop complete! 🏔️</div>
+<div id="help"><div class="panel">
+  <h1>Alpine Workshop</h1>
+  <p><b>Objective:</b> Shape the mountainside — place <b>12 blocks</b> of your chosen materials to finish your workshop. Break and rebuild freely.</p>
+  <h2>Controls</h2>
+  <div class="keys">
+    <span>Click</span><span>Lock mouse / look around</span>
+    <span>W A S D</span><span>Walk</span>
+    <span>Space</span><span>Jump</span>
+    <span>Left Click</span><span>Break targeted block</span>
+    <span>Right Click</span><span>Place selected block on face</span>
+    <span>1 - 8</span><span>Select material</span>
+    <span>H</span><span>Toggle this help</span>
+    <span>R</span><span>Reset world</span>
+  </div>
+  <button id="startBtn">Start Building</button>
+</div></div>
+
+<script>
+(() => {
+"use strict";
+
+/* ---------- asset loader ---------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'tex_grass': './game_assets/tex_grass.png',
+  'tex_stone': './game_assets/tex_stone.png',
+  'tex_wood': './game_assets/tex_wood.png',
+  'tex_snow': './game_assets/tex_snow.png',
+  'tex_water': './game_assets/tex_water.png',
+  'tex_brick': './game_assets/tex_brick.png',
+  'tex_dirt': './game_assets/tex_dirt.png',
+  'tex_leaf': './game_assets/tex_leaf.png'
+};
+function texSrc(name){
+  const pack = window.CODING_BOX_TEXTURES;
+  if (pack && typeof pack[name] === 'string' && pack[name].length > 32) return pack[name];
+  return PATHS[name];
+}
+async function loadAssets() {
+  for (const name of Object.keys(PATHS)) {
+    const img = new Image();
+    img.src = texSrc(name);
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) {
+      try { img.src = PATHS[name]; await img.decode(); }
+      catch (e2) { console.warn('asset failed', name, e2); }
+    }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  for (const k in tileCache) delete tileCache[k];
+  for (const k in matCache) { try { if (matCache[k] && matCache[k].map) matCache[k].map.dispose(); } catch(e){} delete matCache[k]; }
+  _assetsReady = true;
+  window._assetsReady = true;
+  if (scene) { buildAllChunks(); worldReady = true; }
+}
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+/* ---------- sound loader ---------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['break', './game_sounds/break.ogg', false],
+    ['place', './game_sounds/place.ogg', false],
+    ['jump', './game_sounds/jump.ogg', false],
+    ['step', './game_sounds/step.ogg', false],
+    ['win', './game_sounds/win.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src); a.loop = loop; SOUNDS[name] = a;
+  }
+}
+loadSounds();
+function play(name) {
+  const base = SOUNDS[name]; if (!base) return;
+  if (base.loop) { base.play().catch(()=>{}); return; }
+  try { const inst = base.cloneNode(); inst.play().catch(()=>{}); } catch(e){}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ---------- world constants ---------- */
+const W = 64, D = 64, MAX_Y = 24, WATER = 7, CHUNK = 16;
+const data = new Uint8Array(W * D * MAX_Y);
+const TEX = {1:'tex_grass',2:'tex_stone',3:'tex_wood',4:'tex_snow',5:'tex_water',6:'tex_brick',7:'tex_dirt',8:'tex_leaf'};
+const HOTBAR = [
+  {id:1,name:'Grass'},{id:2,name:'Stone'},{id:3,name:'Wood'},{id:6,name:'Brick'},
+  {id:7,name:'Dirt'},{id:4,name:'Snow'},{id:5,name:'Water'},{id:8,name:'Leaf'}
+];
+function idx(x,y,z){ return (y*D + z)*W + x; }
+function getBlock(x,y,z){
+  if (x<0||x>=W||z<0||z>=D) return 0;
+  if (y<0) return 2;
+  if (y>=MAX_Y) return 0;
+  return data[idx(x,y,z)];
+}
+function setBlock(x,y,z,t){
+  if (x<0||x>=W||z<0||z>=D||y<0||y>=MAX_Y) return;
+  data[idx(x,y,z)] = t;
+}
+function solid(t){ return t!==0 && t!==5; }
+
+/* ---------- seeded world gen ---------- */
+function hash2(x,z){ const n = Math.sin(x*127.1 + z*311.7)*43758.5453; return n - Math.floor(n); }
+function noise2(x,z){
+  const xi=Math.floor(x), zi=Math.floor(z), xf=x-xi, zf=z-zi;
+  const u=xf*xf*(3-2*xf), v=zf*zf*(3-2*zf);
+  const a=hash2(xi,zi), b=hash2(xi+1,zi), c=hash2(xi,zi+1), d=hash2(xi+1,zi+1);
+  return a*(1-u)*(1-v) + b*u*(1-v) + c*(1-u)*v + d*u*v;
+}
+function heightAt(x,z){
+  let h = 5 + noise2(x*0.06, z*0.06)*4 + noise2(x*0.17, z*0.17)*2;
+  const ridge = 1 - Math.abs(noise2(x*0.045+50, z*0.045+50)*2 - 1);
+  h += ridge*ridge*10;
+  h += Math.abs(noise2(x*0.09+13, z*0.09+13) - 0.5) * 3;
+  return Math.max(2, Math.min(MAX_Y-5, Math.floor(h)));
+}
+function genWorld(){
+  data.fill(0);
+  for (let x=0;x<W;x++){
+    for (let z=0;z<D;z++){
+      const h = heightAt(x,z);
+      for (let y=0;y<=h;y++){
+        let t;
+        if (y===h) t = h>14 ? 4 : (h>11 ? 2 : 1);
+        else if (y>=h-3) t = 7;
+        else t = 2;
+        setBlock(x,y,z,t);
+      }
+      for (let y=h+1;y<=WATER;y++) setBlock(x,y,z,5);
+    }
+  }
+  // trees
+  for (let x=2;x<W-2;x++){
+    for (let z=2;z<D-2;z++){
+      const h = heightAt(x,z);
+      if (h>WATER+1 && getBlock(x,h,z)===1){
+        const r = hash2(x*3.1, z*5.7);
+        if (r > 0.90){
+          const th = 3 + Math.floor(r*4);
+          for (let i=1;i<=th;i++) setBlock(x,h+i,z,3);
+          const top = h+th;
+          for (let dx=-2;dx<=2;dx++) for (let dz=-2;dz<=2;dz++) for (let dy=-1;dy<=1;dy++){
+            if (Math.abs(dx)+Math.abs(dz)+Math.abs(dy) > 3) continue;
+            if (dx===0 && dz===0 && dy<=0) continue;
+            const lx=x+dx, ly=top+dy, lz=z+dz;
+            if (getBlock(lx,ly,lz)===0) setBlock(lx,ly,lz,8);
+          }
+        }
+      }
+    }
+  }
+}
+function topSolid(x,z){
+  for (let y=MAX_Y-1;y>=0;y--){ const t=getBlock(x,y,z); if (t && t!==5) return y; }
+  return 0;
+}
+
+/* ---------- persistence ---------- */
+let storageOK = true;
+try { localStorage.getItem('__probe'); } catch(e){ storageOK = false; }
+const editLog = new Map();
+function loadEdits(){
+  if (!storageOK) return;
+  try {
+    const s = localStorage.getItem('alpine_edits');
+    if (s){
+      const arr = JSON.parse(s);
+      for (const [k,t] of arr){
+        const p = k.split(',').map(Number);
+        setBlock(p[0],p[1],p[2],t);
+        editLog.set(k,t);
+      }
+    }
+  } catch(e){}
+}
+function saveEdits(){
+  if (!storageOK) return;
+  try { localStorage.setItem('alpine_edits', JSON.stringify([...editLog])); } catch(e){}
+}
+function loadStats(){
+  if (!storageOK) return;
+  try {
+    const s = localStorage.getItem('alpine_stats');
+    if (!s) return;
+    const o = JSON.parse(s);
+    if (o && typeof o === 'object'){
+      state.edits = o.edits | 0;
+      state.placed = o.placed | 0;
+      state.won = !!o.won;
+    }
+  } catch(e){}
+}
+function saveStats(){
+  if (!storageOK) return;
+  try {
+    localStorage.setItem('alpine_stats', JSON.stringify({ edits: state.edits, placed: state.placed, won: state.won }));
+  } catch(e){}
+}
+
+/* ---------- three.js setup ---------- */
+let scene, camera, renderer, highlight;
+const chunks = new Map();
+const matCache = {};
+let _fwd = null;
+
+const state = {
+  player: { x: 32.5, y: 12, z: 32.5, yaw: 0, pitch: 0, vy: 0, grounded: false, jumpBuf: 0, coyote: 0 },
+  hotbar: HOTBAR,
+  selected: 0,
+  edits: 0,
+  placed: 0,
+  won: false,
+  target: null,
+  objective: { placed: 0, target: 12, remaining: 12 }
+};
+window.state = state;
+window.gameState = state;
+
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = 1;
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  if (e.code === 'Space') state.player.jumpBuf = 0.18;
+  if (e.code.startsWith('Digit')){
+    const n = parseInt(e.code.slice(5),10) - 1;
+    if (n>=0 && n<HOTBAR.length){ state.selected = n; }
+  }
+  if (e.code === 'KeyH'){ toggleHelp(); }
+  if (e.code === 'KeyR'){ resetWorld(); }
+  if (e.code === 'Escape'){ hideHelp(); }
+});
+window.addEventListener('keyup', e => { keys[e.code] = 0; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = 0; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) for (const k in keys) keys[k] = 0; });
+
+/* ---------- textures / materials ---------- */
+const FALLBACK_COLORS = {1:'#5aa832',2:'#8b8f96',3:'#8a6234',4:'#eef4ff',5:'#3d86d6',6:'#b4533a',7:'#8a6a44',8:'#3f8f3a'};
+function fallbackTexture(type){
+  const c = document.createElement('canvas'); c.width = 16; c.height = 16;
+  const g = c.getContext('2d');
+  g.fillStyle = FALLBACK_COLORS[type] || '#888888'; g.fillRect(0,0,16,16);
+  for (let i=0;i<16;i+=4){
+    g.fillStyle = (i % 8 === 0) ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.18)';
+    g.fillRect(i,0,2,16);
+  }
+  for (let j=0;j<16;j+=4){ g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0,j,16,1); }
+  g.fillStyle = 'rgba(255,255,255,0.22)'; g.fillRect(0,0,16,1);
+  return c;
+}
+const BORDER_SAMPLE = 64;
+function detectBorderInset(img){
+  try {
+    const c = document.createElement('canvas');
+    c.width = BORDER_SAMPLE; c.height = BORDER_SAMPLE;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0, BORDER_SAMPLE, BORDER_SAMPLE);
+    const d = g.getImageData(0, 0, BORDER_SAMPLE, BORDER_SAMPLE).data;
+    function edgeStats(k){
+      const lo = BORDER_SAMPLE - 1 - k;
+      let n = 0, sr = 0, sg = 0, sb = 0, ssq = 0;
+      const add = (x, y) => {
+        const i = (y*BORDER_SAMPLE + x)*4;
+        const r = d[i], gg = d[i+1], b = d[i+2];
+        sr += r; sg += gg; sb += b;
+        ssq += r*r + gg*gg + b*b; n++;
+      };
+      for (let i = 0; i < BORDER_SAMPLE; i++){ add(i,k); add(i,lo); add(k,i); add(lo,i); }
+      if (!n) return { bright: 0, sd: 999 };
+      const mr = sr/n, mg = sg/n, mb = sb/n;
+      const varr = Math.max(0, ssq/n - (mr*mr + mg*mg + mb*mb));
+      return { bright: (mr+mg+mb)/3, sd: Math.sqrt(varr) };
+    }
+    const maxK = Math.floor(BORDER_SAMPLE * 0.24);
+    let inset = 0;
+    for (let k = 0; k < maxK; k++){
+      const s = edgeStats(k);
+      const whiteFrame = s.bright > 195 && s.sd < 40;
+      const flatFrame = s.sd < 12;
+      if (whiteFrame || flatFrame) inset = k + 1; else break;
+    }
+    return inset;
+  } catch (e) { return 0; }
+}
+const tileCache = {};
+function makeTileSource(img, type){
+  if (tileCache[type]) return tileCache[type];
+  const S = 64;
+  const c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  // Opaque base colour: any transparent texel in the source PNG composites over
+  // this solid fill instead of leaving a see-through hole / black face.
+  g.fillStyle = FALLBACK_COLORS[type] || '#888888';
+  g.fillRect(0, 0, S, S);
+  if (img && img.complete && img.naturalWidth > 0){
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    const detected = detectBorderInset(img);
+    const minInset = Math.round(BORDER_SAMPLE * 0.09);
+    const frac = Math.min(0.26, Math.max(detected, minInset) / BORDER_SAMPLE);
+    const mx = Math.round(iw * frac), my = Math.round(ih * frac);
+    const sw = Math.max(4, iw - mx*2), sh = Math.max(4, ih - my*2);
+    g.drawImage(img, mx, my, sw, sh, 0, 0, S, S);
+  } else {
+    g.drawImage(fallbackTexture(type), 0, 0, S, S);
+  }
+  c.__opaque = true;
+  try {
+    const id = g.getImageData(0, 0, S, S);
+    const d = id.data;
+    for (let i = 3; i < d.length; i += 4) d[i] = 255;
+    g.putImageData(id, 0, 0);
+  } catch(e){ /* tainted canvas on file:// — the base fill already guarantees opacity */ }
+  tileCache[type] = c;
+  return c;
+}
+function getMaterial(type){
+  if (matCache[type]) return matCache[type];
+  const img = sprite(TEX[type]);
+  const src = makeTileSource(img, type);
+  const tex = new THREE.Texture(src);
+  tex.needsUpdate = true;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.premultiplyAlpha = false;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    vertexColors: true,
+    transparent: false,
+    opacity: 1,
+    depthWrite: true,
+    depthTest: true,
+    alphaTest: 0,
+    side: THREE.DoubleSide
+  });
+  if (type === 5){
+    mat.transparent = true;
+    mat.opacity = 0.78;
+    mat.depthWrite = false;
+  }
+  matCache[type] = mat;
+  return mat;
+}
+
+/* ---------- mesher ---------- */
+const FACES = [
+  { n:[1,0,0],  v:[[1,0,0],[1,1,0],[1,1,1],[1,0,1]] },
+  { n:[-1,0,0], v:[[0,0,1],[0,1,1],[0,1,0],[0,0,0]] },
+  { n:[0,1,0],  v:[[0,1,0],[0,1,1],[1,1,1],[1,1,0]] },
+  { n:[0,-1,0], v:[[0,0,0],[1,0,0],[1,0,1],[0,0,1]] },
+  { n:[0,0,1],  v:[[0,0,1],[1,0,1],[1,1,1],[0,1,1]] },
+  { n:[0,0,-1], v:[[1,0,0],[0,0,0],[0,1,0],[1,1,0]] }
+];
+function buildChunk(cx, cz){
+  const key = cx+','+cz;
+  const old = chunks.get(key);
+  if (old){
+    scene.remove(old.group);
+    old.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  }
+  const group = new THREE.Group();
+  const x0 = cx*CHUNK, z0 = cz*CHUNK;
+  const acc = {};
+  for (let x=x0;x<x0+CHUNK;x++){
+    for (let z=z0;z<z0+CHUNK;z++){
+      for (let y=0;y<MAX_Y;y++){
+        const t = getBlock(x,y,z);
+        if (!t) continue;
+        for (let fi=0; fi<6; fi++){
+          const f = FACES[fi];
+          const nx=x+f.n[0], ny=y+f.n[1], nz=z+f.n[2];
+          const nt = getBlock(nx,ny,nz);
+          let vis;
+          if (t === 5) vis = (nt === 0);
+          else vis = (nt === 0 || nt === 5);
+          if (!vis) continue;
+          const a = acc[t] || (acc[t] = {pos:[],norm:[],uv:[],col:[],idx:[]});
+          const base = a.pos.length/3;
+          const sh = fi === 2 ? 1.0 : (fi === 3 ? 0.58 : (fi === 0 ? 0.88 : (fi === 1 ? 0.80 : (fi === 4 ? 0.95 : 0.74))));
+          for (let i=0;i<4;i++){
+            const vv = f.v[i];
+            a.pos.push(x+vv[0], y+vv[1], z+vv[2]);
+            a.norm.push(f.n[0], f.n[1], f.n[2]);
+            a.col.push(sh, sh, sh);
+          }
+          a.uv.push(0,0, 1,0, 1,1, 0,1);
+          a.idx.push(base, base+1, base+2, base, base+2, base+3);
+        }
+      }
+    }
+  }
+  for (const t in acc){
+    const a = acc[t];
+    const mat = getMaterial(parseInt(t,10));
+    if (!mat) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(a.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(a.norm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(a.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(a.col, 3));
+    g.setIndex(a.idx);
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.frustumCulled = true;
+    group.add(mesh);
+  }
+  scene.add(group);
+  chunks.set(key, { group });
+}
+let skirt = null;
+function ensureSkirt(){
+  if (!scene) return;
+  if (!skirt){
+    const g = new THREE.BoxGeometry(W + 16, 14, D + 16);
+    skirt = new THREE.Mesh(g, getMaterial(2));
+    skirt.position.set(W/2, -7, D/2);
+    skirt.frustumCulled = false;
+    scene.add(skirt);
+  } else {
+    skirt.material = getMaterial(2);
+  }
+}
+function buildAllChunks(){
+  for (let cx=0; cx<W/CHUNK; cx++)
+    for (let cz=0; cz<D/CHUNK; cz++)
+      buildChunk(cx, cz);
+  ensureSkirt();
+}
+function rebuildAt(x,z){
+  const cx = Math.floor(x/CHUNK), cz = Math.floor(z/CHUNK);
+  buildChunk(cx, cz);
+}
+
+/* ---------- physics ---------- */
+const PR = 0.3, PH = 1.8;
+function collides(px,py,pz){
+  const x0=Math.floor(px-PR), x1=Math.floor(px+PR);
+  const y0=Math.floor(py+0.02), y1=Math.floor(py+PH);
+  const z0=Math.floor(pz-PR), z1=Math.floor(pz+PR);
+  for (let x=x0;x<=x1;x++) for (let y=y0;y<=y1;y++) for (let z=z0;z<=z1;z++)
+    if (solid(getBlock(x,y,z))) return true;
+  return false;
+}
+function intersectsPlayer(bx,by,bz){
+  const p = state.player;
+  return (bx+1 > p.x-PR && bx < p.x+PR &&
+          by+1 > p.y && by < p.y+PH &&
+          bz+1 > p.z-PR && bz < p.z+PR);
+}
+
+/* ---------- voxel raycast (DDA) ---------- */
+function raycastVoxel(ox,oy,oz, dx,dy,dz, maxDist){
+  let x=Math.floor(ox), y=Math.floor(oy), z=Math.floor(oz);
+  const sx = dx>0?1:(dx<0?-1:0), sy = dy>0?1:(dy<0?-1:0), sz = dz>0?1:(dz<0?-1:0);
+  const tdx = sx!==0 ? Math.abs(1/dx) : Infinity;
+  const tdy = sy!==0 ? Math.abs(1/dy) : Infinity;
+  const tdz = sz!==0 ? Math.abs(1/dz) : Infinity;
+  let tmx = sx>0 ? (Math.floor(ox)+1-ox)/dx : (sx<0 ? (ox-Math.floor(ox))/-dx : Infinity);
+  let tmy = sy>0 ? (Math.floor(oy)+1-oy)/dy : (sy<0 ? (oy-Math.floor(oy))/-dy : Infinity);
+  let tmz = sz>0 ? (Math.floor(oz)+1-oz)/dz : (sz<0 ? (oz-Math.floor(oz))/-dz : Infinity);
+  let nx=0, ny=0, nz=0, t=0;
+  for (let i=0;i<128;i++){
+    if (solid(getBlock(x,y,z))) return { x, y, z, nx, ny, nz };
+    if (tmx < tmy && tmx < tmz){ x+=sx; t=tmx; tmx+=tdx; nx=-sx; ny=0; nz=0; }
+    else if (tmy < tmz){ y+=sy; t=tmy; tmy+=tdy; nx=0; ny=-sy; nz=0; }
+    else { z+=sz; t=tmz; tmz+=tdz; nx=0; ny=0; nz=-sz; }
+    if (t > maxDist) break;
+  }
+  return null;
+}
+
+/* ---------- break / place ---------- */
+function breakBlock(){
+  let t = state.target;
+  if (!t){
+    const p = state.player;
+    t = { x: Math.floor(p.x), y: Math.floor(p.y)-1, z: Math.floor(p.z), nx:0, ny:1, nz:0 };
+  }
+  if (!t || !solid(getBlock(t.x,t.y,t.z))) return false;
+  setBlock(t.x,t.y,t.z,0);
+  editLog.set(t.x+','+t.y+','+t.z, 0);
+  saveEdits();
+  state.edits++;
+  saveStats();
+  rebuildAt(t.x, t.z);
+  play('break');
+  return true;
+}
+function placeBlock(){
+  const t = state.target;
+  let px, py, pz;
+  if (t){ px=t.x+t.nx; py=t.y+t.ny; pz=t.z+t.nz; }
+  else {
+    const p = state.player;
+    const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    px = Math.floor(p.x + fx * 1.6);
+    pz = Math.floor(p.z + fz * 1.6);
+    py = topSolid(px, pz) + 1;
+  }
+  if (getBlock(px,py,pz) !== 0) return false;
+  if (intersectsPlayer(px,py,pz)) return false;
+  const type = HOTBAR[state.selected].id;
+  setBlock(px,py,pz,type);
+  editLog.set(px+','+py+','+pz, type);
+  saveEdits();
+  state.edits++;
+  state.placed++;
+  rebuildAt(px, pz);
+  play('place');
+  if (state.placed >= 12 && !state.won){
+    state.won = true;
+    play('win');
+    const b = document.getElementById('banner');
+    b.style.display = 'block';
+    setTimeout(()=>{ b.style.display='none'; }, 4000);
+  }
+  saveStats();
+  return true;
+}
+
+/* ---------- help / hud ---------- */
+const helpEl = document.getElementById('help');
+const hudEl = document.getElementById('hud');
+function hideHelp(){ helpEl.style.display = 'none'; }
+function toggleHelp(){ helpEl.style.display = (helpEl.style.display === 'none') ? 'flex' : 'none'; }
+function safeLock(el){
+  if (!el || !el.requestPointerLock) return;
+  try {
+    const r = el.requestPointerLock();
+    if (r && typeof r.catch === 'function') r.catch(()=>{});
+  } catch (e) { /* pointer lock unavailable (file://) — drag-look fallback is used */ }
+}
+document.getElementById('startBtn').addEventListener('click', () => {
+  hideHelp();
+  safeLock(renderer && renderer.domElement);
+});
+function updateHud(){
+  const remaining = Math.max(0, 12 - state.placed);
+  state.objective = { placed: state.placed, target: 12, remaining };
+  state.remaining = remaining;
+  state.targetCount = 12;
+  hudEl.innerHTML =
+    'Objective: place <b>' + state.placed + ' / 12</b> blocks' + (state.won ? ' <b>✔ complete</b>' : '') + '<br>' +
+    'Material: <b>' + HOTBAR[state.selected].name + '</b> · Edits: <b>' + state.edits + '</b><br>' +
+    '<span style="color:#8fd0ff;font-size:12px">Progress saved automatically · H help · R reset</span>';
+}
+
+/* ---------- hotbar drawing (uses every texture PNG) ---------- */
+const hb = document.getElementById('hotbar');
+const hctx = hb.getContext('2d');
+function drawHotbar(){
+  hctx.clearRect(0,0,hb.width,hb.height);
+  for (let i=0;i<HOTBAR.length;i++){
+    const x = i*56, y = 4;
+    hctx.fillStyle = (i===state.selected) ? 'rgba(255,217,122,0.30)' : 'rgba(10,16,24,0.72)';
+    hctx.fillRect(x+2, y, 52, 52);
+    hctx.strokeStyle = (i===state.selected) ? '#ffd97a' : '#3a4d66';
+    hctx.lineWidth = (i===state.selected) ? 3 : 1;
+    hctx.strokeRect(x+2, y, 52, 52);
+    const img = sprite(TEX[HOTBAR[i].id]);
+    if (img && img.complete && img.naturalWidth > 0){
+      hctx.drawImage(img, x+8, y+6, 40, 40);
+    } else {
+      hctx.fillStyle = '#f0f'; hctx.fillRect(x+8, y+6, 40, 40);
+    }
+    hctx.fillStyle = '#eaf2ff';
+    hctx.font = '11px monospace';
+    hctx.fillText(String(i+1), x+6, y+50);
+  }
+}
+
+/* ---------- init ---------- */
+function init(){
+  if (!window.THREE) throw new Error('three.js library failed to load');
+  _fwd = new THREE.Vector3();
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x9fc4e8);
+  scene.fog = new THREE.Fog(0x9fc4e8, 62, 165);
+
+  camera = new THREE.PerspectiveCamera(74, window.innerWidth/window.innerHeight, 0.1, 300);
+  camera.rotation.order = 'YXZ';
+
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  } catch (err1) {
+    try { renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true }); }
+    catch (err2) { throw new Error('WebGL unavailable: ' + (err2 && err2.message || err2)); }
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.getElementById('wrap').appendChild(renderer.domElement);
+
+  scene.add(new THREE.AmbientLight(0xbcd0e8, 0.85));
+  const hemi = new THREE.HemisphereLight(0xcfe6ff, 0x4a5a3a, 0.55);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff2d0, 0.9);
+  sun.position.set(40, 70, 20);
+  scene.add(sun);
+
+  // highlight box
+  const eg = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02));
+  const lm = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, opacity: 1.0 });
+  highlight = new THREE.LineSegments(eg, lm);
+  highlight.visible = false;
+  highlight.renderOrder = 999;
+  highlight.frustumCulled = false;
+  scene.add(highlight);
+
+  genWorld();
+  loadEdits();
+  loadStats();
+  buildAllChunks();
+  worldReady = true;
+
+  // spawn
+  const sx = 32, sz = 32;
+  const ty = topSolid(sx, sz);
+  state.player.x = sx + 0.5;
+  state.player.z = sz + 0.5;
+  state.player.y = ty + 1.05;
+  state.player.vy = 0;
+  state.player.yaw = 0;
+  state.player.pitch = -0.15;
+
+  // input
+  const cvs = renderer.domElement;
+  let dragging = false, dragDist = 0, lastPX = 0, lastPY = 0;
+  function applyLook(dx, dy){
+    state.player.yaw -= dx * 0.0024;
+    state.player.pitch -= dy * 0.0024;
+    const lim = Math.PI/2 - 0.02;
+    state.player.pitch = Math.max(-lim, Math.min(lim, state.player.pitch));
+  }
+  cvs.addEventListener('click', () => { safeLock(cvs); });
+  cvs.addEventListener('contextmenu', e => e.preventDefault());
+  window.addEventListener('mousemove', e => {
+    if (document.pointerLockElement !== cvs) return;
+    applyLook(e.movementX || 0, e.movementY || 0);
+  });
+  cvs.addEventListener('pointerdown', e => {
+    if (document.pointerLockElement === cvs) {
+      if (e.button === 0) breakBlock();
+      else if (e.button === 2) placeBlock();
+      return;
+    }
+    dragging = true; dragDist = 0;
+    lastPX = e.clientX; lastPY = e.clientY;
+  });
+  window.addEventListener('pointermove', e => {
+    if (!dragging || document.pointerLockElement === cvs) return;
+    const dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+    if (!dx && !dy) return;
+    lastPX = e.clientX; lastPY = e.clientY;
+    dragDist += Math.abs(dx) + Math.abs(dy);
+    applyLook(dx, dy);
+  });
+  window.addEventListener('pointerup', e => {
+    if (dragging && dragDist < 6) {
+      if (e.button === 0) breakBlock();
+      else if (e.button === 2) placeBlock();
+    }
+    dragging = false;
+  });
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  updateHud();
+  window.game = { breakBlock, placeBlock, reset: resetWorld, saveEdits, saveStats,
+                  save: () => { saveEdits(); saveStats(); },
+                  get highlightVisible(){ return !!(highlight && highlight.visible); },
+                  get highlight(){ return highlight; },
+                  get materials(){ return matCache; },
+                  get groundSkirt(){ return !!skirt; },
+                  tileOpaque: (type) => {
+                    const c = tileCache[type];
+                    if (!c) return false;
+                    try {
+                      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                      for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false;
+                      return true;
+                    } catch(e) { return c.__opaque === true; }
+                  },
+                  persistCheck: () => {
+                    if (!storageOK) return { ok: false, reason: 'no storage' };
+                    saveEdits(); saveStats();
+                    try {
+                      const e = JSON.parse(localStorage.getItem('alpine_edits') || '[]');
+                      const s = JSON.parse(localStorage.getItem('alpine_stats') || '{}');
+                      return { ok: true, edits: e.length, placed: s.placed | 0,
+                               won: !!s.won, logged: editLog.size };
+                    } catch (err) { return { ok: false, reason: String(err) }; }
+                  } };
+}
+
+function resetWorld(){
+  editLog.clear();
+  saveEdits();
+  genWorld();
+  state.edits = 0; state.placed = 0; state.won = false;
+  saveStats();
+  const sx = 32, sz = 32, ty = topSolid(sx, sz);
+  state.player.x = sx + 0.5; state.player.z = sz + 0.5;
+  state.player.y = ty + 1.05; state.player.vy = 0;
+  state.player.yaw = 0; state.player.pitch = -0.15;
+  if (scene) buildAllChunks();
+  updateHud();
+}
+
+/* ---------- update ---------- */
+let stepTimer = 0;
+let idleT = 0;
+function update(dt){
+  const p = state.player;
+  const yaw = p.yaw;
+  const sp = 5.2;
+  let mx=0, mz=0;
+  if (keys.KeyW){ mx += -Math.sin(yaw); mz += -Math.cos(yaw); }
+  if (keys.KeyS){ mx +=  Math.sin(yaw); mz +=  Math.cos(yaw); }
+  if (keys.KeyD){ mx +=  Math.cos(yaw); mz += -Math.sin(yaw); }
+  if (keys.KeyA){ mx += -Math.cos(yaw); mz +=  Math.sin(yaw); }
+  const len = Math.hypot(mx,mz);
+  if (len > 0){ mx/=len; mz/=len; }
+  const moving = len > 0;
+
+  const nx = p.x + mx*sp*dt;
+  if (!collides(nx, p.y, p.z)) p.x = nx;
+  const nz = p.z + mz*sp*dt;
+  if (!collides(p.x, p.y, nz)) p.z = nz;
+
+  // jump — buffered press + coyote time so a press just before landing still fires
+  if (p.jumpBuf === undefined) p.jumpBuf = 0;
+  if (p.coyote === undefined) p.coyote = 0;
+  p.jumpBuf = Math.max(0, p.jumpBuf - dt);
+  p.coyote = p.grounded ? 0.12 : Math.max(0, p.coyote - dt);
+  if (p.jumpBuf > 0 && (p.grounded || p.coyote > 0)){
+    p.vy = 8.6; p.grounded = false; p.coyote = 0; p.jumpBuf = 0; play('jump');
+  }
+
+  // gravity
+  p.vy -= 24*dt;
+  if (p.vy < -30) p.vy = -30;
+  const ny = p.y + p.vy*dt;
+  if (collides(p.x, ny, p.z)){
+    if (p.vy < 0) p.grounded = true;
+    p.vy = 0;
+  } else {
+    p.y = ny;
+    if (p.vy < 0) p.grounded = false;
+  }
+  if (p.y < -20){ p.y = topSolid(Math.floor(p.x), Math.floor(p.z)) + 1.05; p.vy = 0; }
+
+  // footsteps
+  if (moving && p.grounded){
+    stepTimer += dt;
+    if (stepTimer > 0.42){ stepTimer = 0; play('step'); }
+  } else stepTimer = 0;
+
+  // camera (subtle idle bob keeps the view alive while standing still)
+  idleT += dt;
+  camera.position.set(p.x, p.y + 1.6 + Math.sin(idleT * 1.7) * 0.03, p.z);
+  camera.rotation.set(p.pitch, p.yaw, 0);
+
+  // raycast target
+  camera.getWorldDirection(_fwd);
+  const hit = raycastVoxel(camera.position.x, camera.position.y, camera.position.z,
+                           _fwd.x, _fwd.y, _fwd.z, 6.5);
+  state.target = hit;
+  if (hit){
+    highlight.visible = true;
+    highlight.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
+  } else {
+    highlight.visible = false;
+  }
+
+  updateHud();
+}
+
+/* ---------- loop ---------- */
+let last = performance.now();
+let worldReady = false;
+function frame(now){
+  window.__frameCount = (window.__frameCount || 0) + 1;
+  try {
+    const dt = Math.min(0.05, (now - last)/1000);
+    last = now;
+    if (!worldReady && window._assetsReady){ buildAllChunks(); worldReady = true; }
+    if (worldReady) update(dt);
+    if (renderer && scene && camera) renderer.render(scene, camera);
+    drawHotbar();
+  } catch (e) {
+    console.error(e);
+  }
+  requestAnimationFrame(frame);
+}
+
+try {
+  init();
+} catch (e) {
+  window.__fatalError = String((e && e.message) || e);
+  console.error('Alpine Workshop init failed:', e);
+  const w = document.getElementById('wrap');
+  if (w) {
+    w.innerHTML = '<div style="color:#eaf2ff;font:16px/1.6 system-ui;padding:32px;max-width:640px">' +
+      '<h2 style="color:#ffd97a;margin:0 0 10px">Alpine Workshop could not start</h2>' +
+      '<p>' + window.__fatalError + '</p>' +
+      '<p>This game needs WebGL and the three.js library. Try reloading, or enable hardware acceleration in your browser settings.</p></div>';
+  }
+}
+requestAnimationFrame(frame);
+loadAssets().catch(e => { console.warn('loadAssets failed', e); _assetsReady = true; window._assetsReady = true; });
+})();
+</script>
+</body></html>

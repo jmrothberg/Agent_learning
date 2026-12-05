@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Pinball</title>
+<style>html,body{margin:0;background:#000}canvas{background:#111;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+var keys = {l:0, r:0, f:0};
+var frameN = 0;
+var GRAV = 950;
+
+/* ---- shared pixel palettes ---- */
+var PAL_BALL = ["#000000","#101828","#8890b0","#d8e0f0","#ffffff"];
+var PAL_BMP  = ["#000000","#2a0a3a","#c040e0","#7a20a0","#f0a0ff"];
+var PAL_BMPH = ["#000000","#2a0a3a","#ffffff","#c040e0","#ffffff"];
+var PAL_SLG  = ["#000000","#3a0a0a","#e04020","#a02010","#ffb080"];
+var PAL_SLGH = ["#000000","#3a0a0a","#ffffff","#e04020","#ffffff"];
+
+/* ---- 16x16 ball pixel map ---- */
+var BALL = [
+[0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0],
+[0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0],
+[0,0,0,1,2,2,2,2,2,2,2,1,0,0,0,0],
+[0,0,1,2,3,3,3,3,3,2,2,2,1,0,0,0],
+[0,0,1,2,3,4,4,3,3,3,2,2,1,0,0,0],
+[0,1,2,3,4,4,4,3,3,3,3,2,2,1,0,0],
+[0,1,2,3,4,4,3,3,3,3,3,2,2,1,0,0],
+[0,1,2,3,3,3,3,3,3,3,3,2,2,1,0,0],
+[0,1,2,3,3,3,3,3,3,3,3,2,2,1,0,0],
+[0,1,2,3,3,3,3,3,3,3,2,2,2,1,0,0],
+[0,1,2,3,3,3,3,3,3,2,2,2,2,1,0,0],
+[0,0,1,2,3,3,3,3,2,2,2,2,1,0,0,0],
+[0,0,1,2,2,3,3,2,2,2,2,2,1,0,0,0],
+[0,0,0,1,2,2,2,2,2,2,2,1,0,0,0,0],
+[0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0],
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+];
+
+/* ---- 16x16 bumper pixel map ---- */
+var BMP = [
+[0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+[0,0,0,1,1,2,2,2,2,2,2,1,1,0,0,0],
+[0,0,1,2,2,2,2,2,2,2,2,2,2,1,0,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,1,2,2,3,3,3,3,3,3,3,3,2,2,1,0],
+[1,2,2,3,3,3,3,3,3,3,3,3,3,2,2,1],
+[1,2,2,3,3,4,4,4,4,4,4,3,3,2,2,1],
+[1,2,2,3,3,4,4,4,4,4,4,3,3,2,2,1],
+[1,2,2,3,3,4,4,4,4,4,4,3,3,2,2,1],
+[1,2,2,3,3,4,4,4,4,4,4,3,3,2,2,1],
+[1,2,2,3,3,3,3,3,3,3,3,3,3,2,2,1],
+[0,1,2,2,3,3,3,3,3,3,3,3,2,2,1,0],
+[0,1,2,2,2,2,2,2,2,2,2,2,2,2,1,0],
+[0,0,1,2,2,2,2,2,2,2,2,2,2,1,0,0],
+[0,0,0,1,1,2,2,2,2,2,2,1,1,0,0,0],
+[0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0]
+];
+
+/* ---- walls (precomputed segment data) ---- */
+var walls = [];
+function addWall(ax, ay, bx, by) {
+  var dx = bx - ax, dy = by - ay;
+  walls.push({ax:ax, ay:ay, dx:dx, dy:dy, len2: dx*dx + dy*dy});
+}
+addWall(24, 40, 24, 472);
+addWall(24, 40, 616, 40);
+addWall(616, 40, 616, 472);
+addWall(568, 200, 568, 472);
+addWall(568, 456, 616, 456);
+
+/* ---- state ---- */
+var state = {
+  ball: {x:592, y:430, vx:0, vy:0, inLane:1, launched:0},
+  flippers: [
+    {px:218, py:408, rx:84, ry:26, ux:84, uy:-34, angle:0, tx:302, ty:434},
+    {px:422, py:408, rx:-84, ry:26, ux:-84, uy:-34, angle:0, tx:338, ty:434}
+  ],
+  bumpers: [
+    {x:210, y:170, r:24, hit:0, kind:0},
+    {x:330, y:140, r:24, hit:0, kind:0},
+    {x:450, y:170, r:24, hit:0, kind:0},
+    {x:150, y:310, r:16, hit:0, kind:1},
+    {x:510, y:310, r:16, hit:0, kind:1}
+  ],
+  score: 0,
+  balls: 3,
+  power: 0,
+  restT: 0,
+  stillT: 0,
+  over: 0
+};
+window.state = state;
+
+/* ---- input ---- */
+function onKey(e, down) {
+  var k = e.keyCode || 0;
+  if (k === 27) return;
+  if (k === 37 || e.key === "ArrowLeft" || e.code === "ArrowLeft") keys.l = down;
+  if (k === 39 || e.key === "ArrowRight" || e.code === "ArrowRight") keys.r = down;
+  if (k === 32 || e.key === " " || e.code === "Space") keys.f = down;
+  if (k === 82 || e.key === "r" || e.key === "R" || e.code === "KeyR") {
+    if (down) resetGame();
+  }
+}
+window.addEventListener("keydown", function(e) { onKey(e, 1); });
+window.addEventListener("keyup", function(e) { onKey(e, 0); });
+
+/* ---- helpers ---- */
+function pad6(n) {
+  var s = "" + Math.floor(n);
+  while (s.length < 6) s = "0" + s;
+  return s;
+}
+function blit(map, x, y, s, pal) {
+  var r, c, row, v;
+  for (r = 0; r < map.length; r++) {
+    row = map[r];
+    for (c = 0; c < row.length; c++) {
+      v = row[c];
+      if (v === 0) continue;
+      ctx.fillStyle = pal[v];
+      ctx.fillRect(x + c * s, y + r * s, s, s);
+    }
+  }
+}
+
+/* ---- reset ---- */
+function resetBall() {
+  var b = state.ball;
+  b.x = 592; b.y = 430; b.vx = 0; b.vy = 0;
+  b.inLane = 1; b.launched = 0;
+  state.power = 0;
+  state.restT = 0;
+  state.stillT = 0;
+}
+function resetGame() {
+  state.score = 0;
+  state.balls = 3;
+  state.over = 0;
+  var i;
+  for (i = 0; i < state.bumpers.length; i++) state.bumpers[i].hit = 0;
+  resetBall();
+}
+function loseBall() {
+  state.balls -= 1;
+  if (state.balls <= 0) {
+    state.balls = 0;
+    state.over = 1;
+  } else {
+    resetBall();
+  }
+}
+
+/* ---- flippers ---- */
+function updateFlippers(dt) {
+  var i, f, up;
+  for (i = 0; i < 2; i++) {
+    f = state.flippers[i];
+    up = (i === 0) ? keys.l : keys.r;
+    if (up) {
+      f.angle += dt * 16;
+      if (f.angle > 1) f.angle = 1;
+    } else {
+      f.angle -= dt * 9;
+      if (f.angle < 0) f.angle = 0;
+    }
+    f.tx = f.px + f.rx + (f.ux - f.rx) * f.angle;
+    f.ty = f.py + f.ry + (f.uy - f.ry) * f.angle;
+  }
+}
+
+/* ---- plunger ---- */
+function updatePlunger(dt) {
+  var b = state.ball;
+  if (!b.inLane || b.launched) return;
+  if (keys.f) {
+    state.power += dt * 1.4;
+    if (state.power > 1) state.power = 1;
+  } else if (state.power > 0) {
+    b.vy = -(750 + state.power * 250);
+    b.vx = 0;
+    b.launched = 1;
+    state.power = 0;
+  }
+}
+
+/* ---- collisions ---- */
+function collideWalls() {
+  var b = state.ball, i, w, t, px, py, nx, ny, d, vn;
+  for (i = 0; i < walls.length; i++) {
+    w = walls[i];
+    t = ((b.x - w.ax) * w.dx + (b.y - w.ay) * w.dy) / w.len2;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    px = w.ax + w.dx * t;
+    py = w.ay + w.dy * t;
+    nx = b.x - px;
+    ny = b.y - py;
+    d = Math.sqrt(nx * nx + ny * ny);
+    if (d < 8 && d > 0.0001) {
+      nx /= d; ny /= d;
+      b.x = px + nx * 8;
+      b.y = py + ny * 8;
+      vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        b.vx -= 1.5 * vn * nx;
+        b.vy -= 1.5 * vn * ny;
+      }
+    }
+  }
+}
+
+function collideBumpers() {
+  var b = state.ball, i, bm, dx, dy, d, md, nx, ny, vn;
+  for (i = 0; i < state.bumpers.length; i++) {
+    bm = state.bumpers[i];
+    if (bm.hit > 0) bm.hit -= 1;
+    dx = b.x - bm.x;
+    dy = b.y - bm.y;
+    d = Math.sqrt(dx * dx + dy * dy);
+    md = bm.r + 8;
+    if (d < md) {
+      if (d < 0.001) { nx = 0; ny = -1; }
+      else { nx = dx / d; ny = dy / d; }
+      b.x = bm.x + nx * md;
+      b.y = bm.y + ny * md;
+      vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        b.vx -= 2 * vn * nx;
+        b.vy -= 2 * vn * ny;
+      }
+      b.vx += nx * 240;
+      b.vy += ny * 240;
+      if (bm.hit <= 0) {
+        state.score += 100;
+        bm.hit = 40;
+      }
+    }
+  }
+}
+
+function collideFlippers() {
+  var b = state.ball, i, f, t, px, py, nx, ny, d, vn, rad, dx, dy, len2;
+  for (i = 0; i < 2; i++) {
+    f = state.flippers[i];
+    dx = f.tx - f.px;
+    dy = f.ty - f.py;
+    len2 = dx * dx + dy * dy;
+    if (len2 < 0.001) continue;
+    t = ((b.x - f.px) * dx + (b.y - f.py) * dy) / len2;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    px = f.px + dx * t;
+    py = f.py + dy * t;
+    nx = b.x - px;
+    ny = b.y - py;
+    d = Math.sqrt(nx * nx + ny * ny);
+    rad = 13;
+    if (d < rad && d > 0.0001) {
+      nx /= d; ny /= d;
+      b.x = px + nx * rad;
+      b.y = py + ny * rad;
+      vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        b.vx -= 1.7 * vn * nx;
+        b.vy -= 1.7 * vn * ny;
+      }
+      if (f.angle > 0.1) {
+        b.vx += nx * 380;
+        b.vy += ny * 380 - 120;
+      }
+    }
+  }
+}
+
+/* ---- ball physics ---- */
+function updateBall(dt) {
+  var b = state.ball, sub = 4, sdt = dt / sub, i, sp;
+  for (i = 0; i < sub; i++) {
+    b.vy += GRAV * sdt;
+    sp = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+    if (sp > 1200) {
+      b.vx = b.vx * 1200 / sp;
+      b.vy = b.vy * 1200 / sp;
+    }
+    b.x += b.vx * sdt;
+    b.y += b.vy * sdt;
+    if (b.inLane && b.y < 195) b.vx = -320;
+    if (b.inLane && b.x < 555) b.inLane = 0;
+    collideWalls();
+    collideBumpers();
+    collideFlippers();
+  }
+}
+
+/* ---- main update ---- */
+function update(dt) {
+  if (state.over) return;
+  updateFlippers(dt);
+  updatePlunger(dt);
+  updateBall(dt);
+
+  var b = state.ball;
+  if (b.y > 464 && !b.inLane) { loseBall(); return; }
+  if (b.y > 500) { loseBall(); return; }
+
+  if (b.inLane && !b.launched) {
+    state.restT += dt;
+    if (state.restT > 0.6 && !keys.f) {
+      b.vy = -900;
+      b.vx = 0;
+      b.launched = 1;
+      state.restT = 0;
+    }
+  } else {
+    state.restT = 0;
+  }
+
+  if (!b.inLane) {
+    sp = b.vx * b.vx + b.vy * b.vy;
+    if (sp < 400) {
+      state.stillT += dt;
+      if (state.stillT > 1.5) {
+        b.vx += (Math.random() - 0.5) * 200;
+        b.vy -= 150;
+        state.stillT = 0;
+      }
+    } else {
+      state.stillT = 0;
+    }
+  }
+}
+var sp = 0;
+
+/* ---- drawing ---- */
+function drawTable() {
+  var gx, gy, dx2, dy2;
+  ctx.fillStyle = "#08060e";
+  ctx.fillRect(0, 0, 640, 480);
+  ctx.fillStyle = "#161030";
+  ctx.fillRect(24, 40, 592, 432);
+  ctx.fillStyle = "#1e1848";
+  for (gy = 0; gy < 5; gy++) {
+    for (gx = 0; gx < 7; gx++) {
+      dx2 = 56 + gx * 80;
+      dy2 = 72 + gy * 76;
+      ctx.fillRect(dx2, dy2 + 4, 16, 6);
+      ctx.fillRect(dx2 + 4, dy2, 8, 14);
+    }
+  }
+  ctx.fillStyle = "#0a0814";
+  ctx.fillRect(24, 456, 536, 16);
+  ctx.fillStyle = "#3a3a6a";
+  ctx.fillRect(16, 32, 8, 440);
+  ctx.fillRect(16, 32, 600, 8);
+  ctx.fillRect(616, 32, 8, 440);
+  ctx.fillRect(564, 200, 8, 272);
+  ctx.fillRect(568, 454, 48, 4);
+  ctx.fillStyle = "#8a8ac8";
+  ctx.fillRect(22, 32, 2, 440);
+  ctx.fillRect(16, 32, 600, 2);
+  ctx.fillRect(616, 32, 2, 440);
+  ctx.fillRect(566, 200, 2, 272);
+}
+
+function drawFlipper(f) {
+  var i, n = 14, t, x, y;
+  ctx.fillStyle = "#100818";
+  for (i = 0; i <= n; i++) {
+    t = i / n;
+    x = f.px + (f.tx - f.px) * t;
+    y = f.py + (f.ty - f.py) * t;
+    ctx.fillRect(Math.floor(x) - 7, Math.floor(y) - 7, 14, 14);
+  }
+  ctx.fillStyle = "#e04020";
+  for (i = 0; i <= n; i++) {
+    t = i / n;
+    x = f.px + (f.tx - f.px) * t;
+    y = f.py + (f.ty - f.py) * t;
+    ctx.fillRect(Math.floor(x) - 5, Math.floor(y) - 5, 10, 10);
+  }
+  ctx.fillStyle = "#ffb080";
+  for (i = 0; i <= n; i++) {
+    t = i / n;
+    x = f.px + (f.tx - f.px) * t;
+    y = f.py + (f.ty - f.py) * t;
+    ctx.fillRect(Math.floor(x) - 3, Math.floor(y) - 4, 6, 3);
+  }
+}
+
+function drawBumpers() {
+  var i, bm, s, pal, palh;
+  for (i = 0; i < state.bumpers.length; i++) {
+    bm = state.bumpers[i];
+    if (bm.kind === 0) {
+      s = 3;
+      pal = PAL_BMP;
+      palh = PAL_BMPH;
+    } else {
+      s = 2;
+      pal = PAL_SLG;
+      palh = PAL_SLGH;
+    }
+    var half = 8 * s;
+    if (bm.hit > 0) {
+      blit(BMP, Math.floor(bm.x) - half, Math.floor(bm.y) - half, s, palh);
+    } else {
+      blit(BMP, Math.floor(bm.x) - half, Math.floor(bm.y) - half, s, pal);
+    }
+  }
+}
+
+function drawPlunger() {
+  var py = 458 + state.power * 10;
+  var i;
+  ctx.fillStyle = "#666688";
+  for (i = 0; i < 3; i++) {
+    ctx.fillRect(574, Math.floor(py) + i * 5, 36, 3);
+  }
+  ctx.fillStyle = "#ffcc00";
+  ctx.fillRect(570, Math.floor(py) - 4, 44, 5);
+}
+
+function drawHUD() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, 640, 32);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("SCORE " + pad6(state.score), 16, 24);
+  ctx.fillText("BALL " + state.balls, 320, 24);
+  ctx.fillStyle = "#333344";
+  ctx.fillRect(470, 10, 140, 12);
+  ctx.fillStyle = "#ffcc00";
+  ctx.fillRect(470, 10, Math.floor(140 * state.power), 12);
+  ctx.fillStyle = "#8888aa";
+  ctx.fillRect(470, 10, 140, 1);
+  ctx.fillRect(470, 21, 140, 1);
+  ctx.fillStyle = "#5566aa";
+  ctx.font = "8px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("L/R FLIPPERS  SPACE PLUNGER  R RESTART", 24, 476);
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  drawTable();
+  drawBumpers();
+  drawFlipper(state.flippers[0]);
+  drawFlipper(state.flippers[1]);
+  drawPlunger();
+  var b = state.ball;
+  blit(BALL, Math.floor(b.x) - 8, Math.floor(b.y) - 8, 1, PAL_BALL);
+  drawHUD();
+
+  if (state.over) {
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(0, 0, 640, 480);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "16px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("GAME OVER", 248, 220);
+    ctx.fillText("PRESS R TO RESTART", 216, 260);
+  } else if (b.inLane && !b.launched) {
+    ctx.fillStyle = "#ffcc00";
+    ctx.font = "8px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("HOLD SPACE", 470, 44);
+  }
+}
+
+/* ---- loop ---- */
+var lastT = Date.now();
+function frame() {
+  var now = Date.now();
+  var dt = (now - lastT) / 1000;
+  lastT = now;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  frameN += 1;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+window.game = {reset: resetGame};
+requestAnimationFrame(frame);
+</script>
+</body></html>

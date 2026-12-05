@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cliffside Courier</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#0b1020; color:#e7ecff;
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#10162e; border-radius:12px; box-shadow:0 10px 40px #0008;
+    max-width:96vw; max-height:90vh; touch-action:none; }
+  #hud { position:fixed; top:12px; left:12px; background:#0008; padding:8px 12px;
+    border-radius:8px; pointer-events:none; font-size:14px; }
+  #help { position:fixed; bottom:12px; left:12px; opacity:.85; font-size:13px;
+    background:#0008; padding:6px 10px; border-radius:8px; }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000a; backdrop-filter:blur(4px); }
+  #modal .card { background:#1a2348; padding:24px 28px; border-radius:14px;
+    text-align:center; box-shadow:0 20px 60px #000a; max-width:520px; }
+  button { background:#3b62ff; color:#fff; border:0; padding:10px 18px;
+    border-radius:8px; font-size:15px; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">Score: <span id="score">0</span> &nbsp; ♥ <span id="hearts">3</span></div>
+<div id="help">← → / A D move · Space / ↑ jump · R restart · H help</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg">Final score: <span id="endScore">0</span></p>
+  <button id="restart">Play again</button>
+</div></div>
+<script>
+(() => {
+  "use strict";
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const scoreEl = document.getElementById("score");
+  const heartsEl = document.getElementById("hearts");
+  const modal = document.getElementById("modal");
+  const endScoreEl = document.getElementById("endScore");
+  const endTitleEl = document.getElementById("endTitle");
+  const endMsgEl = document.getElementById("endMsg");
+  const W = 800, H = 600;
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio||1, 2);
+    cvs.width = W*dpr; cvs.height = H*dpr;
+    cvs.style.width = W+"px"; cvs.style.height = H+"px";
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  fit(); addEventListener("resize", fit);
+
+  // ---- assets ----
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    'courier_idle': './game_assets/courier_idle.png',
+    'courier_run': './game_assets/courier_run.png',
+    'courier_jump': './game_assets/courier_jump.png',
+    'patrol_bot': './game_assets/patrol_bot.png',
+    'parcel': './game_assets/parcel.png',
+    'crate': './game_assets/crate.png',
+    'pipe': './game_assets/pipe.png',
+    'station': './game_assets/station.png',
+    'checkpoint_flag': './game_assets/checkpoint_flag.png',
+    'bg_sky': './game_assets/bg_sky.png',
+    'bg_hills': './game_assets/bg_hills.png',
+  };
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses||{})[key]=1; _spriteCache[key]=null; }
+    return img || null;
+  }
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+  }
+  function drawEntity(key, cx, cy, w, h, flip) {
+    const img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      if (flip) { ctx.save(); ctx.translate(cx, cy); ctx.scale(-1,1); ctx.drawImage(img, -w/2, -h/2, w, h); ctx.restore(); }
+      else ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+    } else {
+      ctx.fillStyle = '#f0f'; ctx.fillRect(cx - w/2, cy - h/2, w, h);
+      ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+      ctx.fillText('MISSING ' + key, cx - w/2 + 2, cy - h/2 + 12);
+    }
+  }
+
+  // ---- sounds ----
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['jump', './game_sounds/jump.ogg', false],
+      ['pickup', './game_sounds/pickup.ogg', false],
+      ['hurt', './game_sounds/hurt.ogg', false],
+      ['win', './game_sounds/win.ogg', false],
+      ['music', './game_sounds/music.ogg', true],
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src); a.loop = loop; SOUNDS[name] = a;
+    }
+  }
+  loadSounds();
+  function play(name) {
+    const base = SOUNDS[name]; if (!base) return;
+    if (base.loop) { base.play().catch(()=>{}); return; }
+    try { const inst = base.cloneNode(); inst.play().catch(()=>{}); } catch(e){}
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+  }
+  window.addEventListener("keydown", _startAudio, {once:true});
+  window.addEventListener("pointerdown", _startAudio, {once:true});
+
+  // ---- input ----
+  const keys = Object.create(null), pressed = Object.create(null);
+  const KEYMAP = { ArrowUp:"jump", ArrowLeft:"left", ArrowRight:"right",
+    KeyW:"jump", KeyA:"left", KeyD:"right", Space:"jump", KeyR:"restart",
+    KeyH:"help", Enter:"start", KeyP:"pause" };
+  addEventListener("keydown", e => {
+    const k = KEYMAP[e.code]; if (!k) return;
+    if (!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    if (["jump","left","right","start"].includes(k)) e.preventDefault();
+  }, { passive:false });
+  addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+  cvs.addEventListener("pointerdown", e => { pressed.jump = true; pressed.start = true; });
+
+  // ---- level data ----
+  const GROUND_Y = 480;
+  const LEVEL_W = 3600;
+  function buildLevel() {
+    const plats = [];
+    // ground segments (with pits between)
+    const segs = [[0,900],[1010,1700],[1810,2600],[2710,3600]];
+    for (const [a,b] of segs) plats.push({x:a,y:GROUND_Y,w:b-a,h:120,type:'ground',outline:true});
+    // floating platforms
+    const floats = [
+      [400,380,140],[620,300,120],[900,360,120],
+      [1200,380,160],[1450,300,140],[1650,380,120],
+      [1950,360,140],[2200,290,140],[2450,370,150],
+      [2800,350,140],[3050,280,140],[3300,360,160]
+    ];
+    for (const [x,y,w] of floats) plats.push({x,y,w,h:22,type:'float',outline:true});
+    return plats;
+  }
+  const PARCEL_POS = [
+    [430,330],[660,250],[940,310],[1240,330],[1490,250],[1690,330],
+    [1990,310],[2240,240],[2490,320],[2840,300],[3090,230],[3340,310],
+    [560,430],[1560,430],[2320,430],[3150,430]
+  ];
+  const PATROL_POS = [[700,GROUND_Y],[1300,GROUND_Y],[2100,GROUND_Y],[2900,GROUND_Y],[3200,GROUND_Y]];
+  const CHECKPOINTS = [1200, 2400];
+  const STATION_X = 3480;
+
+  const state = {
+    score:0, hearts:3, paused:false, over:false, won:false,
+    t:0, camera:0, phase:'title', // title | story | play | win | lose
+    player:null, parcels:[], patrols:[], checkpoints:[], plats:[],
+    station:{x:STATION_X,y:GROUND_Y},
+    checkpointX:60, checkpointY:GROUND_Y-40,
+    helpOpen:false, storyT:0,
+    particles:[], floaters:[]
+  };
+
+  function reset() {
+    state.score = 0; state.hearts = 3; state.paused = false; state.over = false;
+    state.won = false; state.t = 0; state.camera = 0;
+    state.phase = 'title'; state.helpOpen = false; state.storyT = 0;
+    state.plats = buildLevel();
+    state.player = { x:60, y:GROUND_Y-40, vx:0, vy:0, w:34, h:48,
+      onGround:false, facing:1, coyote:0, jumpHeld:false, hurtT:0, animT:0, action:'idle' };
+    state.parcels = PARCEL_POS.map(([x,y]) => ({x, y, taken:false, bob:Math.random()*6}));
+    state.patrols = PATROL_POS.map(([x,y]) => ({x, y, x0:x-70, x1:x+70, dir:1, w:40, h:40, alive:true}));
+    state.checkpoints = CHECKPOINTS.map(x => ({x, y:GROUND_Y-40, active:false}));
+    state.checkpointX = 60; state.checkpointY = GROUND_Y-40;
+    state.particles = []; state.floaters = [];
+    modal.style.display = "none";
+  }
+  document.getElementById("restart").onclick = () => { reset(); state.phase = 'play'; };
+
+  // ---- physics ----
+  const GRAV = 1800, MOVE = 240, JUMP_V = -620;
+  function rectsOverlap(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+  function updatePlayer(dt) {
+    const p = state.player;
+    if (p.hurtT > 0) p.hurtT -= dt;
+    const move = (keys.right?1:0) - (keys.left?1:0);
+    p.vx = move * MOVE;
+    if (move !== 0) p.facing = move;
+    if (p.onGround) p.coyote = 0.1; else p.coyote -= dt;
+
+    // jump
+    if (pressed.jump && p.coyote > 0) {
+      p.vy = JUMP_V; p.onGround = false; p.coyote = 0; play('jump');
+    }
+    p.vy += GRAV * dt;
+    if (p.vy > 1400) p.vy = 1400;
+
+    // horizontal move + collision
+    p.x += p.vx * dt;
+    p.x = Math.max(20, Math.min(LEVEL_W-20, p.x));
+    // vertical
+    p.y += p.vy * dt;
+    p.onGround = false;
+    const feetPrev = p.y - p.vy*dt + p.h/2;
+    for (const pl of state.plats) {
+      const px = p.x - p.w/2, pw = p.w;
+      if (px < pl.x+pl.w && px+pw > pl.x) {
+        const top = pl.y;
+        // landing: coming down, feet cross top
+        if (p.vy >= 0 && feetPrev <= top+4 && p.y + p.h/2 >= top) {
+          p.y = top - p.h/2; p.vy = 0; p.onGround = true;
+        }
+      }
+    }
+    // pit fall
+    if (p.y > H + 200) {
+      p.x = state.checkpointX; p.y = state.checkpointY; p.vx = 0; p.vy = 0;
+      p.hurtT = 1.0; p.onGround = false; p.coyote = 0;
+      state.hearts = Math.max(0, state.hearts - 1);
+      play('hurt');
+      if (state.hearts <= 0) loseGame();
+    }
+    // animation state
+    if (!p.onGround) p.action = 'jump';
+    else if (Math.abs(p.vx) > 10) p.action = 'run';
+    else p.action = 'idle';
+    p.animT += dt;
+  }
+
+  function spawnBurst(x, y, col) {
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 140;
+      state.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
+        r: 2 + Math.random() * 3, life: 0.55, max: 0.55, col });
+    }
+  }
+  function addFloater(x, y, txt) {
+    state.floaters.push({ x, y, txt, life: 0.9, max: 0.9 });
+  }
+  function updateFx(dt) {
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const q = state.particles[i];
+      q.life -= dt;
+      if (q.life <= 0) { state.particles.splice(i, 1); continue; }
+      q.vy += 420 * dt;
+      q.x += q.vx * dt; q.y += q.vy * dt;
+    }
+    for (let i = state.floaters.length - 1; i >= 0; i--) {
+      const f = state.floaters[i];
+      f.life -= dt; f.y -= 34 * dt;
+      if (f.life <= 0) state.floaters.splice(i, 1);
+    }
+  }
+
+  function updateWorld(dt) {
+    const p = state.player;
+    updateFx(dt);
+    // parcels
+    for (const c of state.parcels) {
+      if (c.taken) continue;
+      c.bob += dt*3;
+      if (Math.abs(c.x - p.x) < 30 && Math.abs(c.y - p.y) < 40) {
+        c.taken = true; state.score += 10; play('pickup');
+        spawnBurst(c.x, c.y, '#ffd24a'); addFloater(c.x, c.y - 16, '+10');
+      }
+    }
+    // patrols
+    for (const e of state.patrols) {
+      if (!e.alive) continue;
+      e.x += e.dir * 60 * dt;
+      if (e.x < e.x0) { e.x = e.x0; e.dir = 1; }
+      if (e.x > e.x1) { e.x = e.x1; e.dir = -1; }
+      // collision with player
+      if (p.hurtT <= 0 && Math.abs(e.x - p.x) < 34 && Math.abs(e.y - p.y) < 44) {
+        // stomp if falling from above
+        if (p.vy > 100 && p.y < e.y - 10) {
+          e.alive = false; state.score += 25; p.vy = -400; play('pickup');
+          spawnBurst(e.x, e.y - 20, '#8fe3ff'); addFloater(e.x, e.y - 34, '+25');
+        } else {
+          p.hurtT = 1.2; state.hearts = Math.max(0, state.hearts-1); play('hurt');
+          const away = (p.x < e.x) ? -1 : 1;
+          p.x += away * 30; p.vx = away * 220; p.vy = -320;
+          p.onGround = false; p.coyote = 0;
+          if (state.hearts <= 0) loseGame();
+        }
+      }
+    }
+    // checkpoints
+    for (const c of state.checkpoints) {
+      if (!c.active && Math.abs(c.x - p.x) < 40) {
+        c.active = true; state.checkpointX = c.x; state.checkpointY = c.y;
+      }
+    }
+    // station reached
+    if (p.x > state.station.x - 40 && p.x < state.station.x + 60 && p.y > GROUND_Y - 120) {
+      winGame();
+    }
+    // camera
+    const target = Math.max(0, Math.min(LEVEL_W - W, p.x - W*0.4));
+    state.camera += (target - state.camera) * Math.min(1, dt*8);
+  }
+
+  function winGame() {
+    if (state.phase === 'win') return;
+    state.phase = 'win'; state.won = true; state.over = true;
+    play('win');
+    endTitleEl.textContent = "Delivered!";
+    endMsgEl.innerHTML = "Final score: <span id='endScore'>"+state.score+"</span>";
+    modal.style.display = "grid";
+  }
+  function loseGame() {
+    if (state.phase === 'lose') return;
+    state.phase = 'lose'; state.over = true;
+    endTitleEl.textContent = "Game Over";
+    endMsgEl.innerHTML = "Final score: <span id='endScore'>"+state.score+"</span>";
+    modal.style.display = "grid";
+  }
+
+  // ---- drawing ----
+  // ---- continuous backdrop (no hard sky/hill seam) ----
+  let _bgLayer = null, _bgSkyDone = false, _hillsLayer = null;
+
+  function buildBackdrop() {
+    const oc = document.createElement('canvas');
+    oc.width = W; oc.height = H;
+    const o = oc.getContext('2d');
+    // one uninterrupted vertical gradient: pink sky -> peach -> teal haze -> green valley
+    const g = o.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0.00, '#ffc9dd');
+    g.addColorStop(0.28, '#ffb0a2');
+    g.addColorStop(0.52, '#a9d8c4');
+    g.addColorStop(0.76, '#6fae86');
+    g.addColorStop(1.00, '#3f7a5c');
+    o.fillStyle = g; o.fillRect(0, 0, W, H);
+    // sky art blended in with a soft bottom fade so its edge never shows
+    const sky = sprite('bg_sky');
+    _bgSkyDone = false;
+    if (sky && sky.complete && sky.naturalWidth > 0) {
+      const sh = Math.round(H * 0.34);
+      const tc = document.createElement('canvas');
+      tc.width = W; tc.height = sh;
+      const t = tc.getContext('2d');
+      // blur the sky art so no cloud/edge in the PNG can read as a hard line
+      try { t.filter = 'blur(14px)'; } catch (e) {}
+      t.drawImage(sky, 0, 0, sky.naturalWidth, sky.naturalHeight * 0.5, 0, 0, W, sh);
+      t.filter = 'none';
+      const m = t.createLinearGradient(0, 0, 0, sh);
+      m.addColorStop(0.00, 'rgba(0,0,0,0.85)');
+      m.addColorStop(0.50, 'rgba(0,0,0,0.55)');
+      m.addColorStop(1.00, 'rgba(0,0,0,0)');
+      t.globalCompositeOperation = 'destination-in';
+      t.fillStyle = m; t.fillRect(0, 0, W, sh);
+      t.globalCompositeOperation = 'source-over';
+      o.drawImage(tc, 0, 0);
+      _bgSkyDone = true;
+    }
+    _bgLayer = oc;
+  }
+
+  function buildHills() {
+    const img = sprite('bg_hills');
+    if (!img || !img.complete || img.naturalWidth === 0) return;
+    const lh = Math.round(H * 0.64), lw = W;
+    const oc = document.createElement('canvas');
+    oc.width = lw; oc.height = lh;
+    const o = oc.getContext('2d');
+    o.drawImage(img, 0, 0, lw, lh);
+    // dissolve the top edge of the hill layer into the sky
+    const m = o.createLinearGradient(0, 0, 0, lh);
+    m.addColorStop(0.00, 'rgba(0,0,0,0)');
+    m.addColorStop(0.26, 'rgba(0,0,0,0.85)');
+    m.addColorStop(0.45, 'rgba(0,0,0,1)');
+    m.addColorStop(1.00, 'rgba(0,0,0,1)');
+    o.globalCompositeOperation = 'destination-in';
+    o.fillStyle = m; o.fillRect(0, 0, lw, lh);
+    o.globalCompositeOperation = 'source-over';
+    _hillsLayer = oc;
+  }
+
+  function drawBackground() {
+    if (!_bgLayer || (!_bgSkyDone && _assetsReady)) buildBackdrop();
+    ctx.drawImage(_bgLayer, 0, 0);
+    if (!_hillsLayer) buildHills();
+    if (_hillsLayer) {
+      const lh = _hillsLayer.height;
+      const y = H - lh + 8;
+      const off = -((state.camera * 0.35) % W);
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(_hillsLayer, off, y);
+      ctx.drawImage(_hillsLayer, off + W, y);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function outlineBox(x, y, w, h) {
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(26,18,38,0.95)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    // bright landing edge so the top surface reads instantly
+    ctx.strokeStyle = 'rgba(255,246,196,0.95)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x + 4, y + 3.5);
+    ctx.lineTo(x + w - 4, y + 3.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPlatforms() {
+    for (const pl of state.plats) {
+      const x = pl.x - state.camera;
+      if (x > W || x + pl.w < 0) continue;
+      if (pl.type === 'ground') {
+        const visH = Math.max(pl.h, H - pl.y + 60);
+        // grass top
+        ctx.fillStyle = '#4a7a3a'; ctx.fillRect(x, pl.y, pl.w, 16);
+        ctx.fillStyle = '#3a5a2a'; ctx.fillRect(x, pl.y+16, pl.w, visH-16);
+        ctx.fillStyle = '#5a9a4a'; ctx.fillRect(x, pl.y, pl.w, 5);
+        // crisp outline around the landable slab
+        ctx.save();
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(26,18,38,0.95)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(x + 2, pl.y + 2); ctx.lineTo(x + pl.w - 2, pl.y + 2);
+        ctx.moveTo(x + 2, pl.y + 2); ctx.lineTo(x + 2, pl.y + visH);
+        ctx.moveTo(x + pl.w - 2, pl.y + 2); ctx.lineTo(x + pl.w - 2, pl.y + visH);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,246,196,0.95)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x + 3, pl.y + 3.5);
+        ctx.lineTo(x + pl.w - 3, pl.y + 3.5);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // floating crate platform
+        const img = sprite('crate');
+        if (img && img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, x, pl.y, pl.w, pl.h+8);
+        } else {
+          ctx.fillStyle = '#8a5a2a'; ctx.fillRect(x, pl.y, pl.w, pl.h);
+        }
+        outlineBox(x, pl.y, pl.w, pl.h + 8);
+      }
+    }
+    // pipes decoration
+    for (let i=0;i<6;i++){
+      const px = 300 + i*580 - state.camera;
+      if (px > -80 && px < W+80) drawEntity('pipe', px, GROUND_Y-30, 60, 60);
+    }
+  }
+
+  function drawEntities() {
+    const p = state.player;
+    // parcels
+    for (const c of state.parcels) {
+      if (c.taken) continue;
+      const x = c.x - state.camera;
+      if (x < -40 || x > W+40) continue;
+      const bob = Math.sin(c.bob)*4;
+      drawEntity('parcel', x, c.y + bob, 30, 30);
+    }
+    // checkpoints
+    for (const c of state.checkpoints) {
+      const x = c.x - state.camera;
+      if (x < -40 || x > W+40) continue;
+      drawEntity('checkpoint_flag', x, c.y, 36, 60);
+      if (c.active) { ctx.fillStyle='#ffd24a'; ctx.beginPath(); ctx.arc(x, c.y-38, 5, 0, Math.PI*2); ctx.fill(); }
+    }
+    // station
+    const sx = state.station.x - state.camera;
+    if (sx > -120 && sx < W+120) drawEntity('station', sx, GROUND_Y-50, 120, 120);
+    // patrols
+    for (const e of state.patrols) {
+      if (!e.alive) continue;
+      const x = e.x - state.camera;
+      if (x < -60 || x > W+60) continue;
+      drawEntity('patrol_bot', x, e.y-20, 44, 44, e.dir<0);
+    }
+    // player
+    const px = p.x - state.camera;
+    let key = 'courier_idle';
+    if (p.action === 'jump') key = 'courier_jump';
+    else if (p.action === 'run') key = 'courier_run';
+    // bob idle
+    const bob = p.action==='idle' ? Math.sin(state.t*3)*1.5 : 0;
+    if (p.hurtT > 0 && Math.floor(p.hurtT*20)%2===0) ctx.globalAlpha = 0.4;
+    drawEntity(key, px, p.y + bob, 50, 60, p.facing<0);
+    ctx.globalAlpha = 1;
+    drawFx();
+  }
+
+  function drawFx() {
+    for (const q of state.particles) {
+      const x = q.x - state.camera;
+      if (x < -20 || x > W + 20) continue;
+      ctx.globalAlpha = Math.max(0, q.life / q.max);
+      ctx.fillStyle = q.col;
+      ctx.beginPath(); ctx.arc(x, q.y, q.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 16px system-ui';
+    for (const f of state.floaters) {
+      const x = f.x - state.camera;
+      if (x < -40 || x > W + 40) continue;
+      ctx.globalAlpha = Math.max(0, f.life / f.max);
+      ctx.fillStyle = '#fff8d0';
+      ctx.fillText(f.txt, x, f.y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  }
+
+  function drawOverlay() {
+    // controls hint always visible during play
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(8, H-34, 320, 26);
+    ctx.fillStyle = '#fff'; ctx.font = '13px system-ui'; ctx.textAlign = 'left';
+    ctx.fillText('← → move  ·  Space jump  ·  R restart  ·  H help', 16, H-16);
+
+    if (state.phase === 'title') {
+      ctx.fillStyle = 'rgba(10,15,35,0.72)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd24a'; ctx.font = 'bold 52px system-ui';
+      ctx.fillText('Cliffside Courier', W/2, 200);
+      ctx.fillStyle = '#fff'; ctx.font = '20px system-ui';
+      ctx.fillText('Deliver parcels across the village to the station!', W/2, 250);
+      ctx.font = '17px system-ui'; ctx.fillStyle = '#cfe0ff';
+      ctx.fillText('← → / A D  —  move', W/2, 320);
+      ctx.fillText('Space / ↑ / W  —  jump', W/2, 350);
+      ctx.fillText('R  —  restart     H  —  help', W/2, 380);
+      ctx.fillStyle = '#ffd24a'; ctx.font = 'bold 22px system-ui';
+      ctx.fillText('Press SPACE / ENTER (or any arrow) to begin', W/2, 450);
+      ctx.fillStyle = '#9fb4e8'; ctx.font = '15px system-ui';
+      ctx.fillText('or click / tap the screen', W/2, 482);
+    } else if (state.phase === 'story') {
+      ctx.fillStyle = 'rgba(10,15,35,0.82)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd24a'; ctx.font = 'bold 30px system-ui';
+      ctx.fillText('A Letter for the Village', W/2, 180);
+      ctx.fillStyle = '#fff'; ctx.font = '19px system-ui';
+      ctx.fillText('You are Cliff, the village courier.', W/2, 250);
+      ctx.fillText('Parcels are scattered across the rooftops.', W/2, 285);
+      ctx.fillText('Gather them and reach the delivery station.', W/2, 320);
+      ctx.fillStyle = '#cfe0ff'; ctx.font = '16px system-ui';
+      ctx.fillText('(Press any key to skip)', W/2, 420);
+    } else if (state.helpOpen) {
+      ctx.fillStyle = 'rgba(10,15,35,0.85)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd24a'; ctx.font = 'bold 30px system-ui';
+      ctx.fillText('Controls', W/2, 200);
+      ctx.fillStyle = '#fff'; ctx.font = '20px system-ui';
+      ctx.fillText('← → / A D  —  run', W/2, 280);
+      ctx.fillText('Space / ↑ / W  —  jump', W/2, 320);
+      ctx.fillText('Stomp patrol bots from above', W/2, 360);
+      ctx.fillText('R  —  restart     H  —  close help', W/2, 400);
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0,0,W,H);
+    drawBackground();
+    drawPlatforms();
+    drawEntities();
+    drawOverlay();
+  }
+
+  // ---- update ----
+  function update(dt) {
+    state.t += dt;
+    if (pressed.restart) { reset(); state.phase='play'; }
+    if (pressed.help) { state.helpOpen = !state.helpOpen; }
+
+    const anyStart = pressed.start || pressed.jump || pressed.left || pressed.right;
+    if (state.phase === 'title') {
+      if (anyStart) { state.phase = 'story'; state.storyT = 0; }
+    } else if (state.phase === 'story') {
+      state.storyT += dt;
+      if (anyStart || state.storyT > 3) state.phase = 'play';
+    } else if (state.phase === 'play') {
+      if (!state.helpOpen && !state.paused) {
+        updatePlayer(dt);
+        updateWorld(dt);
+      }
+    }
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      heartsEl.textContent = state.hearts;
+    } catch (err) {
+      console.error("game crashed:", err);
+    }
+    for (const k in pressed) pressed[k] = false;
+    requestAnimationFrame(frame);
+  }
+
+  reset();
+  window.state = state;
+  window.game = { reset };
+  requestAnimationFrame(frame);
+  loadAssets();
+})();
+</script>
+</body></html>

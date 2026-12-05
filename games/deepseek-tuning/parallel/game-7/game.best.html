@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Frogger</title>
+<style>html,body{margin:0;background:#000}canvas{background:#000;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+var CELL = 40;
+var TOP = 40;
+var HOPMAX = 8;
+
+/* ---- shared palette ---- */
+var PAL_FROG  = ["#000000","#1a6b1a","#4ade4a","#ffffff","#000000"];
+var PAL_CAR1  = ["#000000","#e8c020","#000000","#9fd8ff","#101010"];
+var PAL_CAR2  = ["#000000","#e03030","#000000","#ffd0d0","#101010"];
+var PAL_TRUCK = ["#000000","#c8c8d8","#000000","#88c8ff","#101010"];
+var PAL_LOG   = ["#000000","#5a3210","#a06a30","#000000"];
+var PAL_TUR   = ["#000000","#1a6b1a","#3fd23f","#2fbf2f"];
+
+/* ---- frog pixel maps (12x12) ---- */
+var FROG_UP_I = [
+"000000000000",
+"001100001100",
+"013310013310",
+"013411113410",
+"001112211100",
+"001222222100",
+"011222222110",
+"012222222210",
+"012222222210",
+"011111111110",
+"001100001100",
+"011000000110"];
+
+var FROG_UP_H = [
+"000000000000",
+"001100001100",
+"013310013310",
+"013411113410",
+"001112211100",
+"001222222100",
+"011222222110",
+"012222222210",
+"011222222110",
+"001111111100",
+"000110011000",
+"000000000000"];
+
+var FROG_LEFT_I = [
+"000000000000",
+"000011000000",
+"000133100000",
+"001134110000",
+"011111110000",
+"012222211000",
+"012222222100",
+"012222222100",
+"011222221100",
+"001111111100",
+"000110011000",
+"001100001100"];
+
+var FROG_LEFT_H = [
+"000000000000",
+"000011000000",
+"000133100000",
+"001134110000",
+"011111110000",
+"012222211000",
+"012222222100",
+"011222222100",
+"001222221100",
+"000111111000",
+"000011000000",
+"000000000000"];
+
+/* ---- vehicle / platform pixel maps ---- */
+var CAR = [
+"0000000000000000",
+"0000111111100000",
+"0011333333331100",
+"0111111111111110",
+"1111111111111111",
+"1111111111111111",
+"0044000000004400",
+"0044000000004400"];
+
+var TRUCK = [
+"000000000000000000000000",
+"000111111111111111111000",
+"001333333333333333333100",
+"111111111111111111111111",
+"111111111111111111111111",
+"001111111111111111111100",
+"000440000000000000440000",
+"000440000000000000440000"];
+
+var LOG = [
+"0111111111111110",
+"1222222222222221",
+"1222222222222221",
+"0111111111111110"];
+
+var TURTLE = [
+"0011111100",
+"0122222210",
+"0122222210",
+"3300000033"];
+
+function flipV(m) {
+  var o = [], i;
+  for (i = m.length - 1; i >= 0; i--) o.push(m[i]);
+  return o;
+}
+function flipH(m) {
+  var o = [], i, j, s, r;
+  for (i = 0; i < m.length; i++) {
+    r = m[i]; s = "";
+    for (j = r.length - 1; j >= 0; j--) s = s + r.charAt(j);
+    o.push(s);
+  }
+  return o;
+}
+
+var FROG_DOWN_I = flipV(FROG_UP_I);
+var FROG_DOWN_H = flipV(FROG_UP_H);
+var FROG_RIGHT_I = flipH(FROG_LEFT_I);
+var FROG_RIGHT_H = flipH(FROG_LEFT_H);
+
+var FROG_MAPS = [
+  [FROG_UP_I, FROG_UP_H],
+  [FROG_DOWN_I, FROG_DOWN_H],
+  [FROG_LEFT_I, FROG_LEFT_H],
+  [FROG_RIGHT_I, FROG_RIGHT_H]
+];
+
+var homeX = [24, 152, 280, 408, 536];
+
+/* ---- state ---- */
+var state = {
+  lives: 3,
+  score: 0,
+  over: 0,
+  win: 0,
+  dead: 0,
+  deadTimer: 0,
+  grace: 0,
+  timeLeft: 45,
+  homes: [0, 0, 0, 0, 0],
+  player: {x:280, y:440, ox:280, oy:440, row:10, col:7, face:0, hop:0},
+  lanes: []
+};
+
+function mkLane(y, dir, speed, kind, type, w, n, pal) {
+  var lane = {y:y, dir:dir, speed:speed, kind:kind, type:type, w:w, pal:pal, obstacles:[]};
+  var sp = 640 / n;
+  var i;
+  for (i = 0; i < n; i++) lane.obstacles.push({x: i * sp});
+  return lane;
+}
+
+state.lanes = [
+  mkLane(80,   1,  70, 1, 2, 128, 4, PAL_LOG),
+  mkLane(120, -1,  85, 1, 3,  80, 5, PAL_TUR),
+  mkLane(160,  1, 100, 1, 2, 128, 3, PAL_LOG),
+  mkLane(200, -1,  65, 1, 2, 128, 4, PAL_LOG),
+  mkLane(240,  1,  90, 1, 3,  80, 5, PAL_TUR),
+  mkLane(320, -1, 130, 0, 0,  64, 4, PAL_CAR1),
+  mkLane(360,  1,  80, 0, 1,  96, 3, PAL_TRUCK),
+  mkLane(400, -1, 150, 0, 0,  64, 4, PAL_CAR2)
+];
+
+window.state = state;
+
+/* ---- blit ---- */
+function blit(map, x, y, s, pal) {
+  var r, c, row, v;
+  for (r = 0; r < map.length; r++) {
+    row = map[r];
+    for (c = 0; c < row.length; c++) {
+      v = row.charCodeAt(c) - 48;
+      if (v === 0) continue;
+      ctx.fillStyle = pal[v];
+      ctx.fillRect(x + c * s, y + r * s, s, s);
+    }
+  }
+}
+
+/* ---- frog helpers ---- */
+function resetFrog() {
+  var p = state.player;
+  p.x = 280; p.y = 440; p.ox = 280; p.oy = 440;
+  p.row = 10; p.col = 7; p.face = 0; p.hop = 0;
+  state.grace = 2.5;
+}
+
+function die() {
+  if (state.dead) return;
+  if (state.grace > 0) return;
+  state.lives = state.lives - 1;
+  if (state.lives <= 0) {
+    state.lives = 0;
+    state.over = 1;
+    return;
+  }
+  state.dead = 1;
+  state.deadTimer = 1.0;
+}
+
+function checkHome() {
+  var p = state.player;
+  var cx = p.x + 20;
+  var i, j, all;
+  for (i = 0; i < 5; i++) {
+    if (state.homes[i] === 0 && cx > homeX[i] && cx < homeX[i] + 80) {
+      state.homes[i] = 1;
+      state.score = state.score + 100;
+      all = 1;
+      for (j = 0; j < 5; j++) if (state.homes[j] === 0) all = 0;
+      if (all) {
+        state.win = 1;
+        state.over = 1;
+      } else {
+        resetFrog();
+        state.timeLeft = 45;
+      }
+      return;
+    }
+  }
+  die();
+}
+
+function hop(dx, dy) {
+  var p = state.player;
+  var nx = p.x;
+  if (dx !== 0) nx = Math.round(p.x / 40) * 40 + dx * 40;
+  var ny = p.y + dy * 40;
+  if (nx < 0) nx = 0;
+  if (nx > 600) nx = 600;
+  if (ny < 40) ny = 40;
+  if (ny > 440) ny = 440;
+  p.ox = p.x; p.oy = p.y;
+  p.x = nx; p.y = ny;
+  p.row = Math.round((ny - 40) / 40);
+  p.col = Math.round(nx / 40);
+  if (dx < 0) p.face = 2;
+  else if (dx > 0) p.face = 3;
+  else if (dy < 0) p.face = 0;
+  else if (dy > 0) p.face = 1;
+  p.hop = HOPMAX;
+  if (p.row === 0) checkHome();
+}
+
+/* ---- input ---- */
+var downKeys = {};
+
+window.addEventListener("keydown", function(e) {
+  var k = e.keyCode || 0;
+  var code = e.code || "";
+  var key = e.key || "";
+  if (k === 27) return;
+  if (k === 82 || key === "r" || key === "R" || code === "KeyR") {
+    reset();
+    return;
+  }
+  var kk = String(k) + "|" + code + "|" + key;
+  if (downKeys[kk]) return;
+  downKeys[kk] = 1;
+  if (state.over) return;
+  if (k === 37 || key === "ArrowLeft" || code === "ArrowLeft") hop(-1, 0);
+  else if (k === 39 || key === "ArrowRight" || code === "ArrowRight") hop(1, 0);
+  else if (k === 38 || key === "ArrowUp" || code === "ArrowUp") hop(0, -1);
+  else if (k === 40 || key === "ArrowDown" || code === "ArrowDown") hop(0, 1);
+});
+
+window.addEventListener("keyup", function(e) {
+  var k = e.keyCode || 0;
+  var code = e.code || "";
+  var key = e.key || "";
+  downKeys[String(k) + "|" + code + "|" + key] = 0;
+});
+
+/* ---- update ---- */
+function update(dt) {
+  var i, j, lane, o;
+  for (i = 0; i < state.lanes.length; i++) {
+    lane = state.lanes[i];
+    for (j = 0; j < lane.obstacles.length; j++) {
+      o = lane.obstacles[j];
+      o.x = o.x + lane.dir * lane.speed * dt;
+      if (lane.dir > 0 && o.x >= 640) o.x = -lane.w;
+      if (lane.dir < 0 && o.x + lane.w <= 0) o.x = 640;
+    }
+  }
+
+  if (state.grace > 0) state.grace = state.grace - dt;
+
+  if (state.over) return;
+
+  if (state.dead) {
+    state.deadTimer = state.deadTimer - dt;
+    if (state.deadTimer <= 0) {
+      state.dead = 0;
+      resetFrog();
+      state.timeLeft = 45;
+    }
+    return;
+  }
+
+  var p = state.player;
+  if (p.hop > 0) p.hop = p.hop - 1;
+
+  var f0 = p.x + 8, f1 = p.x + 32, cx = p.x + 20;
+  for (i = 0; i < state.lanes.length; i++) {
+    lane = state.lanes[i];
+    if (lane.y !== p.y) continue;
+    if (lane.kind === 0) {
+      for (j = 0; j < lane.obstacles.length; j++) {
+        o = lane.obstacles[j];
+        if (f1 > o.x && f0 < o.x + lane.w) { die(); return; }
+      }
+    } else {
+      var on = 0;
+      for (j = 0; j < lane.obstacles.length; j++) {
+        o = lane.obstacles[j];
+        if (cx > o.x && cx < o.x + lane.w) { on = 1; break; }
+      }
+      if (on) {
+        p.x = p.x + lane.dir * lane.speed * dt;
+        if (p.x < -40 || p.x > 640) { die(); return; }
+      } else {
+        die();
+        return;
+      }
+    }
+  }
+
+  state.timeLeft = state.timeLeft - dt;
+  if (state.timeLeft <= 0) {
+    state.timeLeft = 0;
+    die();
+  }
+}
+
+/* ---- draw ---- */
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  var i, j, lane, o;
+
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, 640, 480);
+
+  /* river */
+  ctx.fillStyle = "#102a6b";
+  ctx.fillRect(0, 80, 640, 200);
+  /* median */
+  ctx.fillStyle = "#2a5a1a";
+  ctx.fillRect(0, 280, 640, 40);
+  /* road */
+  ctx.fillStyle = "#202020";
+  ctx.fillRect(0, 320, 640, 120);
+  /* start strip */
+  ctx.fillStyle = "#2a5a1a";
+  ctx.fillRect(0, 440, 640, 40);
+  /* home bank */
+  ctx.fillStyle = "#1a4a1a";
+  ctx.fillRect(0, 40, 640, 40);
+
+  /* road dashes */
+  ctx.fillStyle = "#5a5a5a";
+  for (i = 0; i < 3; i++) {
+    var dy = 320 + i * 40;
+    for (j = 0; j < 640; j = j + 32) ctx.fillRect(j, dy, 16, 2);
+  }
+
+  /* home slots */
+  for (i = 0; i < 5; i++) {
+    var hx = homeX[i];
+    ctx.fillStyle = "#08183a";
+    ctx.fillRect(hx + 2, 44, 76, 32);
+    ctx.fillStyle = "#2a8a2a";
+    ctx.fillRect(hx + 2, 44, 76, 2);
+    ctx.fillRect(hx + 2, 74, 76, 2);
+    if (state.homes[i]) blit(FROG_UP_I, hx + 22, 42, 3, PAL_FROG);
+  }
+
+  /* obstacles */
+  for (i = 0; i < state.lanes.length; i++) {
+    lane = state.lanes[i];
+    for (j = 0; j < lane.obstacles.length; j++) {
+      o = lane.obstacles[j];
+      if (lane.type === 0) blit(CAR, o.x, lane.y + 4, 4, lane.pal);
+      else if (lane.type === 1) blit(TRUCK, o.x, lane.y + 4, 4, lane.pal);
+      else if (lane.type === 2) blit(LOG, o.x, lane.y + 4, 8, lane.pal);
+      else blit(TURTLE, o.x, lane.y + 4, 8, lane.pal);
+    }
+  }
+
+  /* frog */
+  var p = state.player;
+  var fx = p.x, fy = p.y;
+  if (p.hop > 0) {
+    var t = 1 - p.hop / HOPMAX;
+    fx = p.ox + (p.x - p.ox) * t;
+    fy = p.oy + (p.y - p.oy) * t;
+  }
+  var fm = FROG_MAPS[p.face];
+  var fi = p.hop > 0 ? 1 : 0;
+  blit(fm[fi], fx + 2, fy + 2, 3, PAL_FROG);
+
+  /* HUD */
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("SCORE " + state.score, 8, 24);
+  ctx.fillText("LIVES " + state.lives, 240, 24);
+  ctx.fillText("TIME " + Math.floor(state.timeLeft), 440, 24);
+
+  /* overlay */
+  if (state.over) {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(140, 190, 360, 100);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(140, 190, 360, 2);
+    ctx.fillRect(140, 288, 360, 2);
+    ctx.fillText(state.win ? "YOU WIN!" : "GAME OVER", 248, 224);
+    ctx.fillText("PRESS R", 264, 264);
+  }
+}
+
+/* ---- reset ---- */
+function reset() {
+  state.lives = 3;
+  state.score = 0;
+  state.over = 0;
+  state.win = 0;
+  state.dead = 0;
+  state.deadTimer = 0;
+  state.timeLeft = 45;
+  state.homes = [0, 0, 0, 0, 0];
+  resetFrog();
+  var i, j, sp;
+  for (i = 0; i < state.lanes.length; i++) {
+    sp = 640 / state.lanes[i].obstacles.length;
+    for (j = 0; j < state.lanes[i].obstacles.length; j++) {
+      state.lanes[i].obstacles[j].x = j * sp;
+    }
+  }
+}
+
+window.game = {reset: reset};
+
+/* ---- loop ---- */
+var lastT = Date.now();
+var frameN = 0;
+
+function frame() {
+  frameN = frameN + 1;
+  var now = Date.now();
+  var dt = (now - lastT) / 1000;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+  lastT = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+reset();
+requestAnimationFrame(frame);
+</script>
+</body></html>

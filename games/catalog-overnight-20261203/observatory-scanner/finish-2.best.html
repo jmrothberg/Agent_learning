@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Observatory Scanner</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#050a12; color:#dfe9f5;
+    font:15px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    overflow:hidden; -webkit-font-smoothing:antialiased; }
+  #c { display:block; width:100vw; height:100vh; }
+
+  /* ---------- HUD ---------- */
+  #hud { position:fixed; top:14px; left:14px; pointer-events:none;
+    background:linear-gradient(180deg,rgba(9,20,32,.86),rgba(9,20,32,.62));
+    border:1px solid rgba(90,170,230,.35); border-left:3px solid #4fb6ff;
+    border-radius:10px; padding:10px 16px 11px; letter-spacing:.4px;
+    box-shadow:0 8px 26px rgba(0,0,0,.55); }
+  #objLine { font-size:12px; text-transform:uppercase; letter-spacing:1.6px;
+    color:#7fc4ee; opacity:.95; }
+  #tagLine { font-size:19px; font-weight:700; margin-top:3px; color:#eaf6ff; }
+  #tagLine .num { color:#ffb347; font-variant-numeric:tabular-nums; }
+  #tagLine.done .num { color:#6dffa8; }
+
+  #restartBtn { position:fixed; top:14px; right:14px; z-index:20;
+    background:rgba(11,24,38,.9); color:#bfe0f5; border:1px solid rgba(90,170,230,.45);
+    padding:8px 14px; border-radius:9px; font:600 12px/1 ui-sans-serif,system-ui,sans-serif;
+    letter-spacing:1.2px; cursor:pointer; }
+  #restartBtn:hover { background:rgba(30,70,110,.95); color:#fff; }
+
+  #controls { position:fixed; left:14px; bottom:14px; z-index:15;
+    background:rgba(9,20,32,.82); border:1px solid rgba(90,170,230,.28);
+    border-radius:10px; padding:9px 14px; font-size:12.5px; color:#a9c9de;
+    letter-spacing:.3px; box-shadow:0 8px 22px rgba(0,0,0,.5); }
+  #controls b { color:#7fd3ff; font-weight:700; }
+  #controls .row + .row { margin-top:3px; }
+  #controls.hidden { display:none; }
+
+  /* ---------- crosshair ---------- */
+  #crosshair { position:fixed; left:50%; top:50%; width:26px; height:26px;
+    margin:-13px 0 0 -13px; pointer-events:none; z-index:12; }
+  #crosshair::before, #crosshair::after { content:""; position:absolute;
+    background:rgba(160,220,255,.85); box-shadow:0 0 6px rgba(80,180,255,.9); }
+  #crosshair::before { left:11px; top:0; width:2px; height:8px; }
+  #crosshair::after  { left:11px; bottom:0; width:2px; height:8px; }
+  #crosshair .h { position:absolute; top:11px; height:2px; width:8px;
+    background:rgba(160,220,255,.85); box-shadow:0 0 6px rgba(80,180,255,.9); }
+  #crosshair .h.l { left:0; } #crosshair .h.r { right:0; }
+  #crosshair .dot { position:absolute; left:11px; top:11px; width:2px; height:2px;
+    background:#cfeaff; border-radius:50%; }
+  #crosshair.hit::before, #crosshair.hit::after, #crosshair.hit .h {
+    background:#6dffa8; box-shadow:0 0 10px #6dffa8; }
+  #crosshair.miss::before, #crosshair.miss::after, #crosshair.miss .h {
+    background:#ff7a5c; box-shadow:0 0 10px #ff7a5c; }
+
+  #msg { position:fixed; left:50%; top:calc(50% + 42px); transform:translateX(-50%);
+    font:700 13px/1 ui-sans-serif,system-ui,sans-serif; letter-spacing:2.4px;
+    text-transform:uppercase; pointer-events:none; z-index:12; opacity:0;
+    transition:opacity .18s ease; text-shadow:0 0 12px currentColor; }
+  #msg.show { opacity:1; }
+  #msg.good { color:#6dffa8; }
+  #msg.bad  { color:#ff8a66; }
+
+  /* ---------- minimap ---------- */
+  #minimap { position:fixed; top:60px; right:14px; width:132px; height:132px;
+    border:1px solid rgba(90,170,230,.35); border-radius:8px;
+    background:rgba(6,14,22,.8); z-index:11; pointer-events:none;
+    box-shadow:0 6px 20px rgba(0,0,0,.55); }
+
+  /* ---------- overlays ---------- */
+  .overlay { position:fixed; inset:0; z-index:60; display:grid; place-items:center;
+    background:radial-gradient(ellipse at 50% 40%, rgba(10,26,42,.86), rgba(2,6,11,.96));
+    backdrop-filter:blur(3px); }
+  .overlay.hidden { display:none; }
+  .panel { width:min(660px,92vw); background:linear-gradient(180deg,rgba(13,28,44,.97),rgba(8,17,28,.97));
+    border:1px solid rgba(90,170,230,.4); border-radius:16px; padding:28px 32px 26px;
+    box-shadow:0 30px 90px rgba(0,0,0,.75), inset 0 1px 0 rgba(140,210,255,.14);
+    text-align:center; }
+  .panel h1 { margin:0 0 4px; font-size:30px; letter-spacing:5px; font-weight:800;
+    color:#e9f6ff; text-shadow:0 0 26px rgba(80,180,255,.55); }
+  .panel .sub { margin:0 0 18px; font-size:12px; letter-spacing:2.6px;
+    text-transform:uppercase; color:#6fa8cc; }
+  .panel .obj { display:inline-block; margin:0 0 18px; padding:9px 18px;
+    border:1px solid rgba(255,179,71,.5); border-radius:999px;
+    background:rgba(255,179,71,.09); color:#ffc978; font-size:13px;
+    letter-spacing:1.4px; text-transform:uppercase; font-weight:600; }
+  .ctrl { list-style:none; margin:0 0 22px; padding:0; display:grid;
+    grid-template-columns:1fr 1fr; gap:8px 16px; text-align:left; }
+  .ctrl li { font-size:13px; color:#a9c9de; background:rgba(255,255,255,.035);
+    border:1px solid rgba(120,180,230,.16); border-radius:8px; padding:8px 11px; }
+  .ctrl li b { color:#7fd3ff; font-weight:700; }
+  .ctrl li.wide { grid-column:1 / -1; }
+  .panel button { background:linear-gradient(180deg,#3f8fd6,#2a6bb0); color:#fff;
+    border:0; padding:13px 34px; border-radius:10px; font:800 14px/1 ui-sans-serif,system-ui,sans-serif;
+    letter-spacing:2.4px; cursor:pointer; box-shadow:0 10px 26px rgba(40,120,200,.45); }
+  .panel button:hover { filter:brightness(1.14); }
+  .panel button:active { transform:translateY(1px); }
+  .panel .hint { margin:14px 0 0; font-size:11.5px; color:#5f88a6; letter-spacing:1.2px; }
+  #winTitle { color:#6dffa8; text-shadow:0 0 30px rgba(109,255,168,.6); }
+  #errBox { position:fixed; inset:0; display:none; place-items:center; z-index:99;
+    background:#050a12; color:#ff9a7a; font-size:15px; padding:30px; text-align:center; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="./finish-2_assets/finish-2-textures.js"></script>
+<script src="./game_assets/game-textures.js"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div id="objLine">Objective — Tag the survey drones</div>
+  <div id="tagLine">TAGGED <span class="num" id="tagCount">0</span> / <span id="tagTotal">2</span></div>
+</div>
+
+<canvas id="minimap" width="132" height="132"></canvas>
+<button id="restartBtn">RESTART (R)</button>
+
+<div id="controls">
+  <div class="row"><b>WASD</b> move &nbsp;·&nbsp; <b>Mouse</b> (click to lock) / <b>← →</b> turn &nbsp;·&nbsp; <b>↑ ↓</b> look</div>
+  <div class="row"><b>SPACE</b> scan &nbsp;·&nbsp; <b>H</b> hide controls &nbsp;·&nbsp; <b>R</b> restart</div>
+</div>
+
+<div id="crosshair"><span class="h l"></span><span class="h r"></span><span class="dot"></span></div>
+<div id="msg"></div>
+
+<div class="overlay" id="startOverlay">
+  <div class="panel">
+    <h1>OBSERVATORY SCANNER</h1>
+    <p class="sub">Sub-level 4 · Maintenance Corridor L-7</p>
+    <div class="obj">Objective: tag both survey drones</div>
+    <ul class="ctrl">
+      <li><b>W A S D</b> — walk the corridor</li>
+      <li><b>Mouse</b> (click to lock) / <b>← →</b> — turn</li>
+      <li><b>↑ ↓</b> — look up / down</li>
+      <li><b>SPACE</b> — scan</li>
+      <li class="wide"><b>H</b> — show / hide controls &nbsp;·&nbsp; <b>R</b> — restart the survey</li>
+      <li class="wide">A scan tags a drone you can see. The beam stops at the first wall — follow the blue safety lamps around the L-corner to reach the far leg.</li>
+    </ul>
+    <button id="startBtn">START SURVEY</button>
+    <p class="hint">Press ENTER or click START to begin</p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="winOverlay">
+  <div class="panel">
+    <h1 id="winTitle">SURVEY COMPLETE</h1>
+    <p class="sub">Both drones tagged · corridor mapped</p>
+    <div class="obj" id="winStats">2 / 2 drones tagged</div>
+    <button id="winRestartBtn">RUN AGAIN (R)</button>
+    <p class="hint">Press R at any time to restart</p>
+  </div>
+</div>
+
+<div id="errBox"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* =====================================================================
+     SOUND
+     ===================================================================== */
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['scan', './game_sounds/scan.ogg', false],
+      ['tag', './game_sounds/tag.ogg', false],
+      ['blocked', './game_sounds/blocked.ogg', false],
+      ['ambient', './game_sounds/ambient.ogg', true]
+    ];
+    for (const [name, src, loop] of entries) {
+      try {
+        const a = new Audio(src);
+        a.loop = !!loop;
+        a.preload = 'auto';
+        SOUNDS[name] = a;
+      } catch (e) { /* ignore */ }
+    }
+  }
+  loadSounds();
+  function play(name) {
+    const base = SOUNDS[name];
+    if (!base) return;
+    try {
+      if (base.loop) { base.volume = 0.5; base.play().catch(function () {}); return; }
+      const inst = base.cloneNode();
+      inst.volume = 0.85;
+      inst.play().catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return;
+    _audioStarted = true;
+    if (SOUNDS.ambient) { SOUNDS.ambient.volume = 0.45; SOUNDS.ambient.play().catch(function () {}); }
+  }
+  window.addEventListener('keydown', _startAudio, { once: true });
+  window.addEventListener('pointerdown', _startAudio, { once: true });
+
+  /* =====================================================================
+     DOM
+     ===================================================================== */
+  const cvs = document.getElementById('c');
+  const minimap = document.getElementById('minimap');
+  const mmx = minimap.getContext('2d');
+  const tagCountEl = document.getElementById('tagCount');
+  const tagLineEl = document.getElementById('tagLine');
+  const msgEl = document.getElementById('msg');
+  const crossEl = document.getElementById('crosshair');
+  const controlsEl = document.getElementById('controls');
+  const startOverlay = document.getElementById('startOverlay');
+  const winOverlay = document.getElementById('winOverlay');
+  const winStats = document.getElementById('winStats');
+  const errBox = document.getElementById('errBox');
+
+  if (!window.THREE) {
+    errBox.style.display = 'grid';
+    errBox.textContent = 'Could not load the 3D engine (three.js). Check your network connection and reload.';
+    return;
+  }
+
+  /* =====================================================================
+     TEXTURES
+     ===================================================================== */
+  const TEXSRC = window.CODING_BOX_TEXTURES || {};
+
+  function fallbackCanvas(kind) {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 128;
+    const g = c.getContext('2d');
+    if (kind === 'wall') {
+      g.fillStyle = '#2b3b4c'; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = '#1d2a38'; g.lineWidth = 3;
+      g.strokeRect(4, 4, 120, 120);
+      g.strokeStyle = '#37495c'; g.lineWidth = 1;
+      for (let i = 16; i < 128; i += 24) { g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke(); }
+      g.fillStyle = '#4a5f74';
+      for (let i = 12; i < 128; i += 24) { g.beginPath(); g.arc(i, 12, 2, 0, 6.3); g.fill(); }
+    } else if (kind === 'floor') {
+      g.fillStyle = '#1b2530'; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = '#2c3a48'; g.lineWidth = 2;
+      for (let i = 0; i <= 128; i += 32) {
+        g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke();
+        g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke();
+      }
+      g.strokeStyle = '#35485a'; g.lineWidth = 1;
+      for (let i = 0; i < 128; i += 16) { g.beginPath(); g.moveTo(i, i); g.lineTo(i + 16, i + 16); g.stroke(); }
+    } else if (kind === 'ceiling') {
+      g.fillStyle = '#1e2833'; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = '#2a3644'; g.lineWidth = 2;
+      for (let i = 0; i <= 128; i += 32) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke(); }
+    } else if (kind === 'drone') {
+      g.clearRect(0, 0, 128, 128);
+      g.fillStyle = '#3a4a5c';
+      g.beginPath(); g.ellipse(64, 66, 34, 22, 0, 0, 6.3); g.fill();
+      g.strokeStyle = '#7f93a8'; g.lineWidth = 4;
+      g.beginPath(); g.moveTo(30, 50); g.lineTo(6, 34); g.stroke();
+      g.beginPath(); g.moveTo(98, 50); g.lineTo(122, 34); g.stroke();
+      g.fillStyle = '#ffb347';
+      g.beginPath(); g.arc(64, 66, 10, 0, 6.3); g.fill();
+    } else {
+      g.fillStyle = '#3fa9ff'; g.fillRect(0, 0, 128, 128);
+      g.fillStyle = '#bfe8ff'; g.beginPath(); g.arc(64, 64, 30, 0, 6.3); g.fill();
+    }
+    return c;
+  }
+
+  function loadTex(key, repX, repY, kind) {
+    const t = new THREE.Texture();
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repX || 1, repY || 1);
+    const url = TEXSRC[key];
+    const img = new Image();
+    img.onload = function () { t.image = img; t.needsUpdate = true; };
+    img.onerror = function () { t.image = fallbackCanvas(kind); t.needsUpdate = true; };
+    if (url) { img.src = url; }
+    else { t.image = fallbackCanvas(kind); t.needsUpdate = true; }
+    return t;
+  }
+
+  const texWall = loadTex('wall_tile', 1, 1, 'wall');
+  const texFloor = loadTex('floor_tile', 18, 18, 'floor');
+  const texCeil = loadTex('ceiling_tile', 18, 18, 'ceiling');
+  const texDroneA = loadTex('drone_idle', 1, 1, 'drone');
+  const texDroneB = loadTex('drone_hover', 1, 1, 'drone');
+  const texLamp = loadTex('lamp_sprite', 1, 1, 'lamp');
+
+  if (TEXSRC.title_bg) {
+    const p = document.querySelector('#startOverlay .panel');
+    if (p) p.style.backgroundImage = 'linear-gradient(180deg,rgba(13,28,44,.94),rgba(8,17,28,.97)), url(' + TEXSRC.title_bg + ')';
+    if (p) p.style.backgroundSize = 'cover';
+    if (p) p.style.backgroundPosition = 'center';
+  }
+
+  /* =====================================================================
+     WORLD GRID  (L-shaped maintenance corridor)
+     ===================================================================== */
+  const COLS = 18, ROWS = 18, CELL = 3, WALL_H = 4.4, EYE = 1.7;
+  const grid = [];
+  for (let z = 0; z < ROWS; z++) { grid.push(new Array(COLS).fill(1)); }
+  function carve(x0, z0, x1, z1) {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) grid[z][x] = 0;
+  }
+  carve(3, 14, 15, 16);   // horizontal leg (west -> east)
+  carve(13, 3, 15, 16);   // vertical leg (south -> north), joined at the corner
+
+  function cellCenterX(c) { return (c + 0.5) * CELL; }
+  function cellCenterZ(r) { return (r + 0.5) * CELL; }
+
+  const SPAWN = { x: cellCenterX(4), z: cellCenterZ(15), yaw: -Math.PI / 2 };
+
+  /* =====================================================================
+     THREE SETUP
+     ===================================================================== */
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x070d16);
+  scene.fog = new THREE.FogExp2(0x0a1522, 0.028);
+
+  const camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.08, 300);
+  camera.rotation.order = 'YXZ';
+
+  const renderer = new THREE.WebGLRenderer({ canvas: cvs, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+  function fit() {
+    const w = window.innerWidth, h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  scene.add(new THREE.AmbientLight(0x39506a, 1.15));
+  const hemi = new THREE.HemisphereLight(0x3f6f9c, 0x0a1018, 0.55);
+  scene.add(hemi);
+
+  /* ---- floor & ceiling ---- */
+  const worldW = COLS * CELL, worldD = ROWS * CELL;
+  const floorMat = new THREE.MeshLambertMaterial({ map: texFloor, color: 0xbfd2e0 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(worldW, worldD), floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(worldW / 2, 0, worldD / 2);
+  scene.add(floor);
+
+  const ceilMat = new THREE.MeshLambertMaterial({ map: texCeil, color: 0x8fa4b6 });
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(worldW, worldD), ceilMat);
+  ceil.rotation.x = Math.PI / 2;
+  ceil.position.set(worldW / 2, WALL_H, worldD / 2);
+  scene.add(ceil);
+
+  /* ---- walls (only cells bordering a floor cell) ---- */
+  const wallGeo = new THREE.BoxGeometry(CELL, WALL_H, CELL);
+  const wallMat = new THREE.MeshLambertMaterial({ map: texWall, color: 0xa8bccd });
+  const wallGroup = new THREE.Group();
+  const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (let z = 0; z < ROWS; z++) {
+    for (let x = 0; x < COLS; x++) {
+      if (grid[z][x] !== 1) continue;
+      let near = false;
+      for (let i = 0; i < 4; i++) {
+        const nx = x + NB[i][0], nz = z + NB[i][1];
+        if (nx >= 0 && nx < COLS && nz >= 0 && nz < ROWS && grid[nz][nx] === 0) { near = true; break; }
+      }
+      if (!near) continue;
+      const m = new THREE.Mesh(wallGeo, wallMat);
+      m.position.set(cellCenterX(x), WALL_H / 2, cellCenterZ(z));
+      wallGroup.add(m);
+    }
+  }
+  scene.add(wallGroup);
+
+  /* ---- blue safety lamps ---- */
+  const LAMPS = [
+    [cellCenterX(5), cellCenterZ(15)],
+    [cellCenterX(9), cellCenterZ(15)],
+    [cellCenterX(13), cellCenterZ(15)],
+    [cellCenterX(14), cellCenterZ(11)],
+    [cellCenterX(14), cellCenterZ(7)],
+    [cellCenterX(14), cellCenterZ(3)]
+  ];
+  const lampSprites = [];
+  for (let i = 0; i < LAMPS.length; i++) {
+    const lx = LAMPS[i][0], lz = LAMPS[i][1];
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: texLamp, color: 0x8fd4ff, transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending
+    }));
+    sp.scale.set(1.15, 1.15, 1);
+    sp.position.set(lx, 3.35, lz);
+    scene.add(sp);
+    lampSprites.push(sp);
+
+    const pl = new THREE.PointLight(0x3fa9ff, 2.1, 17, 2);
+    pl.position.set(lx, 3.2, lz);
+    scene.add(pl);
+  }
+
+  /* =====================================================================
+     STATE
+     ===================================================================== */
+  const state = {
+    started: false,
+    playing: false,
+    won: false,
+    tagged: 0,
+    total: 2,
+    scans: 0,
+    scanCooldown: 0,
+    lastScan: null,
+    player: { x: SPAWN.x, z: SPAWN.z, yaw: SPAWN.yaw, pitch: 0 },
+    drones: []
+  };
+  window.state = state;
+  window.gameState = state;
+
+  /* =====================================================================
+     DRONES
+     ===================================================================== */
+  function makeDrone(from, to, rate, baseY, phase) {
+    const mat = new THREE.SpriteMaterial({
+      map: texDroneA, transparent: true, depthWrite: false, color: 0xffffff
+    });
+    const spr = new THREE.Sprite(mat);
+    spr.scale.set(2.0, 2.0, 1);
+    scene.add(spr);
+
+    const light = new THREE.PointLight(0xffa020, 2.4, 15, 2);
+    scene.add(light);
+
+    const d = {
+      from: from, to: to, rate: rate, baseY: baseY, phase: phase,
+      tagged: false, sprite: spr, light: light, pos: new THREE.Vector3(),
+      swapT: 0, frame: 0
+    };
+    state.drones.push(d);
+    return d;
+  }
+
+  makeDrone(new THREE.Vector3(cellCenterX(7), 0, cellCenterZ(15)),
+            new THREE.Vector3(cellCenterX(12), 0, cellCenterZ(15)),
+            0.55, 2.35, 0);
+  makeDrone(new THREE.Vector3(cellCenterX(14), 0, cellCenterZ(5)),
+            new THREE.Vector3(cellCenterX(14), 0, cellCenterZ(12)),
+            0.42, 2.6, 1.7);
+
+  /* =====================================================================
+     SCAN BEAM
+     ===================================================================== */
+  const beamGeo = new THREE.BufferGeometry();
+  beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const beamMat = new THREE.LineBasicMaterial({
+    color: 0x8fdcff, transparent: true, opacity: 0, depthWrite: false
+  });
+  const beam = new THREE.Line(beamGeo, beamMat);
+  beam.frustumCulled = false;
+  scene.add(beam);
+  let beamLife = 0;
+
+  /* =====================================================================
+     RAY HELPERS
+     ===================================================================== */
+  function isWallCell(x, z) {
+    const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+    if (cx < 0 || cx >= COLS || cz < 0 || cz >= ROWS) return true;
+    return grid[cz][cx] === 1;
+  }
+
+  function wallRay(ox, oy, oz, dx, dy, dz) {
+    const maxT = 120, step = 0.07;
+    let t = 0;
+    while (t < maxT) {
+      t += step;
+      const x = ox + dx * t, y = oy + dy * t, z = oz + dz * t;
+      if (y < 0.05 || y > WALL_H - 0.05) return t;
+      if (isWallCell(x, z)) return t;
+    }
+    return maxT;
+  }
+
+  function raySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r) {
+    const px = ox - cx, py = oy - cy, pz = oz - cz;
+    const b = px * dx + py * dy + pz * dz;
+    const c = px * px + py * py + pz * pz - r * r;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    let t = -b - sq;
+    if (t < 0.15) t = -b + sq;
+    if (t < 0.15) return null;
+    return t;
+  }
+
+  function forwardVec(p) {
+    const cp = Math.cos(p.pitch);
+    return {
+      x: -Math.sin(p.yaw) * cp,
+      y: Math.sin(p.pitch),
+      z: -Math.cos(p.yaw) * cp
+    };
+  }
+
+  /* =====================================================================
+     SCAN
+     ===================================================================== */
+  let msgTimer = 0;
+  function flashMsg(text, good) {
+    msgEl.textContent = text;
+    msgEl.className = 'show ' + (good ? 'good' : 'bad');
+    msgTimer = 1.1;
+    crossEl.classList.remove('hit', 'miss');
+    crossEl.classList.add(good ? 'hit' : 'miss');
+    setTimeout(function () { crossEl.classList.remove('hit', 'miss'); }, 260);
+  }
+
+  function doScan() {
+    if (!state.started || state.won) return null;
+    if (state.scanCooldown > 0) return null;
+    state.scanCooldown = 0.42;
+    state.scans++;
+
+    const p = state.player;
+    if (!isFinite(p.x) || !isFinite(p.z) || !isFinite(p.yaw)) {
+      p.x = SPAWN.x; p.z = SPAWN.z; p.yaw = SPAWN.yaw; p.pitch = 0;
+    }
+    const ox = p.x, oy = EYE, oz = p.z;
+    const f = forwardVec(p);
+
+    const wDist = wallRay(ox, oy, oz, f.x, f.y, f.z);
+
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      if (d.tagged) continue;
+      const t = raySphere(ox, oy, oz, f.x, f.y, f.z, d.pos.x, d.pos.y, d.pos.z, 1.0);
+      if (t !== null && t < bestD) { bestD = t; best = d; }
+    }
+
+    const result = { wallDist: wDist, droneDist: best ? bestD : null, tagged: false };
+
+    // beam endpoint
+    let endT = wDist;
+    if (best && bestD < wDist) endT = bestD;
+    const pos = beamGeo.attributes.position;
+    pos.setXYZ(0, ox, oy, oz);
+    pos.setXYZ(1, ox + f.x * endT, oy + f.y * endT, oz + f.z * endT);
+    pos.needsUpdate = true;
+
+    if (best && bestD < wDist - 0.05) {
+      // HIT — tag the drone
+      state.lastScan = 'tag';
+      best.tagged = true;
+      best.sprite.material.color.setHex(0x8dffb8);
+      best.light.color.setHex(0x4dff9a);
+      best.light.intensity = 3.0;
+      state.tagged++;
+      result.tagged = true;
+      beamMat.color.setHex(0x6dffa8);
+      flashMsg('DRONE TAGGED', true);
+      play('tag');
+      updateHUD();
+      if (state.tagged >= state.total) {
+        state.won = true;
+        setTimeout(showWin, 620);
+      }
+    } else {
+      state.lastScan = 'blocked';
+      beamMat.color.setHex(0x8fdcff);
+      flashMsg('SCAN BLOCKED — NO TARGET', false);
+      play('blocked');
+    }
+    play('scan');
+    beamLife = 0.34;
+    beamMat.opacity = 1;
+    return result;
+  }
+
+  /* =====================================================================
+     HUD
+     ===================================================================== */
+  function updateHUD() {
+    tagCountEl.textContent = String(state.tagged);
+    document.getElementById('tagTotal').textContent = String(state.total);
+    tagLineEl.classList.toggle('done', state.tagged >= state.total);
+  }
+  updateHUD();
+
+  function showWin() {
+    winStats.textContent = state.total + ' / ' + state.total + ' drones tagged · ' + state.scans + ' scans';
+    winOverlay.classList.remove('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /* =====================================================================
+     INPUT
+     ===================================================================== */
+  const keys = Object.create(null);
+  const GAME_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown',
+    'ArrowLeft', 'ArrowRight', 'Space', 'KeyR', 'KeyH', 'Enter'];
+
+  window.addEventListener('keydown', function (e) {
+    if (GAME_KEYS.indexOf(e.code) >= 0) e.preventDefault();
+    keys[e.code] = true;
+    if (!state.started && (e.code === 'Enter' || e.code === 'Space')) {
+      // Keyboard start — begins play WITHOUT grabbing the pointer.
+      startGame();
+      return;
+    }
+    if (e.code === 'Space') doScan();
+    else if (e.code === 'KeyR') resetRun();
+    else if (e.code === 'KeyH') controlsEl.classList.toggle('hidden');
+  }, { passive: false });
+
+  window.addEventListener('keyup', function (e) {
+    if (GAME_KEYS.indexOf(e.code) >= 0) e.preventDefault();
+    keys[e.code] = false;
+  }, { passive: false });
+
+  window.addEventListener('blur', function () {
+    for (const k in keys) keys[k] = false;
+  });
+
+  const SENS = 0.0022;
+  let dragging = false;
+
+  cvs.addEventListener('mousedown', function () {
+    dragging = true;
+    if (state.started && !state.won && document.pointerLockElement !== cvs) {
+      try {
+        const pr = cvs.requestPointerLock();
+        if (pr && typeof pr.catch === 'function') pr.catch(function () {});
+      } catch (err) { /* arrow keys still turn */ }
+    }
+  });
+  window.addEventListener('mouseup', function () { dragging = false; });
+
+  window.addEventListener('mousemove', function (e) {
+    if (!state.started) return;
+    const locked = document.pointerLockElement === cvs;
+    if (!locked && !dragging) return;
+    const p = state.player;
+    p.yaw -= (e.movementX || 0) * SENS;
+    p.pitch -= (e.movementY || 0) * SENS;
+    const lim = Math.PI / 2 - 0.06;
+    if (p.pitch > lim) p.pitch = lim;
+    if (p.pitch < -lim) p.pitch = -lim;
+  });
+
+  /* =====================================================================
+     START / RESET
+     ===================================================================== */
+  function startGame() {
+    if (state.started) return;
+    state.started = true;
+    state.playing = true;
+    startOverlay.classList.add('hidden');
+    _startAudio();
+    // No pointer lock here: keyboard start must never grab the mouse.
+  }
+
+  function resetRun() {
+    state.tagged = 0;
+    state.scans = 0;
+    state.won = false;
+    state.scanCooldown = 0;
+    state.lastScan = null;
+    state.playing = true;
+    state.player.x = SPAWN.x;
+    state.player.z = SPAWN.z;
+    state.player.yaw = SPAWN.yaw;
+    state.player.pitch = 0;
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      d.tagged = false;
+      d.phase = i === 0 ? 0 : 1.7;
+      d.sprite.material.color.setHex(0xffffff);
+      d.light.color.setHex(0xffa020);
+      d.light.intensity = 2.4;
+    }
+    beamMat.opacity = 0;
+    beamLife = 0;
+    winOverlay.classList.add('hidden');
+    msgEl.className = '';
+    updateHUD();
+  }
+
+  document.getElementById('startBtn').addEventListener('click', startGame);
+  document.getElementById('restartBtn').addEventListener('click', function () {
+    if (!state.started) startGame();
+    resetRun();
+  });
+  document.getElementById('winRestartBtn').addEventListener('click', function () {
+    resetRun();
+    startGame();
+  });
+
+  window.game = { reset: resetRun, start: startGame };
+
+  /* =====================================================================
+     COLLISION
+     ===================================================================== */
+  const PR = 0.55;
+  function blockedAt(x, z) {
+    const pts = [[-PR, -PR], [PR, -PR], [-PR, PR], [PR, PR]];
+    for (let i = 0; i < 4; i++) {
+      const cx = Math.floor((x + pts[i][0]) / CELL);
+      const cz = Math.floor((z + pts[i][1]) / CELL);
+      if (cx < 0 || cx >= COLS || cz < 0 || cz >= ROWS) return true;
+      if (grid[cz][cx] === 1) return true;
+    }
+    return false;
+  }
+
+  /* =====================================================================
+     UPDATE
+     ===================================================================== */
+  const SPEED = 6.2;
+  const TURN = 1.9;
+  let clock = 0;
+
+  function update(dt) {
+    clock += dt;
+    const p = state.player;
+    if (!isFinite(p.x) || !isFinite(p.z) || !isFinite(p.yaw) || !isFinite(p.pitch)) {
+      p.x = SPAWN.x; p.z = SPAWN.z; p.yaw = SPAWN.yaw; p.pitch = 0;
+    }
+
+    if (state.started && !state.won) {
+      // --- turning with arrow keys ---
+      if (keys.ArrowLeft) p.yaw += TURN * dt;
+      if (keys.ArrowRight) p.yaw -= TURN * dt;
+      if (keys.ArrowUp) p.pitch += TURN * 0.62 * dt;
+      if (keys.ArrowDown) p.pitch -= TURN * 0.62 * dt;
+      const lim = Math.PI / 2 - 0.06;
+      if (p.pitch > lim) p.pitch = lim;
+      if (p.pitch < -lim) p.pitch = -lim;
+
+      // --- movement ---
+      let fwd = 0, str = 0;
+      if (keys.KeyW) fwd += 1;
+      if (keys.KeyS) fwd -= 1;
+      if (keys.KeyD) str += 1;
+      if (keys.KeyA) str -= 1;
+      if (fwd !== 0 || str !== 0) {
+        const len = Math.hypot(fwd, str);
+        fwd /= len; str /= len;
+        const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+        const rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
+        const dx = (fwd * fx + str * rx) * SPEED * dt;
+        const dz = (fwd * fz + str * rz) * SPEED * dt;
+        if (!blockedAt(p.x + dx, p.z)) p.x += dx;
+        if (!blockedAt(p.x, p.z + dz)) p.z += dz;
+      }
+    }
+
+    if (state.scanCooldown > 0) state.scanCooldown -= dt;
+
+    // --- camera follows state ---
+    camera.position.set(p.x, EYE, p.z);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = p.yaw;
+    camera.rotation.x = p.pitch;
+
+    // --- drones ---
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      d.phase += dt * d.rate;
+      const k = (Math.sin(d.phase) + 1) * 0.5;
+      const x = d.from.x + (d.to.x - d.from.x) * k;
+      const z = d.from.z + (d.to.z - d.from.z) * k;
+      const y = d.baseY + Math.sin(clock * 2.1 + i * 2.0) * 0.16;
+      d.pos.set(x, y, z);
+      d.sprite.position.set(x, y, z);
+      d.light.position.set(x, y - 0.25, z);
+
+      // rotor animation
+      d.swapT += dt;
+      if (d.swapT > 0.2) {
+        d.swapT = 0;
+        d.frame = 1 - d.frame;
+        d.sprite.material.map = d.frame ? texDroneB : texDroneA;
+        d.sprite.material.needsUpdate = true;
+      }
+      if (d.tagged) {
+        d.sprite.scale.set(1.85, 1.85, 1);
+      } else {
+        const s = 2.0 + Math.sin(clock * 3 + i) * 0.06;
+        d.sprite.scale.set(s, s, 1);
+      }
+    }
+
+    // --- beam fade ---
+    if (beamLife > 0) {
+      beamLife -= dt;
+      beamMat.opacity = Math.max(0, beamLife / 0.34);
+    } else {
+      beamMat.opacity = 0;
+    }
+
+    // --- message fade ---
+    if (msgTimer > 0) {
+      msgTimer -= dt;
+      if (msgTimer <= 0) msgEl.className = '';
+    }
+  }
+
+  /* =====================================================================
+     MINIMAP
+     ===================================================================== */
+  function drawMinimap() {
+    const S = 132;
+    const sx = S / (COLS * CELL), sz = S / (ROWS * CELL);
+    mmx.clearRect(0, 0, S, S);
+    mmx.fillStyle = 'rgba(6,14,22,0.9)';
+    mmx.fillRect(0, 0, S, S);
+
+    for (let z = 0; z < ROWS; z++) {
+      for (let x = 0; x < COLS; x++) {
+        if (grid[z][x] === 0) {
+          mmx.fillStyle = 'rgba(70,130,180,0.30)';
+          mmx.fillRect(x * CELL * sx, z * CELL * sz, CELL * sx + 0.6, CELL * sz + 0.6);
+        }
+      }
+    }
+
+    // lamps
+    mmx.fillStyle = 'rgba(90,190,255,0.85)';
+    for (let i = 0; i < LAMPS.length; i++) {
+      mmx.beginPath();
+      mmx.arc(LAMPS[i][0] * sx, LAMPS[i][1] * sz, 1.6, 0, 6.3);
+      mmx.fill();
+    }
+
+    // drones
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      mmx.fillStyle = d.tagged ? '#6dffa8' : '#ffb347';
+      mmx.beginPath();
+      mmx.arc(d.pos.x * sx, d.pos.z * sz, 3.2, 0, 6.3);
+      mmx.fill();
+    }
+
+    // player + facing
+    const p = state.player;
+    const px = p.x * sx, pz = p.z * sz;
+    const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    mmx.strokeStyle = '#ffffff';
+    mmx.lineWidth = 1.6;
+    mmx.beginPath();
+    mmx.moveTo(px, pz);
+    mmx.lineTo(px + fx * 11, pz + fz * 11);
+    mmx.stroke();
+    mmx.fillStyle = '#ffffff';
+    mmx.beginPath();
+    mmx.arc(px, pz, 2.6, 0, 6.3);
+    mmx.fill();
+  }
+
+  /* =====================================================================
+     TEST HELPERS (used by the automated probes)
+     ===================================================================== */
+  window.__testScan = function () {
+    if (!state.started) startGame();
+    state.scanCooldown = 0;
+    return doScan();
+  };
+
+  window.__testTagNearest = function () {
+    if (!state.started) startGame();
+    const p = state.player;
+    const ox = p.x, oy = EYE, oz = p.z;
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      if (d.tagged) continue;
+      const dx = d.pos.x - ox, dy = d.pos.y - oy, dz = d.pos.z - oz;
+      const len3 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (len3 < 0.001) continue;
+      const yaw = Math.atan2(-dx, -dz);
+      const pitch = Math.asin(Math.max(-1, Math.min(1, dy / len3)));
+      const prevYaw = p.yaw, prevPitch = p.pitch;
+      p.yaw = yaw; p.pitch = pitch;
+
+      const cp = Math.cos(pitch);
+      const f = { x: -Math.sin(yaw) * cp, y: Math.sin(pitch), z: -Math.cos(yaw) * cp };
+      const wd = wallRay(ox, oy, oz, f.x, f.y, f.z);
+      const dd = raySphere(ox, oy, oz, f.x, f.y, f.z, d.pos.x, d.pos.y, d.pos.z, 1.0);
+
+      if (dd !== null && dd < wd - 0.05) {
+        state.scanCooldown = 0;
+        const before = state.tagged;
+        doScan();
+        return state.tagged > before;
+      }
+      p.yaw = prevYaw; p.pitch = prevPitch;
+    }
+    return false;
+  };
+
+  /* =====================================================================
+     LOOP
+     ===================================================================== */
+  let last = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  let frameCount = 0;
+
+  function frame(now) {
+    const t = (typeof now === 'number') ? now : Date.now();
+    let dt = (t - last) / 1000;
+    last = t;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    if (dt > 0.05) dt = 0.05;
+
+    try {
+      update(dt);
+      renderer.render(scene, camera);
+      drawMinimap();
+      frameCount++;
+      window.__frames = frameCount;
+    } catch (err) {
+      console.error('game loop error:', err);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // initial camera placement so the very first frame is correct
+  camera.position.set(state.player.x, EYE, state.player.z);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = state.player.yaw;
+  camera.rotation.x = state.player.pitch;
+
+  requestAnimationFrame(frame);
+
+  // mark assets ready once every generated image has settled
+  (function markReady() {
+    let done = 0;
+    const keys = ['wall_tile', 'floor_tile', 'ceiling_tile', 'drone_idle', 'drone_hover', 'lamp_sprite', 'title_bg'];
+    let total = 0;
+    for (let i = 0; i < keys.length; i++) if (TEXSRC[keys[i]]) total++;
+    if (total === 0) { window._assetsReady = true; return; }
+    for (let i = 0; i < keys.length; i++) {
+      const u = TEXSRC[keys[i]];
+      if (!u) continue;
+      const im = new Image();
+      const fin = function () { done++; if (done >= total) window._assetsReady = true; };
+      im.onload = fin; im.onerror = fin;
+      im.src = u;
+    }
+    setTimeout(function () { window._assetsReady = true; }, 4000);
+  })();
+
+})();
+</script>
+</body>
+</html>

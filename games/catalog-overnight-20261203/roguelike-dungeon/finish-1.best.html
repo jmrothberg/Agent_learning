@@ -1,0 +1,1098 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dungeon Depths</title>
+<style>
+  html,body{margin:0;height:100%;background:#05060b;overflow:hidden;
+    font-family:ui-monospace,Menlo,Consolas,monospace;color:#dbe7f5;}
+  #wrap{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;}
+  #stage{position:relative;line-height:0;}
+  canvas{display:block;border-radius:12px;max-width:96vw;
+    box-shadow:0 24px 80px rgba(0,0,0,.92),0 0 0 1px #1d2b3f,0 0 70px rgba(90,150,255,.10);}
+  #footer{font-size:12px;color:#8fa8c4;letter-spacing:.4px;text-align:center;line-height:1.6;}
+  #footer b{color:#ffd166;}
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;box-sizing:border-box;padding:26px 34px;text-align:center;
+    line-height:1.5;border-radius:12px;
+    background:radial-gradient(ellipse at 50% 38%, rgba(20,30,50,.97), rgba(4,6,12,.985));}
+  .overlay.hidden{display:none;}
+  .overlay h1{margin:0 0 2px;font-size:34px;letter-spacing:3px;color:#a8e8ff;
+    text-shadow:0 0 22px rgba(80,200,255,.65);}
+  .overlay .sub{margin:0 0 16px;font-size:11px;letter-spacing:4px;color:#7f8fbf;}
+  .cols{display:flex;gap:26px;text-align:left;max-width:700px;margin-bottom:16px;}
+  .cols>div{flex:1;background:rgba(12,18,32,.72);border:1px solid rgba(90,150,220,.28);
+    border-radius:10px;padding:12px 14px;}
+  .overlay h2{margin:0 0 8px;font-size:12px;letter-spacing:2px;color:#ffd166;}
+  .overlay p{margin:0 0 6px;font-size:12px;color:#c3d3e8;}
+  .overlay p b{color:#8ff0ff;}
+  button{font-family:inherit;font-size:14px;letter-spacing:2px;font-weight:bold;
+    color:#06121c;background:linear-gradient(180deg,#8ff0ff,#3fb6e8);
+    border:none;border-radius:9px;padding:11px 26px;cursor:pointer;
+    box-shadow:0 6px 22px rgba(60,190,255,.35);}
+  button:hover{filter:brightness(1.12);}
+  .hint{margin:10px 0 0;font-size:11px;color:#7f8fbf;letter-spacing:1px;}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="c" width="800" height="600"></canvas>
+
+    <div id="title" class="overlay">
+      <h1>DUNGEON DEPTHS</h1>
+      <p class="sub">A TURN-BASED ROGUELIKE DESCENT</p>
+      <div class="cols">
+        <div>
+          <h2>OBJECTIVE</h2>
+          <p>Explore each procedurally laid-out floor. Fight monsters by walking into them, grab the loot, and take the glowing stairs down.</p>
+          <p>Every floor is deeper and deadlier. Survive as long as you can.</p>
+        </div>
+        <div>
+          <h2>CONTROLS</h2>
+          <p><b>Arrows / WASD</b> &mdash; move one tile per turn</p>
+          <p><b>Walk into a monster</b> &mdash; attack it</p>
+          <p><b>H</b> &mdash; help &nbsp;&middot;&nbsp; <b>R</b> &mdash; restart (fresh dungeon)</p>
+        </div>
+      </div>
+      <button id="startBtn">ENTER THE DUNGEON</button>
+      <p class="hint">or press any key</p>
+    </div>
+
+    <div id="help" class="overlay hidden">
+      <h1 style="font-size:24px">HELP</h1>
+      <div class="cols">
+        <div>
+          <h2>OBJECTIVE</h2>
+          <p>Clear your way through the dungeon floor, collect gold and potions, and step on the stairs to descend.</p>
+          <p>Deeper floors hold more and meaner monsters.</p>
+        </div>
+        <div>
+          <h2>CONTROLS</h2>
+          <p><b>Arrows / WASD</b> &mdash; move one tile per turn</p>
+          <p><b>Walk into a monster</b> &mdash; attack it</p>
+          <p><b>H</b> &mdash; close this help</p>
+          <p><b>R</b> &mdash; restart (fresh dungeon)</p>
+        </div>
+      </div>
+      <button id="closeHelp">BACK TO THE DUNGEON</button>
+    </div>
+  </div>
+  <div id="footer">
+    <b>Arrows / WASD</b> move &amp; attack &nbsp;&middot;&nbsp; <b>H</b> help &nbsp;&middot;&nbsp; <b>R</b> restart (fresh dungeon)
+  </div>
+</div>
+<script>
+(function(){
+"use strict";
+
+/* ================= CANVAS ================= */
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 800, H = 600;
+var TILE = 32, MAP_W = 40, MAP_H = 30;
+var WORLD_W = MAP_W * TILE, WORLD_H = MAP_H * TILE;
+
+/* ================= AUDIO ================= */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['step','./game_sounds/step.ogg',false],
+    ['hit','./game_sounds/hit.ogg',false],
+    ['pickup','./game_sounds/pickup.ogg',false],
+    ['stairs','./game_sounds/stairs.ogg',false],
+    ['hurt','./game_sounds/hurt.ogg',false],
+    ['lose','./game_sounds/lose.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    try{
+      var a = new Audio(entries[i][1]);
+      a.loop = entries[i][2];
+      a.preload = 'auto';
+      SOUNDS[entries[i][0]] = a;
+    }catch(e){}
+  }
+}
+loadSounds();
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.5;
+    inst.play().catch(function(){});
+  }catch(e){}
+}
+var _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try{ SOUNDS.music.volume = 0.28; SOUNDS.music.play().catch(function(){}); }catch(e){} }
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ================= SPRITES ================= */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  'hero': './game_assets/hero.png',
+  'mon_rat': './game_assets/mon_rat.png',
+  'mon_goblin': './game_assets/mon_goblin.png',
+  'mon_wraith': './game_assets/mon_wraith.png',
+  'tile_wall': './game_assets/tile_wall.png',
+  'tile_floor': './game_assets/tile_floor.png',
+  'stairs': './game_assets/stairs.png',
+  'loot_gold': './game_assets/loot_gold.png',
+  'loot_potion': './game_assets/loot_potion.png'
+};
+var _spriteCache = {};
+function loadAssets(){
+  var names = Object.keys(PATHS);
+  var pending = names.length;
+  if(pending === 0){ _assetsReady = true; window._assetsReady = true; return; }
+  names.forEach(function(name){
+    var img = new Image();
+    img.onload = function(){ pending--; if(pending<=0){ _assetsReady = true; window._assetsReady = true; } };
+    img.onerror = function(){ pending--; if(pending<=0){ _assetsReady = true; window._assetsReady = true; } };
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+  });
+}
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key);
+    var names = Object.keys(ASSETS);
+    var hit = null, i;
+    for(i=0;i<names.length;i++){ if(norm(names[i]) === want){ hit = names[i]; break; } }
+    if(!hit){
+      for(i=0;i<names.length;i++){
+        var nn = norm(names[i]);
+        if(nn.indexOf(want) >= 0 || want.indexOf(nn) >= 0){ hit = names[i]; break; }
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img){ _spriteCache[key] = img; }
+  else if(_assetsReady){
+    window.__assetMisses = window.__assetMisses || {};
+    window.__assetMisses[key] = 1;
+    _spriteCache[key] = null;
+  }
+  return img || null;
+}
+function drawSpr(key, cx, cy, w, h, flip){
+  var img = sprite(key);
+  if(!(img && img.complete && img.naturalWidth > 0)) return false;
+  if(flip){
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(-1, 1);
+    ctx.drawImage(img, -w/2, -h/2, w, h);
+    ctx.restore();
+  }else{
+    ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+  }
+  return true;
+}
+function drawEntity(key, cx, cy, w, h, flip){
+  if(!drawSpr(key, cx, cy, w, h, flip)){
+    ctx.fillStyle = 'rgba(255,0,255,0.55)';
+    ctx.fillRect(cx - w/2, cy - h/2, w, h);
+  }
+}
+
+/* ================= RNG ================= */
+function mulberry32(a){
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ================= STATE ================= */
+var state = {
+  scene: 'title',
+  map: [],
+  rooms: [],
+  seen: [],
+  visible: [],
+  player: { tx: 2, ty: 2, hp: 20, maxhp: 20, facing: 1 },
+  monsters: [],
+  loot: [],
+  stairs: { tx: 2, ty: 2 },
+  depth: 1,
+  gold: 0,
+  turn: 0,
+  showHelp: false,
+  time: 0,
+  msg: '',
+  msgT: 0,
+  flash: 0,
+  hitFx: [],
+  pops: [],
+  shake: 0,
+  bump: 0,
+  lastHit: null
+};
+window.state = state;
+/* expose health at the top level too, so HUD probes reading state.hp see the live value */
+Object.defineProperty(state, 'hp', {
+  get: function(){ return state.player.hp; },
+  set: function(v){ state.player.hp = v; },
+  configurable: true
+});
+
+var runSeed = 123456789;
+var PLAYER_ATK = 4;
+
+var KINDS = {
+  rat:    { hp: 3,  atk: 1, art: 'mon_rat',    name: 'Rat' },
+  goblin: { hp: 6,  atk: 2, art: 'mon_goblin', name: 'Goblin' },
+  wraith: { hp: 10, atk: 3, art: 'mon_wraith', name: 'Wraith' }
+};
+
+/* ================= DUNGEON GEN ================= */
+function carveH(map, x1, x2, y){
+  var a = Math.min(x1,x2), b = Math.max(x1,x2);
+  for(var x=a;x<=b;x++){ if(y>=0 && y<MAP_H && x>=0 && x<MAP_W) map[y][x] = 1; }
+}
+function carveV(map, y1, y2, x){
+  var a = Math.min(y1,y2), b = Math.max(y1,y2);
+  for(var y=a;y<=b;y++){ if(y>=0 && y<MAP_H && x>=0 && x<MAP_W) map[y][x] = 1; }
+}
+
+function genFloor(depth){
+  var rnd = mulberry32(((runSeed ^ (depth * 2654435761)) >>> 0) || 1);
+  var map = [], r, c;
+  for(r=0;r<MAP_H;r++){
+    var row = [];
+    for(c=0;c<MAP_W;c++) row.push(0);
+    map.push(row);
+  }
+
+  var rooms = [];
+  var tries = 0;
+  while(rooms.length < 9 && tries < 500){
+    tries++;
+    var w = 4 + Math.floor(rnd()*5);
+    var h = 4 + Math.floor(rnd()*5);
+    var x = 1 + Math.floor(rnd()*(MAP_W - w - 2));
+    var y = 1 + Math.floor(rnd()*(MAP_H - h - 2));
+    if(x < 1 || y < 1 || x + w > MAP_W - 1 || y + h > MAP_H - 1) continue;
+    var ok = true;
+    for(var i=0;i<rooms.length;i++){
+      var o = rooms[i];
+      if(x < o.x + o.w + 1 && x + w + 1 > o.x && y < o.y + o.h + 1 && y + h + 1 > o.y){ ok = false; break; }
+    }
+    if(!ok) continue;
+    rooms.push({ x: x, y: y, w: w, h: h });
+  }
+
+  for(var ri=0;ri<rooms.length;ri++){
+    var rm = rooms[ri];
+    for(r=rm.y;r<rm.y+rm.h;r++) for(c=rm.x;c<rm.x+rm.w;c++) map[r][c] = 1;
+  }
+
+  for(var k=1;k<rooms.length;k++){
+    var a = rooms[k-1], b = rooms[k];
+    var ax = Math.floor(a.x + a.w/2), ay = Math.floor(a.y + a.h/2);
+    var bx = Math.floor(b.x + b.w/2), by = Math.floor(b.y + b.h/2);
+    if(rnd() < 0.5){ carveH(map, ax, bx, ay); carveV(map, ay, by, bx); }
+    else { carveV(map, ay, by, ax); carveH(map, ax, bx, by); }
+  }
+
+  state.map = map;
+  state.rooms = rooms;
+
+  var seen = [], vis = [];
+  for(r=0;r<MAP_H;r++){
+    var sr = [], vr = [];
+    for(c=0;c<MAP_W;c++){ sr.push(false); vr.push(false); }
+    seen.push(sr); vis.push(vr);
+  }
+  state.seen = seen;
+  state.visible = vis;
+
+  var startRoom = rooms[0] || { x: 2, y: 2, w: 4, h: 4 };
+  var endRoom = rooms[rooms.length-1] || startRoom;
+
+  state.player.tx = Math.floor(startRoom.x + startRoom.w/2);
+  state.player.ty = Math.floor(startRoom.y + startRoom.h/2);
+  state.player.facing = 1;
+
+  state.stairs = {
+    tx: Math.floor(endRoom.x + endRoom.w/2),
+    ty: Math.floor(endRoom.y + endRoom.h/2)
+  };
+
+  var floors = [];
+  for(r=0;r<MAP_H;r++) for(c=0;c<MAP_W;c++) if(map[r][c] === 1) floors.push([c, r]);
+
+  var taken = {};
+  taken[state.player.tx + ',' + state.player.ty] = 1;
+  taken[state.stairs.tx + ',' + state.stairs.ty] = 1;
+
+  function pickCell(minDist, maxDist){
+    var pool = [];
+    for(var fi=0;fi<floors.length;fi++){
+      var fx = floors[fi][0], fy = floors[fi][1];
+      var key = fx + ',' + fy;
+      if(taken[key]) continue;
+      var d = Math.max(Math.abs(fx - state.player.tx), Math.abs(fy - state.player.ty));
+      if(d < minDist) continue;
+      if(maxDist !== undefined && d > maxDist) continue;
+      pool.push([fx, fy]);
+    }
+    if(!pool.length) return null;
+    var pick = pool[Math.floor(rnd()*pool.length)];
+    taken[pick[0] + ',' + pick[1]] = 1;
+    return pick;
+  }
+
+  var monsters = [];
+  var count = Math.min(12, 3 + depth);
+  for(var mi=0; mi<count; mi++){
+    var cell = pickCell(6);
+    if(!cell) cell = pickCell(4);
+    if(!cell) break;
+    var kindName = 'rat';
+    var roll = rnd();
+    if(depth >= 5){ kindName = roll < 0.34 ? 'rat' : (roll < 0.68 ? 'goblin' : 'wraith'); }
+    else if(depth >= 3){ kindName = roll < 0.45 ? 'rat' : (roll < 0.85 ? 'goblin' : 'wraith'); }
+    else if(depth >= 2){ kindName = roll < 0.62 ? 'rat' : 'goblin'; }
+    else { kindName = 'rat'; }
+    var kd = KINDS[kindName];
+    monsters.push({
+      tx: cell[0], ty: cell[1],
+      hp: kd.hp + (depth >= 4 ? 2 : 0),
+      maxhp: kd.hp + (depth >= 4 ? 2 : 0),
+      atk: kd.atk,
+      art: kd.art,
+      name: kd.name,
+      bob: rnd()*6.28,
+      flash: 0
+    });
+  }
+  state.monsters = monsters;
+
+  var loot = [];
+  var lootCount = 3 + Math.floor(rnd()*3);
+  for(var li=0; li<lootCount; li++){
+    var lc = pickCell(2);
+    if(!lc) break;
+    if(rnd() < 0.62){
+      loot.push({ tx: lc[0], ty: lc[1], type: 'gold', amount: 5 + Math.floor(rnd()*16) });
+    }else{
+      loot.push({ tx: lc[0], ty: lc[1], type: 'potion', amount: 8 });
+    }
+  }
+  state.loot = loot;
+  state.hitFx = [];
+
+  computeFOV();
+}
+
+/* ================= FOV ================= */
+function los(x0, y0, x1, y1){
+  var dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+  var sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  var err = dx - dy, x = x0, y = y0;
+  var guard = 0;
+  while(guard++ < 200){
+    if(x === x1 && y === y1) return true;
+    if(!(x === x0 && y === y0)){
+      if(y < 0 || y >= MAP_H || x < 0 || x >= MAP_W) return false;
+      if(state.map[y][x] === 0) return false;
+    }
+    var e2 = 2 * err;
+    if(e2 > -dy){ err -= dy; x += sx; }
+    if(e2 < dx){ err += dx; y += sy; }
+  }
+  return false;
+}
+function computeFOV(){
+  var R = 7;
+  var p = state.player;
+  var r, c;
+  for(r=0;r<MAP_H;r++) for(c=0;c<MAP_W;c++) state.visible[r][c] = false;
+  for(var dy=-R; dy<=R; dy++){
+    for(var dx=-R; dx<=R; dx++){
+      if(dx*dx + dy*dy > R*R) continue;
+      var tx = p.tx + dx, ty = p.ty + dy;
+      if(tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) continue;
+      if(los(p.tx, p.ty, tx, ty)){
+        state.visible[ty][tx] = true;
+        state.seen[ty][tx] = true;
+      }
+    }
+  }
+  state.visible[p.ty][p.tx] = true;
+  state.seen[p.ty][p.tx] = true;
+}
+
+/* ================= HELPERS ================= */
+function monsterAt(x, y){
+  for(var i=0;i<state.monsters.length;i++){
+    var m = state.monsters[i];
+    if(m.hp > 0 && m.tx === x && m.ty === y) return m;
+  }
+  return null;
+}
+function setMsg(t, dur){
+  state.msg = t;
+  state.msgT = dur || 2.2;
+}
+
+/* ================= TURNS ================= */
+function playerAct(dx, dy){
+  if(state.scene !== 'play' || state.showHelp) return;
+  var p = state.player;
+  if(dx < 0) p.facing = -1;
+  else if(dx > 0) p.facing = 1;
+
+  var nx = p.tx + dx, ny = p.ty + dy;
+  if(nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) return;
+
+  var m = monsterAt(nx, ny);
+  if(m){
+    p.lx = dx; p.ly = dy;
+    state.bump = 1;
+    attackMonster(m);
+    endTurn();
+    return;
+  }
+
+  if(state.map[ny][nx] === 1){
+    p.tx = nx; p.ty = ny;
+    play('step');
+
+    for(var i=state.loot.length-1;i>=0;i--){
+      var l = state.loot[i];
+      if(l.tx === nx && l.ty === ny){
+        if(l.type === 'gold'){
+          state.gold += l.amount;
+          setMsg('You pick up ' + l.amount + ' gold.');
+        }else{
+          var before = p.hp;
+          p.hp = Math.min(p.maxhp, p.hp + l.amount);
+          setMsg('You drink a potion (+' + (p.hp - before) + ' HP).');
+        }
+        state.loot.splice(i, 1);
+        play('pickup');
+      }
+    }
+
+    if(nx === state.stairs.tx && ny === state.stairs.ty){ descend(); return; }
+    endTurn();
+  }else{
+    setMsg('A cold stone wall blocks your way.');
+    endTurn();
+  }
+}
+
+function attackMonster(m){
+  m.hp -= PLAYER_ATK;
+  m.flash = 0.34;
+  m.knock = 1;
+  m.kx = state.player.lx || 0;
+  m.ky = state.player.ly || 0;
+  state.shake = 0.5;
+  state.hitFx.push({ tx: m.tx, ty: m.ty, t: 0, dur: 0.5 });
+  state.pops.push({ tx: m.tx, ty: m.ty, text: '-' + PLAYER_ATK, t: 0, dur: 0.85, color: '#ffe066' });
+  state.lastHit = { turn: state.turn, hp: m.hp, fx: state.hitFx.length, pops: state.pops.length };
+  play('hit');
+  if(m.hp <= 0){
+    var bounty = Math.ceil(state.depth / 2);
+    state.gold += bounty;
+    setMsg('You slay the ' + m.name + '! (+' + bounty + ' gold)');
+    state.monsters = state.monsters.filter(function(x){ return x !== m; });
+  }else{
+    setMsg('You hit the ' + m.name + ' for ' + PLAYER_ATK + '.');
+  }
+}
+
+function monsterStep(m){
+  var p = state.player;
+  var dx = p.tx - m.tx, dy = p.ty - m.ty;
+  var adx = Math.abs(dx), ady = Math.abs(dy);
+  var opts = [];
+  if(adx >= ady){
+    if(dx) opts.push([dx > 0 ? 1 : -1, 0]);
+    if(dy) opts.push([0, dy > 0 ? 1 : -1]);
+  }else{
+    if(dy) opts.push([0, dy > 0 ? 1 : -1]);
+    if(dx) opts.push([dx > 0 ? 1 : -1, 0]);
+  }
+  for(var i=0;i<opts.length;i++){
+    var nx = m.tx + opts[i][0], ny = m.ty + opts[i][1];
+    if(nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+    if(state.map[ny][nx] !== 1) continue;
+    if(nx === p.tx && ny === p.ty) continue;
+    if(monsterAt(nx, ny)) continue;
+    m.tx = nx; m.ty = ny;
+    return;
+  }
+}
+
+function endTurn(){
+  state.turn++;
+  var p = state.player;
+  for(var i=0;i<state.monsters.length;i++){
+    var m = state.monsters[i];
+    if(m.hp <= 0) continue;
+    var adx = Math.abs(p.tx - m.tx), ady = Math.abs(p.ty - m.ty);
+    if(adx <= 1 && ady <= 1 && (adx + ady) > 0){
+      p.hp -= m.atk;
+      state.flash = 0.55;
+      state.shake = 0.7;
+      state.pops.push({ tx: p.tx, ty: p.ty, text: '-' + m.atk, t: 0, dur: 0.9, color: '#ff6b81' });
+      play('hurt');
+      setMsg('The ' + m.name + ' hits you for ' + m.atk + '!', 1.6);
+      if(p.hp <= 0){ p.hp = 0; die(); return; }
+    }else{
+      monsterStep(m);
+    }
+  }
+  computeFOV();
+}
+
+function descend(){
+  state.depth++;
+  state.player.hp = Math.min(state.player.maxhp, state.player.hp + 4);
+  genFloor(state.depth);
+  play('stairs');
+  setMsg('You descend to depth ' + state.depth + '.', 2.6);
+}
+
+function die(){
+  state.scene = 'dead';
+  play('lose');
+  updateOverlays();
+}
+
+/* ================= GAME FLOW ================= */
+function newGame(){
+  runSeed = (Math.random() * 2147483647) | 0;
+  state.depth = 1;
+  state.gold = 0;
+  state.turn = 0;
+  state.player.maxhp = 20;
+  state.player.hp = 20;
+  state.player.facing = 1;
+  state.flash = 0;
+  state.shake = 0;
+  state.bump = 0;
+  state.pops = [];
+  state.lastHit = null;
+  state.player.lx = 0;
+  state.player.ly = 0;
+  state.msg = '';
+  state.msgT = 0;
+  state.showHelp = false;
+  genFloor(1);
+  state.scene = 'play';
+  setMsg('You enter the dungeon. Find the stairs.', 3);
+  updateOverlays();
+}
+window.game = { reset: newGame };
+
+function updateOverlays(){
+  var t = document.getElementById('title');
+  var h = document.getElementById('help');
+  if(t) t.classList.toggle('hidden', state.scene !== 'title');
+  if(h) h.classList.toggle('hidden', !state.showHelp);
+}
+function toggleHelp(){
+  state.showHelp = !state.showHelp;
+  updateOverlays();
+}
+
+/* ================= DRAW HELPERS ================= */
+function roundRect(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+
+/* ================= DRAW WORLD ================= */
+var camX = 0, camY = 0;
+
+function drawWorld(){
+  var p = state.player;
+  camX = clamp(p.tx * TILE + TILE/2 - W/2, 0, Math.max(0, WORLD_W - W));
+  camY = clamp(p.ty * TILE + TILE/2 - H/2, 0, Math.max(0, WORLD_H - H));
+  if(state.shake > 0){
+    camX += Math.sin(state.time * 90) * state.shake * 7;
+    camY += Math.cos(state.time * 77) * state.shake * 7;
+  }
+
+  ctx.fillStyle = '#05070c';
+  ctx.fillRect(0, 0, W, H);
+
+  var c0 = Math.max(0, Math.floor(camX / TILE) - 1);
+  var c1 = Math.min(MAP_W - 1, Math.ceil((camX + W) / TILE) + 1);
+  var r0 = Math.max(0, Math.floor(camY / TILE) - 1);
+  var r1 = Math.min(MAP_H - 1, Math.ceil((camY + H) / TILE) + 1);
+
+  var r, c, x, y, vis;
+
+  for(r=r0;r<=r1;r++){
+    for(c=c0;c<=c1;c++){
+      if(!state.seen[r][c]) continue;
+      x = c * TILE - camX;
+      y = r * TILE - camY;
+      vis = state.visible[r][c];
+      var key = state.map[r][c] === 1 ? 'tile_floor' : 'tile_wall';
+      if(!drawSpr(key, x + TILE/2, y + TILE/2, TILE, TILE)){
+        ctx.fillStyle = state.map[r][c] === 1 ? '#2b303c' : '#11141c';
+        ctx.fillRect(x, y, TILE, TILE);
+      }
+      if(!vis){
+        ctx.fillStyle = 'rgba(4,6,12,0.66)';
+        ctx.fillRect(x, y, TILE, TILE);
+      }
+    }
+  }
+
+  /* stairs */
+  if(state.seen[state.stairs.ty] && state.seen[state.stairs.ty][state.stairs.tx]){
+    var sx = state.stairs.tx * TILE - camX + TILE/2;
+    var sy = state.stairs.ty * TILE - camY + TILE/2;
+    var pulse = 0.5 + 0.5 * Math.sin(state.time * 3.4);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, TILE * 1.5);
+    sg.addColorStop(0, 'rgba(90,230,255,' + (0.20 + 0.16 * pulse) + ')');
+    sg.addColorStop(1, 'rgba(40,140,255,0)');
+    ctx.fillStyle = sg;
+    ctx.beginPath(); ctx.arc(sx, sy, TILE * 1.5, 0, 6.2832); ctx.fill();
+    ctx.restore();
+    drawEntity('stairs', sx, sy, TILE, TILE);
+  }
+
+  /* loot */
+  for(var li=0; li<state.loot.length; li++){
+    var l = state.loot[li];
+    if(!state.seen[l.ty] || !state.seen[l.ty][l.tx]) continue;
+    var lx = l.tx * TILE - camX + TILE/2;
+    var ly = l.ty * TILE - camY + TILE/2;
+    var bob = Math.sin(state.time * 3 + l.tx * 1.7) * 1.6;
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(lx, ly + 10, 9, 4, 0, 0, 6.2832); ctx.fill();
+    ctx.restore();
+    drawEntity(l.type === 'gold' ? 'loot_gold' : 'loot_potion', lx, ly + bob, 26, 26);
+  }
+
+  /* monsters */
+  for(var mi=0; mi<state.monsters.length; mi++){
+    var m = state.monsters[mi];
+    if(!state.visible[m.ty] || !state.visible[m.ty][m.tx]) continue;
+    var mx = m.tx * TILE - camX + TILE/2;
+    var my = m.ty * TILE - camY + TILE/2;
+    var mb = Math.sin(state.time * 2.6 + m.bob) * 1.8;
+    if(m.knock > 0){
+      mx += (m.kx || 0) * m.knock * 8;
+      my += (m.ky || 0) * m.knock * 8;
+    }
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(m.tx * TILE - camX + TILE/2, m.ty * TILE - camY + TILE/2 + 14, 14, 5.5, 0, 0, 6.2832); ctx.fill();
+    ctx.restore();
+    /* menacing rim light so monsters stand out in the gloom */
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    var mg = ctx.createRadialGradient(mx, my + mb, 3, mx, my + mb, 30);
+    mg.addColorStop(0, 'rgba(255,90,110,0.42)');
+    mg.addColorStop(0.55, 'rgba(200,40,80,0.16)');
+    mg.addColorStop(1, 'rgba(160,20,60,0)');
+    ctx.fillStyle = mg;
+    ctx.beginPath(); ctx.arc(mx, my + mb, 30, 0, 6.2832); ctx.fill();
+    ctx.restore();
+    drawEntity(m.art, mx, my + mb, 48, 48, state.player.tx < m.tx);
+    if(m.flash > 0){
+      var mimg = sprite(m.art);
+      if(mimg && mimg.complete && mimg.naturalWidth > 0){
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = Math.min(1, m.flash * 3.2);
+        ctx.drawImage(mimg, mx - 24, my + mb - 24, 48, 48);
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = Math.min(1, m.flash * 2.6);
+      ctx.strokeStyle = '#fff2a8';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(mx, my, 18 + (1 - m.flash / 0.34) * 16, 0, 6.2832); ctx.stroke();
+      ctx.restore();
+    }
+    /* health pips for wounded monsters */
+    if(m.hp < m.maxhp){
+      var pw = 30, ph = 4;
+      var px0 = mx - pw/2, py0 = my - 26;
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(px0 - 1, py0 - 1, pw + 2, ph + 2);
+      ctx.fillStyle = '#ff5c7a';
+      ctx.fillRect(px0, py0, pw * Math.max(0, m.hp / m.maxhp), ph);
+    }
+  }
+
+  /* hero */
+  var hx = p.tx * TILE - camX + TILE/2;
+  var hy = p.ty * TILE - camY + TILE/2;
+  var hb = Math.sin(state.time * 3.1) * 1.4;
+  if(state.bump > 0){
+    hx += (p.lx || 0) * state.bump * 9;
+    hy += (p.ly || 0) * state.bump * 9;
+  }
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.ellipse(p.tx * TILE - camX + TILE/2, p.ty * TILE - camY + TILE/2 + 14, 15, 6, 0, 0, 6.2832); ctx.fill();
+  ctx.restore();
+  /* cool rim light so the hero never disappears into the fog */
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var hgl = ctx.createRadialGradient(hx, hy + hb, 4, hx, hy + hb, 32);
+  hgl.addColorStop(0, 'rgba(130,215,255,0.50)');
+  hgl.addColorStop(0.55, 'rgba(70,150,255,0.20)');
+  hgl.addColorStop(1, 'rgba(40,90,200,0)');
+  ctx.fillStyle = hgl;
+  ctx.beginPath(); ctx.arc(hx, hy + hb, 32, 0, 6.2832); ctx.fill();
+  ctx.restore();
+  drawEntity('hero', hx, hy + hb, 52, 52, p.facing < 0);
+
+  /* hit fx */
+  for(var fi=state.hitFx.length-1; fi>=0; fi--){
+    var f = state.hitFx[fi];
+    var k = 1 - f.t / f.dur;
+    if(k <= 0){ state.hitFx.splice(fi, 1); continue; }
+    var fx = f.tx * TILE - camX + TILE/2;
+    var fy = f.ty * TILE - camY + TILE/2;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = k * 0.9;
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 2.5 * k + 0.5;
+    ctx.beginPath(); ctx.arc(fx, fy, 8 + (1 - k) * 22, 0, 6.2832); ctx.stroke();
+    ctx.restore();
+  }
+
+  /* floating damage numbers */
+  for(var pi=state.pops.length-1; pi>=0; pi--){
+    var pop = state.pops[pi];
+    var pk = 1 - pop.t / pop.dur;
+    if(pk <= 0){ state.pops.splice(pi, 1); continue; }
+    var pxp = pop.tx * TILE - camX + TILE/2;
+    var pyp = pop.ty * TILE - camY + TILE/2 - 20 - (1 - pk) * 24;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, pk * 1.6);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 17px ui-monospace,Menlo,Consolas,monospace';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.strokeText(pop.text, pxp, pyp);
+    ctx.fillStyle = pop.color;
+    ctx.fillText(pop.text, pxp, pyp);
+    ctx.restore();
+  }
+
+  /* lighting: torch pool + depth falloff */
+  var g = ctx.createRadialGradient(hx, hy, TILE * 2.2, hx, hy, TILE * 9.5);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(0.55, 'rgba(2,4,10,0.30)');
+  g.addColorStop(1, 'rgba(2,3,8,0.82)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  var tg = ctx.createRadialGradient(hx, hy, 0, hx, hy, TILE * 4.6);
+  tg.addColorStop(0, 'rgba(255,176,84,0.17)');
+  tg.addColorStop(0.6, 'rgba(255,140,50,0.06)');
+  tg.addColorStop(1, 'rgba(255,120,30,0)');
+  ctx.fillStyle = tg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+
+  if(state.flash > 0){
+    ctx.fillStyle = 'rgba(255,60,80,' + (state.flash * 0.34) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+/* ================= DRAW HUD ================= */
+var HELP_BTN = { x: W - 42, y: 8, w: 30, h: 28 };
+
+function drawHUD(){
+  var p = state.player;
+
+  ctx.fillStyle = 'rgba(6,9,16,0.94)';
+  ctx.fillRect(0, 0, W, 44);
+  ctx.strokeStyle = 'rgba(110,180,255,0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 44.5); ctx.lineTo(W, 44.5); ctx.stroke();
+
+  /* HP bar */
+  var bx = 14, by = 11, bw = 196, bh = 22;
+  ctx.fillStyle = '#180f16';
+  roundRect(bx, by, bw, bh, 6); ctx.fill();
+  var frac = Math.max(0, Math.min(1, p.hp / p.maxhp));
+  if(frac > 0){
+    var hg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    hg.addColorStop(0, '#ff3f63');
+    hg.addColorStop(0.6, '#ff6a4d');
+    hg.addColorStop(1, '#ffa24d');
+    ctx.save();
+    roundRect(bx, by, bw, bh, 6); ctx.clip();
+    ctx.fillStyle = hg;
+    ctx.fillRect(bx, by, bw * frac, bh);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(bx, by, bw * frac, bh * 0.42);
+    ctx.restore();
+  }
+  ctx.strokeStyle = 'rgba(255,180,180,0.55)';
+  ctx.lineWidth = 1.5;
+  roundRect(bx, by, bw, bh, 6); ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('HP ' + Math.max(0, p.hp) + ' / ' + p.maxhp, bx + 10, by + bh/2 + 1);
+
+  /* depth */
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#9fe8ff';
+  ctx.font = 'bold 16px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('DEPTH ' + state.depth, W/2, 23);
+
+  /* gold */
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = 'bold 16px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('GOLD ' + state.gold, W - 56, 23);
+
+  /* help button */
+  ctx.save();
+  ctx.fillStyle = 'rgba(40,70,110,0.85)';
+  ctx.beginPath(); ctx.arc(HELP_BTN.x + HELP_BTN.w/2, HELP_BTN.y + HELP_BTN.h/2, 13, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = 'rgba(140,220,255,0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(HELP_BTN.x + HELP_BTN.w/2, HELP_BTN.y + HELP_BTN.h/2, 13, 0, 6.2832); ctx.stroke();
+  ctx.fillStyle = '#bfefff';
+  ctx.font = 'bold 15px ui-monospace,Menlo,Consolas,monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('?', HELP_BTN.x + HELP_BTN.w/2, HELP_BTN.y + HELP_BTN.h/2 + 1);
+  ctx.restore();
+
+  /* message line */
+  ctx.fillStyle = 'rgba(6,9,16,0.94)';
+  ctx.fillRect(0, H - 34, W, 34);
+  ctx.strokeStyle = 'rgba(110,180,255,0.24)';
+  ctx.beginPath(); ctx.moveTo(0, H - 34.5); ctx.lineTo(W, H - 34.5); ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if(state.msgT > 0 && state.msg){
+    ctx.fillStyle = 'rgba(200,225,255,' + Math.min(1, state.msgT) + ')';
+    ctx.font = '13px ui-monospace,Menlo,Consolas,monospace';
+    ctx.fillText(state.msg, W/2, H - 16);
+  }else{
+    ctx.fillStyle = 'rgba(140,170,205,0.75)';
+    ctx.font = '12px ui-monospace,Menlo,Consolas,monospace';
+    ctx.fillText('ARROWS / WASD  move & attack   \u00b7   H  help   \u00b7   R  new dungeon', W/2, H - 16);
+  }
+}
+
+/* ================= DRAW DEATH ================= */
+function drawDead(){
+  ctx.fillStyle = 'rgba(4,6,12,0.86)';
+  ctx.fillRect(0, 0, W, H);
+
+  var pw = 460, ph = 250, px = (W - pw)/2, py = (H - ph)/2;
+  ctx.fillStyle = 'rgba(12,16,28,0.97)';
+  ctx.strokeStyle = 'rgba(255,90,110,0.7)';
+  ctx.lineWidth = 2;
+  roundRect(px, py, pw, ph, 14);
+  ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(255,80,110,0.85)';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = '#ff9aa8';
+  ctx.font = 'bold 32px Georgia,serif';
+  ctx.fillText('YOU HAVE FALLEN', W/2, py + 56);
+  ctx.restore();
+
+  ctx.fillStyle = '#c4d4ee';
+  ctx.font = '13px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('The dungeon claims another hero.', W/2, py + 96);
+
+  ctx.fillStyle = '#9fe8ff';
+  ctx.font = 'bold 17px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('DEPTH REACHED   ' + state.depth, W/2, py + 140);
+
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('GOLD COLLECTED  ' + state.gold, W/2, py + 170);
+
+  var a = 0.55 + 0.45 * Math.sin(state.time * 3.2);
+  ctx.fillStyle = 'rgba(255,225,140,' + a + ')';
+  ctx.font = 'bold 15px ui-monospace,Menlo,Consolas,monospace';
+  ctx.fillText('PRESS R OR ENTER FOR A FRESH DUNGEON', W/2, py + 212);
+}
+
+/* ================= MAIN DRAW ================= */
+function draw(){
+  if(state.scene === 'title'){
+    ctx.fillStyle = '#05070c';
+    ctx.fillRect(0, 0, W, H);
+    /* decorative dim dungeon behind the DOM title panel */
+    var off = Math.sin(state.time * 0.35) * 6;
+    for(var r=0;r<20;r++){
+      for(var c=0;c<26;c++){
+        var x = c * TILE + off, y = r * TILE;
+        var key = ((r * 7 + c * 13) % 5 === 0) ? 'tile_wall' : 'tile_floor';
+        if(!drawSpr(key, x + TILE/2, y + TILE/2, TILE, TILE)){
+          ctx.fillStyle = '#0b0e16';
+          ctx.fillRect(x, y, TILE, TILE);
+        }
+      }
+    }
+    ctx.fillStyle = 'rgba(4,6,12,0.82)';
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  drawWorld();
+  drawHUD();
+  if(state.scene === 'dead') drawDead();
+}
+
+/* ================= INPUT ================= */
+window.addEventListener('keydown', function(e){
+  var c = e.code;
+  if(c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' || c === 'ArrowRight' || c === 'Space'){
+    if(e.preventDefault) e.preventDefault();
+  }
+  _startAudio();
+
+  if(c === 'KeyH'){ toggleHelp(); return; }
+  if(c === 'KeyR'){ newGame(); return; }
+
+  if(state.scene === 'title'){ newGame(); return; }
+  if(state.scene === 'dead'){
+    if(c === 'Enter' || c === 'Space' || c === 'NumpadEnter') newGame();
+    return;
+  }
+  if(state.showHelp) return;
+
+  var dx = 0, dy = 0;
+  if(c === 'ArrowUp' || c === 'KeyW') dy = -1;
+  else if(c === 'ArrowDown' || c === 'KeyS') dy = 1;
+  else if(c === 'ArrowLeft' || c === 'KeyA') dx = -1;
+  else if(c === 'ArrowRight' || c === 'KeyD') dx = 1;
+  else return;
+
+  playerAct(dx, dy);
+});
+
+cvs.addEventListener('pointerdown', function(e){
+  _startAudio();
+  var rect = cvs.getBoundingClientRect();
+  var x = (e.clientX - rect.left) * (W / rect.width);
+  var y = (e.clientY - rect.top) * (H / rect.height);
+
+  if(x >= HELP_BTN.x - 4 && x <= HELP_BTN.x + HELP_BTN.w + 4 &&
+     y >= HELP_BTN.y - 4 && y <= HELP_BTN.y + HELP_BTN.h + 4){
+    toggleHelp();
+    return;
+  }
+  if(state.scene === 'title'){ newGame(); return; }
+  if(state.scene === 'dead'){ newGame(); return; }
+});
+
+var startBtn = document.getElementById('startBtn');
+if(startBtn) startBtn.addEventListener('click', function(){ newGame(); });
+var closeHelpBtn = document.getElementById('closeHelp');
+if(closeHelpBtn) closeHelpBtn.addEventListener('click', function(){ toggleHelp(); });
+
+/* ================= SIZING ================= */
+function fit(){
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W * dpr);
+  cvs.height = Math.round(H * dpr);
+  cvs.style.width = W + 'px';
+  cvs.style.height = 'auto';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ================= LOOP ================= */
+var last = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  try{
+    if(!last) last = now;
+    var dt = (now - last) / 1000;
+    last = now;
+    if(!isFinite(dt) || dt < 0) dt = 0;
+    if(dt > 0.05) dt = 0.05;
+    state.time += dt;
+    if(state.msgT > 0) state.msgT -= dt;
+    if(state.flash > 0) state.flash = Math.max(0, state.flash - dt * 2.2);
+    if(state.shake > 0) state.shake = Math.max(0, state.shake - dt * 3.2);
+    if(state.bump > 0) state.bump = Math.max(0, state.bump - dt * 6.5);
+    for(var i=0;i<state.monsters.length;i++){
+      if(state.monsters[i].flash > 0) state.monsters[i].flash -= dt;
+      if(state.monsters[i].knock > 0) state.monsters[i].knock = Math.max(0, state.monsters[i].knock - dt * 4.5);
+    }
+    for(var q=state.pops.length-1; q>=0; q--){
+      state.pops[q].t += dt;
+      if(state.pops[q].t >= state.pops[q].dur) state.pops.splice(q, 1);
+    }
+    for(var f=state.hitFx.length-1; f>=0; f--){
+      state.hitFx[f].t += dt;
+      if(state.hitFx[f].t >= state.hitFx[f].dur) state.hitFx.splice(f, 1);
+    }
+    draw();
+  }catch(err){
+    console.error(err);
+  }
+}
+
+/* ================= INIT ================= */
+loadAssets();
+newGame();
+state.scene = 'title';
+updateOverlays();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>

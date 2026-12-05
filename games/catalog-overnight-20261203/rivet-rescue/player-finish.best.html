@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rivet Rescue</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#07090f; color:#f2e6cf;
+    font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0d1420; border-radius:14px; box-shadow:0 18px 60px #000c, 0 0 0 1px #2a3346;
+    max-width:98vw; max-height:94vh; touch-action:none; display:block; }
+  #helpBtn { position:fixed; top:14px; right:14px; z-index:20; width:38px; height:38px;
+    border-radius:50%; border:1px solid #6b5330; background:#241a0ecc; color:#f3d9a2;
+    font:700 19px/1 system-ui; cursor:pointer; backdrop-filter:blur(4px); }
+  #helpBtn:hover { background:#3a2a15cc; }
+  #intro { position:fixed; inset:0; z-index:30; display:grid; place-items:center;
+    background:radial-gradient(circle at 50% 40%, #16202ee6, #05070cf2); backdrop-filter:blur(3px); }
+  #intro .card { width:min(560px, 92vw); background:linear-gradient(180deg,#1d2637,#121a26);
+    border:1px solid #3b4a63; border-radius:18px; padding:26px 30px 24px;
+    box-shadow:0 30px 90px #000d, inset 0 1px 0 #ffffff14; }
+  #intro h1 { margin:0 0 4px; font-size:32px; letter-spacing:.5px;
+    background:linear-gradient(90deg,#ffd489,#e8952f 60%,#c96a1e);
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  #intro .sub { margin:0 0 16px; color:#9fb0c8; font-size:14px; letter-spacing:.4px; }
+  #intro p { margin:0 0 12px; color:#d7e0ee; font-size:15px; }
+  #intro b { color:#ffd489; }
+  .keys { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; margin:14px 0 18px;
+    font-size:14px; color:#c8d4e6; }
+  .k { display:inline-block; min-width:22px; padding:2px 8px; border-radius:6px;
+    background:#2b3850; border:1px solid #46587a; box-shadow:0 2px 0 #1a2333;
+    font:700 12px/1.6 ui-monospace,monospace; color:#ffe6b8; text-align:center; }
+  #startBtn { width:100%; padding:13px; border:0; border-radius:10px; cursor:pointer;
+    background:linear-gradient(180deg,#f0a63c,#c9741c); color:#1c1206;
+    font:800 16px/1 system-ui; letter-spacing:.6px; box-shadow:0 6px 0 #7d470f, 0 12px 26px #0008; }
+  #startBtn:active { transform:translateY(3px); box-shadow:0 3px 0 #7d470f; }
+  #modal { position:fixed; inset:0; z-index:40; display:none; place-items:center;
+    background:#04060bd0; backdrop-filter:blur(5px); }
+  #modal .card { background:linear-gradient(180deg,#1d2637,#121a26); border:1px solid #3b4a63;
+    padding:26px 34px; border-radius:16px; text-align:center; box-shadow:0 24px 70px #000d; }
+  #modal h2 { margin:0 0 8px; font-size:26px; color:#ffd489; }
+  #modal p { margin:0 0 18px; color:#c3cfe2; }
+  #modal button { background:linear-gradient(180deg,#f0a63c,#c9741c); color:#1c1206; border:0;
+    padding:11px 22px; border-radius:9px; font:800 15px/1 system-ui; cursor:pointer;
+    box-shadow:0 5px 0 #7d470f; }
+  #modal button:active { transform:translateY(2px); box-shadow:0 3px 0 #7d470f; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<button id="helpBtn" title="Controls (H)">?</button>
+
+<div id="intro"><div class="card">
+  <h1>Rivet Rescue</h1>
+  <p class="sub">A FIVE-FLOOR FOUNDRY CLIMB</p>
+  <p><b>Objective:</b> Climb the riveted foundry from the bottom floor to the top and reach the
+     lookout before the rolling barrels wear you down. Jump clean over a barrel to score.
+     Getting hit costs a life.</p>
+  <div class="keys">
+    <span><span class="k">←</span> <span class="k">→</span></span><span>Run left / right</span>
+    <span><span class="k">↑</span> <span class="k">↓</span></span><span>Climb ladders up / down</span>
+    <span><span class="k">Space</span></span><span>Jump over a barrel</span>
+    <span><span class="k">R</span></span><span>Restart the climb</span>
+    <span><span class="k">H</span></span><span>Reopen these controls</span>
+  </div>
+  <button id="startBtn">START THE CLIMB</button>
+</div></div>
+
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg">Final score: <span id="endScore">0</span></p>
+  <button id="restart">Play again (R)</button>
+</div></div>
+
+<script>
+(() => {
+"use strict";
+
+/* ---------------- canvas ---------------- */
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const VW = 800, VH = 600;
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = VW * dpr; cvs.height = VH * dpr;
+  cvs.style.width = VW + "px"; cvs.style.height = VH + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit(); addEventListener("resize", fit);
+
+/* ---------------- asset loader ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'hero_idle': './game_assets/hero_idle.png',
+  'hero_run': './game_assets/hero_run.png',
+  'hero_climb': './game_assets/hero_climb.png',
+  'hero_jump': './game_assets/hero_jump.png',
+  'lookout_idle': './game_assets/lookout_idle.png',
+  'launcher_idle': './game_assets/launcher_idle.png',
+  'barrel_idle': './game_assets/barrel_idle.png',
+  'barrel_roll': './game_assets/barrel_roll.png'
+};
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0, ties = [];
+      for (const n of names) { const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; } else if (sc === best && sc > 0) ties.push(n); }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) hit = ties[0];
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+function drawEntity(key, x, y, w, h) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+  } else {
+    ctx.fillStyle = '#c86bd8'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
+    ctx.fillStyle = '#fff'; ctx.font = '10px monospace';
+    ctx.fillText('MISSING ' + key, x - w / 2 + 2, y - h / 2 + 12);
+  }
+}
+
+/* ---------------- sound ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['jump', './game_sounds/jump.ogg', false],
+    ['hit', './game_sounds/hit.ogg', false],
+    ['score', './game_sounds/score.ogg', false],
+    ['win', './game_sounds/win.ogg', false],
+    ['lose', './game_sounds/lose.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src); a.loop = loop; a.volume = loop ? 0.32 : 0.6;
+    SOUNDS[name] = a;
+  }
+}
+function play(name) {
+  const base = SOUNDS[name]; if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(()=>{});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+loadSounds();
+
+/* ---------------- world geometry ---------------- */
+const FLOOR_X0 = 60, FLOOR_X1 = 740;
+const floors = [
+  { x0: FLOOR_X0, x1: FLOOR_X1, y0: 100, y1: 140 }, // 0 top, slopes down-right
+  { x0: FLOOR_X0, x1: FLOOR_X1, y0: 250, y1: 210 }, // 1 slopes down-left
+  { x0: FLOOR_X0, x1: FLOOR_X1, y0: 320, y1: 360 }, // 2 down-right
+  { x0: FLOOR_X0, x1: FLOOR_X1, y0: 470, y1: 430 }, // 3 down-left
+  { x0: FLOOR_X0, x1: FLOOR_X1, y0: 540, y1: 580 }  // 4 bottom, down-right
+];
+function surfaceY(fi, x) {
+  const f = floors[fi];
+  if (!f) return 600;
+  let t = (x - f.x0) / (f.x1 - f.x0);
+  t = Math.max(0, Math.min(1, t));
+  return f.y0 + (f.y1 - f.y0) * t;
+}
+window.surfaceY = surfaceY;
+
+const LADDER_DEFS = [
+  { x: 200, lower: 4, upper: 3 },
+  { x: 600, lower: 3, upper: 2 },
+  { x: 200, lower: 2, upper: 1 },
+  { x: 600, lower: 1, upper: 0 }
+];
+const ladders = LADDER_DEFS.map(d => ({
+  x: d.x, lower: d.lower, upper: d.upper,
+  yBot: surfaceY(d.lower, d.x), yTop: surfaceY(d.upper, d.x)
+}));
+
+const LAUNCHER_X = 140;
+const LOOKOUT_X = 700;
+const BR = 16;               // barrel radius
+const BARREL_SPEED = 145;    // px/s along slope
+const SPAWN_INTERVAL = 2.6;
+
+/* ---------------- state ---------------- */
+const state = {
+  score: 0, lives: 3, gameOver: false, won: false,
+  barrels: [], totalSpawned: 0, spawnT: 0,
+  helpOpen: true, t: 0,
+  player: {
+    x: 100, y: surfaceY(4, 100), vy: 0, onGround: true, onLadder: false,
+    ladder: null, floor: 4, facing: 1, invuln: 1.5, ladderCd: 0, animT: 0
+  }
+};
+state.floors = floors;
+state.ladders = ladders;
+window.state = state;
+
+/* ---------------- feel effects (floating score, sparks, shake) ---------------- */
+const fx = { texts: [], parts: [], shake: 0, scorePop: 0 };
+function spawnFloatText(x, y, val, color) {
+  fx.texts.push({ x: x, y: y, val: String(val), color: color || '#ffd489', life: 1.0, vy: -62 });
+}
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 150;
+    fx.parts.push({
+      x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
+      life: 0.45 + Math.random() * 0.35, max: 0.8, color: color, r: 1.6 + Math.random() * 2.2
+    });
+  }
+}
+function updateFX(dt) {
+  fx.shake = Math.max(0, fx.shake - dt * 34);
+  fx.scorePop = Math.max(0, fx.scorePop - dt * 3.6);
+  for (let i = fx.texts.length - 1; i >= 0; i--) {
+    const n = fx.texts[i];
+    n.life -= dt; n.y += n.vy * dt; n.vy *= 0.96;
+    if (n.life <= 0) fx.texts.splice(i, 1);
+  }
+  for (let i = fx.parts.length - 1; i >= 0; i--) {
+    const q = fx.parts[i];
+    q.life -= dt; q.vy += 420 * dt;
+    q.x += q.vx * dt; q.y += q.vy * dt;
+    if (q.life <= 0) fx.parts.splice(i, 1);
+  }
+}
+function drawFX() {
+  ctx.save();
+  for (const q of fx.parts) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, q.life / q.max));
+    ctx.fillStyle = q.color;
+    ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, 7); ctx.fill();
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '800 22px ui-monospace,monospace';
+  for (const n of fx.texts) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, n.life));
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillText(n.val, n.x + 2, n.y + 2);
+    ctx.fillStyle = n.color;
+    ctx.fillText(n.val, n.x, n.y);
+  }
+  ctx.restore();
+}
+window.fx = fx;
+
+/* ---------------- input ---------------- */
+const keys = Object.create(null), pressed = Object.create(null);
+const KEYMAP = {
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  KeyW: "up", KeyS: "down", KeyA: "left", KeyD: "right",
+  Space: "act", KeyR: "restart", KeyH: "help"
+};
+addEventListener("keydown", e => {
+  _startAudio();
+  const k = KEYMAP[e.code];
+  if (!k) return;
+  if (!keys[k]) pressed[k] = true;
+  keys[k] = true;
+  if (["up","down","left","right","act"].includes(k)) e.preventDefault();
+}, { passive: false });
+addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+cvs.addEventListener("pointerdown", () => { _startAudio(); pressed.act = true; });
+
+/* ---------------- help / modal ---------------- */
+const introEl = document.getElementById("intro");
+const modal = document.getElementById("modal");
+const endTitle = document.getElementById("endTitle");
+const endMsg = document.getElementById("endMsg");
+const endScore = document.getElementById("endScore");
+const helpBtn = document.getElementById("helpBtn");
+
+function openHelp() { state.helpOpen = true; introEl.style.display = "grid"; }
+function closeHelp() {
+  if (!state.helpOpen) return;
+  state.helpOpen = false;
+  introEl.style.display = "none";
+  state.player.invuln = Math.max(state.player.invuln, 1.2);
+}
+document.getElementById("startBtn").onclick = () => { _startAudio(); closeHelp(); };
+introEl.addEventListener("pointerdown", e => { if (e.target === introEl) closeHelp(); });
+helpBtn.onclick = () => { if (state.helpOpen) closeHelp(); else openHelp(); };
+addEventListener("keydown", e => {
+  if (state.helpOpen) { closeHelp(); return; }
+  if (e.code === "KeyH") openHelp();
+}, true);
+
+/* ---------------- reset ---------------- */
+function reset() {
+  const p = state.player;
+  state.score = 0; state.lives = 3; state.gameOver = false; state.won = false;
+  state.barrels.length = 0; state.totalSpawned = 0; state.spawnT = 0; state.t = 0;
+  fx.texts.length = 0; fx.parts.length = 0; fx.shake = 0; fx.scorePop = 0;
+  p.x = 100; p.y = surfaceY(4, 100); p.vy = 0; p.onGround = true; p.onLadder = false;
+  p.ladder = null; p.floor = 4; p.facing = 1; p.invuln = 1.5; p.ladderCd = 0; p.animT = 0;
+  for (const k in keys) delete keys[k];
+  for (const k in pressed) delete pressed[k];
+  modal.style.display = "none";
+  endTitle.textContent = "Game Over";
+  endMsg.textContent = "Final score: 0";
+}
+window.game = { reset, win: () => endGame(true), lose: () => endGame(false) };
+
+function endGame(won) {
+  state.gameOver = true; state.won = won;
+  endTitle.textContent = won ? "Lookout Rescued!" : "Game Over";
+  // NOTE: endMsg once contained an <span id="endScore">; setting textContent
+  // wiped that span out, leaving "Final score:" with an empty space after it.
+  // Write the earned score directly into the message text so it is always shown.
+  const lead = won
+    ? "You climbed all five floors. Final score: "
+    : "The barrels won. Final score: ";
+  endMsg.textContent = lead + state.score;
+  modal.style.display = "grid";
+  play(won ? "win" : "lose");
+}
+// Readable result text for probes / tests: only meaningful while the
+// end screen is actually displayed, so a restart clears it.
+window.winScreenText = () => {
+  if (modal.style.display !== "grid") return "";
+  return (endTitle.textContent || "") + " " + (endMsg.textContent || "");
+};
+document.getElementById("restart").onclick = () => { reset(); };
+
+/* ---------------- barrels ---------------- */
+function spawnBarrel() {
+  const x = LAUNCHER_X + 26;
+  state.barrels.push({
+    x: x, y: surfaceY(0, x) - BR, floor: 0, dir: 1, vy: 0,
+    mode: 'roll', rot: 0, scored: false, dead: false, age: 0
+  });
+  state.totalSpawned++;
+}
+
+function updateBarrels(dt) {
+  const arr = state.barrels;
+  for (let i = 0; i < arr.length; i++) {
+    const b = arr[i];
+    if (b.mode === undefined) b.mode = 'roll';
+    if (b.vy === undefined) b.vy = 0;
+    if (b.rot === undefined) b.rot = 0;
+    if (b.age === undefined) b.age = 0;
+    if (b.floor === undefined) b.floor = 0;
+    b.age += dt;
+
+    if (b.mode === 'roll') {
+      const f = floors[b.floor];
+      const dir = (f.y1 > f.y0) ? 1 : -1;
+      b.dir = dir;
+      b.x += dir * BARREL_SPEED * dt;
+      b.rot += dir * BARREL_SPEED * dt / BR;
+      if ((dir > 0 && b.x >= f.x1) || (dir < 0 && b.x <= f.x0)) {
+        b.x = dir > 0 ? f.x1 : f.x0;
+        b.y = surfaceY(b.floor, b.x) - BR;
+        b.mode = 'fall'; b.vy = 0;
+      } else {
+        b.y = surfaceY(b.floor, b.x) - BR;
+      }
+    } else if (b.mode === 'fall') {
+      b.vy += 1450 * dt;
+      b.y += b.vy * dt;
+      b.rot += 4 * dt;
+      const nf = b.floor + 1;
+      if (nf < floors.length) {
+        const sy = surfaceY(nf, b.x);
+        if (b.y + BR >= sy) {
+          b.y = sy - BR; b.floor = nf; b.mode = 'roll'; b.vy = 0;
+        }
+      } else if (b.y > VH + 60) {
+        b.dead = true;
+      }
+    }
+  }
+  for (let i = arr.length - 1; i >= 0; i--) {
+    if (arr[i].dead) { arr.splice(i, 1); }
+  }
+}
+
+/* ---------------- update ---------------- */
+function update(dt) {
+  const p = state.player;
+  if (pressed.restart) { reset(); return; }
+  if (state.gameOver) return;
+  state.t += dt;
+  p.invuln = Math.max(0, p.invuln - dt);
+  p.ladderCd = Math.max(0, p.ladderCd - dt);
+
+  /* --- ladder grab --- */
+  if (!p.onLadder && p.onGround && p.ladderCd <= 0) {
+    if (keys.up) {
+      for (const L of ladders) {
+        if (Math.abs(p.x - L.x) < 26 && Math.abs(p.y - L.yBot) < 30) {
+          p.onLadder = true; p.ladder = L; p.x = L.x; p.vy = 0; break;
+        }
+      }
+    } else if (keys.down) {
+      for (const L of ladders) {
+        if (Math.abs(p.x - L.x) < 26 && Math.abs(p.y - L.yTop) < 30) {
+          p.onLadder = true; p.ladder = L; p.x = L.x; p.vy = 0; break;
+        }
+      }
+    }
+  }
+
+  /* --- movement --- */
+  if (p.onLadder) {
+    const L = p.ladder;
+    p.vy = 0;
+    const cs = 150;
+    if (keys.up) p.y -= cs * dt;
+    if (keys.down) p.y += cs * dt;
+    p.x = L.x;
+    if (keys.up && p.y <= L.yTop) {
+      p.y = L.yTop; p.onLadder = false; p.floor = L.upper;
+      p.onGround = true; p.ladderCd = 0.35;
+    } else if (keys.down && p.y >= L.yBot) {
+      p.y = L.yBot; p.onLadder = false; p.floor = L.lower;
+      p.onGround = true; p.ladderCd = 0.35;
+    }
+    if (p.onLadder) p.y = Math.max(L.yTop, Math.min(L.yBot, p.y));
+  } else {
+    let mv = 0;
+    if (keys.left) mv -= 1;
+    if (keys.right) mv += 1;
+    if (mv) { p.facing = mv; p.animT += dt; } else { p.animT = 0; }
+    p.x += mv * 215 * dt;
+    p.x = Math.max(floors[0].x0 + 16, Math.min(floors[0].x1 - 16, p.x));
+
+    if (p.onGround) {
+      p.y = surfaceY(p.floor, p.x);
+      if (pressed.act) { p.vy = -580; p.onGround = false; play('jump'); }
+    } else {
+      p.vy += 1500 * dt;
+      p.y += p.vy * dt;
+      const sy = surfaceY(p.floor, p.x);
+      if (p.vy > 0 && p.y >= sy) { p.y = sy; p.vy = 0; p.onGround = true; }
+    }
+  }
+
+  /* --- barrel spawning --- */
+  state.spawnT += dt;
+  while (state.spawnT >= SPAWN_INTERVAL) {
+    state.spawnT -= SPAWN_INTERVAL;
+    spawnBarrel();
+  }
+
+  updateBarrels(dt);
+
+  /* --- collisions --- */
+  for (const b of state.barrels) {
+    if (b.dead || b.scored) continue;
+    const dx = Math.abs(b.x - p.x);
+    if (dx > 30) continue;
+    const bTop = b.y - BR;
+    const bBot = b.y + BR;
+    // clean jump over: airborne and feet above the barrel top
+    if (!p.onGround && p.y < bTop + 6) {
+      b.scored = true;
+      state.score++;
+      fx.scorePop = 1;
+      play('score');
+      spawnFloatText(p.x, b.y - 34, '+1', '#ffe08a');
+      burst(p.x, b.y, '#ffd489', 9);
+      continue;
+    }
+    // lethal contact
+    const pTop = p.y - 44;
+    if (bBot > pTop && bTop < p.y) {
+      if (b.age < 0.35 || p.invuln > 0 || state.helpOpen) continue;
+      b.dead = true;
+      p.invuln = 1.6;
+      state.lives--;
+      play('hit');
+      fx.shake = 9;
+      burst(p.x, p.y - 22, '#ff6b4a', 14);
+      spawnFloatText(p.x, p.y - 52, '-1 LIFE', '#ff8a6a');
+      if (state.lives <= 0) { endGame(false); return; }
+    }
+  }
+
+  /* --- win check --- */
+  if (!state.gameOver && p.floor === 0 && Math.abs(p.x - LOOKOUT_X) < 44) {
+    endGame(true);
+  }
+}
+
+/* ---------------- draw ---------------- */
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, VH);
+  g.addColorStop(0, '#0b1420');
+  g.addColorStop(0.42, '#0c141f');
+  g.addColorStop(0.78, '#151009');
+  g.addColorStop(1, '#1d1206');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+
+  // deep background: faint furnace arches
+  ctx.save();
+  ctx.globalAlpha = 0.10;
+  ctx.strokeStyle = '#5a7290'; ctx.lineWidth = 10;
+  for (let i = 0; i < 4; i++) {
+    const ax = 90 + i * 200, ay = 120 + (i % 2) * 40;
+    ctx.beginPath(); ctx.arc(ax, ay, 70, Math.PI, 0); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ax - 70, ay); ctx.lineTo(ax - 70, ay + 120);
+    ctx.moveTo(ax + 70, ay); ctx.lineTo(ax + 70, ay + 120);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // back wall girders (mid-far)
+  ctx.strokeStyle = 'rgba(90,110,140,0.14)'; ctx.lineWidth = 3;
+  for (let x = 40; x < VW; x += 96) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, VH); ctx.stroke();
+  }
+  for (let y = 30; y < VH; y += 96) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(VW, y); ctx.stroke();
+  }
+
+  // vertical pipes (mid-ground depth)
+  for (let i = 0; i < 3; i++) {
+    const px = 260 + i * 150;
+    const pg = ctx.createLinearGradient(px - 8, 0, px + 8, 0);
+    pg.addColorStop(0, 'rgba(40,52,70,0.55)');
+    pg.addColorStop(0.5, 'rgba(70,88,112,0.75)');
+    pg.addColorStop(1, 'rgba(28,36,50,0.55)');
+    ctx.fillStyle = pg; ctx.fillRect(px - 8, 60, 16, VH - 120);
+    ctx.fillStyle = 'rgba(120,140,168,0.5)';
+    for (let y = 80; y < VH - 80; y += 60) ctx.fillRect(px - 11, y, 22, 6);
+  }
+
+  // furnace glow bottom
+  const fg = ctx.createRadialGradient(400, 640, 40, 400, 640, 470);
+  fg.addColorStop(0, 'rgba(255,150,40,0.34)');
+  fg.addColorStop(0.5, 'rgba(200,80,20,0.12)');
+  fg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = fg; ctx.fillRect(0, 280, VW, 320);
+
+  // warm furnace windows
+  for (let i = 0; i < 4; i++) {
+    const x = 120 + i * 190, y = 300 + (i % 2) * 40;
+    const gg = ctx.createRadialGradient(x, y, 2, x, y, 46);
+    gg.addColorStop(0, 'rgba(255,170,60,0.30)');
+    gg.addColorStop(1, 'rgba(255,120,20,0)');
+    ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(x, y, 46, 0, 7); ctx.fill();
+  }
+
+  // depth haze bands between floors
+  for (let i = 0; i < floors.length; i++) {
+    const y = Math.min(floors[i].y0, floors[i].y1) + 34;
+    const hz = ctx.createLinearGradient(0, y - 30, 0, y + 40);
+    hz.addColorStop(0, 'rgba(120,150,190,0)');
+    hz.addColorStop(0.5, 'rgba(120,150,190,0.06)');
+    hz.addColorStop(1, 'rgba(120,150,190,0)');
+    ctx.fillStyle = hz; ctx.fillRect(0, y - 30, VW, 70);
+  }
+
+  // vignette
+  const vg = ctx.createRadialGradient(VW / 2, VH / 2, 200, VW / 2, VH / 2, 520);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.45)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
+}
+
+function drawFloor(i) {
+  const f = floors[i];
+  ctx.beginPath();
+  ctx.moveTo(f.x0, f.y0);
+  ctx.lineTo(f.x1, f.y1);
+  ctx.lineTo(f.x1, f.y1 + 20);
+  ctx.lineTo(f.x0, f.y0 + 20);
+  ctx.closePath();
+  const lo = Math.min(f.y0, f.y1), hi = Math.max(f.y0, f.y1) + 20;
+  const g = ctx.createLinearGradient(0, lo, 0, hi);
+  g.addColorStop(0, '#9b7a45');
+  g.addColorStop(0.28, '#6d5228');
+  g.addColorStop(1, '#241a0d');
+  ctx.fillStyle = g; ctx.fill();
+
+  // top edge highlight
+  ctx.beginPath();
+  ctx.moveTo(f.x0, f.y0); ctx.lineTo(f.x1, f.y1);
+  ctx.strokeStyle = '#e8c07a'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(f.x0, f.y0 + 3); ctx.lineTo(f.x1, f.y1 + 3);
+  ctx.strokeStyle = 'rgba(255,220,150,0.22)'; ctx.lineWidth = 2; ctx.stroke();
+
+  // rivets
+  for (let x = f.x0 + 20; x < f.x1 - 6; x += 32) {
+    const y = surfaceY(i, x) + 10;
+    ctx.beginPath(); ctx.arc(x, y, 3.1, 0, 7);
+    ctx.fillStyle = '#c9a05a'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x - 0.9, y - 0.9, 1.3, 0, 7);
+    ctx.fillStyle = '#f6e2b4'; ctx.fill();
+  }
+  // under-shadow
+  ctx.beginPath();
+  ctx.moveTo(f.x0, f.y0 + 20); ctx.lineTo(f.x1, f.y1 + 20);
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 5; ctx.stroke();
+}
+
+function drawLadder(L) {
+  const w = 26;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#7a5a2c'; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(L.x - w/2, L.yTop); ctx.lineTo(L.x - w/2, L.yBot); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(L.x + w/2, L.yTop); ctx.lineTo(L.x + w/2, L.yBot); ctx.stroke();
+  ctx.strokeStyle = '#c99a52'; ctx.lineWidth = 4.5;
+  ctx.beginPath(); ctx.moveTo(L.x - w/2, L.yTop); ctx.lineTo(L.x - w/2, L.yBot); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(L.x + w/2, L.yTop); ctx.lineTo(L.x + w/2, L.yBot); ctx.stroke();
+  ctx.strokeStyle = '#e6bd7d'; ctx.lineWidth = 3.2;
+  for (let y = L.yTop + 9; y < L.yBot - 3; y += 15) {
+    ctx.beginPath(); ctx.moveTo(L.x - w/2, y); ctx.lineTo(L.x + w/2, y); ctx.stroke();
+  }
+}
+
+function drawBarrel(b) {
+  const rolling = b.mode !== 'fall';
+  const key = rolling ? 'barrel_roll' : 'barrel_idle';
+  const img = sprite(key);
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  if (rolling) ctx.rotate(b.rot);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, -BR - 3, -BR - 3, (BR + 3) * 2, (BR + 3) * 2);
+  } else {
+    ctx.fillStyle = '#8a5a2b'; ctx.beginPath(); ctx.arc(0, 0, BR, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#d8b070'; ctx.lineWidth = 3; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHero() {
+  const p = state.player;
+  let key = 'hero_idle';
+  if (p.onLadder) key = 'hero_climb';
+  else if (!p.onGround) key = 'hero_jump';
+  else if (keys.left || keys.right) key = 'hero_run';
+  const w = 66, h = 66;
+  const cy = p.y - h / 2 + 6;
+
+  // dark backing so the dark-brown outfit reads against the bright ladder rungs
+  if (p.onLadder) {
+    const g = ctx.createRadialGradient(p.x, cy, 4, p.x, cy, 48);
+    g.addColorStop(0, 'rgba(4,8,14,0.88)');
+    g.addColorStop(0.65, 'rgba(4,8,14,0.5)');
+    g.addColorStop(1, 'rgba(4,8,14,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(p.x, cy, 42, 48, 0, 0, 7); ctx.fill();
+  }
+
+  ctx.save();
+  if (p.facing < 0) { ctx.translate(p.x, 0); ctx.scale(-1, 1); ctx.translate(-p.x, 0); }
+  if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) ctx.globalAlpha = 0.45;
+  // warm rim glow lifts the silhouette off the rungs / floor
+  ctx.shadowColor = p.onLadder ? 'rgba(255,214,140,0.95)' : 'rgba(255,190,110,0.5)';
+  ctx.shadowBlur = p.onLadder ? 14 : 6;
+  drawEntity(key, p.x, cy, w, h);
+  ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
+  ctx.restore();
+}
+
+function drawHUD() {
+  // top bar
+  const g = ctx.createLinearGradient(0, 0, 0, 46);
+  g.addColorStop(0, 'rgba(8,12,20,0.88)');
+  g.addColorStop(1, 'rgba(8,12,20,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, 46);
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = '700 17px system-ui,sans-serif';
+  ctx.fillStyle = '#ffd489';
+  ctx.fillText('SCORE', 18, 22);
+  // score pops briefly larger + brighter whenever it increases
+  const pop = fx.scorePop;
+  ctx.save();
+  ctx.translate(88, 22);
+  const sc = 1 + pop * 0.55;
+  ctx.scale(sc, sc);
+  ctx.fillStyle = pop > 0.05 ? '#fff8e0' : '#fff3d6';
+  ctx.font = '800 22px ui-monospace,monospace';
+  if (pop > 0.05) { ctx.shadowColor = 'rgba(255,212,120,0.95)'; ctx.shadowBlur = 14 * pop; }
+  ctx.fillText(String(state.score), 0, 0);
+  ctx.restore();
+
+  // lives
+  ctx.font = '700 15px system-ui,sans-serif';
+  ctx.fillStyle = '#9fb0c8';
+  ctx.fillText('LIVES', 168, 22);
+  for (let i = 0; i < 3; i++) {
+    const x = 224 + i * 22, y = 22;
+    ctx.beginPath(); ctx.arc(x, y, 7, 0, 7);
+    ctx.fillStyle = i < state.lives ? '#ff6b4a' : 'rgba(255,107,74,0.18)';
+    ctx.fill();
+    if (i < state.lives) {
+      ctx.beginPath(); ctx.arc(x - 2, y - 2.5, 2.4, 0, 7);
+      ctx.fillStyle = 'rgba(255,220,190,0.75)'; ctx.fill();
+    }
+  }
+
+  // floor indicator
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#9fb0c8';
+  ctx.font = '700 14px system-ui,sans-serif';
+  ctx.fillText('FLOOR ' + (5 - state.player.floor) + ' / 5', VW - 62, 22);
+
+  // bottom hint bar
+  const hg = ctx.createLinearGradient(0, VH - 34, 0, VH);
+  hg.addColorStop(0, 'rgba(6,9,16,0)');
+  hg.addColorStop(1, 'rgba(6,9,16,0.86)');
+  ctx.fillStyle = hg; ctx.fillRect(0, VH - 34, VW, 34);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '600 12.5px system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(200,214,235,0.82)';
+  ctx.fillText('← → run    ↑ ↓ climb    SPACE jump    R restart    H controls', VW / 2, VH - 15);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, VW, VH);
+  ctx.save();
+  if (fx.shake > 0.2) {
+    ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+  }
+  drawBackground();
+
+  for (let i = 0; i < floors.length; i++) drawFloor(i);
+  for (const L of ladders) drawLadder(L);
+
+  // launcher
+  const ly = surfaceY(0, LAUNCHER_X);
+  drawEntity('launcher_idle', LAUNCHER_X, ly - 30, 62, 62);
+
+  // lookout on top floor
+  const ky = surfaceY(0, LOOKOUT_X);
+  drawEntity('lookout_idle', LOOKOUT_X, ky - 26, 54, 54);
+
+  for (const b of state.barrels) drawBarrel(b);
+  drawHero();
+  ctx.restore();
+  drawFX();
+  drawHUD();
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  if (!isFinite(dt) || dt < 0) dt = 0;
+  dt = Math.min(dt, 0.05);
+  try {
+    update(dt);
+    updateFX(dt);
+    draw();
+  } catch (err) {
+    console.error("game crashed:", err);
+  }
+  for (const k in pressed) pressed[k] = false;
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body></html>

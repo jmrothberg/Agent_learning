@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skyline Battery</title>
+<style>
+  :root { color-scheme: dark; --bg:#070b18; --fg:#e7ecff; --panel:#131c3a; --accent:#3b62ff; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#0a0f24; border-radius:12px; box-shadow:0 10px 50px #000a, 0 0 0 1px #2a3a6a inset;
+    max-width:98vw; max-height:92vh; touch-action:none; display:block; }
+  #hud { position:fixed; top:12px; left:12px; background:#0009; padding:8px 14px;
+    border-radius:9px; pointer-events:none; font-variant-numeric:tabular-nums;
+    font-size:15px; letter-spacing:.4px; border:1px solid #2a3a6a; }
+  #hud span { margin-right:16px; }
+  #hud b { color:#7fe7ff; }
+  #helpBtn { position:fixed; top:12px; right:12px; z-index:20; background:#1a2450;
+    color:#cfe0ff; border:1px solid #3b62ff; padding:7px 13px; border-radius:8px;
+    font-size:13px; cursor:pointer; }
+  #helpBtn:hover { background:#243066; }
+  #intro, #helpPanel { position:fixed; inset:0; display:grid; place-items:center;
+    background:rgba(6,10,26,.86); backdrop-filter:blur(3px); z-index:30; }
+  #helpPanel { display:none; }
+  .card { background:linear-gradient(180deg,#16204a,#0d1430); padding:26px 32px;
+    border-radius:16px; text-align:center; box-shadow:0 24px 70px #000c, 0 0 0 1px #2f4180 inset;
+    max-width:520px; }
+  .card h1 { margin:0 0 4px; font-size:30px; letter-spacing:2px; color:#8fe9ff;
+    text-shadow:0 0 18px #2fa8ff88; }
+  .card h2 { margin:0 0 10px; font-size:22px; color:#8fe9ff; }
+  .card p { margin:6px 0; color:#c3cdf0; font-size:14.5px; line-height:1.55; }
+  .card .keys { display:grid; grid-template-columns:auto 1fr; gap:6px 14px;
+    text-align:left; margin:14px auto 4px; max-width:380px; font-size:14px; }
+  .card .keys kbd { background:#0a1030; border:1px solid #3b62ff; border-radius:6px;
+    padding:2px 8px; font:12px/1.6 ui-monospace,monospace; color:#9fd8ff; text-align:center; }
+  .card .keys span { color:#c3cdf0; }
+  button.big { background:var(--accent); color:#fff; border:0; padding:11px 24px;
+    border-radius:9px; font-size:15px; cursor:pointer; margin-top:16px; letter-spacing:.5px; }
+  button.big:hover { filter:brightness(1.15); }
+  #pauseTag { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:#000c; padding:14px 26px; border-radius:10px; display:none;
+    font-size:24px; letter-spacing:3px; pointer-events:none; z-index:25; color:#8fe9ff; }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace;
+    border-radius:6px; display:none; pointer-events:none; z-index:40; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">
+  <span>Score: <b id="score">0</b></span>
+  <span>Lives: <b id="lives">3</b></span>
+  <span>Wave: <b id="wave">1</b></span>
+  <span id="restartHint" style="color:#7f8fbf">Press R to restart</span>
+</div>
+<button id="helpBtn">? Controls</button>
+
+<div id="intro"><div class="card">
+  <h1>SKYLINE BATTERY</h1>
+  <p>Mechanical invaders are descending on the city. Steer your cannon along the
+     bottom and blast them out of the sky before they reach the defense line.</p>
+  <div class="keys">
+    <kbd>&larr; &rarr;</kbd><span>Steer the cannon (A / D also work)</span>
+    <kbd>Space</kbd><span>Fire upward (hold for auto-fire)</span>
+    <kbd>P</kbd><span>Pause / resume</span>
+    <kbd>H</kbd><span>Show / hide controls</span>
+    <kbd>R</kbd><span>Restart</span>
+  </div>
+  <p style="margin-top:12px;color:#8fa4d8;font-size:13px">
+    3 lives &middot; Shields chip away under fire &middot; Clear a wave for bonus points</p>
+  <button class="big" id="startBtn">Start &mdash; press any key</button>
+</div></div>
+
+<div id="helpPanel"><div class="card">
+  <h2>Controls</h2>
+  <div class="keys">
+    <kbd>&larr; &rarr;</kbd><span>Steer the cannon (A / D also work)</span>
+    <kbd>Space</kbd><span>Fire upward (hold for auto-fire)</span>
+    <kbd>P</kbd><span>Pause / resume</span>
+    <kbd>H</kbd><span>Show / hide controls</span>
+    <kbd>R</kbd><span>Restart</span>
+  </div>
+  <p>Destroy every invader to clear the wave. If they reach the defense line, or you
+     lose all three lives, the battery falls.</p>
+  <button class="big" id="closeHelp">Back to battle</button>
+</div></div>
+
+<div id="pauseTag">PAUSED</div>
+<div id="errOverlay"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const W = 800, H = 600;
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const waveEl  = document.getElementById("wave");
+  const introEl = document.getElementById("intro");
+  const helpEl  = document.getElementById("helpPanel");
+  const pauseTag = document.getElementById("pauseTag");
+  const errBox  = document.getElementById("errOverlay");
+
+  // ---- DPR scaling -----------------------------------------------------
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cvs.width  = W * dpr;
+    cvs.height = H * dpr;
+    cvs.style.width  = W + "px";
+    cvs.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // ---- Assets ----------------------------------------------------------
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    'cannon': './game_assets/cannon.png',
+    'invader_a': './game_assets/invader_a.png',
+    'invader_b': './game_assets/invader_b.png',
+    'invader_c': './game_assets/invader_c.png',
+    'shield_block': './game_assets/shield_block.png',
+    'city_bg': './game_assets/city_bg.png'
+  };
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+  }
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+    return img || null;
+  }
+  function drawEntity(key, x, y, w, h) {
+    const img = sprite(key);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+    } else {
+      ctx.fillStyle = '#f0f'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+      ctx.fillText('MISSING ' + key, x - w / 2 + 2, y - h / 2 + 12);
+    }
+  }
+
+  // ---- Sounds ----------------------------------------------------------
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['laser', './game_sounds/laser.ogg', false],
+      ['enemy_shot', './game_sounds/enemy_shot.ogg', false],
+      ['explosion', './game_sounds/explosion.ogg', false],
+      ['shield_hit', './game_sounds/shield_hit.ogg', false],
+      ['hit', './game_sounds/hit.ogg', false],
+      ['wave', './game_sounds/wave.ogg', false],
+      ['music', './game_sounds/music.ogg', true]
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src);
+      a.loop = loop;
+      a.preload = 'auto';
+      SOUNDS[name] = a;
+    }
+  }
+  loadSounds();
+  function play(name) {
+    const base = SOUNDS[name];
+    if (!base) return;
+    try {
+      if (base.loop) { base.play().catch(() => {}); return; }
+      const inst = base.cloneNode();
+      inst.play().catch(() => {});
+    } catch (e) {}
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return;
+    _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+  }
+
+  // ---- Input -----------------------------------------------------------
+  const KEYMAP = {
+    ArrowLeft: "left", ArrowRight: "right", KeyA: "left", KeyD: "right",
+    Space: "act", KeyP: "pause", Escape: "pause", KeyH: "help", KeyR: "restart"
+  };
+  const keys = Object.create(null);
+  const pressed = Object.create(null);
+  function dismissIntro() {
+    if (introEl.style.display !== "none") introEl.style.display = "none";
+  }
+  function onKey(e, down) {
+    const k = KEYMAP[e.code];
+    if (down) {
+      _startAudio();
+      dismissIntro();
+      if (!keys[k]) pressed[k] = true;
+      keys[k] = true;
+      if (k) e.preventDefault();
+    } else {
+      if (k) { keys[k] = false; e.preventDefault(); }
+    }
+  }
+  window.addEventListener("keydown", e => onKey(e, true), { passive: false });
+  window.addEventListener("keyup",   e => onKey(e, false), { passive: false });
+  cvs.addEventListener("pointerdown", () => { _startAudio(); dismissIntro(); pressed.act = true; keys.act = true; }, { passive: true });
+  cvs.addEventListener("pointerup",   () => { keys.act = false; }, { passive: true });
+  document.getElementById("startBtn").addEventListener("click", () => { _startAudio(); dismissIntro(); });
+  document.getElementById("helpBtn").addEventListener("click", () => {
+    helpEl.style.display = helpEl.style.display === "grid" ? "none" : "grid";
+  });
+  document.getElementById("closeHelp").addEventListener("click", () => { helpEl.style.display = "none"; });
+
+  // ---- Game state ------------------------------------------------------
+  const COLS = 11, ROWS = 5, CELLW = 56, CELLH = 46, IW = 44, IH = 40;
+  const S_COLS = 10, S_ROWS = 6, CS = 10;
+
+  const state = {
+    score: 0, lives: 3, wave: 1, gameOver: false, paused: false, t: 0,
+    player: { x: W / 2, y: H - 52, w: 58, h: 50, speed: 340 },
+    invaders: [], bullets: [], enemyBullets: [], shields: [], particles: [], floatTexts: [],
+    gridDir: 1, gridTimer: 0, gridInterval: 0.6,
+    fireCd: 0, shotsFired: 0, enemyFireTimer: 3.5, invuln: 0,
+    shake: 0, waveClearTimer: 0, banner: 0, bannerText: ""
+  };
+  window.state = state;
+
+  function buildWave() {
+    state.invaders.length = 0;
+    const startX = (W - COLS * CELLW) / 2 + CELLW / 2;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const type = r < 2 ? 'invader_c' : (r < 4 ? 'invader_b' : 'invader_a');
+        state.invaders.push({
+          x: startX + c * CELLW, y: 104 + r * CELLH,
+          w: IW, h: IH, alive: true, type: type, r: r, c: c
+        });
+      }
+    }
+    state.gridDir = 1;
+    state.gridTimer = 0;
+    state.gridInterval = Math.max(0.10, 0.62 - (state.wave - 1) * 0.07);
+  }
+
+  function buildShields() {
+    state.shields.length = 0;
+    const sw = S_COLS * CS, sh = S_ROWS * CS;
+    const n = 4;
+    const gap = (W - n * sw) / (n + 1);
+    for (let i = 0; i < n; i++) {
+      const cells = [];
+      for (let k = 0; k < S_COLS * S_ROWS; k++) cells.push(true);
+      state.shields.push({ x: gap + i * (sw + gap), y: H - 168, w: sw, h: sh, cells: cells });
+    }
+  }
+
+  function reset() {
+    state.score = 0; state.lives = 3; state.wave = 1;
+    state.gameOver = false; state.paused = false; state.t = 0;
+    state.player.x = W / 2; state.player.y = H - 52;
+    state.bullets.length = 0; state.enemyBullets.length = 0; state.particles.length = 0;
+    state.floatTexts.length = 0;
+    state.fireCd = 0; state.shotsFired = 0; state.enemyFireTimer = 3.5;
+    state.invuln = 0; state.shake = 0; state.waveClearTimer = 0; state.banner = 0; state.bannerText = "";
+    buildWave(); buildShields();
+    helpEl.style.display = "none";
+    introEl.style.display = "none";
+    errBox.style.display = "none"; errBox.textContent = "";
+  }
+  window.game = { reset: reset };
+
+  // ---- Helpers ---------------------------------------------------------
+  function aliveInvaders() {
+    let n = 0;
+    for (const i of state.invaders) if (i.alive) n++;
+    return n;
+  }
+  function spawnParticles(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 220;
+      state.particles.push({
+        x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+        life: 0.35 + Math.random() * 0.4, max: 0.75,
+        color: color, size: 2 + Math.random() * 3
+      });
+    }
+  }
+  function spawnFloatText(x, y, val, color) {
+    state.floatTexts.push({ x: x, y: y, val: String(val), color: color || '#8fe9ff', life: 0.9, max: 0.9, vy: -46 });
+  }
+  function updateFloatTexts(dt) {
+    for (let i = state.floatTexts.length - 1; i >= 0; i--) {
+      const n = state.floatTexts[i];
+      n.life -= dt;
+      if (n.life <= 0) { state.floatTexts.splice(i, 1); continue; }
+      n.y += n.vy * dt;
+    }
+  }
+  function drawFloatTexts() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 18px system-ui, sans-serif';
+    for (const n of state.floatTexts) {
+      ctx.globalAlpha = Math.max(0, n.life / n.max);
+      ctx.fillStyle = n.color;
+      ctx.shadowColor = n.color;
+      ctx.shadowBlur = 10;
+      ctx.fillText(n.val, n.x, n.y);
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- Firing ----------------------------------------------------------
+  function firePlayer() {
+    if (state.fireCd > 0 || state.gameOver) return;
+    state.fireCd = 0.24;
+    const p = state.player;
+    state.bullets.push({ x: p.x, y: p.y - 34, px: p.x, py: p.y - 34, vy: -600, r: 4 });
+    state.shotsFired++;
+    play('laser');
+  }
+
+  // ---- Grid march ------------------------------------------------------
+  function updateGrid(dt) {
+    if (aliveInvaders() === 0) return;
+    const total = state.invaders.length;
+    const alive = aliveInvaders();
+    const base = Math.max(0.09, 0.62 - (state.wave - 1) * 0.07);
+    state.gridInterval = base * (0.32 + 0.68 * (alive / total));
+
+    state.gridTimer += dt;
+    if (state.gridTimer < state.gridInterval) return;
+    state.gridTimer -= state.gridInterval;
+
+    let minX = Infinity, maxX = -Infinity;
+    for (const i of state.invaders) {
+      if (!i.alive) continue;
+      if (i.x - i.w / 2 < minX) minX = i.x - i.w / 2;
+      if (i.x + i.w / 2 > maxX) maxX = i.x + i.w / 2;
+    }
+    const stepX = 13 * state.gridDir;
+    if ((state.gridDir > 0 && maxX + stepX > W - 18) ||
+        (state.gridDir < 0 && minX + stepX < 18)) {
+      state.gridDir *= -1;
+      for (const i of state.invaders) if (i.alive) i.y += 18;
+    } else {
+      for (const i of state.invaders) if (i.alive) i.x += stepX;
+    }
+  }
+
+  // ---- Shield damage ---------------------------------------------------
+  function shieldHit(b) {
+    const steps = 5;
+    for (const s of state.shields) {
+      for (let i = 0; i <= steps; i++) {
+        const px = b.px + (b.x - b.px) * i / steps;
+        const py = b.py + (b.y - b.py) * i / steps;
+        if (px >= s.x && px < s.x + s.w && py >= s.y && py < s.y + s.h) {
+          const col = Math.floor((px - s.x) / CS);
+          const row = Math.floor((py - s.y) / CS);
+          if (col < 0 || col >= S_COLS || row < 0 || row >= S_ROWS) continue;
+          const idx = row * S_COLS + col;
+          if (s.cells[idx]) {
+            s.cells[idx] = false;
+            spawnParticles(px, py, '#7fe7ff', 4);
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  // ---- Bullet updates --------------------------------------------------
+  function updateBullets(dt) {
+    for (let i = state.bullets.length - 1; i >= 0; i--) {
+      const b = state.bullets[i];
+      b.px = b.x; b.py = b.y;
+      b.y += b.vy * dt;
+      if (b.y < -20) { state.bullets.splice(i, 1); continue; }
+      if (shieldHit(b)) { state.bullets.splice(i, 1); play('shield_hit'); continue; }
+      let hit = false;
+      for (const inv of state.invaders) {
+        if (!inv.alive) continue;
+        if (Math.abs(b.x - inv.x) < inv.w / 2 + b.r &&
+            Math.abs(b.y - inv.y) < inv.h / 2 + b.r) {
+          inv.alive = false;
+          hit = true;
+          const pts = inv.type === 'invader_c' ? 30 : (inv.type === 'invader_b' ? 20 : 10);
+          state.score += pts;
+          const col = inv.type === 'invader_c' ? '#9d7bff' : (inv.type === 'invader_b' ? '#ffb347' : '#5fe3c0');
+          spawnParticles(inv.x, inv.y, col, 12);
+          spawnFloatText(inv.x, inv.y - 12, '+' + pts, col);
+          state.shake = Math.min(6, state.shake + 2);
+          play('explosion');
+          break;
+        }
+      }
+      if (hit) state.bullets.splice(i, 1);
+    }
+  }
+
+  function updateEnemyBullets(dt) {
+    const p = state.player;
+    for (let i = state.enemyBullets.length - 1; i >= 0; i--) {
+      const b = state.enemyBullets[i];
+      b.px = b.x; b.py = b.y;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (b.y > H + 20 || b.x < -20 || b.x > W + 20) { state.enemyBullets.splice(i, 1); continue; }
+      if (shieldHit(b)) { state.enemyBullets.splice(i, 1); play('shield_hit'); continue; }
+      if (state.invuln <= 0 &&
+          Math.abs(b.x - p.x) < p.w / 2 - 8 &&
+          Math.abs(b.y - p.y) < p.h / 2 - 6) {
+        state.enemyBullets.splice(i, 1);
+        playerHit();
+      }
+    }
+  }
+
+  function playerHit() {
+    state.lives--;
+    state.invuln = 2.0;
+    state.enemyBullets.length = 0;
+    spawnParticles(state.player.x, state.player.y, '#ff7a5c', 22);
+    state.shake = 12;
+    play('hit');
+    if (state.lives <= 0) { state.lives = 0; endGame("THE BATTERY FELL"); }
+  }
+
+  function updateEnemyFire(dt) {
+    if (aliveInvaders() === 0) return;
+    state.enemyFireTimer -= dt;
+    if (state.enemyFireTimer > 0) return;
+    const base = Math.max(0.28, 1.15 - (state.wave - 1) * 0.12);
+    state.enemyFireTimer = base * (0.55 + Math.random() * 0.9);
+    const shooters = state.invaders.filter(i => i.alive);
+    if (!shooters.length) return;
+    const src = shooters[(Math.random() * shooters.length) | 0];
+    const p = state.player;
+    let vx = 0, vy = 250 + state.wave * 12;
+    if (Math.random() < 0.45) {
+      const dx = p.x - src.x, dy = p.y - src.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const sp = 230 + state.wave * 10;
+      vx = dx / d * sp; vy = dy / d * sp;
+    }
+    state.enemyBullets.push({
+      x: src.x, y: src.y + src.h / 2, px: src.x, py: src.y + src.h / 2,
+      vx: vx, vy: vy, r: 5
+    });
+    play('enemy_shot');
+  }
+
+  function updateParticles(dt) {
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const q = state.particles[i];
+      q.life -= dt;
+      if (q.life <= 0) { state.particles.splice(i, 1); continue; }
+      q.x += q.vx * dt; q.y += q.vy * dt;
+      q.vx *= 0.94; q.vy *= 0.94;
+    }
+  }
+
+  function checkWaveClear(dt) {
+    if (aliveInvaders() > 0) return;
+    if (state.waveClearTimer <= 0) {
+      state.waveClearTimer = 0.6;
+      state.banner = 1.6;
+      state.bannerText = "WAVE CLEARED";
+      state.score += 150 + state.wave * 50;
+      play('wave');
+      return;
+    }
+    state.waveClearTimer -= dt;
+    if (state.waveClearTimer <= 0) {
+      state.waveClearTimer = 0;
+      state.wave++;
+      state.bullets.length = 0;
+      state.enemyBullets.length = 0;
+      state.enemyFireTimer = 2.2;
+      buildWave();
+      buildShields();
+      state.banner = 1.6;
+      state.bannerText = "WAVE " + state.wave;
+    }
+  }
+
+  function checkGameOver() {
+    if (state.gameOver) return;
+    const line = state.player.y - 46;
+    for (const i of state.invaders) {
+      if (i.alive && i.y + i.h / 2 >= line) { endGame("THE INVADERS BROKE THROUGH"); return; }
+    }
+  }
+
+  function endGame(reason) {
+    if (state.gameOver) return;
+    state.gameOver = true;
+    state.banner = 0;
+    spawnParticles(state.player.x, state.player.y, '#ff7a5c', 40);
+    play('explosion');
+    state.gameOverReason = reason;
+  }
+
+  // ---- Update ----------------------------------------------------------
+  function update(dt) {
+    state.t += dt;
+    if (pressed.help) {
+      helpEl.style.display = helpEl.style.display === "grid" ? "none" : "grid";
+    }
+    if (pressed.pause && !state.gameOver) {
+      state.paused = !state.paused;
+    }
+    if (pressed.restart) { reset(); return; }
+
+    if (state.gameOver || state.paused) {
+      updateParticles(dt);
+      return;
+    }
+    if (state.banner > 0) state.banner -= dt;
+    if (state.fireCd > 0) state.fireCd -= dt;
+    if (state.invuln > 0) state.invuln -= dt;
+
+    const p = state.player;
+    if (keys.left)  p.x -= p.speed * dt;
+    if (keys.right) p.x += p.speed * dt;
+    p.x = Math.max(46, Math.min(W - 46, p.x));
+
+    if (keys.act) firePlayer();
+
+    updateGrid(dt);
+    updateBullets(dt);
+    updateEnemyBullets(dt);
+    updateEnemyFire(dt);
+    updateParticles(dt);
+    updateFloatTexts(dt);
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 40);
+    checkWaveClear(dt);
+    checkGameOver();
+  }
+
+  // ---- Draw ------------------------------------------------------------
+  function drawBackground() {
+    // ONE continuous night sky across the FULL playfield width — a smooth
+    // vertical gradient, never a tiled or cover-cropped image, so no seam
+    // can cut through the formation.
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0.00, '#05081a');
+    g.addColorStop(0.35, '#0d1230');
+    g.addColorStop(0.62, '#16123b');
+    g.addColorStop(1.00, '#241650');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Skyline silhouette anchored to the bottom, stretched to full width.
+    // Only the lower part of the artwork is used (skip its own baked sky)
+    // and its top edge is faded into the gradient so there is no hard line.
+    const img = sprite('city_bg');
+    if (img && img.complete && img.naturalWidth > 0) {
+      const bandH = H * 0.34;
+      const bandY = H - bandH;
+      const sy = img.naturalHeight * 0.42;
+      const sh = img.naturalHeight - sy;
+      ctx.drawImage(img, 0, sy, img.naturalWidth, sh, 0, bandY, W, bandH);
+      const fade = ctx.createLinearGradient(0, bandY, 0, bandY + bandH * 0.55);
+      fade.addColorStop(0, 'rgba(22,18,59,1)');
+      fade.addColorStop(1, 'rgba(22,18,59,0)');
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, bandY, W, bandH * 0.55);
+    }
+  }
+
+  function drawShields() {
+    for (const s of state.shields) {
+      for (let row = 0; row < S_ROWS; row++) {
+        for (let col = 0; col < S_COLS; col++) {
+          if (!s.cells[row * S_COLS + col]) continue;
+          drawEntity('shield_block', s.x + col * CS + CS / 2, s.y + row * CS + CS / 2, CS + 1, CS + 1);
+        }
+      }
+    }
+  }
+
+  function drawInvaders() {
+    for (const i of state.invaders) {
+      if (!i.alive) continue;
+      ctx.save();
+      ctx.shadowColor = i.type === 'invader_c' ? '#9d7bff' : (i.type === 'invader_b' ? '#ffb347' : '#5fe3c0');
+      ctx.shadowBlur = 14;
+      drawEntity(i.type, i.x, i.y, i.w, i.h);
+      ctx.restore();
+    }
+  }
+
+  function drawPlayer() {
+    const p = state.player;
+    if (state.invuln > 0 && Math.floor(state.t * 14) % 2 === 0) return;
+    ctx.save();
+    ctx.shadowColor = '#54d8ff';
+    ctx.shadowBlur = 18;
+    drawEntity('cannon', p.x, p.y, p.w, p.h);
+    ctx.restore();
+  }
+
+  function drawBullets() {
+    for (const b of state.bullets) {
+      ctx.save();
+      ctx.shadowColor = '#8ff6ff';
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = '#d8fbff';
+      ctx.fillRect(b.x - 2, b.y - 11, 4, 16);
+      ctx.fillStyle = '#5fd8ff';
+      ctx.fillRect(b.x - 1, b.y - 6, 2, 10);
+      ctx.restore();
+    }
+    for (const b of state.enemyBullets) {
+      ctx.save();
+      ctx.shadowColor = '#ff8a4c';
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = '#ffd08a';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ff5c3c';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawParticles() {
+    for (const q of state.particles) {
+      const a = Math.max(0, q.life / q.max);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = q.color;
+      ctx.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawOverlayText() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    if (state.banner > 0 && state.bannerText) {
+      ctx.globalAlpha = Math.min(1, state.banner * 1.6);
+      ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.fillStyle = '#8fe9ff';
+      ctx.shadowColor = '#2fa8ff';
+      ctx.shadowBlur = 22;
+      ctx.fillText(state.bannerText, W / 2, H / 2 - 40);
+      ctx.globalAlpha = 1;
+    }
+    if (state.gameOver) {
+      ctx.fillStyle = 'rgba(4,7,18,0.72)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.font = 'bold 40px system-ui, sans-serif';
+      ctx.fillStyle = '#ff8a6a';
+      ctx.shadowColor = '#ff3c2a';
+      ctx.shadowBlur = 24;
+      ctx.fillText('GAME OVER', W / 2, H / 2 - 40);
+      ctx.shadowBlur = 0;
+      ctx.font = '18px system-ui, sans-serif';
+      ctx.fillStyle = '#c3cdf0';
+      ctx.fillText(state.gameOverReason || '', W / 2, H / 2 + 2);
+      ctx.font = 'bold 26px system-ui, sans-serif';
+      ctx.fillStyle = '#8fe9ff';
+      ctx.fillText('Score: ' + state.score, W / 2, H / 2 + 48);
+      ctx.font = '16px system-ui, sans-serif';
+      ctx.fillStyle = '#9fb0dd';
+      ctx.fillText('Press R or Space to play again', W / 2, H / 2 + 88);
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    if (state.shake > 0) {
+      ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+    }
+    drawBackground();
+    drawShields();
+    drawInvaders();
+    drawPlayer();
+    drawBullets();
+    drawParticles();
+    drawFloatTexts();
+    ctx.restore();
+    drawOverlayText();
+  }
+
+  // ---- Frame loop ------------------------------------------------------
+  let last = performance.now();
+  function frame(now) {
+    let dt = (now - last) / 1000;
+    last = now;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    dt = Math.min(dt, 0.05);
+    try {
+      if (state.gameOver && (pressed.act || pressed.restart)) { reset(); }
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      livesEl.textContent = state.lives;
+      waveEl.textContent = state.wave;
+      pauseTag.style.display = (state.paused && !state.gameOver) ? 'block' : 'none';
+    } catch (err) {
+      console.error('game crashed:', err);
+      errBox.textContent = 'crash: ' + (err && err.message || err);
+      errBox.style.display = 'block';
+    } finally {
+      for (const k in pressed) pressed[k] = false;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---- Boot ------------------------------------------------------------
+  reset();
+  introEl.style.display = 'grid';
+  requestAnimationFrame(frame);
+  loadAssets();
+  setTimeout(() => { if (introEl.style.display !== 'none') introEl.style.display = 'none'; }, 6000);
+})();
+</script>
+</body></html>

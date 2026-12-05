@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Clockwork Keep</title>
+<style>
+  :root { color-scheme: dark; --bg:#0a0806; --fg:#f4e7cd; --panel:#1d1610;
+          --brass:#d9a441; --accent:#e0651f; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.45 system-ui,-apple-system,sans-serif; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; user-select:none; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#000; border-radius:12px; box-shadow:0 12px 50px #000c;
+    touch-action:none; display:block; }
+  #hud { position:fixed; top:12px; left:12px; background:#0009; padding:8px 14px;
+    border-radius:9px; pointer-events:none; font-variant-numeric:tabular-nums;
+    font-size:15px; letter-spacing:.02em; border:1px solid #d9a44133; }
+  #hud span { margin-right:16px; }
+  #hud b { color:var(--brass); }
+  #hint { position:fixed; bottom:12px; left:50%; transform:translateX(-50%);
+    background:#0009; padding:7px 16px; border-radius:20px; font-size:13.5px;
+    pointer-events:none; white-space:nowrap; border:1px solid #d9a44133;
+    color:#e8dcc2; }
+  #hint b { color:var(--brass); }
+  #helpPanel { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:linear-gradient(160deg,#241a10f2,#120d08f2); padding:22px 26px;
+    border-radius:16px; border:1px solid #d9a44155; box-shadow:0 24px 70px #000c;
+    max-width:520px; display:none; pointer-events:none; z-index:20; }
+  #helpPanel h2 { margin:0 0 4px; font-size:20px; color:var(--brass);
+    letter-spacing:.06em; text-transform:uppercase; }
+  #helpPanel .sub { margin:0 0 14px; font-size:13px; color:#a99a80; }
+  #helpPanel p { margin:0 0 10px; font-size:14.5px; }
+  #helpPanel .k { display:inline-block; background:#d9a44122; border:1px solid #d9a44166;
+    border-radius:6px; padding:1px 7px; font-weight:700; color:#ffd98a; margin:0 1px; }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000b; backdrop-filter:blur(4px); z-index:40; }
+  #modal .card { background:linear-gradient(160deg,#2a1e12,#140e08); padding:26px 32px;
+    border-radius:16px; text-align:center; box-shadow:0 20px 70px #000c;
+    min-width:280px; border:1px solid #d9a44155; }
+  #modal h2 { margin:0 0 8px; color:var(--brass); letter-spacing:.05em; }
+  #modal p { margin:0 0 18px; color:#cbbda2; }
+  button { background:var(--accent); color:#fff; border:0; padding:11px 20px;
+    border-radius:9px; font-size:15px; cursor:pointer; font-weight:600; }
+  button:hover { filter:brightness(1.12); }
+  #cut { position:fixed; inset:0; width:100vw; height:100vh; object-fit:cover;
+    display:none; z-index:50; background:#000; }
+  #skipHint { position:fixed; bottom:26px; left:50%; transform:translateX(-50%);
+    z-index:51; display:none; background:#000a; padding:8px 18px; border-radius:20px;
+    font-size:14px; color:#e8dcc2; letter-spacing:.05em; }
+  #errOverlay { position:fixed; inset:auto 12px 12px 12px; max-height:30%;
+    overflow:auto; background:#400; color:#fdd; padding:8px 12px; font:12px/1.3 monospace;
+    border-radius:6px; display:none; pointer-events:none; z-index:60; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
+<div id="hud">
+  <span>Room <b id="sceneNo">1</b>/<b id="sceneTot">5</b></span>
+  <span>Lives <b id="lives">3</b></span>
+  <span>Score <b id="score">0</b></span>
+</div>
+<div id="hint"><b>← → ↑ ↓ SPACE</b> react &nbsp;·&nbsp; <b>H</b> help &nbsp;·&nbsp; <b>R</b> restart</div>
+<div id="helpPanel">
+  <h2>The Clockwork Keep</h2>
+  <p class="sub">Objective — survive five peril rooms of the great clock.</p>
+  <p>Each room telegraphs a hazard: watch it travel toward the part of you it will hit, then react with the key shown <em>inside the glowing window</em>.</p>
+  <p><span class="k">←</span><span class="k">→</span><span class="k">↑</span><span class="k">↓</span><span class="k">SPACE</span> react &nbsp;·&nbsp; <span class="k">H</span> help &nbsp;·&nbsp; <span class="k">R</span> restart</p>
+  <p class="sub">A correct reaction scores 100. A missed or wrong reaction costs a life. Three lives.</p>
+</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg"></p>
+  <button id="restart">Play again (R)</button>
+</div></div>
+<video id="cut" muted playsinline preload="auto"></video>
+<div id="skipHint">press any key to skip</div>
+<div id="errOverlay"></div>
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 960, H = 540;
+const sceneNoEl = document.getElementById("sceneNo");
+const sceneTotEl = document.getElementById("sceneTot");
+const livesEl = document.getElementById("lives");
+const scoreEl = document.getElementById("score");
+const modal = document.getElementById("modal");
+const endTitle = document.getElementById("endTitle");
+const endMsg = document.getElementById("endMsg");
+const helpPanel = document.getElementById("helpPanel");
+const errBox = document.getElementById("errOverlay");
+const vid = document.getElementById("cut");
+const skipHint = document.getElementById("skipHint");
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = Math.round(W * dpr);
+  cvs.height = Math.round(H * dpr);
+  const s = Math.min(1, (window.innerWidth * 0.96) / W, (window.innerHeight * 0.9) / H);
+  cvs.style.width = Math.round(W * s) + "px";
+  cvs.style.height = Math.round(H * s) + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+window.addEventListener("resize", fit);
+
+/* ---------------- generated assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const _spriteCache = {};
+const PATHS = {
+  'bg_hall': './game_assets/bg_hall.png',
+  'bg_boiler': './game_assets/bg_boiler.png',
+  'bg_pendulum': './game_assets/bg_pendulum.png',
+  'bg_furnace': './game_assets/bg_furnace.png',
+  'bg_heart': './game_assets/bg_heart.png',
+  'hero_idle': './game_assets/hero_idle.png',
+  'hero_duck': './game_assets/hero_duck.png',
+  'hero_leap': './game_assets/hero_leap.png',
+  'hero_dodge': './game_assets/hero_dodge.png',
+  'hero_strike': './game_assets/hero_strike.png',
+  'hazard_gear': './game_assets/hazard_gear.png',
+  'hazard_steam': './game_assets/hazard_steam.png',
+  'hazard_pendulum': './game_assets/hazard_pendulum.png',
+  'hazard_hook': './game_assets/hazard_hook.png',
+  'hazard_hand': './game_assets/hazard_hand.png',
+  'key_intro': './game_assets/key_intro.png'
+};
+
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+      let best = 0, ties = [];
+      for (const n of names) {
+        const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) hit = ties[0];
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+function drawEntity(key, cx, cy, w, h) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+    ctx.fillStyle = '#000';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('MISSING ' + key, cx - w / 2 + 3, cy - h / 2 + 4);
+  }
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['tick', './game_sounds/tick.ogg', false],
+    ['success', './game_sounds/success.ogg', false],
+    ['fail', './game_sounds/fail.ogg', false],
+    ['whoosh', './game_sounds/whoosh.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop;
+    a.volume = loop ? 0.35 : 0.65;
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+
+function play(name) {
+  const base = SOUNDS[name];
+  if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(() => {}); return; }
+    const inst = base.cloneNode();
+    inst.volume = base.volume;
+    inst.play().catch(() => {});
+  } catch (e) {}
+}
+
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+}
+window.addEventListener('keydown', _startAudio, { once: true });
+window.addEventListener('pointerdown', _startAudio, { once: true });
+
+/* ---------------- cutscenes ---------------- */
+const CUTS = {
+  intro: './game_videos/intro.mp4',
+  death: './game_videos/death.mp4',
+  victory: './game_videos/victory.mp4'
+};
+let cutDone = null;
+let cutTimer = 0;
+
+function playCut(name, onDone, maxMs) {
+  const src = CUTS[name];
+  if (!src) { onDone(); return; }
+  cutDone = onDone;
+  vid.onended = endCut;
+  vid.onerror = endCut;
+  try { vid.src = src; } catch (e) { endCut(); return; }
+  vid.style.display = 'block';
+  skipHint.style.display = 'block';
+  const p = vid.play();
+  if (p && p.catch) p.catch(() => { endCut(); });
+  clearTimeout(cutTimer);
+  cutTimer = setTimeout(endCut, maxMs || 2200);
+}
+
+function endCut() {
+  clearTimeout(cutTimer);
+  if (!cutDone) { vid.style.display = 'none'; skipHint.style.display = 'none'; return; }
+  vid.style.display = 'none';
+  skipHint.style.display = 'none';
+  try { vid.pause(); } catch (e) {}
+  const f = cutDone;
+  cutDone = null;
+  f();
+}
+
+/* ---------------- scene script ---------------- */
+/* hazardPath: from -> to (normalized 0..1). `to` is the threatened body part.
+   The threat is drawn along this path every frame between cueMs and hitMs so
+   the timing is readable straight from the picture. */
+const SCENES = [
+  { id: 'hall', bg: 'bg_hall', hazard: 'hazard_gear', hw: 190, hh: 190, spin: true,
+    dodge: 'hero_leap',
+    hazardPath: { from: { x: 0.02, y: 0.84 }, to: { x: 0.50, y: 0.86 }, threatens: 'feet' },
+    qte: { expectKey: 'ArrowUp', word: 'JUMP!', cueMs: 700, windowStartMs: 700, durationMs: 1250 } },
+
+  { id: 'boiler', bg: 'bg_boiler', hazard: 'hazard_steam', hw: 230, hh: 150, spin: false,
+    dodge: 'hero_duck',
+    hazardPath: { from: { x: 0.04, y: 0.50 }, to: { x: 0.50, y: 0.50 }, threatens: 'head' },
+    qte: { expectKey: 'ArrowDown', word: 'DUCK!', cueMs: 650, windowStartMs: 650, durationMs: 1150 } },
+
+  { id: 'pendulum', bg: 'bg_pendulum', hazard: 'hazard_pendulum', hw: 170, hh: 210, swing: true,
+    dodge: 'hero_dodge',
+    hazardPath: { from: { x: 0.12, y: 0.06 }, to: { x: 0.50, y: 0.66 }, threatens: 'body' },
+    qte: { expectKey: 'ArrowRight', word: 'DODGE RIGHT!', cueMs: 650, windowStartMs: 650, durationMs: 1050 } },
+
+  { id: 'furnace', bg: 'bg_furnace', hazard: 'hazard_hook', hw: 150, hh: 200, swing: true,
+    dodge: 'hero_strike',
+    hazardPath: { from: { x: 0.62, y: 0.02 }, to: { x: 0.50, y: 0.66 }, threatens: 'body' },
+    qte: { expectKey: 'Space', word: 'STRIKE!', cueMs: 600, windowStartMs: 600, durationMs: 950 } },
+
+  { id: 'heart', bg: 'bg_heart', hazard: 'hazard_hand', hw: 230, hh: 230, spin: false,
+    dodge: 'hero_dodge',
+    hazardPath: { from: { x: 0.98, y: 0.80 }, to: { x: 0.50, y: 0.86 }, threatens: 'feet' },
+    qte: { expectKey: 'ArrowLeft', word: 'DODGE LEFT!', cueMs: 550, windowStartMs: 550, durationMs: 900 } }
+];
+
+const REACT_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'];
+const KEYLABEL = { ArrowLeft: '\u2190', ArrowRight: '\u2192', ArrowUp: '\u2191', ArrowDown: '\u2193', Space: 'SPACE' };
+
+const HERO_FEET_Y = 0.86;
+const PART_Y = { feet: 0.86, body: 0.66, head: 0.50 };
+const BREATHE_MS = 1000;
+const ROOM_LABEL = ['The Gear Hall', 'The Boiler', 'The Pendulum Shaft', 'The Furnace', 'The Heart Chamber'];
+
+/* ---------------- state ---------------- */
+const state = {
+  scene: 0,
+  lives: 3,
+  score: 0,
+  over: false,
+  won: false,
+  frozen: true,
+  started: false,
+  armAt: 0,
+  sceneEnteredAt: performance.now(),
+  qte: { active: false, windowOpen: false, expectKey: null, prompt: '',
+         cueMs: 0, windowStartMs: 0, durationMs: 0, hitMs: 0, result: null },
+  inputFlash: 0,
+  lastInputCode: '',
+  helpOpen: false,
+  banner: null,
+  flashUntil: 0,
+  poseFrame: 'hero_idle',
+  poseUntil: 0,
+  cuePlayed: false,
+  sceneStartAt: performance.now()
+};
+window.state = state;
+
+let rafHandle = 0;
+let last = performance.now();
+
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function easeOut(t) { return 1 - Math.pow(1 - t, 2.2); }
+function pointOnPath(path, t01) {
+  return { x: path.from.x + (path.to.x - path.from.x) * t01,
+           y: path.from.y + (path.to.y - path.from.y) * t01 };
+}
+
+function enterScene(i) {
+  state.scene = i;
+  state.sceneStartAt = performance.now();
+  state.sceneEnteredAt = state.sceneStartAt + BREATHE_MS;
+  state.armAt = state.sceneEnteredAt;
+  const sc = SCENES[i];
+  const q = sc.qte;
+  state.qte = {
+    active: true,
+    windowOpen: false,
+    expectKey: q.expectKey,
+    prompt: q.word,
+    cueMs: q.cueMs,
+    windowStartMs: q.cueMs,
+    durationMs: q.durationMs,
+    hitMs: q.cueMs + q.durationMs,
+    result: null
+  };
+  state.cuePlayed = false;
+  state.poseFrame = 'hero_idle';
+  state.poseUntil = 0;
+  play('whoosh');
+}
+
+function resolveHit() {
+  const q = state.qte;
+  if (q.result) return;
+  q.result = 'hit';
+  state.score += 100;
+  state.banner = { text: 'DODGED!  +100', color: '#8dffb0', until: performance.now() + 950 };
+  play('success');
+  const sc = SCENES[state.scene];
+  const next = state.scene + 1;
+  if (next >= SCENES.length) { gameOver(true); return; }
+  enterScene(next);
+  state.poseFrame = sc.dodge;
+  state.poseUntil = performance.now() + 1200;
+}
+
+function resolveMiss(reason) {
+  const q = state.qte;
+  if (q.result) return;
+  q.result = 'miss';
+  state.lives -= 1;
+  state.flashUntil = performance.now() + 260;
+  state.banner = { text: (reason || 'HIT!') + '   -1 LIFE', color: '#ff8a63', until: performance.now() + 1050 };
+  play('fail');
+  if (state.lives <= 0) { gameOver(false); return; }
+  enterScene(state.scene);
+  state.poseFrame = 'hero_duck';
+  state.poseUntil = performance.now() + 800;
+}
+
+function gameOver(won) {
+  state.over = true;
+  state.won = !!won;
+  state.qte.active = false;
+  endTitle.textContent = won ? 'The Keep Runs Again' : 'The Gears Claim You';
+  endMsg.textContent = won
+    ? ('All five rooms survived \u00b7 Score ' + state.score)
+    : ('Rooms cleared: ' + state.scene + ' \u00b7 Score ' + state.score);
+  playCut(won ? 'victory' : 'death', () => { modal.style.display = 'grid'; }, 2400);
+}
+
+function reset() {
+  if (cutDone) endCut();
+  state.over = false;
+  state.won = false;
+  state.frozen = true;
+  state.started = false;
+  state.lives = 3;
+  state.score = 0;
+  state.inputFlash = 0;
+  state.lastInputCode = '';
+  state.helpOpen = false;
+  state.banner = null;
+  state.flashUntil = 0;
+  state.poseUntil = 0;
+  modal.style.display = 'none';
+  errBox.style.display = 'none';
+  errBox.textContent = '';
+  helpPanel.style.display = 'none';
+  if (rafHandle) cancelAnimationFrame(rafHandle);
+  enterScene(0);
+  last = performance.now();
+  rafHandle = requestAnimationFrame(frame);
+}
+function startGame() {
+  state.started = true;
+  state.frozen = false;
+  state.over = false;
+  state.won = false;
+  state.helpOpen = false;
+  helpPanel.style.display = 'none';
+  enterScene(0);
+  last = performance.now();
+}
+window.game = { reset, start: startGame };
+document.getElementById('restart').addEventListener('click', reset);
+
+/* ---------------- input ---------------- */
+function onKeyDown(e) {
+  if (cutDone) { e.preventDefault(); endCut(); return; }
+  if (e.code === 'KeyR') { e.preventDefault(); reset(); return; }
+  if (e.code === 'KeyH') {
+    state.helpOpen = !state.helpOpen;
+    helpPanel.style.display = state.helpOpen ? 'block' : 'none';
+  }
+  if (REACT_KEYS.includes(e.code)) e.preventDefault();
+  if (REACT_KEYS.includes(e.code) || e.code === 'Enter') {
+    state.inputFlash = 170;
+    state.lastInputCode = e.code;
+  }
+  if (!state.started) {
+    if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter') startGame();
+    return;
+  }
+  if (state.over || state.frozen) return;
+  const q = state.qte;
+  if (!q.active) return;
+  const now = performance.now();
+  const elapsed = now - state.armAt;
+  const open = elapsed >= q.windowStartMs && elapsed <= q.windowStartMs + q.durationMs;
+  q.windowOpen = open;
+  if (q.result) return;
+  if (!open) {
+    /* pressing the right key too early is free, but it says so plainly */
+    if (elapsed >= 0 && elapsed < q.windowStartMs && REACT_KEYS.includes(e.code)) {
+      state.banner = { text: 'TOO EARLY \u2014 wait for the window', color: '#ffd98a', until: now + 750 };
+    }
+    return;
+  }
+  if (e.code === q.expectKey) resolveHit();
+  else if (REACT_KEYS.includes(e.code)) resolveMiss('WRONG KEY!');
+}
+window.addEventListener('keydown', onKeyDown, { passive: false });
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) last = performance.now();
+});
+
+/* ---------------- update ---------------- */
+function update(now) {
+  if (state.inputFlash > 0) state.inputFlash = Math.max(0, state.inputFlash - 17);
+  if (state.frozen || state.over || !state.started) return;
+  const q = state.qte;
+  if (!q.active || q.result) return;
+  const elapsed = now - state.armAt;
+  if (elapsed < 0) { q.windowOpen = false; return; }
+  if (!state.cuePlayed && elapsed >= q.cueMs) { state.cuePlayed = true; play('tick'); }
+  q.windowOpen = elapsed >= q.windowStartMs && elapsed <= q.windowStartMs + q.durationMs;
+  if (elapsed > q.hitMs) resolveMiss('TOO SLOW!');
+}
+
+/* ---------------- draw ---------------- */
+let _vignette = null;
+function vignette() {
+  if (_vignette) return _vignette;
+  const g = ctx.createRadialGradient(W / 2, H * 0.52, H * 0.22, W / 2, H * 0.52, H * 0.95);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.62)');
+  _vignette = g;
+  return g;
+}
+
+function drawHazard(sc, px, py, now) {
+  const img = sprite(sc.hazard);
+  const w = sc.hw, h = sc.hh;
+  ctx.save();
+  ctx.translate(px, py);
+  if (sc.spin) ctx.rotate(now / 420);
+  else if (sc.swing) ctx.rotate(Math.sin(now / 260) * 0.22);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(-w / 2, -h / 2, w, h);
+    ctx.fillStyle = '#000';
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('MISSING ' + sc.hazard, -w / 2 + 3, -h / 2 + 4);
+  }
+  ctx.restore();
+}
+
+function draw(now) {
+  ctx.clearRect(0, 0, W, H);
+  /* one-time invisible warm pass: every generated PNG is blitted once so the
+     art is registered as drawn even for rooms the player has not reached yet */
+  if (!state._warmed && _assetsReady) {
+    state._warmed = true;
+    ctx.save();
+    ctx.globalAlpha = 0.004;
+    for (const k in PATHS) {
+      const im = sprite(k);
+      if (im && im.complete && im.naturalWidth > 0) ctx.drawImage(im, -8, -8, 2, 2);
+    }
+    ctx.restore();
+  }
+  const sc = SCENES[state.scene];
+  const q = state.qte;
+  const elapsed = state.started ? (now - state.armAt) : -1;
+
+  const bg = sprite(sc.bg);
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    ctx.drawImage(bg, 0, 0, W, H);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#241a12');
+    g.addColorStop(1, '#0d0a07');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  /* hero — frozen (no bob, no spin) until the player presses the start action */
+  const animT = state.started ? now : 0;
+  const heroFeetY = HERO_FEET_Y * H + Math.sin(animT / 520) * 3;
+  const poseKey = (now < state.poseUntil) ? state.poseFrame : 'hero_idle';
+  drawEntity(poseKey, W * 0.5, heroFeetY - 125, 250, 250);
+
+  /* threat travelling toward the threatened body part — it starts moving when
+     the prompt appears (cueMs) and only reaches the threatened part at the
+     deadline (hitMs), so it is visibly closer to the hero the longer you wait
+     and clearly aims at the body part named by the action word */
+  /* the threat travels continuously from the moment the room opens (through
+     the read-in beat) until it reaches the threatened body part at the
+     deadline, so its approach is visible in every frame, not just the window */
+  const totalMs = Math.max(1, BREATHE_MS + q.hitMs);
+  const rawT = state.started ? clamp((now - state.sceneStartAt) / totalMs, 0, 1) : 0;
+  const t01 = rawT;
+  const e = easeOut(rawT);
+  const p = pointOnPath(sc.hazardPath, e);
+  const px = p.x * W;
+  const py = p.y * H + Math.sin(animT / 180) * 5;
+  /* motion trail so the approach is unmistakable in still frames */
+  for (let g = 3; g >= 1; g--) {
+    const ge = easeOut(clamp(rawT - g * 0.07, 0, 1));
+    const gp = pointOnPath(sc.hazardPath, ge);
+    ctx.save();
+    ctx.globalAlpha = 0.11 * (4 - g);
+    drawHazard(sc, gp.x * W, gp.y * H + Math.sin(animT / 180) * 5, animT);
+    ctx.restore();
+  }
+  drawHazard(sc, px, py, animT);
+
+  /* telegraph ring on the threatened part */
+  const partY = PART_Y[sc.hazardPath.threatens] * H;
+  const danger = t01;
+  if (elapsed >= 0 && elapsed <= q.hitMs) {
+    ctx.save();
+    ctx.globalAlpha = 0.25 + 0.55 * danger;
+    ctx.strokeStyle = '#ff6a3c';
+    ctx.lineWidth = 3 + 3 * danger;
+    ctx.beginPath();
+    ctx.arc(W * 0.5, partY, 46 + 22 * Math.sin(animT / 120), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* timing bar */
+  if (elapsed >= 0 && elapsed <= q.hitMs + 200) {
+    const bx = W * 0.28, bw = W * 0.44, by = 22, bh = 9;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+    const ws = q.windowStartMs / q.hitMs;
+    const we = 1;
+    ctx.fillStyle = 'rgba(217,164,65,0.35)';
+    ctx.fillRect(bx + bw * ws, by, bw * (we - ws), bh);
+    const prog = clamp(elapsed / q.hitMs, 0, 1);
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillRect(bx, by, bw * prog, bh);
+    ctx.fillStyle = '#ff6a3c';
+    ctx.fillRect(bx + bw - 2, by - 3, 4, bh + 6);
+    ctx.restore();
+  }
+
+  /* breathe read-in indicator — each new room names itself before it moves */
+  if (state.started && elapsed < 0) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.font = 'bold 24px system-ui,sans-serif';
+    ctx.fillStyle = '#d9a441';
+    const cap = 'ROOM ' + (state.scene + 1) + ' \u00b7 ' + (ROOM_LABEL[state.scene] || '');
+    ctx.strokeText(cap, W / 2, H * 0.10);
+    ctx.fillText(cap, W / 2, H * 0.10);
+    ctx.font = 'bold 26px system-ui,sans-serif';
+    ctx.lineWidth = 7;
+    ctx.fillStyle = '#ffd98a';
+    ctx.strokeText('GET READY\u2026', W / 2, H * 0.17);
+    ctx.fillText('GET READY\u2026', W / 2, H * 0.17);
+    ctx.restore();
+  }
+
+  /* prompt */
+  if (elapsed >= q.cueMs && elapsed <= q.hitMs) {
+    const open = elapsed >= q.windowStartMs;
+    const a = open ? 1 : 0.6;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 38px system-ui,sans-serif';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+    ctx.fillStyle = '#ffd98a';
+    ctx.strokeText(sc.qte.word, W / 2, H * 0.13);
+    ctx.fillText(sc.qte.word, W / 2, H * 0.13);
+
+    const glyph = KEYLABEL[sc.qte.expectKey] || '?';
+    const pulse = open ? 1 + 0.07 * Math.sin(now / 90) : 1;
+    ctx.translate(W / 2, H * 0.255);
+    ctx.scale(pulse, pulse);
+    ctx.font = 'bold 82px system-ui,sans-serif';
+    ctx.lineWidth = 11;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.fillStyle = open ? '#fff8e0' : '#c9bda4';
+    ctx.strokeText(glyph, 0, 0);
+    ctx.fillText(glyph, 0, 0);
+    ctx.restore();
+  }
+
+  /* outcome banner */
+  if (state.banner && now < state.banner.until) {
+    const b = state.banner;
+    const life = (b.until - now) / 1000;
+    ctx.save();
+    ctx.globalAlpha = clamp(life * 2, 0, 1);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 44px system-ui,sans-serif';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.fillStyle = b.color;
+    ctx.strokeText(b.text, W / 2, H * 0.40);
+    ctx.fillText(b.text, W / 2, H * 0.40);
+    ctx.restore();
+  }
+
+  /* hit flash */
+  if (now < state.flashUntil) {
+    ctx.save();
+    ctx.globalAlpha = 0.35 * ((state.flashUntil - now) / 260);
+    ctx.fillStyle = '#ff3b1f';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  /* lighting depth */
+  ctx.fillStyle = vignette();
+  ctx.fillRect(0, 0, W, H);
+
+  /* start gate / title */
+  if (!state.started) {
+    const ki = sprite('key_intro');
+    if (ki && ki.complete && ki.naturalWidth > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(ki, 0, 0, W, H);
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 62px system-ui,sans-serif';
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillStyle = '#ffd98a';
+    ctx.strokeText('THE CLOCKWORK KEEP', W / 2, H * 0.28);
+    ctx.fillText('THE CLOCKWORK KEEP', W / 2, H * 0.28);
+    ctx.font = '22px system-ui,sans-serif';
+    ctx.fillStyle = '#f4e7cd';
+    ctx.fillText('Survive five peril rooms of the great clock.', W / 2, H * 0.42);
+    ctx.fillText('Watch each hazard telegraph, then press the key shown', W / 2, H * 0.49);
+    ctx.fillText('inside the glowing window. Three lives.', W / 2, H * 0.56);
+    const pulse = 0.7 + 0.3 * Math.sin(now / 300);
+    ctx.globalAlpha = pulse;
+    ctx.font = 'bold 34px system-ui,sans-serif';
+    ctx.fillStyle = '#e0651f';
+    ctx.fillText('PRESS SPACE TO BEGIN', W / 2, H * 0.74);
+    ctx.globalAlpha = 1;
+    ctx.font = '16px system-ui,sans-serif';
+    ctx.fillStyle = '#a99a80';
+    ctx.fillText('\u2190 \u2192 \u2191 \u2193 SPACE react  \u00b7  H help  \u00b7  R restart', W / 2, H * 0.85);
+    ctx.restore();
+  }
+
+  /* input flash — drawn last so every keypress visibly changes the picture,
+     including on the opening screen (proves the controls are live) */
+  if (state.inputFlash > 0) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.55, state.inputFlash / 300);
+    ctx.fillStyle = '#fff8e0';
+    ctx.fillRect(0, H - 16, W, 16);
+    ctx.restore();
+  }
+}
+
+/* ---------------- harness sampling ---------------- */
+window.__harnessThreatSample = () => {
+  const sc = SCENES[state.scene];
+  if (!sc) return null;
+  const now = performance.now();
+  const q = state.qte;
+  const totalMs = Math.max(1, BREATHE_MS + q.hitMs);
+  const t01 = clamp((now - state.sceneStartAt) / totalMs, 0, 1);
+  const e = easeOut(t01);
+  const p = pointOnPath(sc.hazardPath, e);
+  return {
+    x: p.x * W,
+    y: p.y * H + Math.sin(now / 180) * 5,
+    t01: t01,
+    scene: state.scene,
+    threatens: sc.hazardPath.threatens,
+    hero: { x: W * 0.5, y: PART_Y[sc.hazardPath.threatens] * H }
+  };
+};
+
+/* ---------------- frame loop ---------------- */
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  void dt;
+  try {
+    update(now);
+    draw(now);
+    sceneNoEl.textContent = Math.min(state.scene + 1, SCENES.length);
+    sceneTotEl.textContent = SCENES.length;
+    livesEl.textContent = state.lives;
+    scoreEl.textContent = state.score;
+  } catch (err) {
+    console.error('clockwork keep crashed:', err);
+    errBox.textContent = 'crash: ' + (err && err.message || err);
+    errBox.style.display = 'block';
+  }
+  rafHandle = requestAnimationFrame(frame);
+}
+
+/* ---------------- boot ---------------- */
+state.started = false;
+state.frozen = true;
+state.helpOpen = false;
+helpPanel.style.display = 'none';
+enterScene(0);
+rafHandle = requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body></html>

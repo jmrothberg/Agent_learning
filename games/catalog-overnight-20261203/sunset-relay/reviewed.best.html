@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sunset Relay</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#120a1e; color:#ffeede;
+    font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#1a1030; border-radius:14px; box-shadow:0 18px 60px #000a;
+    max-width:97vw; max-height:92vh; touch-action:none; display:block; }
+  .panel { position:fixed; background:rgba(24,14,40,.94); border:1px solid #ff9a5a55;
+    border-radius:14px; box-shadow:0 18px 60px #000a; }
+  #overlay { position:fixed; inset:0; display:grid; place-items:center;
+    background:rgba(10,6,20,.72); backdrop-filter:blur(3px); z-index:20; }
+  #overlay .card { width:min(560px,92vw); padding:24px 30px; text-align:center;
+    background:linear-gradient(180deg,#2a1740,#1a0f2b); border:1px solid #ff9a5a66;
+    border-radius:18px; box-shadow:0 24px 70px #000b; }
+  h1 { margin:0 0 2px; font-size:34px; letter-spacing:1px;
+    background:linear-gradient(90deg,#ffd27a,#ff7a4d,#ff5ea8);
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .sub { color:#ffb98a; font-size:12px; letter-spacing:2px; text-transform:uppercase; margin-bottom:12px; }
+  .obj { color:#f0e2ff; font-size:14.5px; margin:0 0 14px; }
+  .keys { display:grid; grid-template-columns:auto 1fr; gap:5px 14px;
+    text-align:left; font-size:13.5px; margin:0 auto 16px; max-width:400px; }
+  .keys b { color:#ffd27a; font-weight:600; white-space:nowrap; }
+  .keys span { color:#d9c9ee; }
+  button { background:linear-gradient(180deg,#ff8a4d,#e8542e); color:#fff; border:0;
+    padding:12px 26px; border-radius:10px; font-size:16px; font-weight:600;
+    cursor:pointer; letter-spacing:.5px; }
+  button:hover { filter:brightness(1.12); }
+  #helpBtn { position:fixed; top:14px; right:14px; width:42px; height:42px; padding:0;
+    border-radius:50%; font-size:18px; z-index:30; }
+  #helpPanel { top:66px; right:14px; width:280px; padding:16px 18px; z-index:29;
+    display:none; font-size:13.5px; }
+  #helpPanel h3 { margin:0 0 10px; font-size:15px; color:#ffd27a; }
+  #helpPanel .row { display:flex; justify-content:space-between; gap:10px; padding:4px 0;
+    border-bottom:1px solid #ffffff10; }
+  #helpPanel .row b { color:#ffd27a; font-weight:600; }
+  #helpPanel .row span { color:#d9c9ee; }
+  #result { position:fixed; inset:0; display:none; place-items:center;
+    background:rgba(10,6,20,.78); backdrop-filter:blur(3px); z-index:25; }
+  #result .card { width:min(460px,92vw); padding:26px 30px; text-align:center;
+    background:linear-gradient(180deg,#2a1740,#1a0f2b); border:1px solid #ff9a5a66;
+    border-radius:18px; }
+  #result h2 { margin:0 0 8px; font-size:26px; color:#ffd27a; }
+  #result p { margin:4px 0; color:#e6d7ff; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+
+<div id="overlay">
+  <div class="card">
+    <h1>Sunset Relay</h1>
+    <div class="sub">Coast Road Arcade Racer</div>
+    <p class="obj">Race the coast road into the sunset. Weave through traffic,
+      reach every checkpoint before the clock runs out, then cross the finish line.</p>
+    <div class="keys">
+      <b>&larr; / &rarr;</b><span>Steer between lanes</span>
+      <b>&uarr; / W</b><span>Accelerate</span>
+      <b>&darr; / S</b><span>Brake</span>
+      <b>Space</b><span>Boost &mdash; drains the boost bar</span>
+      <b>H</b><span>Show / hide controls</span>
+      <b>R</b><span>Restart</span>
+    </div>
+    <button id="startBtn">Start Race</button>
+  </div>
+</div>
+
+<button id="helpBtn" title="Controls (H)">?</button>
+<div id="helpPanel" class="panel">
+  <h3>Controls</h3>
+  <div class="row"><b>&larr; / &rarr;</b><span>Steer</span></div>
+  <div class="row"><b>&uarr; / W</b><span>Accelerate</span></div>
+  <div class="row"><b>&darr; / S</b><span>Brake</span></div>
+  <div class="row"><b>Space</b><span>Boost</span></div>
+  <div class="row"><b>H</b><span>Toggle this panel</span></div>
+  <div class="row"><b>P</b><span>Pause</span></div>
+  <div class="row"><b>R</b><span>Restart</span></div>
+</div>
+
+<div id="result">
+  <div class="card">
+    <h2 id="resTitle">Race Over</h2>
+    <p id="resMsg"></p>
+    <p>Score: <span id="resScore">0</span></p>
+    <p style="margin-top:16px"><button id="restartBtn">Race Again (R)</button></p>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ---------------- canvas ---------------- */
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 800, H = 600;
+var HORIZON = 250, FOV = 300;
+var DPR = 1;
+
+function fit(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * DPR; cvs.height = H * DPR;
+  cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+fit();
+addEventListener('resize', fit);
+
+/* ---------------- assets ---------------- */
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  player_car_straight: './game_assets/player_car_straight.png',
+  player_car_left:     './game_assets/player_car_left.png',
+  player_car_right:    './game_assets/player_car_right.png',
+  player_car_brake:    './game_assets/player_car_brake.png',
+  rival_coupe:         './game_assets/rival_coupe.png',
+  rival_wagon:         './game_assets/rival_wagon.png',
+  rival_truck:         './game_assets/rival_truck.png',
+  bg_sunset:           './game_assets/bg_sunset.png',
+  palm_tree:           './game_assets/palm_tree.png'
+};
+var _spriteCache = {};
+
+function sprite(key){
+  if (_spriteCache[key] !== undefined){
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if (!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key), names = Object.keys(ASSETS);
+    var hit = names.find(function(n){ return norm(n) === want; }) ||
+              names.find(function(n){ return norm(n).indexOf(want) >= 0 || want.indexOf(norm(n)) >= 0; });
+    if (!hit){
+      var toks = want.match(/[a-z]+|[0-9]+/g) || [];
+      var best = 0, ties = [];
+      for (var i=0;i<names.length;i++){
+        var nn = norm(names[i]), sc = 0;
+        for (var j=0;j<toks.length;j++) if (toks[j].length >= 3 && nn.indexOf(toks[j]) >= 0) sc += toks[j].length;
+        if (sc > best){ best = sc; ties = [names[i]]; }
+        else if (sc === best && sc > 0) ties.push(names[i]);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) hit = ties[0];
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady){
+    (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+    _spriteCache[key] = null;
+  }
+  return img || null;
+}
+
+function blit(key, x, y, w, h){
+  var img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, x, y, w, h);
+  } else {
+    ctx.fillStyle = '#f0f'; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+    ctx.fillText('MISSING ' + key, x + 2, y + 12);
+  }
+}
+
+/* ---------------- ground contact ---------------- */
+/* Generated car/palm PNGs carry transparent padding below the wheels/trunk.
+   Drawing the image box bottom on the road line therefore leaves a visible
+   air gap. Measure the transparent bottom band once per sprite (alpha scan)
+   and shift the draw down by it so the VISIBLE bottom lands on the road,
+   plus a tiny sink so the wheels always overlap the tarmac. */
+var _padCache = {};
+var _padTainted = false;
+
+function contactPad(key, dflt){
+  if (_padCache[key] !== undefined) return _padCache[key];
+  var fallback = (dflt === undefined) ? 0.10 : dflt;
+  var img = sprite(key);
+  if (!img || !img.complete || !img.naturalWidth) return fallback;
+  var pad = fallback;
+  try {
+    var iw = img.naturalWidth, ih = img.naturalHeight;
+    var sc = Math.min(1, 256 / Math.max(iw, ih));
+    var cw = Math.max(1, Math.round(iw * sc)), ch = Math.max(1, Math.round(ih * sc));
+    var cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    var c2 = cv.getContext('2d');
+    c2.drawImage(img, 0, 0, cw, ch);
+    var data = c2.getImageData(0, 0, cw, ch).data;
+    var bottom = -1;
+    for (var y = ch - 1; y >= 0 && bottom < 0; y--){
+      for (var x = 0; x < cw; x++){
+        if (data[(y * cw + x) * 4 + 3] > 28){ bottom = y; break; }
+      }
+    }
+    if (bottom >= 0){
+      pad = (ch - 1 - bottom) / ch;
+      if (!isFinite(pad) || pad < 0) pad = 0;
+      if (pad > 0.35) pad = 0.35;
+    }
+  } catch (e){ _padTainted = true; }
+  _padCache[key] = pad;
+  return pad;
+}
+
+var contactLog = { playerGap: 0, shadowGap: 0, pad: 0, props: [] };
+
+window.__contactInfo = function(){
+  return {
+    gap: contactLog.playerGap,
+    shadow: true,
+    shadowGap: contactLog.shadowGap,
+    pad: contactLog.pad,
+    tainted: _padTainted,
+    props: contactLog.props.slice(0, 40)
+  };
+};
+
+function loadAssets(){
+  var names = Object.keys(PATHS);
+  var pending = names.length;
+  if (!pending){ _assetsReady = true; window._assetsReady = true; return; }
+  names.forEach(function(name){
+    var img = new Image();
+    img.onload = function(){ if (--pending <= 0){ _assetsReady = true; window._assetsReady = true; } };
+    img.onerror = function(){ if (--pending <= 0){ _assetsReady = true; window._assetsReady = true; } };
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    if (img.decode){
+      img.decode().then(function(){
+        if (--pending <= 0){ _assetsReady = true; window._assetsReady = true; }
+      }).catch(function(){});
+    }
+  });
+  setTimeout(function(){ _assetsReady = true; window._assetsReady = true; }, 4000);
+}
+
+/* ---------------- sounds ---------------- */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['engine',     './game_sounds/engine.ogg',     true],
+    ['boost',      './game_sounds/boost.ogg',      false],
+    ['checkpoint', './game_sounds/checkpoint.ogg', false],
+    ['crash',      './game_sounds/crash.ogg',      false],
+    ['finish',     './game_sounds/finish.ogg',     false],
+    ['music',      './game_sounds/music.ogg',      true]
+  ];
+  for (var i=0;i<entries.length;i++){
+    var e = entries[i];
+    try {
+      var a = new Audio(e[1]);
+      a.loop = e[2];
+      a.volume = (e[0] === 'music') ? 0.30 : (e[0] === 'engine' ? 0.22 : 0.55);
+      SOUNDS[e[0]] = a;
+    } catch(err){}
+  }
+}
+loadSounds();
+
+function play(name){
+  var b = SOUNDS[name];
+  if (!b) return;
+  try {
+    if (b.loop){ b.currentTime = 0; b.play().catch(function(){}); return; }
+    var inst = b.cloneNode();
+    inst.volume = b.volume;
+    inst.play().catch(function(){});
+  } catch(err){}
+}
+
+var _audioStarted = false;
+function startAudio(){
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(function(){});
+  if (SOUNDS.engine) SOUNDS.engine.play().catch(function(){});
+}
+window.addEventListener('keydown', startAudio, { once: true });
+window.addEventListener('pointerdown', startAudio, { once: true });
+
+/* ---------------- input ---------------- */
+var keys = Object.create(null);
+var pressed = Object.create(null);
+var KEYMAP = {
+  ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+  KeyW:'up', KeyS:'down', KeyA:'left', KeyD:'right',
+  Space:'boost', KeyR:'restart', KeyH:'help', KeyP:'pause'
+};
+window.addEventListener('keydown', function(e){
+  var k = KEYMAP[e.code];
+  if (!k) return;
+  if (!keys[k]) pressed[k] = true;
+  keys[k] = true;
+  if (k === 'up' || k === 'down' || k === 'left' || k === 'right' || k === 'boost'){
+    e.preventDefault();
+  }
+}, { passive: false });
+window.addEventListener('keyup', function(e){
+  var k = KEYMAP[e.code];
+  if (k) keys[k] = false;
+});
+cvs.addEventListener('pointerdown', function(){ startAudio(); });
+
+/* ---------------- game state ---------------- */
+var CP_STEP = 400;
+var FINISH = 2000;
+var RIVAL_SPRITES = ['rival_coupe', 'rival_wagon', 'rival_truck'];
+
+var state = {
+  mode: 'title',
+  t: 0,
+  distance: 0,
+  speed: 0,
+  playerX: 0,
+  boost: 1,
+  boostActive: false,
+  timeLeft: 35,
+  score: 0,
+  checkpoint: 0,
+  rivals: [],
+  shake: 0,
+  crashCd: 0,
+  msg: '',
+  msgT: 0,
+  paused: false
+};
+window.state = state;
+
+/* ---------------- road math ---------------- */
+function curveAt(wz){
+  return Math.sin(wz * 0.0022) + 0.5 * Math.sin(wz * 0.0009);
+}
+function roadCenter(z){
+  var zc = Math.min(z, 26);
+  return W / 2 + curveAt(state.distance + z) * zc * zc * 0.09;
+}
+function roadHalf(z){
+  return 300 / z;
+}
+
+/* ---------------- palms ---------------- */
+var palms = [];
+(function(){
+  var i = 0;
+  for (var wz = -120; wz < 2600; wz += 24){
+    palms.push({ worldZ: wz, side: (i % 2 === 0) ? -1 : 1 });
+    i++;
+  }
+})();
+
+/* ---------------- rivals ---------------- */
+function makeRival(worldZ, lane, spr){
+  return { worldZ: worldZ, lane: lane, spr: spr, z: worldZ - state.distance };
+}
+function initRivals(){
+  state.rivals = [];
+  for (var i = 0; i < 6; i++){
+    var lane = [-1, 0, 1][i % 3];
+    var wz = state.distance + 55 + i * 34 + Math.random() * 22;
+    state.rivals.push(makeRival(wz, lane, RIVAL_SPRITES[i % 3]));
+  }
+}
+function respawnRival(r){
+  r.worldZ = state.distance + 130 + Math.random() * 170;
+  r.lane = [-1, 0, 1][Math.floor(Math.random() * 3)];
+  r.spr = RIVAL_SPRITES[Math.floor(Math.random() * 3)];
+  r.z = r.worldZ - state.distance;
+}
+
+/* ---------------- flow ---------------- */
+function reset(){
+  state.mode = 'play';
+  state.t = 0;
+  state.distance = 0;
+  state.speed = 140;
+  state.playerX = 0;
+  state.boost = 1;
+  state.boostActive = false;
+  state.timeLeft = 35;
+  state.score = 0;
+  state.checkpoint = 0;
+  state.shake = 0;
+  state.crashCd = 0;
+  state.msg = '';
+  state.msgT = 0;
+  state.paused = false;
+  initRivals();
+  document.getElementById('overlay').style.display = 'none';
+  document.getElementById('result').style.display = 'none';
+  startAudio();
+}
+window.game = { reset: reset };
+
+document.getElementById('startBtn').addEventListener('click', function(){ reset(); });
+document.getElementById('restartBtn').addEventListener('click', function(){ reset(); });
+
+function toggleHelp(){
+  var p = document.getElementById('helpPanel');
+  p.style.display = (p.style.display === 'block') ? 'none' : 'block';
+}
+document.getElementById('helpBtn').addEventListener('click', toggleHelp);
+
+function crash(){
+  if (state.crashCd > 0) return;
+  state.crashCd = 0.9;
+  state.speed *= 0.28;
+  state.timeLeft = Math.max(0, state.timeLeft - 3);
+  state.shake = 16;
+  state.score = Math.max(0, state.score - 40);
+  state.msg = 'CRASH!';
+  state.msgT = 1.2;
+  play('crash');
+}
+
+function endGame(win){
+  state.mode = win ? 'win' : 'lose';
+  if (SOUNDS.engine){ try { SOUNDS.engine.pause(); } catch(e){} }
+  document.getElementById('resTitle').textContent = win ? 'Finish Line!' : 'Out of Time';
+  document.getElementById('resMsg').textContent = win
+    ? 'You made it down the coast road. Checkpoints cleared: ' + state.checkpoint
+    : 'The clock beat you. Distance covered: ' + Math.floor(state.distance) + ' m';
+  document.getElementById('resScore').textContent = Math.floor(state.score);
+  document.getElementById('result').style.display = 'grid';
+  play(win ? 'finish' : 'crash');
+}
+
+/* ---------------- update ---------------- */
+function update(dt){
+  if (state.mode !== 'play' || state.paused) return;
+
+  state.t += dt;
+  if (state.crashCd > 0) state.crashCd -= dt;
+  if (state.msgT > 0) state.msgT -= dt;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 34);
+
+  var steerRate = 2.2;
+  if (keys.left)  state.playerX -= steerRate * dt;
+  if (keys.right) state.playerX += steerRate * dt;
+  if (state.playerX < -0.85) state.playerX = -0.85;
+  if (state.playerX >  0.85) state.playerX =  0.85;
+
+  var wantBoost = !!keys.boost && state.boost > 0.02;
+  state.boostActive = wantBoost;
+  if (wantBoost){
+    state.boost = Math.max(0, state.boost - dt * 0.45);
+  } else {
+    state.boost = Math.min(1, state.boost + dt * 0.10);
+  }
+
+  var maxSpeed = state.boostActive ? 430 : 300;
+  if (keys.up)        state.speed += 200 * dt;
+  else if (keys.down) state.speed -= 340 * dt;
+  else                state.speed -= 45 * dt;
+  if (state.boostActive) state.speed += 300 * dt;
+  if (state.speed < 0) state.speed = 0;
+  if (state.speed > maxSpeed) state.speed = maxSpeed;
+
+  state.distance += state.speed * dt * 0.4;
+  state.score += state.speed * dt * 0.05;
+
+  for (var i = 0; i < state.rivals.length; i++){
+    var r = state.rivals[i];
+    var z = r.worldZ - state.distance;
+    var prev = r.z;
+    r.z = z;
+    if (prev > 1.0 && z <= 1.0 && z > 0.1){
+      if (Math.abs(state.playerX - r.lane * 0.6) < 0.42) crash();
+    }
+    if (z < 0.35) respawnRival(r);
+  }
+
+  var nextCp = (state.checkpoint + 1) * CP_STEP;
+  if (state.distance >= nextCp && nextCp < FINISH){
+    state.checkpoint++;
+    state.timeLeft += 6;
+    state.score += 150;
+    state.msg = 'CHECKPOINT  +6s';
+    state.msgT = 1.6;
+    play('checkpoint');
+  }
+
+  if (state.distance >= FINISH){ endGame(true); return; }
+
+  state.timeLeft -= dt;
+  if (state.timeLeft <= 0){ state.timeLeft = 0; endGame(false); return; }
+
+  if (SOUNDS.engine && !SOUNDS.engine.paused){
+    try { SOUNDS.engine.playbackRate = 0.7 + (state.speed / 430) * 0.9; } catch(e){}
+  }
+}
+
+/* ---------------- draw helpers ---------------- */
+function roundRect(x, y, w, h, r){
+  if (w < 2 * r) r = w / 2;
+  if (h < 2 * r) r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+var ROWS = [];
+(function(){
+  for (var y = HORIZON + 1; y <= H; y++) ROWS.push({ y: y, z: 0, cx: 0, hw: 0 });
+})();
+
+/* ---------------- draw ---------------- */
+function drawSky(){
+  var bg = sprite('bg_sunset');
+  if (bg && bg.complete && bg.naturalWidth > 0){
+    ctx.drawImage(bg, 0, 0, W, HORIZON + 6);
+  } else {
+    var g = ctx.createLinearGradient(0, 0, 0, HORIZON + 6);
+    g.addColorStop(0, '#2b1b4d');
+    g.addColorStop(0.42, '#a8407a');
+    g.addColorStop(0.74, '#ff8a4d');
+    g.addColorStop(1, '#ffd27a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, HORIZON + 6);
+  }
+
+  var gg = ctx.createLinearGradient(0, HORIZON, 0, H);
+  gg.addColorStop(0, '#4a2a52');
+  gg.addColorStop(0.30, '#2e1a38');
+  gg.addColorStop(1, '#170e21');
+  ctx.fillStyle = gg;
+  ctx.fillRect(0, HORIZON, W, H - HORIZON);
+
+  var hz = ctx.createLinearGradient(0, HORIZON - 26, 0, HORIZON + 34);
+  hz.addColorStop(0, 'rgba(255,170,110,0)');
+  hz.addColorStop(0.5, 'rgba(255,170,110,0.42)');
+  hz.addColorStop(1, 'rgba(255,170,110,0)');
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, HORIZON - 26, W, 60);
+}
+
+function drawRoad(){
+  var i, r;
+  for (i = 0; i < ROWS.length; i++){
+    r = ROWS[i];
+    r.z = FOV / (r.y - HORIZON);
+    r.cx = roadCenter(r.z);
+    r.hw = roadHalf(r.z);
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(ROWS[0].cx - ROWS[0].hw, ROWS[0].y);
+  for (i = 1; i < ROWS.length; i++) ctx.lineTo(ROWS[i].cx - ROWS[i].hw, ROWS[i].y);
+  for (i = ROWS.length - 1; i >= 0; i--) ctx.lineTo(ROWS[i].cx + ROWS[i].hw, ROWS[i].y);
+  ctx.closePath();
+  ctx.fillStyle = '#2a2733';
+  ctx.fill();
+
+  for (i = 0; i < ROWS.length; i++){
+    r = ROWS[i];
+    var wz = state.distance + r.z;
+    var rw = Math.max(1, r.hw * 0.045);
+    var alt = Math.floor(wz / 9) % 2 === 0;
+    ctx.fillStyle = alt ? '#e8503a' : '#f6efe2';
+    ctx.fillRect(r.cx - r.hw, r.y, rw, 1);
+    ctx.fillRect(r.cx + r.hw - rw, r.y, rw, 1);
+    if (Math.floor(wz / 16) % 2 === 0){
+      var dl = Math.max(1, r.hw * 0.022);
+      ctx.fillStyle = '#f6efe2';
+      ctx.fillRect(r.cx - r.hw * 0.30 - dl * 0.5, r.y, dl, 1);
+      ctx.fillRect(r.cx + r.hw * 0.30 - dl * 0.5, r.y, dl, 1);
+    }
+  }
+}
+
+var drawList = [];
+function drawWorldObjects(){
+  drawList.length = 0;
+  contactLog.props.length = 0;
+  var i;
+
+  for (i = 0; i < palms.length; i++){
+    var p = palms[i];
+    var pz = p.worldZ - state.distance;
+    if (pz > 2 && pz < 95) drawList.push({ z: pz, kind: 0, o: p });
+  }
+  for (i = 0; i < state.rivals.length; i++){
+    var rv = state.rivals[i];
+    if (rv.z > 0.5 && rv.z < 95) drawList.push({ z: rv.z, kind: 1, o: rv });
+  }
+
+  drawList.sort(function(a, b){ return b.z - a.z; });
+
+  for (i = 0; i < drawList.length; i++){
+    var d = drawList[i];
+    if (d.kind === 0) drawPalm(d.o, d.z);
+    else drawRival(d.o, d.z);
+  }
+}
+
+function drawPalm(p, z){
+  var y = HORIZON + FOV / z;
+  var cx = roadCenter(z);
+  var hw = roadHalf(z);
+  var x = cx + p.side * (hw + 34 + 130 / z);
+  var h = Math.min(560, 900 / z);
+  var w = h * 0.62;
+  var pad = contactPad('palm_tree', 0.03);
+  var sk = 1;
+  var cy = y + sk;
+
+  ctx.save();
+  ctx.globalAlpha = 0.34;
+  ctx.fillStyle = '#0b0614';
+  ctx.beginPath();
+  ctx.ellipse(x, cy - 1, w * 0.30, Math.max(2, w * 0.07), 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  var top = cy - h + h * pad;
+  blit('palm_tree', x - w / 2, top, w, h);
+  contactLog.props.push({ kind: 'palm', gap: (top + h * (1 - pad)) - y });
+}
+
+function drawRival(r, z){
+  var y = HORIZON + FOV / z;
+  var cx = roadCenter(z);
+  var hw = roadHalf(z);
+  var x = cx + r.lane * hw * 0.6;
+  var w = Math.max(5, 132 / z);
+  var h = w * 0.76;
+  var pad = contactPad(r.spr, 0.10);
+  var sk = Math.min(2.5, Math.max(0.6, h * 0.02));
+  var cy = y + sk;
+
+  ctx.save();
+  ctx.globalAlpha = 0.34;
+  ctx.fillStyle = '#0b0614';
+  ctx.beginPath();
+  ctx.ellipse(x, cy - 1, w * 0.42, Math.max(1.5, h * 0.09), 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  var top = cy - h + h * pad;
+  blit(r.spr, x - w / 2, top, w, h);
+  contactLog.props.push({ kind: 'rival', gap: (top + h * (1 - pad)) - y });
+}
+
+var PLAYER_Y = 580;
+function playerSpriteKey(){
+  if (keys.down) return 'player_car_brake';
+  if (state.playerX < -0.12) return 'player_car_left';
+  if (state.playerX >  0.12) return 'player_car_right';
+  return 'player_car_straight';
+}
+
+function drawPlayer(){
+  var z = FOV / (PLAYER_Y - HORIZON);
+  var cx = roadCenter(z);
+  var hw = roadHalf(z);
+  var x = cx + state.playerX * hw * 0.55;
+  var w = 142, h = 106;
+  var key = playerSpriteKey();
+  var pad = contactPad(key, 0.10);
+  var sk = 2.5;
+  var cy = PLAYER_Y + sk;
+
+  ctx.save();
+  ctx.globalAlpha = 0.42;
+  ctx.fillStyle = '#0b0614';
+  ctx.beginPath();
+  ctx.ellipse(x, cy - 2, w * 0.40, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  if (state.boostActive){
+    ctx.save();
+    ctx.globalAlpha = 0.75;
+    var flick = 0.6 + Math.random() * 0.4;
+    var g = ctx.createRadialGradient(x, PLAYER_Y - 16, 2, x, PLAYER_Y - 16, 46 * flick);
+    g.addColorStop(0, 'rgba(150,240,255,0.95)');
+    g.addColorStop(0.5, 'rgba(90,180,255,0.55)');
+    g.addColorStop(1, 'rgba(90,180,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(x, PLAYER_Y - 12, 52 * flick, 22 * flick, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  var top = cy - h + h * pad;
+  blit(key, x - w / 2, top, w, h);
+  contactLog.pad = pad;
+  contactLog.playerGap = (top + h * (1 - pad)) - PLAYER_Y;
+  contactLog.shadowGap = (cy - 2) - PLAYER_Y;
+}
+
+function drawBoostLines(){
+  if (!state.boostActive) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(180,240,255,0.45)';
+  ctx.lineWidth = 2;
+  for (var i = 0; i < 16; i++){
+    var a = (i / 16) * Math.PI * 2 + state.t * 2.4;
+    var r0 = 230 + Math.sin(state.t * 18 + i) * 26;
+    var r1 = r0 + 110;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 + Math.cos(a) * r0, 470 + Math.sin(a) * r0 * 0.55);
+    ctx.lineTo(W / 2 + Math.cos(a) * r1, 470 + Math.sin(a) * r1 * 0.55);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHUD(){
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  ctx.fillStyle = 'rgba(14,8,24,0.62)';
+  roundRect(14, 14, 168, 52, 12); ctx.fill();
+  ctx.fillStyle = '#c9b6e0'; ctx.font = '11px system-ui';
+  ctx.fillText('TIME LEFT', 28, 32);
+  ctx.fillStyle = state.timeLeft < 8 ? '#ff5a5a' : '#ffd27a';
+  ctx.font = 'bold 25px system-ui';
+  ctx.fillText(state.timeLeft.toFixed(1) + 's', 28, 57);
+
+  ctx.fillStyle = 'rgba(14,8,24,0.62)';
+  roundRect(14, 74, 168, 40, 12); ctx.fill();
+  ctx.fillStyle = '#c9b6e0'; ctx.font = '11px system-ui';
+  ctx.fillText('SCORE', 28, 91);
+  ctx.fillStyle = '#ffe9c9'; ctx.font = 'bold 17px system-ui';
+  ctx.fillText(String(Math.floor(state.score)), 28, 108);
+
+  var px = 214, pw = 372, py = 28, ph = 14;
+  ctx.fillStyle = 'rgba(14,8,24,0.62)';
+  roundRect(px - 10, py - 16, pw + 20, ph + 38, 12); ctx.fill();
+  ctx.fillStyle = '#3a2a4e';
+  roundRect(px, py, pw, ph, 7); ctx.fill();
+  var prog = Math.min(1, state.distance / FINISH);
+  ctx.fillStyle = '#ff8a4d';
+  roundRect(px, py, Math.max(3, pw * prog), ph, 7); ctx.fill();
+  for (var i = 1; i <= 4; i++){
+    var tx = px + pw * (i * CP_STEP / FINISH);
+    ctx.fillStyle = state.checkpoint >= i ? '#ffd27a' : '#7a6a90';
+    ctx.fillRect(tx - 1.5, py - 5, 3, ph + 10);
+  }
+  ctx.fillStyle = '#c9b6e0'; ctx.font = '11px system-ui';
+  ctx.fillText('CHECKPOINTS', px, py + ph + 16);
+  ctx.textAlign = 'right';
+  ctx.fillText('FINISH', px + pw, py + ph + 16);
+  ctx.textAlign = 'left';
+
+  var sx = 22, sy = 552, sw = 178, sh = 14;
+  ctx.fillStyle = 'rgba(14,8,24,0.62)';
+  roundRect(sx - 10, sy - 24, sw + 20, sh + 36, 12); ctx.fill();
+  ctx.fillStyle = '#c9b6e0'; ctx.font = '11px system-ui';
+  ctx.fillText('SPEED', sx, sy - 8);
+  ctx.fillStyle = '#3a2a4e';
+  roundRect(sx, sy, sw, sh, 7); ctx.fill();
+  var sp = Math.min(1, state.speed / 430);
+  ctx.fillStyle = state.boostActive ? '#5ee0ff' : '#7ee08a';
+  roundRect(sx, sy, Math.max(3, sw * sp), sh, 7); ctx.fill();
+  ctx.fillStyle = '#ffe9c9'; ctx.font = 'bold 13px system-ui';
+  ctx.textAlign = 'right';
+  ctx.fillText(Math.round(state.speed * 0.9) + ' km/h', sx + sw, sy - 8);
+  ctx.textAlign = 'left';
+
+  var bx = 600, by = 552, bw = 178, bh = 14;
+  ctx.fillStyle = 'rgba(14,8,24,0.62)';
+  roundRect(bx - 10, by - 24, bw + 20, bh + 36, 12); ctx.fill();
+  ctx.fillStyle = '#c9b6e0'; ctx.font = '11px system-ui';
+  ctx.fillText('BOOST  [SPACE]', bx, by - 8);
+  ctx.fillStyle = '#3a2a4e';
+  roundRect(bx, by, bw, bh, 7); ctx.fill();
+  ctx.fillStyle = state.boostActive ? '#5ee0ff' : '#ffb347';
+  roundRect(bx, by, Math.max(3, bw * state.boost), bh, 7); ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,235,215,0.55)';
+  ctx.font = '11.5px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText('\u2190 \u2192 steer   \u2191 gas   \u2193 brake   SPACE boost   H controls', W / 2, 594);
+  ctx.textAlign = 'left';
+
+  if (state.msgT > 0){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, state.msgT);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 30px system-ui';
+    ctx.fillStyle = '#ffd27a';
+    ctx.fillText(state.msg, W / 2, 186);
+    ctx.restore();
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawPaused(){
+  ctx.fillStyle = 'rgba(10,6,20,0.62)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd27a';
+  ctx.font = 'bold 34px system-ui';
+  ctx.fillText('PAUSED', W / 2, H / 2 - 8);
+  ctx.fillStyle = '#d9c9ee';
+  ctx.font = '15px system-ui';
+  ctx.fillText('Press P to resume', W / 2, H / 2 + 30);
+  ctx.textAlign = 'left';
+}
+
+function draw(){
+  ctx.save();
+  if (state.shake > 0.3){
+    ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+  }
+  drawSky();
+  drawRoad();
+  drawWorldObjects();
+  drawBoostLines();
+  drawPlayer();
+  ctx.restore();
+
+  drawHUD();
+  if (state.paused && state.mode === 'play') drawPaused();
+}
+
+/* ---------------- main loop ---------------- */
+function handleMeta(){
+  if (pressed.restart) reset();
+  if (pressed.help) toggleHelp();
+  if (pressed.pause && state.mode === 'play') state.paused = !state.paused;
+}
+
+var last = performance.now();
+function frame(now){
+  var dt = (now - last) / 1000;
+  last = now;
+  if (!isFinite(dt) || dt < 0) dt = 0;
+  if (dt > 0.05) dt = 0.05;
+
+  try {
+    handleMeta();
+    update(dt);
+    draw();
+  } catch (err){
+    console.error('game crashed:', err);
+  }
+  for (var k in pressed) pressed[k] = false;
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body></html>

@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>BULLET HELL BOSS</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{background:#05050f;display:block;margin:0 auto}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+/* ---- ONE shared palette ---- */
+var PAL = [null,'#101020','#2a1a5a','#5a2aa0','#a050e0','#ffffff','#ff3030','#ffdd33','#3a6ad0','#7ac8ff','#ff8800','#66ff66'];
+
+/* ---- 24-direction lookup table (no sin/cos on this VM) ---- */
+var DX = [1,0.966,0.866,0.707,0.5,0.259,0,-0.259,-0.5,-0.707,-0.866,-0.966,-1,-0.966,-0.866,-0.707,-0.5,-0.259,0,0.259,0.5,0.707,0.866,0.966];
+var DY = [0,0.259,0.5,0.707,0.866,0.966,1,0.966,0.866,0.707,0.5,0.259,0,-0.259,-0.5,-0.707,-0.866,-0.966,-1,-0.966,-0.866,-0.707,-0.5,-0.259];
+
+/* ---- PLAYER SHIP 16x16 (frame 0 idle) ---- */
+var PL1 = [
+'0000000110000000',
+'0000001881000000',
+'0000018888100000',
+'0000188998810000',
+'0001888999881000',
+'0018899559988100',
+'0188995555998810',
+'1889955555599881',
+'1889955555599881',
+'0188995555998810',
+'0018899559988100',
+'0001888999881000',
+'0000188998810000',
+'0000018888100000',
+'0000001881000000',
+'0000000110000000'];
+
+/* ---- PLAYER SHIP frame 1 (thrust flame) ---- */
+var PL2 = [
+'0000000110000000',
+'0000001881000000',
+'0000018888100000',
+'0000188998810000',
+'0001888999881000',
+'0018899559988100',
+'0188995555998810',
+'1889955555599881',
+'1889955555599881',
+'0188995555998810',
+'0018899559988100',
+'0001888999881000',
+'0000188998810000',
+'0000018888100000',
+'0000001771000000',
+'0000000700000000'];
+
+/* ---- BOSS 16x16 (drawn at x12 = 192x192) frame 0 ---- */
+var BOSS1 = [
+'0000011111100000',
+'0001122222211000',
+'0012233333322100',
+'0122334444332210',
+'1223344554433221',
+'2233445555443322',
+'2334455665544332',
+'2344556666554432',
+'2344556666554432',
+'2334455665544332',
+'2233445555443322',
+'1223344554433221',
+'0122334444332210',
+'0012233333322100',
+'0001122222211000',
+'0000011111100000'];
+
+/* ---- BOSS frame 1 (core flares bright) ---- */
+var BOSS2 = [
+'0000011111100000',
+'0001122222211000',
+'0012233333322100',
+'0122334444332210',
+'1223344554433221',
+'2233445555443322',
+'2334455775544332',
+'2344557777554432',
+'2344557777554432',
+'2334455775544332',
+'2233445555443322',
+'1223344554433221',
+'0122334444332210',
+'0012233333322100',
+'0001122222211000',
+'0000011111100000'];
+
+/* ---- BULLET 5x5 (drawn at x2 = 10x10) ---- */
+var BUL = [
+'00100',
+'01210',
+'12221',
+'01210',
+'00100'];
+
+/* ---- PLAYER SHOT 3x5 (drawn at x2 = 6x10) ---- */
+var SHOT = [
+'020',
+'010',
+'010',
+'010',
+'020'];
+
+/* ---- pixel-map -> offscreen canvas blitter ---- */
+function makeSprite(map, pal, s){
+  var h = map.length;
+  var w = map[0].length;
+  var cv = document.createElement("canvas");
+  cv.width = w * s;
+  cv.height = h * s;
+  var g = cv.getContext("2d");
+  var r, c, v, row;
+  for(r = 0; r < h; r++){
+    row = map[r];
+    for(c = 0; c < w; c++){
+      v = row.charCodeAt(c) - 48;
+      if(v <= 0) continue;
+      g.fillStyle = pal[v];
+      g.fillRect(c * s, r * s, s, s);
+    }
+  }
+  return cv;
+}
+
+var sprP0 = makeSprite(PL1, PAL, 2);
+var sprP1 = makeSprite(PL2, PAL, 2);
+var sprB0 = makeSprite(BOSS1, PAL, 12);
+var sprB1 = makeSprite(BOSS2, PAL, 12);
+var sprBulR = makeSprite(BUL, [null, PAL[6], PAL[5]], 2);
+var sprBulP = makeSprite(BUL, [null, PAL[4], PAL[5]], 2);
+var sprBulY = makeSprite(BUL, [null, PAL[7], PAL[5]], 2);
+var sprShot = makeSprite(SHOT, [null, PAL[11], PAL[5]], 2);
+
+/* ---- starfield ---- */
+var STARS = [];
+var si;
+for(si = 0; si < 60; si++){
+  STARS.push(Math.floor(Math.random() * 640));
+  STARS.push(Math.floor(Math.random() * 480));
+}
+
+/* ---- state ---- */
+var state = {
+  player: {x:320, y:400, inv:0, frame:0, fire:0},
+  boss: {x:320, y:150, hp:120, maxhp:120, phase:1, t:0, ang:0, frame:0, flash:0},
+  bullets: [],
+  shots: [],
+  lives: 3,
+  score: 0,
+  over: 0,
+  win: 0,
+  frame: 0
+};
+window.state = state;
+
+var ii;
+for(ii = 0; ii < 400; ii++) state.bullets.push({on:0, x:0, y:0, vx:0, vy:0, col:0});
+for(ii = 0; ii < 80; ii++) state.shots.push({on:0, x:0, y:0, vx:0, vy:0});
+
+var bcur = 0;
+var scur = 0;
+
+function spawnBullet(x, y, vx, vy, col){
+  var n = state.bullets.length;
+  var i, b;
+  for(i = 0; i < n; i++){
+    b = state.bullets[bcur];
+    bcur = bcur + 1;
+    if(bcur >= n) bcur = 0;
+    if(!b.on){
+      b.on = 1; b.x = x; b.y = y; b.vx = vx; b.vy = vy; b.col = col;
+      return;
+    }
+  }
+}
+
+function spawnShot(x, y){
+  var n = state.shots.length;
+  var i, s;
+  for(i = 0; i < n; i++){
+    s = state.shots[scur];
+    scur = scur + 1;
+    if(scur >= n) scur = 0;
+    if(!s.on){
+      s.on = 1; s.x = x; s.y = y; s.vx = 0; s.vy = -9;
+      return;
+    }
+  }
+}
+
+function clearBullets(){
+  var i;
+  for(i = 0; i < state.bullets.length; i++) state.bullets[i].on = 0;
+}
+
+function aimIndex(bx, by, px, py){
+  var dx = px - bx;
+  var dy = py - by;
+  var len = Math.sqrt(dx * dx + dy * dy);
+  if(len < 0.001) return 6;
+  var ux = dx / len;
+  var uy = dy / len;
+  var best = 0;
+  var bd = 999;
+  var i, ddx, ddy, d;
+  for(i = 0; i < 24; i++){
+    ddx = DX[i] - ux;
+    ddy = DY[i] - uy;
+    d = ddx * ddx + ddy * ddy;
+    if(d < bd){ bd = d; best = i; }
+  }
+  return best;
+}
+
+/* ---- input ---- */
+var keys = {l:0, r:0, u:0, d:0, f:0, s:0};
+
+function onKey(e, down){
+  var k = e.keyCode || 0;
+  if(k === 27) return;
+  if(k === 37 || e.key === "ArrowLeft") keys.l = down;
+  if(k === 39 || e.key === "ArrowRight") keys.r = down;
+  if(k === 38 || e.key === "ArrowUp") keys.u = down;
+  if(k === 40 || e.key === "ArrowDown") keys.d = down;
+  if(k === 32 || e.key === " ") keys.f = down;
+  if(k === 16 || e.key === "Shift") keys.s = down;
+  if((k === 82 || e.key === "r" || e.key === "R") && down) doReset();
+}
+window.addEventListener("keydown", function(e){ onKey(e, 1); });
+window.addEventListener("keyup", function(e){ onKey(e, 0); });
+
+/* ---- player ---- */
+function updatePlayer(){
+  var p = state.player;
+  var spd = keys.s ? 1.6 : 3.4;
+  if(keys.l) p.x = p.x - spd;
+  if(keys.r) p.x = p.x + spd;
+  if(keys.u) p.y = p.y - spd;
+  if(keys.d) p.y = p.y + spd;
+  if(p.x < 18) p.x = 18;
+  if(p.x > 622) p.x = 622;
+  if(p.y < 260) p.y = 260;
+  if(p.y > 462) p.y = 462;
+  if(keys.l || keys.r || keys.u || keys.d) p.frame = (state.frame >> 2) & 1;
+  else p.frame = (state.frame >> 4) & 1;
+  if(p.inv > 0) p.inv = p.inv - 1;
+  if(keys.f){
+    p.fire = p.fire + 1;
+    if(p.fire >= 6){
+      p.fire = 0;
+      spawnShot(p.x - 6, p.y - 14);
+      spawnShot(p.x + 6, p.y - 14);
+    }
+  } else {
+    p.fire = 0;
+  }
+}
+
+function hitPlayer(){
+  var st = state;
+  if(st.player.inv > 0) return;
+  st.lives = st.lives - 1;
+  st.player.inv = 120;
+  clearBullets();
+  if(st.lives <= 0){ st.lives = 0; st.over = 1; }
+}
+
+/* ---- boss patterns ---- */
+function pat1(b){
+  if(b.t % 6 !== 0) return;
+  var a = b.ang;
+  var o = (a + 12) % 24;
+  spawnBullet(b.x + DX[a] * 40, b.y + DY[a] * 40, DX[a] * 2.4, DY[a] * 2.4, 6);
+  spawnBullet(b.x + DX[o] * 40, b.y + DY[o] * 40, DX[o] * 2.4, DY[o] * 2.4, 6);
+  b.ang = (a + 1) % 24;
+}
+
+function pat2(b, p){
+  var k, q, ai;
+  if(b.t % 50 === 0){
+    for(k = 0; k < 24; k++){
+      spawnBullet(b.x + DX[k] * 44, b.y + DY[k] * 44, DX[k] * 2.0, DY[k] * 2.0, 4);
+    }
+  }
+  if(b.t % 22 === 0){
+    ai = aimIndex(b.x, b.y, p.x, p.y);
+    for(k = -2; k <= 2; k++){
+      q = (ai + k + 24) % 24;
+      spawnBullet(b.x + DX[q] * 44, b.y + DY[q] * 44, DX[q] * 3.0, DY[q] * 3.0, 7);
+    }
+  }
+}
+
+function pat3(b, p){
+  var a, a2, a3, k, q, ai;
+  if(b.t % 4 === 0){
+    a = b.ang;
+    a2 = (a + 8) % 24;
+    a3 = (a + 16) % 24;
+    spawnBullet(b.x + DX[a] * 40, b.y + DY[a] * 40, DX[a] * 2.6, DY[a] * 2.6, 7);
+    spawnBullet(b.x + DX[a2] * 40, b.y + DY[a2] * 40, DX[a2] * 2.6, DY[a2] * 2.6, 7);
+    spawnBullet(b.x + DX[a3] * 40, b.y + DY[a3] * 40, DX[a3] * 2.6, DY[a3] * 2.6, 7);
+    b.ang = (a + 1) % 24;
+  }
+  if(b.t % 34 === 0){
+    ai = aimIndex(b.x, b.y, p.x, p.y);
+    for(k = -3; k <= 3; k++){
+      q = (ai + k + 24) % 24;
+      spawnBullet(b.x + DX[q] * 44, b.y + DY[q] * 44, DX[q] * 3.4, DY[q] * 3.4, 6);
+    }
+  }
+}
+
+function updateBoss(){
+  var b = state.boss;
+  var p = state.player;
+  var ph = b.hp <= 40 ? 3 : (b.hp <= 80 ? 2 : 1);
+  if(ph !== b.phase){
+    b.phase = ph;
+    b.t = 0;
+    b.ang = 0;
+    clearBullets();
+  }
+  b.frame = (state.frame >> 4) & 1;
+  if(b.flash > 0) b.flash = b.flash - 1;
+  b.t = b.t + 1;
+  if(b.phase === 1) pat1(b);
+  else if(b.phase === 2) pat2(b, p);
+  else pat3(b, p);
+}
+
+function updateBullets(){
+  var st = state;
+  var p = st.player;
+  var i, bb, dx, dy;
+  for(i = 0; i < st.bullets.length; i++){
+    bb = st.bullets[i];
+    if(!bb.on) continue;
+    bb.x = bb.x + bb.vx;
+    bb.y = bb.y + bb.vy;
+    if(bb.x < -12 || bb.x > 652 || bb.y < -12 || bb.y > 492){ bb.on = 0; continue; }
+    if(p.inv > 0) continue;
+    dx = bb.x - p.x;
+    dy = bb.y - p.y;
+    if(dx * dx + dy * dy < 42){
+      bb.on = 0;
+      hitPlayer();
+    }
+  }
+}
+
+function updateShots(){
+  var st = state;
+  var b = st.boss;
+  var i, s, dx, dy;
+  for(i = 0; i < st.shots.length; i++){
+    s = st.shots[i];
+    if(!s.on) continue;
+    s.x = s.x + s.vx;
+    s.y = s.y + s.vy;
+    if(s.y < -12){ s.on = 0; continue; }
+    dx = s.x - b.x;
+    dy = s.y - b.y;
+    if(dx * dx + dy * dy < 5625){
+      s.on = 0;
+      b.hp = b.hp - 1;
+      b.flash = 4;
+      st.score = st.score + 10;
+      if(b.hp <= 0){
+        b.hp = 0;
+        st.win = 1;
+        clearBullets();
+      }
+    }
+  }
+}
+
+function update(){
+  var st = state;
+  st.frame = st.frame + 1;
+  if(st.over || st.win) return;
+  updatePlayer();
+  updateBoss();
+  updateBullets();
+  updateShots();
+}
+
+/* ---- draw ---- */
+function drawBg(){
+  var st = state;
+  var i, sx, sy, tw;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#05050f";
+  ctx.fillRect(0, 0, 640, 480);
+  for(i = 0; i < 60; i++){
+    sx = STARS[i * 2];
+    sy = STARS[i * 2 + 1];
+    tw = (st.frame + i * 13) % 120;
+    ctx.fillStyle = tw < 60 ? "#1a1a3a" : "#3a3a7a";
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+}
+
+function drawEntities(){
+  var st = state;
+  var b = st.boss;
+  var p = st.player;
+  var i, bb, s, spr;
+  if(!st.win){
+    ctx.drawImage((b.frame || b.flash > 0) ? sprB1 : sprB0, b.x - 96, b.y - 96);
+  }
+  for(i = 0; i < st.shots.length; i++){
+    s = st.shots[i];
+    if(!s.on) continue;
+    ctx.drawImage(sprShot, s.x - 3, s.y - 5);
+  }
+  if(!st.over){
+    if(p.inv <= 0 || ((st.frame >> 1) & 1)){
+      ctx.drawImage(p.frame ? sprP1 : sprP0, p.x - 16, p.y - 16);
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
+  }
+  for(i = 0; i < st.bullets.length; i++){
+    bb = st.bullets[i];
+    if(!bb.on) continue;
+    spr = bb.col === 6 ? sprBulR : (bb.col === 4 ? sprBulP : sprBulY);
+    ctx.drawImage(spr, bb.x - 5, bb.y - 5);
+  }
+}
+
+function drawHud(){
+  var st = state;
+  var b = st.boss;
+  var w, i;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.textAlign = "left";
+  ctx.font = "8px monospace";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("SCORE", 8, 14);
+  ctx.fillText("" + st.score, 48, 14);
+  ctx.fillText("LIVES", 496, 14);
+  for(i = 0; i < st.lives; i++) ctx.fillText("*", 544 + i * 10, 14);
+
+  ctx.fillStyle = "#220022";
+  ctx.fillRect(180, 22, 280, 8);
+  w = 280 * b.hp / b.maxhp;
+  if(w < 0) w = 0;
+  if(w > 280) w = 280;
+  ctx.fillStyle = b.phase === 3 ? "#ff3030" : (b.phase === 2 ? "#ff8800" : "#a050e0");
+  ctx.fillRect(180, 22, w, 8);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(180, 22, 280, 1);
+  ctx.fillRect(180, 29, 280, 1);
+
+  if(st.over || st.win){
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 196, 640, 88);
+    ctx.font = "16px monospace";
+    if(st.win){
+      ctx.fillStyle = "#66ff66";
+      ctx.fillText("BOSS DESTROYED", 208, 232);
+    } else {
+      ctx.fillStyle = "#ff3030";
+      ctx.fillText("GAME OVER", 248, 232);
+    }
+    ctx.font = "8px monospace";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("PRESS R TO RESTART", 248, 264);
+  }
+}
+
+function draw(){
+  drawBg();
+  drawEntities();
+  drawHud();
+}
+
+/* ---- reset ---- */
+function doReset(){
+  var st = state;
+  st.player.x = 320;
+  st.player.y = 400;
+  st.player.inv = 0;
+  st.player.fire = 0;
+  st.player.frame = 0;
+  st.boss.x = 320;
+  st.boss.y = 150;
+  st.boss.hp = 120;
+  st.boss.maxhp = 120;
+  st.boss.phase = 1;
+  st.boss.t = 0;
+  st.boss.ang = 0;
+  st.boss.flash = 0;
+  st.lives = 3;
+  st.score = 0;
+  st.over = 0;
+  st.win = 0;
+  clearBullets();
+  var i;
+  for(i = 0; i < st.shots.length; i++) st.shots[i].on = 0;
+  bcur = 0;
+  scur = 0;
+}
+window.game = {reset: doReset};
+
+/* ---- main loop ---- */
+function frame(){
+  update();
+  draw();
+  requestAnimationFrame(frame);
+}
+
+doReset();
+requestAnimationFrame(frame);
+</script>
+</body></html>

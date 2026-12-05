@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paddle Court</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#04070f; color:#e8f0ff;
+    font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#060b16; border-radius:14px;
+    box-shadow:0 18px 70px #000d, 0 0 0 1px #1d3355, 0 0 60px rgba(60,140,255,0.10);
+    max-width:97vw; max-height:88vh; touch-action:none; display:block; }
+  #hint { position:fixed; bottom:8px; left:50%; transform:translateX(-50%);
+    font-size:12px; letter-spacing:.05em; color:#9fb8dc; opacity:.85;
+    white-space:nowrap; pointer-events:none; text-align:center; }
+  #hint b { color:#ffd98a; font-weight:600; }
+  #intro { position:fixed; inset:0; display:grid; place-items:center; z-index:20;
+    background:radial-gradient(circle at 50% 40%, rgba(10,22,44,0.80), rgba(2,4,10,0.92));
+    backdrop-filter:blur(3px); }
+  #intro .card { width:min(560px, 92vw); padding:26px 30px 24px; border-radius:18px;
+    background:linear-gradient(180deg,#0f1d33,#0a1220);
+    box-shadow:0 30px 90px #000d, 0 0 0 1px #23406b, inset 0 1px 0 rgba(150,200,255,0.14);
+    text-align:center; }
+  #intro h1 { margin:0 0 4px; font-size:34px; letter-spacing:.16em; color:#eaf3ff;
+    text-shadow:0 0 26px rgba(90,170,255,0.55); }
+  #intro .sub { margin:0 0 16px; font-size:12px; letter-spacing:.24em; color:#6f8fbb; text-transform:uppercase; }
+  #intro p { margin:0 0 14px; color:#b9cde8; font-size:14px; line-height:1.55; }
+  .keys { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; text-align:left;
+    margin:0 auto 18px; max-width:400px; font-size:13px; color:#a9c2e2; }
+  .keys kbd { background:#16263f; border:1px solid #2c4a75; border-radius:6px;
+    padding:2px 8px; font:600 12px/1.5 ui-monospace,monospace; color:#d7e8ff;
+    box-shadow:0 2px 0 #0a1424; white-space:nowrap; justify-self:start; }
+  button { background:linear-gradient(180deg,#2f7bff,#1a4fd0); color:#fff; border:0;
+    padding:12px 30px; border-radius:10px; font-size:15px; font-weight:600;
+    cursor:pointer; letter-spacing:.10em; box-shadow:0 8px 24px rgba(40,110,255,0.35); }
+  button:hover { filter:brightness(1.15); }
+  button:active { transform:translateY(1px); }
+  #modal { position:fixed; inset:0; display:none; place-items:center; z-index:30;
+    background:rgba(2,5,12,0.82); backdrop-filter:blur(6px); }
+  #modal .card { background:linear-gradient(180deg,#12233c,#0a1424); padding:30px 44px;
+    border-radius:18px; text-align:center;
+    box-shadow:0 30px 90px #000d, 0 0 0 1px #2a4d7d; }
+  #modal h2 { margin:0 0 8px; font-size:40px; letter-spacing:.14em; }
+  #modal p { margin:0 0 20px; color:#9fb8dc; font-size:15px; letter-spacing:.08em; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hint"><b>&larr; &rarr;</b> / <b>A</b> <b>D</b> move &nbsp;·&nbsp; mouse steers &nbsp;·&nbsp; <b>SPACE</b> serve &nbsp;·&nbsp; press <b>R</b> to restart &nbsp;·&nbsp; <b>H</b> help</div>
+
+<div id="intro"><div class="card">
+  <h1>PADDLE COURT</h1>
+  <div class="sub">Table Tennis &middot; First to 11</div>
+  <p>Return the ball past the computer's paddle. Angled returns come from where
+     the ball meets your paddle &mdash; hit near the edges to send it wide.</p>
+  <div class="keys">
+    <kbd>&larr; &rarr;</kbd><span>Move your paddle (or <b>A</b> / <b>D</b>)</span>
+    <kbd>Mouse</kbd><span>Steer the paddle directly</span>
+    <kbd>SPACE</kbd><span>Serve the ball when it is your turn</span>
+    <kbd>R</kbd><span>Rematch at any time</span>
+    <kbd>H</kbd><span>Reopen this help panel</span>
+  </div>
+  <button id="startBtn">START MATCH</button>
+</div></div>
+
+<div id="modal"><div class="card">
+  <h2 id="endTitle">VICTORY</h2>
+  <p id="endMsg">11 &ndash; 4</p>
+  <button id="rematch">REMATCH</button>
+</div></div>
+
+<script>
+(function(){
+"use strict";
+
+/* ---------------- canvas / dpr ---------------- */
+const W = 800, H = 600;
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const modal = document.getElementById("modal");
+const intro = document.getElementById("intro");
+const endTitle = document.getElementById("endTitle");
+const endMsg = document.getElementById("endMsg");
+
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+fit();
+addEventListener("resize", fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'arena_bg': './game_assets/arena_bg.png',
+  'table_top': './game_assets/table_top.png',
+  'paddle_player': './game_assets/paddle_player.png',
+  'paddle_ai': './game_assets/paddle_ai.png',
+  'ball': './game_assets/ball.png'
+};
+const ALL_SPRITE_KEYS = ['arena_bg','table_top','paddle_player','paddle_ai','ball'];
+
+const _spriteCache = {};
+function sprite(key){
+  if (_spriteCache[key] !== undefined){
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img){
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want) ||
+              names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady){ (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+function drawEntity(key, cx, cy, w, h){
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+    const dc = window.__drawCounts || (window.__drawCounts = {});
+    dc[key] = (dc[key] || 0) + 1;
+    return true;
+  }
+  ctx.fillStyle = '#f0f';
+  ctx.fillRect(cx - w/2, cy - h/2, w, h);
+  ctx.fillStyle = '#000';
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('MISSING ' + key, cx - w/2 + 3, cy - h/2 + 13);
+  return false;
+}
+
+async function loadAssets(){
+  for (const name of ALL_SPRITE_KEYS){
+    const img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ['hit',   './game_sounds/hit.ogg',   false],
+    ['score', './game_sounds/score.ogg', false],
+    ['serve', './game_sounds/serve.ogg', false],
+    ['win',   './game_sounds/win.ogg',   false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries){
+    const a = new Audio(src);
+    a.loop = loop;
+    a.volume = loop ? 0.30 : 0.55;
+    SOUNDS[name] = a;
+  }
+}
+loadSounds();
+
+function play(name){
+  const base = SOUNDS[name];
+  if (!base) return;
+  try {
+    if (base.loop){ base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode();
+    inst.volume = base.volume;
+    inst.play().catch(()=>{});
+  } catch(e){}
+}
+let _audioStarted = false;
+function _startAudio(){
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+
+/* ---------------- court geometry ---------------- */
+const TX = 66, TY = 62, TW = 668, TH = 520;
+const COURT_L = 132, COURT_R = 668;
+const COURT_TOP = 100, COURT_BOTTOM = 545;
+const CX = (COURT_L + COURT_R) / 2;
+const NET_Y = (COURT_TOP + COURT_BOTTOM) / 2;
+
+const PADDLE_SPEED = 640;
+const AI_SPEED = 430;
+const MAX_SPEED = 950;
+const MIN_SPEED = 400;
+const WIN_SCORE = 11;
+
+/* ---------------- entities ---------------- */
+const ball = { x: CX, y: NET_Y, vx: 0, vy: 0, r: 9 };
+const player = { x: CX, y: 533, w: 120, h: 18, vx: 0, pop: 0 };
+const ai = { x: CX, y: 112, w: 120, h: 18, vx: 0, target: CX, think: 0, pop: 0 };
+
+const state = {
+  t: 0,
+  scoreP: 0, scoreA: 0,
+  serving: true, server: 'player', serveTimer: 0,
+  matchOver: false, matchWinner: null,
+  flash: 0, lastScorer: null,
+  trail: [],
+  score: 0, servePop: 0, scorePop: 0,
+  floats: [],
+  ball: ball, player: player, ai: ai
+};
+
+/* ---------------- input ---------------- */
+const keys = Object.create(null);
+const pressed = Object.create(null);
+const KEYMAP = {
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right',
+  Space: 'serve'
+};
+let mouseActive = false;
+let mouseX = CX;
+
+addEventListener('keydown', function(e){
+  _startAudio();
+  const k = KEYMAP[e.code];
+  if (k){
+    if (!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    if (e.code === 'Space' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') e.preventDefault();
+  }
+  if (e.code === 'KeyR'){ reset(); e.preventDefault(); }
+  if (e.code === 'KeyH'){ intro.style.display = (intro.style.display === 'none' || intro.style.display === '') ? 'grid' : 'none'; e.preventDefault(); }
+  if (intro.style.display !== 'none') intro.style.display = 'none';
+}, { passive: false });
+
+addEventListener('keyup', function(e){
+  const k = KEYMAP[e.code];
+  if (k) keys[k] = false;
+});
+
+function canvasMouseX(e){
+  const r = cvs.getBoundingClientRect();
+  return (e.clientX - r.left) * (W / r.width);
+}
+cvs.addEventListener('pointermove', function(e){
+  mouseActive = true;
+  mouseX = canvasMouseX(e);
+});
+cvs.addEventListener('pointerdown', function(e){
+  _startAudio();
+  mouseActive = true;
+  mouseX = canvasMouseX(e);
+  if (intro.style.display !== 'none') intro.style.display = 'none';
+});
+addEventListener('pointerdown', _startAudio, { once: true });
+addEventListener('keydown', _startAudio, { once: true });
+
+/* ---------------- helpers ---------------- */
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+
+function positionServeBall(){
+  if (state.server === 'player'){
+    ball.x = player.x;
+    ball.y = player.y - 36;
+  } else {
+    ball.x = ai.x;
+    ball.y = ai.y + 36;
+  }
+}
+
+function resetServe(server){
+  state.serving = true;
+  state.server = server;
+  state.serveTimer = server === 'ai' ? 0.85 : 0;
+  ball.vx = 0; ball.vy = 0;
+  state.trail.length = 0;
+  positionServeBall();
+}
+
+function launchServe(){
+  const dir = state.server === 'player' ? -1 : 1;
+  const ang = (Math.random() - 0.5) * 0.55;
+  ball.vx = Math.sin(ang) * MIN_SPEED;
+  ball.vy = dir * Math.cos(ang) * MIN_SPEED;
+  state.serving = false;
+  state.trail.length = 0;
+  state.servePop = 1;
+  if (state.server === 'player') player.pop = 1; else ai.pop = 1;
+  play('serve');
+}
+
+/* ---------------- scoring ---------------- */
+function scorePoint(who){
+  if (state.matchOver) return;
+  if (who === 'player') state.scoreP++; else state.scoreA++;
+  state.score = state.scoreP;
+  state.lastScorer = who;
+  state.flash = 0.55;
+  state.scorePop = 1;
+  state.floats.push({
+    x: who === 'player' ? CX - 92 : CX + 92,
+    y: 40,
+    val: '+1',
+    color: who === 'player' ? '#ff9b9b' : '#7fe6ff',
+    life: 0.95, max: 0.95, vy: -46
+  });
+  play('score');
+
+  if (state.scoreP >= WIN_SCORE || state.scoreA >= WIN_SCORE){
+    state.matchOver = true;
+    state.matchWinner = (state.scoreP > state.scoreA) ? 'player' : 'ai';
+    play(state.matchWinner === 'player' ? 'win' : 'score');
+    endTitle.textContent = state.matchWinner === 'player' ? 'MATCH WON' : 'MATCH LOST';
+    endTitle.style.color = state.matchWinner === 'player' ? '#ffd27a' : '#7fd8ff';
+    endMsg.textContent = state.scoreP + ' \u2013 ' + state.scoreA + '   \u00b7   press R for a rematch';
+    modal.style.display = 'grid';
+    return;
+  }
+  resetServe(state.server === 'player' ? 'ai' : 'player');
+}
+
+/* ---------------- paddle bounce ---------------- */
+function bounce(p, outSign){
+  const halfW = p.w / 2;
+  let off = (ball.x - p.x) / halfW;
+  off = clamp(off, -1, 1);
+
+  let speed = Math.hypot(ball.vx, ball.vy) * 1.045;
+  speed = Math.min(speed, MAX_SPEED);
+  speed = Math.max(speed, MIN_SPEED);
+
+  const ang = off * 1.02;                       // up to ~58 degrees
+  let vx = Math.sin(ang) * speed + p.vx * 0.16;
+  let vy = outSign * Math.cos(ang) * speed;
+
+  const mag = Math.hypot(vx, vy) || 1;
+  ball.vx = vx / mag * speed;
+  ball.vy = vy / mag * speed;
+
+  p.pop = 1;
+  play('hit');
+  for (let i = 0; i < 8; i++){
+    const a = Math.random() * Math.PI * 2;
+    const sp = 60 + Math.random() * 190;
+    state.trail.push({ x: ball.x, y: ball.y, fx: Math.cos(a) * sp, fy: Math.sin(a) * sp, life: 0.3, max: 0.3 });
+  }
+}
+
+/* ---------------- ball physics ---------------- */
+function updateBall(dt){
+  const steps = 6;
+  const h = dt / steps;
+
+  for (let s = 0; s < steps; s++){
+    ball.x += ball.vx * h;
+    ball.y += ball.vy * h;
+
+    // side walls
+    if (ball.x - ball.r < COURT_L){
+      ball.x = COURT_L + ball.r;
+      ball.vx = Math.abs(ball.vx);
+    } else if (ball.x + ball.r > COURT_R){
+      ball.x = COURT_R - ball.r;
+      ball.vx = -Math.abs(ball.vx);
+    }
+
+    // AI paddle (top) — ball travelling up
+    if (ball.vy < 0 &&
+        ball.y - ball.r <= ai.y + ai.h / 2 &&
+        ball.y + ball.r >= ai.y - ai.h / 2 &&
+        Math.abs(ball.x - ai.x) <= ai.w / 2 + ball.r * 0.8){
+      ball.y = ai.y + ai.h / 2 + ball.r + 0.6;
+      bounce(ai, 1);
+    }
+
+    // player paddle (bottom) — ball travelling down
+    if (ball.vy > 0 &&
+        ball.y + ball.r >= player.y - player.h / 2 &&
+        ball.y - ball.r <= player.y + player.h / 2 &&
+        Math.abs(ball.x - player.x) <= player.w / 2 + ball.r * 0.8){
+      ball.y = player.y - player.h / 2 - ball.r - 0.6;
+      bounce(player, -1);
+    }
+
+    // out of court = point
+    if (ball.y < COURT_TOP){ scorePoint('player'); return; }
+    if (ball.y > COURT_BOTTOM){ scorePoint('ai'); return; }
+  }
+}
+
+/* ---------------- AI ---------------- */
+function updateAI(dt){
+  ai.think -= dt;
+  if (ai.think <= 0){
+    ai.think = 0.085;
+    let target = CX;
+    if (!state.serving && ball.vy < 0){
+      const t = (ai.y - ball.y) / ball.vy;
+      if (t > 0 && t < 2.6){
+        target = ball.x + ball.vx * t * 0.55;
+      } else {
+        target = ball.x;
+      }
+    } else {
+      target = CX + (ball.x - CX) * 0.28;
+    }
+    target += (Math.random() - 0.5) * 26;
+    ai.target = target;
+  }
+
+  const prevX = ai.x;
+  const d = ai.target - ai.x;
+  const maxStep = AI_SPEED * dt;
+  ai.x += clamp(d, -maxStep, maxStep);
+  ai.x = clamp(ai.x, COURT_L + ai.w / 2, COURT_R - ai.w / 2);
+  ai.vx = (ai.x - prevX) / Math.max(dt, 1e-4);
+}
+
+/* ---------------- update ---------------- */
+function update(dt){
+  state.t += dt;
+  if (state.flash > 0) state.flash = Math.max(0, state.flash - dt);
+
+  // player paddle
+  const prevX = player.x;
+  let mv = 0;
+  if (keys.left) mv -= 1;
+  if (keys.right) mv += 1;
+  if (mv !== 0){
+    player.x += mv * PADDLE_SPEED * dt;
+  } else if (mouseActive){
+    const target = clamp(mouseX, COURT_L + player.w / 2, COURT_R - player.w / 2);
+    const d = target - player.x;
+    const step = Math.sign(d) * Math.min(Math.abs(d), PADDLE_SPEED * 1.8 * dt);
+    player.x += step;
+  }
+  player.x = clamp(player.x, COURT_L + player.w / 2, COURT_R - player.w / 2);
+  player.vx = (player.x - prevX) / Math.max(dt, 1e-4);
+
+  updateAI(dt);
+
+  if (player.pop > 0) player.pop = Math.max(0, player.pop - dt * 3.2);
+  if (ai.pop > 0) ai.pop = Math.max(0, ai.pop - dt * 3.2);
+  if (state.servePop > 0) state.servePop = Math.max(0, state.servePop - dt * 3.6);
+  if (state.scorePop > 0) state.scorePop = Math.max(0, state.scorePop - dt * 2.6);
+
+  // floating score pops
+  for (let i = state.floats.length - 1; i >= 0; i--){
+    const f = state.floats[i];
+    f.life -= dt;
+    if (f.life <= 0){ state.floats.splice(i, 1); continue; }
+    f.y += f.vy * dt;
+    f.vy *= (1 - 2.2 * dt);
+  }
+
+  // trail decay
+  for (let i = state.trail.length - 1; i >= 0; i--){
+    const p = state.trail[i];
+    if (p.life !== undefined){
+      p.life -= dt;
+      if (p.life <= 0){ state.trail.splice(i, 1); continue; }
+      p.x += p.fx * dt; p.y += p.fy * dt;
+      p.fx *= (1 - 3 * dt); p.fy *= (1 - 3 * dt);
+    }
+  }
+
+  if (state.matchOver) return;
+
+  if (state.serving){
+    positionServeBall();
+    if (state.server === 'player'){
+      if (pressed.serve) launchServe();
+    } else {
+      state.serveTimer -= dt;
+      if (state.serveTimer <= 0) launchServe();
+    }
+    return;
+  }
+
+  updateBall(dt);
+
+  if (!state.serving && !state.matchOver){
+    state.trail.push({ x: ball.x, y: ball.y });
+    let solid = 0;
+    for (let i = 0; i < state.trail.length; i++) if (state.trail[i].life === undefined) solid++;
+    while (solid > 12){
+      for (let i = 0; i < state.trail.length; i++){
+        if (state.trail[i].life === undefined){ state.trail.splice(i, 1); solid--; break; }
+      }
+    }
+  }
+  if (state.trail.length > 90) state.trail.splice(0, state.trail.length - 90);
+}
+
+/* ---------------- draw ---------------- */
+function drawArena(){
+  const bg = sprite('arena_bg');
+  if (bg && bg.complete && bg.naturalWidth > 0){
+    ctx.drawImage(bg, 0, 0, W, H);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#050a16');
+    g.addColorStop(0.6, '#0a1526');
+    g.addColorStop(1, '#060c18');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // arena vignette + spotlight
+  const sg = ctx.createRadialGradient(CX, NET_Y, 60, CX, NET_Y, 470);
+  sg.addColorStop(0, 'rgba(120,190,255,0.13)');
+  sg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sg;
+  ctx.fillRect(0, 0, W, H);
+
+  // table surface
+  const tb = sprite('table_top');
+  if (tb && tb.complete && tb.naturalWidth > 0){
+    ctx.drawImage(tb, TX, TY, TW, TH);
+  } else {
+    const tg = ctx.createLinearGradient(TX, TY, TX, TY + TH);
+    tg.addColorStop(0, '#12406b');
+    tg.addColorStop(0.5, '#0e3358');
+    tg.addColorStop(1, '#12406b');
+    ctx.fillStyle = tg;
+    ctx.fillRect(TX, TY, TW, TH);
+  }
+
+  // crisp boundary lines that always match the physics court
+  ctx.strokeStyle = 'rgba(240,250,255,0.85)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(COURT_L, COURT_TOP, COURT_R - COURT_L, COURT_BOTTOM - COURT_TOP);
+  ctx.strokeStyle = 'rgba(240,250,255,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(COURT_L, NET_Y);
+  ctx.lineTo(COURT_R, NET_Y);
+  ctx.stroke();
+
+  // net
+  ctx.fillStyle = 'rgba(6,14,28,0.62)';
+  ctx.fillRect(COURT_L, NET_Y - 5, COURT_R - COURT_L, 10);
+  ctx.fillStyle = 'rgba(225,240,255,0.55)';
+  for (let x = COURT_L + 2; x < COURT_R - 4; x += 15){
+    ctx.fillRect(x, NET_Y - 4, 8, 8);
+  }
+  ctx.fillStyle = 'rgba(150,210,255,0.30)';
+  ctx.fillRect(COURT_L, NET_Y - 6, COURT_R - COURT_L, 1);
+  ctx.fillRect(COURT_L, NET_Y + 5, COURT_R - COURT_L, 1);
+}
+
+function drawPaddle(p, key, flip){
+  // idle bob when still, lean into the direction of travel when moving,
+  // and a quick scale pop on the frame it strikes the ball.
+  const moving = Math.abs(p.vx || 0) > 20;
+  const bob = moving ? 0 : Math.sin(state.t * 2.6 + (flip ? 1.9 : 0)) * 3.5;
+  const lean = clamp((p.vx || 0) / 1100, -1, 1) * 0.18;
+  const pop = p.pop > 0 ? p.pop : 0;
+  const S = 132 * (1 + pop * 0.14);
+  const cy = p.y + bob;
+
+  // shadow
+  const sh = ctx.createRadialGradient(p.x, p.y + 8, 4, p.x, p.y + 8, 62);
+  sh.addColorStop(0, 'rgba(0,0,0,0.50)');
+  sh.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sh;
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y + 8, 62, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(p.x, cy);
+  ctx.rotate(lean);
+  if (flip) ctx.scale(1, -1);
+  drawEntity(key, 0, 0, S, S);
+  ctx.restore();
+}
+
+function drawBall(){
+  const TAU = Math.PI * 2;
+
+  // trail — every dot carries a dark rim so it survives bright crowd lights
+  for (let i = 0; i < state.trail.length; i++){
+    const p = state.trail[i];
+    if (p.life !== undefined){
+      const a = Math.max(0, p.life / p.max);
+      ctx.globalAlpha = a * 0.9;
+      ctx.fillStyle = '#08101e';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 2.6 * a + 2.4, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 2.6 * a + 0.8, 0, TAU); ctx.fill();
+    } else {
+      const f = (i + 1) / Math.max(1, state.trail.length);
+      const rr = ball.r * (0.35 + 0.6 * f);
+      ctx.globalAlpha = f * 0.6;
+      ctx.fillStyle = '#08101e';
+      ctx.beginPath(); ctx.arc(p.x, p.y, rr + 2.2, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff3c4';
+      ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, TAU); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // soft halo
+  const g = ctx.createRadialGradient(ball.x, ball.y, 2, ball.x, ball.y, 34);
+  g.addColorStop(0, 'rgba(255,250,225,0.80)');
+  g.addColorStop(0.45, 'rgba(255,236,170,0.30)');
+  g.addColorStop(1, 'rgba(255,236,170,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, 34, 0, TAU); ctx.fill();
+
+  // hard dark contrast disc + bright rim: guarantees a silhouette on ANY bg
+  ctx.fillStyle = 'rgba(6,12,24,0.94)';
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, 16, 0, TAU); ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = '#fff8d8';
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, 15, 0, TAU); ctx.stroke();
+
+  // the ball sprite sits on top of the contrast ring; a serve pops it larger
+  const sp = state.servePop > 0 ? state.servePop : 0;
+  const bs = 26 * (1 + 0.06 * Math.sin(state.t * 7.5)) * (1 + sp * 0.85);
+  drawEntity('ball', ball.x, ball.y, bs, bs);
+}
+
+function drawHUD(){
+  ctx.fillStyle = 'rgba(5,10,20,0.92)';
+  ctx.fillRect(0, 0, W, 58);
+  ctx.fillStyle = 'rgba(110,175,255,0.28)';
+  ctx.fillRect(0, 57, W, 1);
+  const gl = ctx.createLinearGradient(0, 0, W, 0);
+  gl.addColorStop(0, 'rgba(255,90,90,0.0)');
+  gl.addColorStop(0.5, 'rgba(120,190,255,0.22)');
+  gl.addColorStop(1, 'rgba(80,216,255,0.0)');
+  ctx.fillStyle = gl;
+  ctx.fillRect(0, 56, W, 2);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const pop = 1 + (state.scorePop > 0 ? state.scorePop : 0) * 0.42;
+  ctx.font = 'bold 30px system-ui,sans-serif';
+  ctx.save();
+  ctx.translate(CX - 92, 27); ctx.scale(pop, pop);
+  ctx.fillStyle = '#ff6b6b';
+  ctx.fillText(String(state.scoreP), 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(CX + 92, 27); ctx.scale(pop, pop);
+  ctx.fillStyle = '#4fd8ff';
+  ctx.fillText(String(state.scoreA), 0, 0);
+  ctx.restore();
+
+  ctx.font = 'bold 22px system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(190,212,240,0.55)';
+  ctx.fillText('\u2013', CX, 26);
+
+  ctx.font = 'bold 11px system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(255,140,140,0.85)';
+  ctx.fillText('YOU', CX - 92, 47);
+  ctx.fillStyle = 'rgba(120,215,255,0.85)';
+  ctx.fillText('CPU', CX + 92, 47);
+
+  ctx.font = '10px system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(150,180,215,0.75)';
+  ctx.fillText('FIRST TO ' + WIN_SCORE, CX, 47);
+
+  // serve / turn indicator
+  if (!state.matchOver){
+    const txt = state.serving
+      ? (state.server === 'player' ? 'YOUR SERVE \u2014 PRESS SPACE' : 'CPU SERVING\u2026')
+      : 'RALLY';
+    ctx.font = 'bold 11px system-ui,sans-serif';
+    ctx.fillStyle = state.serving && state.server === 'player'
+      ? 'rgba(255,220,140,0.95)'
+      : 'rgba(150,180,215,0.70)';
+    ctx.fillText(txt, W - 130, 29);
+  }
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawFloats(){
+  if (!state.floats.length) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 20px system-ui,sans-serif';
+  for (let i = 0; i < state.floats.length; i++){
+    const f = state.floats[i];
+    const a = Math.max(0, Math.min(1, f.life / f.max));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(4,8,16,0.85)';
+    ctx.fillText(f.val, f.x + 1.5, f.y + 1.5);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.val, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawFlash(){
+  if (state.flash <= 0) return;
+  const a = state.flash / 0.55;
+  ctx.globalAlpha = a * 0.30;
+  ctx.fillStyle = state.lastScorer === 'player' ? '#ffd27a' : '#7fd8ff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 1;
+}
+
+function drawServeHint(){
+  if (!state.serving || state.matchOver) return;
+  if (state.server !== 'player') return;
+  const a = 0.55 + 0.45 * Math.sin(state.t * 5);
+  ctx.globalAlpha = a;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 17px system-ui,sans-serif';
+  ctx.fillStyle = '#ffe9b0';
+  ctx.fillText('PRESS SPACE TO SERVE', CX, NET_Y + 62);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function draw(){
+  ctx.clearRect(0, 0, W, H);
+  drawArena();
+  drawPaddle(ai, 'paddle_ai', true);
+  drawPaddle(player, 'paddle_player', false);
+  if (!state.matchOver || state.serving) drawBall();
+  drawFlash();
+  drawServeHint();
+  drawHUD();
+  drawFloats();
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function frame(now){
+  let dt = (now - last) / 1000;
+  last = now;
+  if (!isFinite(dt) || dt < 0) dt = 0;
+  dt = Math.min(dt, 0.033);
+
+  try {
+    update(dt);
+    draw();
+  } catch (err){
+    console.error('game crashed:', err);
+  }
+
+  for (const k in pressed) pressed[k] = false;
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- reset / boot ---------------- */
+function reset(){
+  state.scoreP = 0;
+  state.scoreA = 0;
+  state.matchOver = false;
+  state.matchWinner = null;
+  state.flash = 0;
+  state.lastScorer = null;
+  state.trail.length = 0;
+  state.score = 0;
+  state.servePop = 0;
+  state.scorePop = 0;
+  state.floats.length = 0;
+  player.x = CX; player.vx = 0; player.pop = 0;
+  ai.x = CX; ai.vx = 0; ai.target = CX; ai.think = 0; ai.pop = 0;
+  mouseX = CX;
+  resetServe('player');
+  modal.style.display = 'none';
+}
+
+document.getElementById('startBtn').onclick = function(){
+  intro.style.display = 'none';
+  _startAudio();
+};
+document.getElementById('rematch').onclick = function(){ reset(); };
+
+window.state = state;
+window.gameState = state;
+window.game = { reset: reset };
+window.scorePoint = scorePoint;
+
+reset();
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body></html>

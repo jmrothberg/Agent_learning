@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Typing Race</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#070a18; color:#e7ecff;
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { display:block; background:#0b1024; border-radius:14px;
+    box-shadow:0 18px 60px #000a, 0 0 0 1px #ffffff14; touch-action:none; }
+  #helpBtn { position:fixed; right:16px; bottom:16px; z-index:10;
+    background:#1b2550; color:#cfe0ff; border:1px solid #3a4d8f;
+    padding:9px 16px; border-radius:10px; font:600 13px/1 system-ui,sans-serif;
+    letter-spacing:.08em; cursor:pointer; }
+  #helpBtn:hover { background:#26336b; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="900" height="600"></canvas></div>
+<button id="helpBtn" type="button">CONTROLS (ESC)</button>
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+const W = 900, H = 600;
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const s = Math.min(1, (window.innerWidth * 0.96) / W, (window.innerHeight * 0.92) / H);
+  cvs.style.width = Math.round(W * s) + 'px';
+  cvs.style.height = Math.round(H * s) + 'px';
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  'runner_idle': './game_assets/runner_idle.png',
+  'runner_run':  './game_assets/runner_run.png',
+  'word_card':   './game_assets/word_card.png',
+  'track_bg':    './game_assets/track_bg.png'
+};
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0; let ties = [];
+      for (const n of names) {
+        const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) {
+        const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || [];
+        let tb = -1, tbHit = ties[0];
+        for (const n of ties) {
+          const nn = norm(n); let sc2 = 0;
+          for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+          if (sc2 > tb) { tb = sc2; tbHit = n; }
+        }
+        hit = tbHit;
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+function drawSpr(key, cx, cy, w, h, alpha) {
+  const img = sprite(key);
+  ctx.save();
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f'; ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+    ctx.fillStyle = '#000'; ctx.font = '12px monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('MISSING ' + key, cx - w / 2 + 4, cy - h / 2 + 6);
+  }
+  ctx.restore();
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['key_ok', './game_sounds/key_ok.ogg', false],
+    ['word_done', './game_sounds/word_done.ogg', false],
+    ['error', './game_sounds/error.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    try { const a = new Audio(src); a.loop = loop; a.volume = loop ? 0.35 : 0.6; SOUNDS[name] = a; } catch (e) {}
+  }
+}
+loadSounds();
+function play(name) {
+  const base = SOUNDS[name]; if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(() => {}); return; }
+    const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(() => {});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music) { try { SOUNDS.music.play().catch(() => {}); } catch (e) {} }
+}
+window.addEventListener('keydown', _startAudio, { once: true });
+window.addEventListener('pointerdown', _startAudio, { once: true });
+
+/* ---------------- words ---------------- */
+const WORDS = ['sprint','rocket','velocity','stadium','lantern','torch','finish','medal','breeze','thunder',
+'marble','cobalt','ember','glide','hurdle','javelin','kettle','legend','magnet','nickel','orbit','pylon',
+'quartz','ribbon','signal','tunnel','umber','vortex','wander','xenon','yonder','zephyr','anchor','banner',
+'cinder','dynamo','echo','falcon','garnet','harbor','ivory','jungle','krypton','lumen','meadow','nectar',
+'onyx','prism','quiver','radar','saddle','tundra','ultra','vivid','willow','yarn','zinc','amber','blaze',
+'crisp','drift','fable','gusto','haste','inlet','jolly','knack','lunar','mirth','noble','oasis','pilot',
+'quest','rally','sonic','tiger','unity','valor','wisp','yield','zesty','bronze','copper','dazzle','engine'];
+let lastWord = '';
+function pickWord() {
+  let w, guard = 0;
+  do { w = WORDS[Math.floor(Math.random() * WORDS.length)]; guard++; } while (w === lastWord && guard < 25);
+  lastWord = w;
+  return w;
+}
+
+/* ---------------- state ---------------- */
+const RACE_SECONDS = 45;
+const QUEUE = 4;
+const state = {
+  started: false, over: false,
+  score: 0, typed: 0, activeIndex: 0,
+  words: [], completed: 0, wrongCount: 0,
+  timeLeft: RACE_SECONDS, elapsed: 0,
+  correctChars: 0, wpm: 0, progress: 0,
+  flashUntil: 0, help: false, best: 0
+};
+
+function reset() {
+  state.started = false;
+  state.over = false;
+  state.score = 0;
+  state.typed = 0;
+  state.activeIndex = 0;
+  state.completed = 0;
+  state.wrongCount = 0;
+  state.timeLeft = RACE_SECONDS;
+  state.elapsed = 0;
+  state.correctChars = 0;
+  state.wpm = 0;
+  state.progress = 0;
+  state.flashUntil = 0;
+  state.help = false;
+  state.words = [];
+  for (let i = 0; i < QUEUE; i++) state.words.push({ text: pickWord() });
+}
+function start() {
+  if (state.started) return;
+  state.started = true;
+  state.elapsed = 0;
+  state.timeLeft = RACE_SECONDS;
+}
+function endGame() {
+  state.over = true;
+  state.started = false;
+  if (state.score > state.best) state.best = state.score;
+}
+
+function computeWpm() {
+  if (state.elapsed < 0.4) return 0;
+  return Math.round((state.correctChars / 5) / (state.elapsed / 60));
+}
+
+function completeWord() {
+  const w = state.words[state.activeIndex];
+  if (!w) return;
+  state.score += 10 + w.text.length * 3;
+  state.completed++;
+  state.typed = 0;
+  state.words.shift();
+  state.words.push({ text: pickWord() });
+  state.progress = Math.min(1, state.completed / 14);
+  play('word_done');
+}
+
+function handleLetter(ch) {
+  if (state.over) return;
+  if (!state.started) start();
+  const w = state.words[state.activeIndex];
+  if (!w) return;
+  const target = w.text[state.typed];
+  if (ch === target) {
+    state.typed++;
+    state.correctChars++;
+    play('key_ok');
+    if (state.typed >= w.text.length) completeWord();
+  } else {
+    state.flashUntil = performance.now() + 220;
+    state.wrongCount++;
+    play('error');
+  }
+}
+
+/* ---------------- input ---------------- */
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Enter' || e.key === 'Enter') {
+    e.preventDefault();
+    if (state.over) { reset(); start(); }
+    else if (!state.started) { start(); }
+    return;
+  }
+  if (e.code === 'Escape' || e.key === 'Escape') {
+    e.preventDefault();
+    state.help = !state.help;
+    return;
+  }
+  if (e.key && e.key.length === 1 && /[a-zA-Z]/.test(e.key)) {
+    e.preventDefault();
+    handleLetter(e.key.toLowerCase());
+  }
+}, { passive: false });
+
+document.getElementById('helpBtn').addEventListener('click', (e) => {
+  state.help = !state.help;
+  e.currentTarget.blur();
+});
+
+/* ---------------- drawing helpers ---------------- */
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawBackground() {
+  const bg = sprite('track_bg');
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    const s = Math.max(W / bg.naturalWidth, H / bg.naturalHeight);
+    const dw = bg.naturalWidth * s, dh = bg.naturalHeight * s;
+    ctx.drawImage(bg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#1a2150'); g.addColorStop(0.55, '#122048'); g.addColorStop(1, '#0a1030');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  // atmospheric depth: darken top and bottom
+  const top = ctx.createLinearGradient(0, 0, 0, 160);
+  top.addColorStop(0, 'rgba(6,9,26,0.85)'); top.addColorStop(1, 'rgba(6,9,26,0)');
+  ctx.fillStyle = top; ctx.fillRect(0, 0, W, 160);
+  const bot = ctx.createLinearGradient(0, H - 200, 0, H);
+  bot.addColorStop(0, 'rgba(6,9,26,0)'); bot.addColorStop(1, 'rgba(6,9,26,0.8)');
+  ctx.fillStyle = bot; ctx.fillRect(0, H - 200, W, 200);
+}
+
+function drawRunner(now) {
+  const running = state.started && !state.over;
+  const bob = running ? Math.sin(now / 90) * 4 : Math.sin(now / 520) * 1.6;
+  const rx = 130 + state.progress * 610;
+  const ry = 486 + bob;
+
+  // shadow
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = '#04060f';
+  ctx.beginPath();
+  ctx.ellipse(rx, 552, 52, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // warm floodlight glow behind runner
+  const gl = ctx.createRadialGradient(rx, ry - 10, 8, rx, ry - 10, 130);
+  gl.addColorStop(0, 'rgba(255,196,110,0.22)');
+  gl.addColorStop(1, 'rgba(255,196,110,0)');
+  ctx.fillStyle = gl;
+  ctx.beginPath(); ctx.arc(rx, ry - 10, 130, 0, Math.PI * 2); ctx.fill();
+
+  let key = 'runner_idle';
+  if (running) key = (Math.floor(now / 150) % 2 === 0) ? 'runner_run' : 'runner_idle';
+  drawSpr(key, rx, ry, 152, 152);
+}
+
+function drawWordCard(now) {
+  const cx = W / 2, cy = 228;
+  const cardW = 540, cardH = 270;
+
+  // soft glow behind the card
+  const gl = ctx.createRadialGradient(cx, cy, 40, cx, cy, 330);
+  gl.addColorStop(0, 'rgba(120,170,255,0.18)');
+  gl.addColorStop(1, 'rgba(120,170,255,0)');
+  ctx.fillStyle = gl;
+  ctx.beginPath(); ctx.arc(cx, cy, 330, 0, Math.PI * 2); ctx.fill();
+
+  drawSpr('word_card', cx, cy, cardW, cardH, state.over ? 0.55 : 1);
+
+  const w = state.words[state.activeIndex];
+  if (!w) return;
+  const word = w.text;
+
+  ctx.save();
+  ctx.font = '700 62px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  const widths = [];
+  let total = 0;
+  for (let i = 0; i < word.length; i++) { const cw = ctx.measureText(word[i]).width; widths.push(cw); total += cw; }
+  const spacing = 2;
+  total += spacing * (word.length - 1);
+
+  let x = cx - total / 2;
+  const y = cy + 4;
+
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i];
+    const cw = widths[i];
+
+    if (i === state.typed && !state.over) {
+      const pulse = 0.55 + 0.25 * Math.sin(now / 160);
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,209,102,0.9)';
+      ctx.shadowBlur = 22;
+      rr(ctx, x - 7, y - 42, cw + 14, 84, 12);
+      ctx.fillStyle = 'rgba(255,196,80,' + (0.22 + 0.12 * pulse) + ')';
+      ctx.fill();
+      ctx.restore();
+      rr(ctx, x - 7, y - 42, cw + 14, 84, 12);
+      ctx.strokeStyle = 'rgba(255,214,120,0.95)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#ffd166';
+      ctx.shadowColor = 'rgba(255,209,102,0.8)';
+      ctx.shadowBlur = 16;
+      ctx.fillText(c, x, y);
+      ctx.shadowBlur = 0;
+    } else if (i < state.typed) {
+      ctx.fillStyle = '#5ef2a0';
+      ctx.shadowColor = 'rgba(94,242,160,0.55)';
+      ctx.shadowBlur = 14;
+      ctx.fillText(c, x, y);
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.fillStyle = 'rgba(238,243,255,0.92)';
+      ctx.shadowColor = 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = 6;
+      ctx.fillText(c, x, y);
+      ctx.shadowBlur = 0;
+    }
+    x += cw + spacing;
+  }
+  ctx.restore();
+
+  // upcoming words
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(150,175,225,0.85)';
+  const next = state.words.slice(1, 4).map(o => o.text).join('   ·   ');
+  ctx.fillText('NEXT   ' + next, W / 2, 392);
+  ctx.restore();
+}
+
+function drawHud() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(7,11,28,0.72)';
+  ctx.fillRect(0, 0, W, 78);
+  ctx.strokeStyle = 'rgba(110,150,240,0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 78.5); ctx.lineTo(W, 78.5); ctx.stroke();
+
+  const slots = [
+    { x: 130, label: 'SCORE', value: String(state.score) },
+    { x: 350, label: 'WORDS', value: String(state.completed) },
+    { x: 570, label: 'TIME',  value: state.timeLeft.toFixed(1) },
+    { x: 790, label: 'WPM',   value: String(state.wpm) }
+  ];
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const s of slots) {
+    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(140,168,225,0.9)';
+    ctx.fillText(s.label, s.x, 22);
+    ctx.font = '800 30px system-ui, sans-serif';
+    ctx.fillStyle = s.label === 'TIME' && state.timeLeft <= 10 ? '#ff8080' : '#f2f6ff';
+    ctx.fillText(s.value, s.x, 52);
+  }
+  ctx.restore();
+
+  // progress bar
+  const py = 78;
+  ctx.fillStyle = 'rgba(255,255,255,0.07)';
+  ctx.fillRect(0, py, W, 6);
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, '#3fd0a0'); g.addColorStop(1, '#ffd166');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, py, W * state.progress, 6);
+}
+
+function drawFlash(now) {
+  if (now >= state.flashUntil) return;
+  const a = Math.max(0, (state.flashUntil - now) / 220);
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,58,58,' + (0.30 * a) + ')';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(255,90,90,' + (0.85 * a) + ')';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, W - 10, H - 10);
+  ctx.restore();
+}
+
+function drawFooter() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 14px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(160,182,230,0.75)';
+  ctx.fillText('Type the highlighted word  ·  ESC or CONTROLS for help', W / 2, 578);
+  ctx.restore();
+}
+
+function panelBase(x, y, w, h) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.7)';
+  ctx.shadowBlur = 40;
+  rr(ctx, x, y, w, h, 22);
+  ctx.fillStyle = 'rgba(16,23,54,0.96)';
+  ctx.fill();
+  ctx.restore();
+  rr(ctx, x, y, w, h, 22);
+  ctx.strokeStyle = 'rgba(96,132,230,0.75)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawStartScreen(now) {
+  ctx.fillStyle = 'rgba(4,7,20,0.84)';
+  ctx.fillRect(0, 0, W, H);
+
+  const pw = 660, ph = 440, px = (W - pw) / 2, py = (H - ph) / 2;
+  panelBase(px, py, pw, ph);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font = '800 46px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd166';
+  ctx.shadowColor = 'rgba(255,209,102,0.55)';
+  ctx.shadowBlur = 24;
+  ctx.fillText('TYPING RACE', W / 2, py + 62);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '600 17px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(168,190,238,0.95)';
+  ctx.fillText('Type each word before the clock runs out.', W / 2, py + 100);
+
+  ctx.textAlign = 'left';
+  const lx = px + 56;
+
+  ctx.font = '800 13px system-ui, sans-serif';
+  ctx.fillStyle = '#7fb0ff';
+  ctx.fillText('OBJECTIVE', lx, py + 146);
+  ctx.font = '500 17px system-ui, sans-serif';
+  ctx.fillStyle = '#e6edff';
+  ctx.fillText('Complete as many words as you can in 45 seconds.', lx, py + 174);
+
+  ctx.font = '800 13px system-ui, sans-serif';
+  ctx.fillStyle = '#7fb0ff';
+  ctx.fillText('CONTROLS', lx, py + 214);
+
+  const rows = [
+    ['A – Z', 'type the highlighted letter'],
+    ['R', 'is a normal letter while racing'],
+    ['ENTER', 'start the race / restart from results'],
+    ['ESC', 'show or hide this help']
+  ];
+  let ry = py + 244;
+  for (const [k, v] of rows) {
+    ctx.font = '800 16px ui-monospace, Menlo, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(k, lx, ry);
+    ctx.font = '500 16px system-ui, sans-serif';
+    ctx.fillStyle = '#c9d6f5';
+    ctx.fillText(v, lx + 130, ry);
+    ry += 30;
+  }
+
+  const pulse = 0.55 + 0.45 * Math.sin(now / 320);
+  ctx.textAlign = 'center';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(120,255,190,' + pulse + ')';
+  ctx.fillText('PRESS ENTER  —  or just start typing', W / 2, py + ph - 34);
+}
+
+function drawResults() {
+  ctx.fillStyle = 'rgba(4,7,20,0.86)';
+  ctx.fillRect(0, 0, W, H);
+
+  const pw = 560, ph = 380, px = (W - pw) / 2, py = (H - ph) / 2;
+  panelBase(px, py, pw, ph);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font = '800 40px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd166';
+  ctx.shadowColor = 'rgba(255,209,102,0.5)';
+  ctx.shadowBlur = 22;
+  ctx.fillText('RACE OVER', W / 2, py + 62);
+  ctx.shadowBlur = 0;
+
+  const stats = [
+    ['SCORE', String(state.score)],
+    ['WPM', String(state.wpm)],
+    ['WORDS', String(state.completed)]
+  ];
+  const sx = [px + 110, px + 280, px + 450];
+  for (let i = 0; i < stats.length; i++) {
+    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(140,168,225,0.95)';
+    ctx.fillText(stats[i][0], sx[i], py + 132);
+    ctx.font = '800 34px system-ui, sans-serif';
+    ctx.fillStyle = '#f2f6ff';
+    ctx.fillText(stats[i][1], sx[i], py + 172);
+  }
+
+  ctx.font = '500 16px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(168,190,238,0.95)';
+  ctx.fillText('Best this session: ' + state.best + ' pts', W / 2, py + 232);
+
+  ctx.font = '800 21px system-ui, sans-serif';
+  ctx.fillStyle = '#7dffc0';
+  ctx.fillText('PRESS ENTER TO RACE AGAIN', W / 2, py + ph - 52);
+}
+
+function drawHelp() {
+  ctx.fillStyle = 'rgba(4,7,20,0.8)';
+  ctx.fillRect(0, 0, W, H);
+
+  const pw = 560, ph = 330, px = (W - pw) / 2, py = (H - ph) / 2;
+  panelBase(px, py, pw, ph);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 30px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('CONTROLS', W / 2, py + 48);
+
+  ctx.textAlign = 'left';
+  const lx = px + 60;
+  const rows = [
+    ['A – Z', 'type the highlighted letter'],
+    ['R', 'is a normal letter while racing'],
+    ['ENTER', 'start / restart from results'],
+    ['ESC', 'close this help']
+  ];
+  let ry = py + 110;
+  for (const [k, v] of rows) {
+    ctx.font = '800 17px ui-monospace, Menlo, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(k, lx, ry);
+    ctx.font = '500 17px system-ui, sans-serif';
+    ctx.fillStyle = '#c9d6f5';
+    ctx.fillText(v, lx + 130, ry);
+    ry += 36;
+  }
+
+  ctx.textAlign = 'center';
+  ctx.font = '700 15px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(140,168,225,0.95)';
+  ctx.fillText('Wrong letters flash red — they cost you time, not points.', W / 2, py + ph - 34);
+}
+
+/* ---------------- loop ---------------- */
+function update(dt) {
+  if (state.over) return;
+  if (!state.started) return;
+  state.elapsed += dt;
+  state.timeLeft = Math.max(0, RACE_SECONDS - state.elapsed);
+  state.wpm = computeWpm();
+  if (state.timeLeft <= 0) endGame();
+}
+
+function draw(now) {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+  drawRunner(now);
+  drawWordCard(now);
+  drawHud();
+  drawFooter();
+  drawFlash(now);
+
+  if (state.over) drawResults();
+  else if (state.help) drawHelp();
+  else if (!state.started) drawStartScreen(now);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw(now);
+  } catch (err) {
+    console.error('game crashed:', err);
+  }
+  requestAnimationFrame(frame);
+}
+
+reset();
+window.state = state;
+window.game = { reset, start: () => { reset(); start(); } };
+
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body></html>

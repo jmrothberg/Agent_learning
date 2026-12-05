@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Centipede</title>
+<style>html,body{margin:0;background:#000}canvas{background:#000;display:block}</style>
+</head><body>
+<canvas id="c" width="640" height="480"></canvas>
+<script>
+var canvas = document.getElementById('c');
+var ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+/* ---- shared palette (indexes 0-9, digits only) ---- */
+var PAL = ['#000000','#a04000','#ff8000','#ffffff','#ff0000','#ffff00','#00ffff','#0080ff','#c0c0c0','#ff00ff'];
+
+/* ---- pixel maps (16x16) ---- */
+var HEAD = [
+"0000000000000000",
+"0000011111100000",
+"0001122222211000",
+"0012222222222100",
+"0122222222222210",
+"0122332222332210",
+"0122332222332210",
+"0122222222222210",
+"0122222222222210",
+"0122222222222210",
+"0012222222222100",
+"0001122222211000",
+"0000011111100000",
+"0000000000000000",
+"0000000000000000",
+"0000000000000000"];
+
+var BODY = [
+"0000000000000000",
+"0000000000000000",
+"0000111111110000",
+"0001222222221000",
+"0012222222222100",
+"0122222222222210",
+"0122222222222210",
+"0122222222222210",
+"0122222222222210",
+"0122222222222210",
+"0012222222222100",
+"0001222222221000",
+"0000111111110000",
+"0000000000000000",
+"0000000000000000",
+"0000000000000000"];
+
+var TAIL = [
+"0000000000000000",
+"0000000000000000",
+"0000000000000000",
+"0000011111100000",
+"0001222222210000",
+"0012222222221000",
+"0122222222222210",
+"0122222222222210",
+"0122222222222210",
+"0012222222221000",
+"0001222222210000",
+"0000011111100000",
+"0000000000000000",
+"0000000000000000",
+"0000000000000000",
+"0000000000000000"];
+
+var SHROOM = [
+"0000000000000000",
+"0000000000000000",
+"0000044444400000",
+"0004444444444000",
+"0044444444444400",
+"0444334444334440",
+"0443333443333440",
+"0443333443333440",
+"0444334444334440",
+"0044444444444400",
+"0004444444444000",
+"0000009999000000",
+"0000009999000000",
+"0000009999000000",
+"0000009999000000",
+"0000000000000000"];
+
+var SPIDER = [
+"0000000000000000",
+"0000000000000000",
+"0000000000000000",
+"0000000000000000",
+"0030000000000300",
+"0003000000003000",
+"0000300000030000",
+"0000030000300000",
+"0000009009000000",
+"0000009999000000",
+"0000099999900000",
+"0000909999090000",
+"0009000990009000",
+"0030000000000300",
+"0000000000000000",
+"0000000000000000"];
+
+var BLASTER0 = [
+"0000000000000000",
+"0000000660000000",
+"0000000660000000",
+"0000006666000000",
+"0000006666000000",
+"0000066666600000",
+"0000666666660000",
+"0006666666666000",
+"0066666666666600",
+"0666666666666660",
+"0666677777766660",
+"0666677777766660",
+"0666666666666660",
+"0666666666666660",
+"0066666666666600",
+"0000000000000000"];
+
+var BLASTER1 = [
+"0000000330000000",
+"0000003333000000",
+"0000003663000000",
+"0000006666000000",
+"0000006666000000",
+"0000066666600000",
+"0000666666660000",
+"0006666666666000",
+"0066666666666600",
+"0666666666666660",
+"0666677777766660",
+"0666677777766660",
+"0666666666666660",
+"0666666666666660",
+"0066666666666600",
+"0000000000000000"];
+
+function mk(map, s) {
+  var w = map[0].length * s;
+  var h = map.length * s;
+  var cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  var g = cv.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  for (var r = 0; r < map.length; r++) {
+    var row = map[r];
+    for (var c = 0; c < row.length; c++) {
+      var v = row.charCodeAt(c) - 48;
+      if (v <= 0) continue;
+      g.fillStyle = PAL[v];
+      g.fillRect(c * s, r * s, s, s);
+    }
+  }
+  return cv;
+}
+
+var SPR = {
+  head: mk(HEAD, 2),
+  body: mk(BODY, 2),
+  tail: mk(TAIL, 2),
+  shroom: mk(SHROOM, 2),
+  spider: mk(SPIDER, 2),
+  blaster0: mk(BLASTER0, 3),
+  blaster1: mk(BLASTER1, 3)
+};
+
+/* ---- constants ---- */
+var CELL = 32;
+var FIELD_TOP = 32;
+var FIELD_BOT = 416;
+var PLAY_TOP = 384;
+var MAX_CHAINS = 8;
+var MAX_SHROOMS = 60;
+var MAX_BULLETS = 64;
+
+var keys = {l:0, r:0, u:0, d:0, f:0};
+
+var state = {
+  player: {x: 296, y: 400},
+  bullets: [],
+  chains: [],
+  shrooms: [],
+  spiders: [],
+  score: 0,
+  lives: 3,
+  wave: 1,
+  over: 0,
+  flash: 0,
+  invuln: 0,
+  stepTimer: 0,
+  fireCd: 0,
+  spiderTimer: 0,
+  frame: 0,
+  fired: 0
+};
+state.segs = state.chains;
+
+/* ---- helpers ---- */
+function shroomAt(x, y) {
+  for (var i = 0; i < state.shrooms.length; i++) {
+    if (state.shrooms[i].x === x && state.shrooms[i].y === y) return i;
+  }
+  return -1;
+}
+
+function addShroom(x, y) {
+  if (x < 0 || x > 608 || y < FIELD_TOP || y > FIELD_BOT) return;
+  if (shroomAt(x, y) >= 0) return;
+  if (state.shrooms.length >= MAX_SHROOMS) return;
+  state.shrooms.push({x: x, y: y});
+}
+
+function scatterShrooms(n) {
+  var i, cx, cy;
+  for (i = 0; i < n; i++) {
+    cx = Math.floor(Math.random() * 20) * CELL;
+    cy = FIELD_TOP + Math.floor(Math.random() * 11) * CELL;
+    addShroom(cx, cy);
+  }
+}
+
+function spawnChain() {
+  var segs = [];
+  var n = 8 + state.wave * 2;
+  if (n > 14) n = 14;
+  var i;
+  for (i = 0; i < n; i++) segs.push({x: -i * CELL, y: FIELD_TOP});
+  state.chains.push({segs: segs, dir: 1, vdir: 1});
+}
+
+function compactChains() {
+  var w = 0;
+  for (var i = 0; i < state.chains.length; i++) {
+    if (state.chains[i].segs.length > 0) {
+      state.chains[w] = state.chains[i];
+      w++;
+    }
+  }
+  state.chains.length = w;
+}
+
+function stepChain(ch) {
+  var segs = ch.segs;
+  var n = segs.length;
+  if (n === 0) return;
+  var i;
+  for (i = n - 1; i >= 1; i--) {
+    segs[i].x = segs[i - 1].x;
+    segs[i].y = segs[i - 1].y;
+  }
+  var h = segs[0];
+  var nx = h.x + ch.dir * CELL;
+  var blocked = (nx < 0 || nx > 608 || shroomAt(nx, h.y) >= 0);
+  if (blocked) {
+    var ny = h.y + ch.vdir * CELL;
+    if (ny > FIELD_BOT) { ch.vdir = -1; ny = h.y + ch.vdir * CELL; }
+    if (ny < FIELD_TOP) { ch.vdir = 1; ny = h.y + ch.vdir * CELL; }
+    h.y = ny;
+    ch.dir = -ch.dir;
+  } else {
+    h.x = nx;
+  }
+}
+
+function splitChain(ci, sj) {
+  var ch = state.chains[ci];
+  var segs = ch.segs;
+  var n = segs.length;
+  var k;
+  if (sj === 0) {
+    if (n === 1) { segs.length = 0; return; }
+    for (k = 1; k < n; k++) {
+      segs[k - 1].x = segs[k].x;
+      segs[k - 1].y = segs[k].y;
+    }
+    segs.length = n - 1;
+    return;
+  }
+  var back = [];
+  for (k = sj; k < n; k++) back.push(segs[k]);
+  segs.length = sj;
+  if (state.chains.length < MAX_CHAINS) {
+    state.chains.push({segs: back, dir: ch.dir, vdir: ch.vdir});
+  }
+}
+
+function hitSegment(ci, sj, s) {
+  if (sj === 0) state.score += 100;
+  else state.score += 10;
+  addShroom(s.x, s.y);
+  splitChain(ci, sj);
+}
+
+function fireBullet(x, y, vy) {
+  if (state.bullets.length >= MAX_BULLETS) return;
+  state.bullets.push({x: x, y: y, vy: vy});
+  state.fired++;
+}
+
+function killPlayer() {
+  state.lives--;
+  state.flash = 18;
+  state.invuln = 90;
+  state.player.x = 296;
+  state.player.y = 400;
+  state.bullets.length = 0;
+  if (state.lives <= 0) state.over = 1;
+}
+
+function updateBullets() {
+  var i, b, k;
+  var w = 0;
+  for (i = 0; i < state.bullets.length; i++) {
+    b = state.bullets[i];
+    b.y += b.vy;
+    if (b.y < 0) continue;
+    var mx = Math.floor(b.x / CELL) * CELL;
+    var my = Math.floor(b.y / CELL) * CELL;
+    var si = shroomAt(mx, my);
+    if (si >= 0) {
+      for (k = si; k < state.shrooms.length - 1; k++) state.shrooms[k] = state.shrooms[k + 1];
+      state.shrooms.length--;
+      state.score += 1;
+      continue;
+    }
+    var hit = 0;
+    for (var ci = 0; ci < state.chains.length && !hit; ci++) {
+      var segs = state.chains[ci].segs;
+      for (var sj = 0; sj < segs.length; sj++) {
+        var s = segs[sj];
+        if (b.x >= s.x && b.x < s.x + 32 && b.y >= s.y && b.y < s.y + 32) {
+          hitSegment(ci, sj, s);
+          hit = 1;
+          break;
+        }
+      }
+    }
+    if (hit) continue;
+    state.bullets[w] = b;
+    w++;
+  }
+  state.bullets.length = w;
+}
+
+function updateSpiders() {
+  state.spiderTimer++;
+  if (state.spiderTimer > 300 && state.spiders.length < 2) {
+    state.spiderTimer = 0;
+    if (Math.random() < 0.6) {
+      var sx = Math.random() < 0.5 ? 0 : 608;
+      state.spiders.push({
+        x: sx,
+        y: 180 + Math.floor(Math.random() * 180),
+        vx: sx === 0 ? 3 : -3,
+        vy: 2,
+        t: 0
+      });
+    }
+  }
+  var i, sp;
+  var p = state.player;
+  for (i = 0; i < state.spiders.length; i++) {
+    sp = state.spiders[i];
+    sp.x += sp.vx;
+    sp.y += sp.vy;
+    sp.t++;
+    if (sp.x < 0) { sp.x = 0; sp.vx = -sp.vx; }
+    if (sp.x > 608) { sp.x = 608; sp.vx = -sp.vx; }
+    if (sp.y < 160) { sp.y = 160; sp.vy = -sp.vy; }
+    if (sp.y > 400) { sp.y = 400; sp.vy = -sp.vy; }
+    if (state.invuln === 0 && sp.x < p.x + 44 && sp.x + 32 > p.x && sp.y < p.y + 44 && sp.y + 32 > p.y) {
+      killPlayer();
+    }
+  }
+  var w = 0;
+  for (i = 0; i < state.spiders.length; i++) {
+    sp = state.spiders[i];
+    if (sp.t < 520) { state.spiders[w] = sp; w++; }
+  }
+  state.spiders.length = w;
+}
+
+function update() {
+  state.frame++;
+  if (state.over) return;
+
+  var p = state.player;
+  if (keys.l) p.x -= 4;
+  if (keys.r) p.x += 4;
+  if (keys.u) p.y -= 4;
+  if (keys.d) p.y += 4;
+  if (p.x < 0) p.x = 0;
+  if (p.x > 592) p.x = 592;
+  if (p.y < PLAY_TOP) p.y = PLAY_TOP;
+  if (p.y > 432) p.y = 432;
+
+  if (state.fireCd > 0) state.fireCd--;
+  if (keys.f && state.fireCd === 0) {
+    fireBullet(p.x + 22, p.y - 4, -8);
+    state.fireCd = 9;
+  }
+
+  updateBullets();
+
+  state.stepTimer++;
+  var interval = 14 - state.wave;
+  if (interval < 6) interval = 6;
+  if (state.stepTimer >= interval) {
+    state.stepTimer = 0;
+    for (var i = 0; i < state.chains.length; i++) stepChain(state.chains[i]);
+  }
+
+  compactChains();
+  updateSpiders();
+
+  if (state.invuln === 0) {
+    var ci, sj, s, segs;
+    for (ci = 0; ci < state.chains.length; ci++) {
+      segs = state.chains[ci].segs;
+      for (sj = 0; sj < segs.length; sj++) {
+        s = segs[sj];
+        if (s.x < p.x + 40 && s.x + 32 > p.x && s.y < p.y + 40 && s.y + 32 > p.y) {
+          killPlayer();
+          break;
+        }
+      }
+      if (state.invuln > 0) break;
+    }
+  }
+
+  if (state.flash > 0) state.flash--;
+  if (state.invuln > 0) state.invuln--;
+
+  if (state.chains.length === 0) {
+    state.wave++;
+    spawnChain();
+    scatterShrooms(4);
+  }
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 640, 480);
+
+  ctx.fillStyle = '#0a0a18';
+  ctx.fillRect(0, PLAY_TOP, 640, 96);
+  ctx.fillStyle = '#203050';
+  ctx.fillRect(0, 382, 640, 2);
+
+  var i, j;
+  for (i = 0; i < state.shrooms.length; i++) {
+    ctx.drawImage(SPR.shroom, state.shrooms[i].x, state.shrooms[i].y);
+  }
+
+  for (i = 0; i < state.chains.length; i++) {
+    var segs = state.chains[i].segs;
+    for (j = 0; j < segs.length; j++) {
+      var s = segs[j];
+      var img = SPR.body;
+      if (j === 0) img = SPR.head;
+      else if (j === segs.length - 1) img = SPR.tail;
+      ctx.drawImage(img, s.x, s.y);
+    }
+  }
+
+  for (i = 0; i < state.spiders.length; i++) {
+    ctx.drawImage(SPR.spider, state.spiders[i].x, state.spiders[i].y);
+  }
+
+  ctx.fillStyle = '#ffff00';
+  for (i = 0; i < state.bullets.length; i++) {
+    var b = state.bullets[i];
+    ctx.fillRect(b.x - 2, b.y, 4, 10);
+  }
+
+  if (state.over === 0) {
+    var p = state.player;
+    var blink = state.invuln > 0 && Math.floor(state.frame / 4) % 2 === 0;
+    if (!blink) {
+      var pimg = state.fireCd > 4 ? SPR.blaster1 : SPR.blaster0;
+      ctx.drawImage(pimg, p.x, p.y);
+    }
+  }
+
+  if (state.flash > 0) {
+    ctx.globalAlpha = state.flash / 18 * 0.5;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 640, 480);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.font = '16px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('SCORE ' + state.score, 8, 20);
+  ctx.fillText('WAVE ' + state.wave, 240, 20);
+  ctx.fillText('LIVES', 400, 20);
+  for (i = 0; i < state.lives; i++) {
+    ctx.fillStyle = '#00ffff';
+    ctx.fillRect(470 + i * 20, 8, 12, 12);
+  }
+
+  if (state.over) {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '16px monospace';
+    ctx.fillText('GAME OVER', 264, 216);
+    ctx.fillText('PRESS R TO RESTART', 224, 248);
+  }
+}
+
+function reset() {
+  state.player.x = 296;
+  state.player.y = 400;
+  state.score = 0;
+  state.lives = 3;
+  state.wave = 1;
+  state.over = 0;
+  state.flash = 0;
+  state.invuln = 60;
+  state.stepTimer = 0;
+  state.fireCd = 0;
+  state.spiderTimer = 0;
+  state.frame = 0;
+  state.fired = 0;
+  state.chains.length = 0;
+  state.shrooms.length = 0;
+  state.spiders.length = 0;
+  state.bullets.length = 0;
+  scatterShrooms(30);
+  spawnChain();
+}
+
+function onKey(e, down) {
+  var k = e.keyCode || 0;
+  var key = e.key || '';
+  var code = e.code || '';
+  if (k === 27 || key === 'Escape' || code === 'Escape') return;
+  if (k === 37 || key === 'ArrowLeft' || code === 'ArrowLeft') keys.l = down;
+  if (k === 39 || key === 'ArrowRight' || code === 'ArrowRight') keys.r = down;
+  if (k === 38 || key === 'ArrowUp' || code === 'ArrowUp') keys.u = down;
+  if (k === 40 || key === 'ArrowDown' || code === 'ArrowDown') keys.d = down;
+  if (k === 32 || key === ' ' || code === 'Space') {
+    keys.f = down;
+    if (down && e.preventDefault) e.preventDefault();
+  }
+  if (down && (k === 82 || key === 'r' || key === 'R' || code === 'KeyR')) reset();
+  if (down && (k === 13 || key === 'Enter' || code === 'Enter') && state.over) reset();
+}
+
+window.addEventListener('keydown', function(e) { onKey(e, 1); });
+window.addEventListener('keyup', function(e) { onKey(e, 0); });
+
+function frame() {
+  update();
+  draw();
+  requestAnimationFrame(frame);
+}
+
+reset();
+window.state = state;
+window.game = {reset: reset};
+requestAnimationFrame(frame);
+</script>
+</body></html>

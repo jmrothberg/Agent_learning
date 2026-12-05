@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor District</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:radial-gradient(1200px 800px at 30% 0%, #16233a 0%, #0a1120 60%, #070c16 100%);
+    color:#e7ecff; font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:flex; gap:14px; align-items:center; justify-content:center; padding:10px; box-sizing:border-box; }
+  canvas { background:#101a12; border-radius:14px; box-shadow:0 18px 60px #000a, 0 0 0 1px #2a3a52 inset;
+    max-width:calc(100vw - 300px); max-height:94vh; touch-action:none; display:block; cursor:crosshair; }
+  #panel { width:262px; flex:0 0 262px; align-self:center; max-height:94vh; overflow:auto;
+    background:linear-gradient(180deg,#182436,#111a28); border:1px solid #26364d; border-radius:14px;
+    padding:14px 14px 12px; box-shadow:0 18px 50px #0009; box-sizing:border-box; }
+  #panel h1 { margin:0 0 2px; font-size:17px; letter-spacing:.4px; color:#ffd98a; }
+  .obj { margin:0 0 10px; font-size:11.5px; color:#9fb2cc; line-height:1.35; }
+  .obj b { color:#ffe6b0; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:10px; }
+  .stats > div { background:#0e1725; border:1px solid #22314a; border-radius:8px; padding:5px 7px; }
+  .stats span { display:block; font-size:9.5px; text-transform:uppercase; letter-spacing:.7px; color:#7f93ae; }
+  .stats b { font-size:14px; color:#eaf2ff; font-variant-numeric:tabular-nums; }
+  .demand { margin-bottom:10px; }
+  .drow { display:flex; align-items:center; gap:7px; margin-bottom:5px; font-size:10.5px; color:#9fb2cc; }
+  .drow > span { width:66px; flex:0 0 66px; }
+  .bar { flex:1; height:8px; background:#0b1420; border-radius:5px; overflow:hidden; border:1px solid #1e2c42; }
+  .bar i { display:block; height:100%; width:0%; border-radius:4px; transition:width .25s ease; }
+  #d-res { background:linear-gradient(90deg,#3fbf6a,#8ce8a5); }
+  #d-com { background:linear-gradient(90deg,#3d8bff,#8fc4ff); }
+  #d-ind { background:linear-gradient(90deg,#e0a02a,#ffd77a); }
+  .tools { display:grid; grid-template-columns:1fr; gap:5px; margin-bottom:8px; }
+  .tool { display:flex; align-items:center; gap:8px; text-align:left; background:#132033; color:#dbe7f7;
+    border:1px solid #26364d; border-radius:9px; padding:7px 9px; font-size:12.5px; cursor:pointer; transition:.12s; }
+  .tool:hover { background:#1b2c45; border-color:#3a5378; }
+  .tool.active { background:linear-gradient(90deg,#2b62b8,#3b7fe0); border-color:#5b9bff; color:#fff; box-shadow:0 0 0 1px #6aa8ff55; }
+  .tool .k { display:inline-grid; place-items:center; width:17px; height:17px; border-radius:5px;
+    background:#0b1420; border:1px solid #2b3d58; font-size:10px; color:#9fb2cc; }
+  .tool.active .k { background:#0d2murky; }
+  .tool.active .k { background:#123; border-color:#7fb4ff; color:#cfe4ff; }
+  .tool em { margin-left:auto; font-style:normal; font-size:11px; color:#8fa6c2; }
+  .tool.active em { color:#dbeaff; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .row button { background:#1a2740; color:#cfe0f5; border:1px solid #2b3d58; border-radius:8px;
+    padding:7px 6px; font-size:11.5px; cursor:pointer; }
+  .row button:hover { background:#243553; }
+  #btn-new { grid-column:1 / -1; }
+  .tileinfo { margin-top:9px; font-size:10.5px; color:#8ea3bf; background:#0b1420; border:1px solid #1e2c42;
+    border-radius:8px; padding:6px 8px; min-height:30px; }
+  #help { position:fixed; left:12px; bottom:12px; max-width:430px; z-index:20; pointer-events:none;
+    font-size:14px; color:#eaf2ff;
+    background:rgba(9,16,26,.90); border:1px solid #3a5378; border-radius:12px; padding:11px 14px;
+    box-shadow:0 10px 30px #000a, 0 0 0 1px #0008 inset; backdrop-filter:blur(6px); }
+  #help .hint-line { font-size:14px; line-height:1.5; color:#eaf2ff; text-shadow:0 1px 2px #000; }
+  #help .hint-line b { color:#ffd98a; }
+  #help-details { margin-top:9px; padding-top:8px; border-top:1px solid #2b3d58; }
+  #help h2 { margin:0 0 6px; font-size:13px; color:#ffd98a; letter-spacing:.5px; text-transform:uppercase; }
+  #help ul { margin:0; padding-left:16px; font-size:14px; color:#dbe7f7; line-height:1.6; }
+  #help b { color:#ffe6b0; }
+</style></head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="720" height="640"></canvas>
+  <aside id="panel">
+    <h1>Harbor District</h1>
+    <p class="obj">Objective: grow to <b>500 residents</b> and hold <b>$5,000</b>. Pick a tool, then click the map.</p>
+    <div class="stats">
+      <div><span>Money</span><b id="s-money">$0</b></div>
+      <div><span>Population</span><b id="s-pop">0</b></div>
+      <div><span>Jobs</span><b id="s-jobs">0</b></div>
+      <div><span>Income / tick</span><b id="s-income">$0</b></div>
+    </div>
+    <div class="demand">
+      <div class="drow"><span>Residential</span><div class="bar"><i id="d-res"></i></div></div>
+      <div class="drow"><span>Commercial</span><div class="bar"><i id="d-com"></i></div></div>
+      <div class="drow"><span>Industrial</span><div class="bar"><i id="d-ind"></i></div></div>
+    </div>
+    <div class="tools">
+      <button class="tool active" data-tool="road"><span class="k">1</span> Road <em>$10</em></button>
+      <button class="tool" data-tool="res"><span class="k">2</span> Residential <em>$100</em></button>
+      <button class="tool" data-tool="com"><span class="k">3</span> Commercial <em>$150</em></button>
+      <button class="tool" data-tool="ind"><span class="k">4</span> Industrial <em>$200</em></button>
+      <button class="tool" data-tool="bulldoze"><span class="k">5</span> Bulldoze <em>free</em></button>
+    </div>
+    <div class="row">
+      <button id="btn-pause">Pause (Space)</button>
+      <button id="btn-help">Controls (H)</button>
+      <button id="btn-new">New City (N)</button>
+    </div>
+    <div id="tileinfo" class="tileinfo">Hover a tile for details</div>
+  </aside>
+</div>
+<div id="help" data-controls-hint>
+  <div class="hint-line"><b>1</b> Road · <b>2</b> Res · <b>3</b> Com · <b>4</b> Ind · <b>5</b> Bulldoze &nbsp;|&nbsp; <b>Click/drag</b> to build · <b>Space</b> pause · <b>H</b> help</div>
+  <div id="help-details" data-help-panel>
+    <h2>Harbor District — Controls</h2>
+    <ul>
+      <li><b>1</b> Road · <b>2</b> Residential · <b>3</b> Commercial · <b>4</b> Industrial · <b>5</b>/<b>X</b> Bulldoze</li>
+      <li><b>Click</b> or <b>drag</b> on the map to build with the selected tool</li>
+      <li><b>Space</b> pause · <b>H</b> toggle this panel · <b>N</b> new city</li>
+      <li>Zones only grow when a <b>road</b> is within 2 tiles <i>and</i> there is demand for that zone.</li>
+    </ul>
+  </div>
+</div>
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById('c');
+const ctx = cvs.getContext('2d');
+const W = 720, H = 640, TILE = 40, COLS = 18, ROWS = 16;
+const TICK = 1.2;
+
+/* ---------------- assets ---------------- */
+const PATHS = {
+  tile_grass: './game_assets/tile_grass.png',
+  tile_road:  './game_assets/tile_road.png',
+  bld_res:    './game_assets/bld_res.png',
+  bld_com:    './game_assets/bld_com.png',
+  bld_ind:    './game_assets/bld_ind.png'
+};
+const ASSETS = {};
+let _assetsReady = false;
+const _spriteCache = {};
+
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0; let ties = [];
+      for (const n of names) { const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; } else if (sc === best && sc > 0) ties.push(n); }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) {
+        const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || [];
+        let tb = -1, tbHit = ties[0];
+        for (const n of ties) { const nn = norm(n); let sc2 = 0;
+          for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+          if (sc2 > tb) { tb = sc2; tbHit = n; } }
+        hit = tbHit;
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ['place', './game_sounds/place.ogg', false],
+    ['coin',  './game_sounds/coin.ogg',  false],
+    ['error', './game_sounds/error.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop;
+    if (name === 'music') a.volume = 0.35;
+    if (name === 'coin') a.volume = 0.28;
+    if (name === 'place') a.volume = 0.5;
+    if (name === 'error') a.volume = 0.35;
+    SOUNDS[name] = a;
+  }
+}
+function play(name) {
+  const base = SOUNDS[name]; if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode(); inst.volume = base.volume; inst.play().catch(()=>{});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+}
+window.addEventListener('keydown', _startAudio, { once: true });
+window.addEventListener('pointerdown', _startAudio, { once: true });
+
+/* ---------------- canvas sizing ---------------- */
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+
+/* ---------------- state ---------------- */
+const COSTS = { road: 10, res: 100, com: 150, ind: 200, bulldoze: 0 };
+const START_MONEY = 2000;
+const ZONE_NAME = { res: 'Residential', com: 'Commercial', ind: 'Industrial' };
+const ZONE_KEY  = { res: 'bld_res', com: 'bld_com', ind: 'bld_ind' };
+const ZONE_HALO = { res: 'rgba(70,200,120,0.20)', com: 'rgba(70,140,255,0.20)', ind: 'rgba(235,165,55,0.20)' };
+
+const state = {
+  tiles: [], money: START_MONEY, startMoney: START_MONEY, roadCount: 0, population: 0, jobs: 0, income: 0,
+  demand: { res: 0, com: 0, ind: 0 },
+  ticks: 0, tickAccum: 0, t: 0, tool: 'road', paused: false,
+  hover: null, particles: [], helpOpen: true,
+  goalPop: 500, goalMoney: 5000, won: false
+};
+
+function reset() {
+  state.tiles = [];
+  for (let r = 0; r < ROWS; r++) {
+    const row = [];
+    for (let c = 0; c < COLS; c++) row.push({ type: 'grass', level: 0, growth: 0, reason: '' });
+    state.tiles.push(row);
+  }
+  state.money = START_MONEY;
+  state.startMoney = START_MONEY;
+  state.roadCount = 0;
+  state.population = 0; state.jobs = 0; state.income = 0;
+  state.demand = { res: 0, com: 0, ind: 0 };
+  state.ticks = 0; state.tickAccum = 0; state.t = 0;
+  state.tool = 'road'; state.paused = false;
+  state.particles = []; state.hover = null; state.won = false;
+  recompute();
+  syncToolButtons();
+  updatePauseBtn();
+}
+
+/* ---------------- economy ---------------- */
+function recompute() {
+  let popCap = 0, jobsCom = 0, jobsInd = 0, income = 0;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type === 'res') { popCap += t.level * 10; income += t.level * 2; }
+      else if (t.type === 'com') { jobsCom += t.level * 6; income += t.level * 3; }
+      else if (t.type === 'ind') { jobsInd += t.level * 8; income += t.level * 4; }
+    }
+  }
+  let roadCount = 0;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type === 'road') { roadCount++; t.mask = roadMask(r, c); }
+    }
+  }
+  state.roadCount = roadCount;
+  state.population = popCap;
+  state.jobs = jobsCom + jobsInd;
+  state.income = income;
+  state.demand.res = 12 + jobsCom + jobsInd - popCap;
+  state.demand.com = 6 + Math.round(popCap * 0.4) - jobsCom;
+  state.demand.ind = 6 + Math.round(popCap * 0.25) + Math.round(jobsCom * 0.5) - jobsInd;
+}
+
+function roadNear(r, c) {
+  for (let dr = -2; dr <= 2; dr++) {
+    for (let dc = -2; dc <= 2; dc++) {
+      if (Math.abs(dr) + Math.abs(dc) > 2) continue;
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || rr >= ROWS || cc < 0 || cc >= COLS) continue;
+      if (state.tiles[rr][cc].type === 'road') return true;
+    }
+  }
+  return false;
+}
+
+function tick() {
+  state.ticks++;
+  recompute();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type !== 'res' && t.type !== 'com' && t.type !== 'ind') continue;
+      const d = state.demand[t.type];
+      if (!roadNear(r, c)) { t.reason = 'No road access'; t.growth = Math.max(0, t.growth - 1); }
+      else if (d <= 0) { t.reason = 'No demand'; }
+      else { t.reason = ''; t.growth++; }
+      t.level = 1 + (t.growth >= 4 ? 1 : 0) + (t.growth >= 12 ? 1 : 0);
+    }
+  }
+  recompute();
+  if (state.income > 0) {
+    state.money += state.income;
+    if (state.ticks % 3 === 0) play('coin');
+  }
+  state.money = Math.round(state.money);
+  if (!state.won && state.population >= state.goalPop && state.money >= state.goalMoney) state.won = true;
+}
+
+/* ---------------- placement ---------------- */
+let lastErrAt = 0;
+function errBuzz() {
+  const now = performance.now();
+  if (now - lastErrAt > 180) { lastErrAt = now; play('error'); }
+}
+
+function tryPlace(row, col) {
+  if (row < 0 || row >= ROWS || col < 0 || col >= COLS) return false;
+  const t = state.tiles[row][col];
+  const tool = state.tool;
+  if (tool === 'bulldoze') {
+    if (t.type === 'grass') return false;
+    state.tiles[row][col] = { type: 'grass', level: 0, growth: 0, reason: '' };
+    play('place'); recompute(); return true;
+  }
+  const cost = COSTS[tool];
+  if (cost === undefined) return false;
+  if (t.type !== 'grass') { errBuzz(); return false; }
+  if (state.money < cost) { errBuzz(); return false; }
+  state.money -= cost;
+  state.tiles[row][col] = { type: tool, level: tool === 'road' ? 0 : 1, growth: 0, reason: '' };
+  play('place');
+  recompute();
+  return true;
+}
+
+function selectTool(name) {
+  if (COSTS[name] === undefined) return;
+  state.tool = name;
+  syncToolButtons();
+}
+
+/* ---------------- DOM ---------------- */
+const el = {
+  money: document.getElementById('s-money'),
+  pop: document.getElementById('s-pop'),
+  jobs: document.getElementById('s-jobs'),
+  income: document.getElementById('s-income'),
+  dres: document.getElementById('d-res'),
+  dcom: document.getElementById('d-com'),
+  dind: document.getElementById('d-ind'),
+  tileinfo: document.getElementById('tileinfo'),
+  pause: document.getElementById('btn-pause'),
+  help: document.getElementById('help')
+};
+const toolBtns = Array.from(document.querySelectorAll('.tool'));
+
+function syncToolButtons() {
+  for (const b of toolBtns) b.classList.toggle('active', b.dataset.tool === state.tool);
+}
+function updatePauseBtn() {
+  el.pause.textContent = state.paused ? 'Resume (Space)' : 'Pause (Space)';
+}
+function toggleHelp() {
+  state.helpOpen = !state.helpOpen;
+  const d = document.getElementById('help-details');
+  if (d) d.style.display = state.helpOpen ? 'block' : 'none';
+}
+
+for (const b of toolBtns) {
+  b.addEventListener('click', () => selectTool(b.dataset.tool));
+}
+el.pause.addEventListener('click', () => { state.paused = !state.paused; updatePauseBtn(); });
+document.getElementById('btn-help').addEventListener('click', toggleHelp);
+document.getElementById('btn-new').addEventListener('click', reset);
+
+function updatePanel() {
+  el.money.textContent = '$' + Math.round(state.money);
+  el.pop.textContent = state.population;
+  el.jobs.textContent = state.jobs;
+  el.income.textContent = '$' + state.income;
+  const pct = d => Math.max(0, Math.min(100, Math.round(d / 20 * 100)));
+  el.dres.style.width = pct(state.demand.res) + '%';
+  el.dcom.style.width = pct(state.demand.com) + '%';
+  el.dind.style.width = pct(state.demand.ind) + '%';
+  if (state.hover) {
+    const t = state.tiles[state.hover.row][state.hover.col];
+    if (t.type === 'grass') el.tileinfo.textContent = 'Tile ' + state.hover.col + ',' + state.hover.row + ' — empty grass';
+    else if (t.type === 'road') el.tileinfo.textContent = 'Tile ' + state.hover.col + ',' + state.hover.row + ' — road';
+    else el.tileinfo.textContent = ZONE_NAME[t.type] + ' · level ' + t.level + ' · ' + (t.reason ? '⚠ ' + t.reason : 'growing');
+  } else {
+    el.tileinfo.textContent = 'Hover a tile for details';
+  }
+}
+
+/* ---------------- input ---------------- */
+let dragging = false, dragKey = '';
+
+function toTile(e) {
+  const r = cvs.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (W / r.width);
+  const y = (e.clientY - r.top) * (H / r.height);
+  const c = Math.floor(x / TILE), row = Math.floor(y / TILE);
+  if (c < 0 || c >= COLS || row < 0 || row >= ROWS) return null;
+  return { row: row, col: c };
+}
+
+cvs.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  try { cvs.setPointerCapture(e.pointerId); } catch (err) {}
+  dragging = true; dragKey = '';
+  const t = toTile(e);
+  if (t) {
+    state.hover = t;
+    dragKey = t.row + ',' + t.col;
+    tryPlace(t.row, t.col);
+  }
+});
+cvs.addEventListener('pointermove', e => {
+  const t = toTile(e);
+  state.hover = t;
+  if (dragging && t) {
+    const k = t.row + ',' + t.col;
+    if (k !== dragKey) { dragKey = k; tryPlace(t.row, t.col); }
+  }
+});
+window.addEventListener('pointerup', () => { dragging = false; dragKey = ''; });
+cvs.addEventListener('pointerleave', () => { state.hover = null; });
+
+window.addEventListener('keydown', e => {
+  const code = e.code;
+  if (code === 'Digit1' || code === 'Numpad1') selectTool('road');
+  else if (code === 'Digit2' || code === 'Numpad2') selectTool('res');
+  else if (code === 'Digit3' || code === 'Numpad3') selectTool('com');
+  else if (code === 'Digit4' || code === 'Numpad4') selectTool('ind');
+  else if (code === 'Digit5' || code === 'Numpad5' || code === 'KeyX') selectTool('bulldoze');
+  else if (code === 'KeyH') toggleHelp();
+  else if (code === 'KeyN') reset();
+  else if (code === 'Space' || code === 'KeyP') { state.paused = !state.paused; updatePauseBtn(); e.preventDefault(); }
+});
+
+/* ---------------- update ---------------- */
+function updateParticles(dt) {
+  const ps = state.particles;
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    if (p.life <= 0) ps.splice(i, 1);
+  }
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type === 'ind' && Math.random() < 0.035 && ps.length < 90) {
+        ps.push({
+          x: c * TILE + TILE * 0.5 + (Math.random() - 0.5) * 12,
+          y: r * TILE + TILE * 0.28,
+          vx: (Math.random() - 0.5) * 10,
+          vy: -14 - Math.random() * 12,
+          life: 1.5, max: 1.5, rad: 2 + Math.random() * 3
+        });
+      }
+    }
+  }
+}
+
+function update(dt) {
+  state.t += dt;
+  if (!state.paused) {
+    state.tickAccum += dt;
+    let guard = 0;
+    while (state.tickAccum >= TICK && guard < 5) { state.tickAccum -= TICK; tick(); guard++; }
+  }
+  updateParticles(dt);
+}
+
+/* ---------------- draw ---------------- */
+function drawImg(key, x, y, w, h, fb) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, x, y, w, h);
+    return true;
+  }
+  ctx.fillStyle = fb || '#f0f';
+  ctx.fillRect(x, y, w, h);
+  return false;
+}
+
+let vignette = null;
+function makeVignette() {
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.34, W / 2, H / 2, Math.max(W, H) * 0.78);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(3,8,16,0.42)');
+  vignette = g;
+}
+
+function isRoad(r, c) {
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return false;
+  return state.tiles[r][c].type === 'road';
+}
+function roadMask(r, c) {
+  let m = 0;
+  if (isRoad(r - 1, c)) m |= 1; // N
+  if (isRoad(r, c + 1)) m |= 2; // E
+  if (isRoad(r + 1, c)) m |= 4; // S
+  if (isRoad(r, c - 1)) m |= 8; // W
+  return m;
+}
+function dashLine(x0, y0, x1, y1, axis) {
+  const period = 14, dash = 8;
+  ctx.beginPath();
+  if (axis === 'h') {
+    const y = y0, lo = Math.min(x0, x1), hi = Math.max(x0, x1);
+    let x = Math.floor(lo / period) * period;
+    while (x < hi) {
+      const a = Math.max(x, lo), b = Math.min(x + dash, hi);
+      if (b > a) { ctx.moveTo(a, y); ctx.lineTo(b, y); }
+      x += period;
+    }
+  } else {
+    const x = x0, lo = Math.min(y0, y1), hi = Math.max(y0, y1);
+    let y = Math.floor(lo / period) * period;
+    while (y < hi) {
+      const a = Math.max(y, lo), b = Math.min(y + dash, hi);
+      if (b > a) { ctx.moveTo(x, a); ctx.lineTo(x, b); }
+      y += period;
+    }
+  }
+  ctx.stroke();
+}
+function drawRoads() {
+  const ASPHALT = '#3c424a';
+  /* continuous asphalt base + faint generated surface texture */
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (state.tiles[r][c].type !== 'road') continue;
+      const x = c * TILE, y = r * TILE;
+      ctx.fillStyle = ASPHALT;
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.globalAlpha = 0.10;
+      drawImg('tile_road', x, y, TILE, TILE, ASPHALT);
+      ctx.globalAlpha = 1;
+    }
+  }
+  /* depth band + curbs only on unconnected edges */
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (state.tiles[r][c].type !== 'road') continue;
+      const x = c * TILE, y = r * TILE, m = roadMask(r, c);
+      ctx.fillStyle = 'rgba(255,255,255,0.035)';
+      ctx.fillRect(x + 4, y + 4, TILE - 8, TILE - 8);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      if (!(m & 1)) ctx.fillRect(x, y, TILE, 3);
+      if (!(m & 4)) ctx.fillRect(x, y + TILE - 3, TILE, 3);
+      if (!(m & 8)) ctx.fillRect(x, y, 3, TILE);
+      if (!(m & 2)) ctx.fillRect(x + TILE - 3, y, 3, TILE);
+    }
+  }
+  /* center lines run ALONG the road, bends read as L, junctions as a dot */
+  ctx.strokeStyle = 'rgba(242,214,120,0.92)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'butt';
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (state.tiles[r][c].type !== 'road') continue;
+      const m = roadMask(r, c);
+      const cx = c * TILE + TILE / 2, cy = r * TILE + TILE / 2;
+      const conn = (m & 1 ? 1 : 0) + (m & 2 ? 1 : 0) + (m & 4 ? 1 : 0) + (m & 8 ? 1 : 0);
+      if (conn >= 3) {
+        ctx.fillStyle = 'rgba(242,214,120,0.92)';
+        ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
+        continue;
+      }
+      if (conn === 0) continue;
+      if (m & 1) dashLine(cx, cy, cx, cy - TILE / 2, 'v');
+      if (m & 4) dashLine(cx, cy, cx, cy + TILE / 2, 'v');
+      if (m & 8) dashLine(cx, cy, cx - TILE / 2, cy, 'h');
+      if (m & 2) dashLine(cx, cy, cx + TILE / 2, cy, 'h');
+    }
+  }
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  /* ground */
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      drawImg('tile_grass', c * TILE, r * TILE, TILE, TILE, '#5f9440');
+    }
+  }
+
+  /* grid (drawn under roads so asphalt stays seamless) */
+  ctx.strokeStyle = 'rgba(0,0,0,0.05)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let c = 0; c <= COLS; c++) { ctx.moveTo(c * TILE + 0.5, 0); ctx.lineTo(c * TILE + 0.5, H); }
+  for (let r = 0; r <= ROWS; r++) { ctx.moveTo(0, r * TILE + 0.5); ctx.lineTo(W, r * TILE + 0.5); }
+  ctx.stroke();
+
+  /* roads — continuous, mask-driven */
+  drawRoads();
+
+  /* district halos */
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type === 'res' || t.type === 'com' || t.type === 'ind') {
+        ctx.fillStyle = ZONE_HALO[t.type];
+        ctx.beginPath();
+        ctx.arc(c * TILE + TILE / 2, r * TILE + TILE / 2, TILE * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  /* buildings, painted top-to-bottom for depth */
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = state.tiles[r][c];
+      if (t.type !== 'res' && t.type !== 'com' && t.type !== 'ind') continue;
+      const cx = c * TILE + TILE / 2, cy = r * TILE + TILE / 2;
+      const sz = 28 + t.level * 5;
+      ctx.save();
+      /* ground-contact patch ties building into the neighborhood */
+      ctx.fillStyle = ZONE_HALO[t.type];
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + sz * 0.30, sz * 0.56, sz * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      /* soft radial drop shadow */
+      const sh = ctx.createRadialGradient(cx + 2, cy + sz * 0.34, 1, cx + 2, cy + sz * 0.34, sz * 0.5);
+      sh.addColorStop(0, 'rgba(0,0,0,0.34)');
+      sh.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = sh;
+      ctx.beginPath();
+      ctx.ellipse(cx + 2, cy + sz * 0.34, sz * 0.5, sz * 0.24, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      drawImg(ZONE_KEY[t.type], cx - sz / 2, cy - sz / 2, sz, sz,
+        t.type === 'res' ? '#c05a4a' : t.type === 'com' ? '#4a7ac0' : '#8a8f96');
+
+      /* level pips */
+      if (t.level > 1) {
+        for (let i = 0; i < t.level - 1; i++) {
+          ctx.fillStyle = '#ffe9a8';
+          ctx.fillRect(c * TILE + 4 + i * 5, r * TILE + TILE - 7, 3, 3);
+        }
+      }
+      /* blocked marker */
+      if (t.reason) {
+        ctx.fillStyle = 'rgba(220,60,60,0.92)';
+        ctx.beginPath();
+        ctx.arc(c * TILE + TILE - 8, r * TILE + 8, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('!', c * TILE + TILE - 8, r * TILE + 11);
+        ctx.textAlign = 'left';
+      }
+    }
+  }
+
+  /* smoke */
+  for (const p of state.particles) {
+    const a = Math.max(0, p.life / p.max);
+    ctx.fillStyle = 'rgba(210,215,225,' + (a * 0.45).toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.rad * (1.4 - a * 0.4), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* (grid drawn under roads) */
+
+  /* hover ghost */
+  if (state.hover) {
+    const row = state.hover.row, col = state.hover.col;
+    const t = state.tiles[row][col];
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(col * TILE + 1, row * TILE + 1, TILE - 2, TILE - 2);
+    if (state.tool !== 'bulldoze' && t.type === 'grass') {
+      ctx.globalAlpha = 0.55;
+      if (state.tool === 'road') {
+        ctx.fillStyle = '#3c424a';
+        ctx.fillRect(col * TILE, row * TILE, TILE, TILE);
+      } else {
+        const key = state.tool === 'res' ? 'bld_res'
+                  : state.tool === 'com' ? 'bld_com' : 'bld_ind';
+        drawImg(key, col * TILE, row * TILE, TILE, TILE, 'rgba(255,255,255,0.3)');
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  /* vignette */
+  if (!vignette) makeVignette();
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, W, H);
+
+  /* slow ambient light sweep — keeps the harbor alive between ticks */
+  const sweep = ((state.t * 55) % (W + 520)) - 260;
+  const g2 = ctx.createLinearGradient(sweep - 170, 0, sweep + 170, 0);
+  g2.addColorStop(0, 'rgba(255,255,255,0)');
+  g2.addColorStop(0.5, 'rgba(255,248,224,0.055)');
+  g2.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, 0, W, H);
+
+  /* paused / won banners */
+  if (state.paused) {
+    ctx.fillStyle = 'rgba(6,12,22,0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px system-ui,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', W / 2, H / 2);
+    ctx.font = '13px system-ui,sans-serif';
+    ctx.fillStyle = '#a8bcd6';
+    ctx.fillText('Press Space to resume', W / 2, H / 2 + 26);
+    ctx.textAlign = 'left';
+  }
+  if (state.won) {
+    ctx.fillStyle = 'rgba(255,214,120,0.94)';
+    ctx.fillRect(0, 0, W, 34);
+    ctx.fillStyle = '#1a1206';
+    ctx.font = 'bold 15px system-ui,sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('HARBOR DISTRICT IS THRIVING — 500 residents and $5,000 reached!', W / 2, 23);
+    ctx.textAlign = 'left';
+  }
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+let panelAcc = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+    panelAcc += dt;
+    if (panelAcc > 0.1) { panelAcc = 0; updatePanel(); }
+  } catch (err) {
+    console.error('game crashed:', err);
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- starter neighborhood ---------------- */
+function seedStarter() {
+  const put = (r, c, type, lvl) => { state.tiles[r][c] = { type: type, level: lvl || 0, growth: 0, reason: '' }; };
+  /* main avenue (horizontal) + cross street (vertical) form a visible junction */
+  for (let c = 3; c <= 14; c++) put(8, c, 'road');
+  for (let r = 5; r <= 11; r++) put(r, 8, 'road');
+  /* residential (green) NW + SW */
+  put(7, 5, 'res', 1); put(7, 6, 'res', 1); put(6, 6, 'res', 1);
+  put(9, 5, 'res', 1); put(9, 6, 'res', 1);
+  /* commercial (blue) NE */
+  put(7, 10, 'com', 1); put(7, 11, 'com', 1); put(6, 10, 'com', 1);
+  /* industrial (amber) SE */
+  put(9, 10, 'ind', 1); put(9, 11, 'ind', 1); put(10, 10, 'ind', 1);
+  recompute();
+}
+
+/* ---------------- boot ---------------- */
+fit();
+addEventListener('resize', fit);
+reset();
+seedStarter();
+updatePanel();
+window.state = state;
+window.game = { reset: reset, tryPlace: tryPlace, selectTool: selectTool, tick: tick, toggleHelp: toggleHelp, state: state };
+window.placeTile = function (row, col, type) {
+  const prev = state.tool; state.tool = type;
+  const ok = tryPlace(row, col);
+  state.tool = prev;
+  return ok;
+};
+requestAnimationFrame(frame);
+loadAssets();
+loadSounds();
+})();
+</script>
+</body></html>

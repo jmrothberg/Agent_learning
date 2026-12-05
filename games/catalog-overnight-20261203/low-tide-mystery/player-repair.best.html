@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Low Tide Mystery</title>
+<style>
+  html,body{margin:0;background:#0a1420;overflow:hidden;font-family:Georgia,serif;}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;}
+  canvas{display:block;border-radius:8px;max-width:98vw;max-height:96vh;
+    box-shadow:0 20px 70px rgba(0,0,0,.8),0 0 0 1px #2a3550;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
+<script>
+(function(){
+"use strict";
+
+var cvs = document.getElementById('c');
+var ctx = cvs.getContext('2d');
+var W = 960, H = 540;
+
+/* ---------------- audio ---------------- */
+var SOUNDS = {};
+function loadSounds(){
+  var entries = [
+    ['click','./game_sounds/click.ogg',false],
+    ['pickup','./game_sounds/pickup.ogg',false],
+    ['step','./game_sounds/step.ogg',false],
+    ['solve','./game_sounds/solve.ogg',false],
+    ['music','./game_sounds/music.ogg',true]
+  ];
+  for(var i=0;i<entries.length;i++){
+    try{
+      var a = new Audio(entries[i][1]);
+      a.loop = entries[i][2];
+      a.preload = 'auto';
+      SOUNDS[entries[i][0]] = a;
+    }catch(e){}
+  }
+}
+loadSounds();
+function play(name){
+  var base = SOUNDS[name];
+  if(!base) return;
+  try{
+    if(base.loop){ base.play().catch(function(){}); return; }
+    var inst = base.cloneNode();
+    inst.volume = 0.5;
+    inst.play().catch(function(){});
+  }catch(e){}
+}
+var _audioStarted = false;
+function _startAudio(){
+  if(_audioStarted) return;
+  _audioStarted = true;
+  if(SOUNDS.music){ try{ SOUNDS.music.play().catch(function(){}); }catch(e){} }
+}
+window.addEventListener('keydown', _startAudio, {once:true});
+window.addEventListener('pointerdown', _startAudio, {once:true});
+
+/* ---------------- assets ---------------- */
+var PATHS = {
+  'bg_beach':'./game_assets/bg_beach.png',
+  'bg_cave':'./game_assets/bg_cave.png',
+  'bg_lighthouse':'./game_assets/bg_lighthouse.png',
+  'bg_harbor':'./game_assets/bg_harbor.png',
+  'player_idle':'./game_assets/player_idle.png',
+  'player_walk':'./game_assets/player_walk.png',
+  'npc_keeper_idle':'./game_assets/npc_keeper_idle.png',
+  'npc_keeper_talk':'./game_assets/npc_keeper_talk.png',
+  'item_crowbar':'./game_assets/item_crowbar.png',
+  'item_rope':'./game_assets/item_rope.png',
+  'item_lantern':'./game_assets/item_lantern.png',
+  'item_key':'./game_assets/item_key.png',
+  'prop_crate':'./game_assets/prop_crate.png',
+  'prop_crate_open':'./game_assets/prop_crate_open.png',
+  'prop_ledge':'./game_assets/prop_ledge.png',
+  'prop_lanternpost':'./game_assets/prop_lanternpost.png',
+  'prop_chest':'./game_assets/prop_chest.png',
+  'prop_chest_open':'./game_assets/prop_chest_open.png',
+  'prop_sign':'./game_assets/prop_sign.png'
+};
+var ASSETS = {};
+var _assetsReady = false;
+var _spriteCache = {};
+function loadAssets(){
+  var names = Object.keys(PATHS);
+  var done = 0;
+  for(var i=0;i<names.length;i++){
+    (function(name){
+      var img = new Image();
+      img.onload = function(){ done++; if(done>=names.length){ _assetsReady = true; window._assetsReady = true; } };
+      img.onerror = function(){ done++; if(done>=names.length){ _assetsReady = true; window._assetsReady = true; } };
+      img.src = PATHS[name];
+      ASSETS[name] = img;
+    })(names[i]);
+  }
+}
+function sprite(key){
+  if(_spriteCache[key] !== undefined){
+    if(_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if(!img){
+    var norm = function(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); };
+    var want = norm(key);
+    var names = Object.keys(ASSETS);
+    var hit = null;
+    for(var i=0;i<names.length;i++){
+      if(norm(names[i]) === want){ hit = names[i]; break; }
+    }
+    if(!hit){
+      for(var j=0;j<names.length;j++){
+        if(norm(names[j]).indexOf(want) >= 0 || want.indexOf(norm(names[j])) >= 0){ hit = names[j]; break; }
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if(img) _spriteCache[key] = img;
+  else if(_assetsReady) _spriteCache[key] = null;
+  return img || null;
+}
+function drawSprite(key, x, y, w, h){
+  var img = sprite(key);
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.drawImage(img, x, y, w, h);
+    return true;
+  }
+  return false;
+}
+
+/* ---------------- state ---------------- */
+var state = {
+  scene: 'beach',
+  scenes: {},
+  inventory: [],
+  selectedItem: null,
+  player: {x: 200, y: 460, tx: 200, ty: 460, facing: 1, moving: false, bob: 0},
+  dialog: {open: false, lines: [], idx: 0},
+  help: {open: false},
+  intro: {active: true, t: 0},
+  flags: {},
+  hover: null,
+  frame: 0,
+  time: 0,
+  win: false,
+  objective: '',
+  stepsDone: 0,
+  stepsTotal: 6,
+  pickupFx: {t: 0, item: null, name: ''}
+};
+window.state = state;
+
+var ITEM_NAME = {crowbar:'Crowbar', rope:'Hemp Rope', lantern:'Brass Lantern', key:'Brass Key'};
+function easeOutBack(t){ var c = 1.70158; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); }
+function easeOutCubic(t){ return 1 - Math.pow(1 - t, 3); }
+
+var ITEM_ART = {
+  crowbar: 'item_crowbar',
+  rope: 'item_rope',
+  lantern: 'item_lantern',
+  key: 'item_key'
+};
+
+/* ---------------- helpers ---------------- */
+function say(lines){
+  state.dialog.open = true;
+  state.dialog.lines = lines;
+  state.dialog.idx = 0;
+}
+function giveItem(id){
+  if(state.inventory.indexOf(id) < 0){
+    state.inventory.push(id);
+    state.pickupFx = {t: 1.6, item: id, name: ITEM_NAME[id] || id};
+    play('pickup');
+  }
+}
+function goTo(sceneId){
+  state.scene = sceneId;
+  state.player.x = 150;
+  state.player.y = 460;
+  state.player.tx = 150;
+  state.player.ty = 460;
+  state.hover = null;
+  play('click');
+}
+
+/* ---------------- hotspot handlers ---------------- */
+function signClick(h){
+  say(["The sign reads: 'LOW TIDE ISLAND — population 3'.",
+       "'Mind the gap in the sea cave. Mind the keeper's mood.'"]);
+}
+function crowbarClick(h){
+  if(state.flags.crowbarTaken){ say(["Just sand where the crowbar was."]); return; }
+  state.flags.crowbarTaken = true;
+  var hs = state.scenes.beach.hotspots;
+  for(var i = 0; i < hs.length; i++){
+    if(hs[i].gives === 'item_crowbar') hs[i].taken = true;
+  }
+  if(h) h.taken = true;
+  giveItem('crowbar');
+  say(["You pick up a rusty crowbar.", "It's seen better days, but it'll pry."]);
+}
+function crateClick(h){
+  if(state.flags.crateOpen){
+    say(["The crate is already open.", "Nothing left but sawdust and salt."]);
+    return;
+  }
+  if(state.selectedItem === 'crowbar'){
+    state.flags.crateOpen = true;
+    h.art = 'prop_crate_open';
+    state.selectedItem = null;
+    giveItem('rope');
+    play('solve');
+    say(["You wedge the crowbar under the lid.", "CRACK! The crate pops open.",
+         "Inside: a coiled hemp rope."]);
+  } else {
+    say(["A sturdy wooden crate, nailed shut.", "You'd need something to pry it open."]);
+  }
+}
+function ledgeClick(h){
+  if(state.flags.crossedLedge){ say(["You've already crossed the gap."]); return; }
+  if(state.selectedItem === 'rope'){
+    state.flags.crossedLedge = true;
+    state.selectedItem = null;
+    play('solve');
+    say(["You tie the rope to a rock and toss it across.", "The gap is crossable now."]);
+  } else {
+    say(["A wide gap in the cave floor.", "Too far to jump. You'd need a rope."]);
+  }
+}
+function lanternClick(h){
+  if(!state.flags.crossedLedge){
+    say(["The lantern sits across the gap.", "You can't reach it yet."]);
+    return;
+  }
+  if(state.flags.lanternTaken){ say(["Nothing else on the ledge."]); return; }
+  state.flags.lanternTaken = true;
+  h.taken = true;
+  giveItem('lantern');
+  say(["You grab the brass lantern.", "It still has oil in it."]);
+}
+function lanternpostClick(h){
+  if(state.flags.lanternLit){ say(["The lantern burns steady."]); return; }
+  if(state.selectedItem === 'lantern'){
+    state.flags.lanternLit = true;
+    state.selectedItem = null;
+    play('solve');
+    say(["You hang the lantern on the iron post.", "Warm light fills the lighthouse."]);
+  } else {
+    say(["An empty iron lantern post.", "It needs a lantern."]);
+  }
+}
+function keeperClick(h){
+  if(!state.flags.lanternLit){
+    say(["The keeper squints in the gloom.", "'Too dark to talk. Light my lantern, would you?'"]);
+    return;
+  }
+  if(state.flags.keeperTalked){
+    say(["'The chest on the harbor dock,' the keeper says.",
+         "'The brass key opens it. Go on, then.'"]);
+    return;
+  }
+  state.flags.keeperTalked = true;
+  giveItem('key');
+  play('solve');
+  say(["'Ah, light at last!' the keeper beams.",
+       "'You'll be wanting this brass key.'",
+       "He presses it into your hand.",
+       "'The old chest on the harbor dock. It's yours.'"]);
+}
+function chestClick(h){
+  if(state.flags.chestOpen){ return; }
+  if(state.selectedItem === 'key'){
+    state.flags.chestOpen = true;
+    h.art = 'prop_chest_open';
+    state.selectedItem = null;
+    play('solve');
+    state.win = true;
+    say(["The brass key turns with a satisfying click.",
+         "The chest creaks open...",
+         "Inside: a note. 'You found the Low Tide Mystery.'"]);
+  } else {
+    say(["An old wooden chest with a brass lock.", "Locked tight."]);
+  }
+}
+
+/* ---------------- scenes ---------------- */
+state.scenes = {
+  beach: {
+    bg: 'bg_beach',
+    hotspots: [
+      {id:'sign', art:'prop_sign', x:80, y:300, w:120, h:160, on_click:signClick},
+      {id:'crowbar_head', art:null, x:340, y:340, w:70, h:130, gives:'item_crowbar', on_click:crowbarClick},
+      {id:'crowbar_handle', art:null, x:410, y:340, w:70, h:130, gives:'item_crowbar', on_click:crowbarClick},
+      {id:'crate', art:'prop_crate', x:680, y:320, w:160, h:160, on_click:crateClick},
+      {id:'to_cave', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('cave'); }},
+      {id:'to_harbor', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('harbor'); }}
+    ]
+  },
+  cave: {
+    bg: 'bg_cave',
+    hotspots: [
+      {id:'ledge', art:'prop_ledge', x:450, y:280, w:200, h:160, on_click:ledgeClick},
+      {id:'lantern', art:'item_lantern', x:720, y:340, w:100, h:100, on_click:lanternClick},
+      {id:'to_beach', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('beach'); }}
+    ]
+  },
+  lighthouse: {
+    bg: 'bg_lighthouse',
+    hotspots: [
+      {id:'lanternpost', art:'prop_lanternpost', x:400, y:200, w:120, h:180, on_click:lanternpostClick},
+      {id:'keeper', art:'npc_keeper_idle', x:650, y:260, w:140, h:200, on_click:keeperClick},
+      {id:'to_harbor', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('harbor'); }}
+    ]
+  },
+  harbor: {
+    bg: 'bg_harbor',
+    hotspots: [
+      {id:'chest', art:'prop_chest', x:450, y:320, w:160, h:160, on_click:chestClick},
+      {id:'to_beach', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('beach'); }},
+      {id:'to_lighthouse', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('lighthouse'); }}
+    ]
+  }
+};
+
+/* ---------------- objectives ---------------- */
+function getObjective(){
+  if(state.flags.chestOpen) return 'Mystery solved!';
+  if(!state.flags.crateOpen) return 'Something washed ashore. Search the beach.';
+  if(!state.flags.crossedLedge) return 'Cross the gap in the sea cave.';
+  if(!state.flags.lanternTaken) return 'Take the lantern from the cave.';
+  if(!state.flags.lanternLit) return 'Light the lantern at the lighthouse.';
+  if(!state.flags.keeperTalked) return 'Talk to the lighthouse keeper.';
+  return 'Open the chest on the harbor dock.';
+}
+
+/* ---------------- input ---------------- */
+var INV_Y = H - 64;
+var INV_SLOT = 60;
+var INV_X0 = 16;
+
+function advanceDialog(){
+  state.dialog.idx++;
+  if(state.dialog.idx >= state.dialog.lines.length){
+    state.dialog.open = false;
+    state.dialog.lines = [];
+    state.dialog.idx = 0;
+  }
+}
+function skipIntro(){
+  state.intro.active = false;
+  state.intro.t = 999;
+}
+function handleClick(cx, cy){
+  if(state.intro.active){ skipIntro(); return; }
+  if(state.help.open){ state.help.open = false; return; }
+  if(state.dialog.open){ advanceDialog(); return; }
+  if(state.win){ return; }
+
+  for(var i = 0; i < state.inventory.length; i++){
+    var sx = INV_X0 + i * INV_SLOT;
+    if(cx >= sx && cx <= sx + INV_SLOT - 6 && cy >= INV_Y && cy <= INV_Y + INV_SLOT - 6){
+      var item = state.inventory[i];
+      state.selectedItem = (state.selectedItem === item) ? null : item;
+      play('click');
+      return;
+    }
+  }
+
+  var scene = state.scenes[state.scene];
+  for(var k = scene.hotspots.length - 1; k >= 0; k--){
+    var h = scene.hotspots[k];
+    if(h.taken) continue;
+    if(cx >= h.x && cx <= h.x + h.w && cy >= h.y && cy <= h.y + h.h){
+      state.player.tx = Math.max(60, Math.min(W - 60, h.x + h.w / 2));
+      state.player.ty = Math.min(H - 80, h.y + h.h + 10);
+      h.on_click(h);
+      return;
+    }
+  }
+
+  state.player.tx = Math.max(60, Math.min(W - 60, cx));
+  state.player.ty = Math.max(380, Math.min(H - 80, cy));
+  play('step');
+}
+
+function interactNearest(){
+  var scene = state.scenes[state.scene];
+  var best = null, bestD = Infinity;
+  for(var i = 0; i < scene.hotspots.length; i++){
+    var h = scene.hotspots[i];
+    if(h.taken) continue;
+    var hx = h.x + h.w / 2;
+    var hy = h.y + h.h / 2;
+    var d = (hx - state.player.x) * (hx - state.player.x) + (hy - state.player.y) * (hy - state.player.y);
+    if(d < bestD){ bestD = d; best = h; }
+  }
+  if(best){
+    state.player.tx = Math.max(60, Math.min(W - 60, best.x + best.w / 2));
+    state.player.ty = Math.min(H - 80, best.y + best.h + 10);
+    best.on_click(best);
+  }
+}
+
+function canvasCoords(e){
+  var r = cvs.getBoundingClientRect();
+  var cx = (e.clientX - r.left) * (W / r.width);
+  var cy = (e.clientY - r.top) * (H / r.height);
+  return {x: cx, y: cy};
+}
+var _lastClick = 0;
+cvs.addEventListener('mousedown', function(e){
+  var now = performance.now();
+  if(now - _lastClick < 80) return;
+  _lastClick = now;
+  _startAudio();
+  var p = canvasCoords(e);
+  handleClick(p.x, p.y);
+});
+cvs.addEventListener('touchstart', function(e){
+  if(!e.touches || !e.touches[0]) return;
+  var now = performance.now();
+  if(now - _lastClick < 80) return;
+  _lastClick = now;
+  _startAudio();
+  var p = canvasCoords(e.touches[0]);
+  handleClick(p.x, p.y);
+}, {passive:true});
+cvs.addEventListener('pointerdown', function(e){
+  if(e.pointerType === 'touch') return;
+  var now = performance.now();
+  if(now - _lastClick < 80) return;
+  _lastClick = now;
+  _startAudio();
+  var p = canvasCoords(e);
+  handleClick(p.x, p.y);
+});
+
+cvs.addEventListener('mousemove', function(e){
+  if(state.intro.active || state.help.open || state.dialog.open || state.win){
+    state.hover = null;
+    cvs.style.cursor = 'default';
+    return;
+  }
+  var p = canvasCoords(e);
+  state.hover = null;
+  var scene = state.scenes[state.scene];
+  for(var i = scene.hotspots.length - 1; i >= 0; i--){
+    var h = scene.hotspots[i];
+    if(h.taken) continue;
+    if(p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h){
+      state.hover = h;
+      break;
+    }
+  }
+  cvs.style.cursor = state.hover ? 'pointer' : 'crosshair';
+});
+
+var keys = {};
+window.addEventListener('keydown', function(e){
+  keys[e.code] = true;
+  if(e.code === 'KeyE'){
+    if(state.intro.active){ skipIntro(); return; }
+    if(state.dialog.open){ advanceDialog(); return; }
+    if(!state.help.open && !state.win){ interactNearest(); }
+    return;
+  }
+  if(e.code === 'KeyH'){
+    if(state.intro.active){ skipIntro(); return; }
+    state.help.open = !state.help.open;
+    return;
+  }
+  if(e.code === 'KeyR'){
+    restart();
+    return;
+  }
+  if(state.intro.active && (e.code === 'Space' || e.code === 'Escape')){
+    skipIntro();
+    return;
+  }
+  if(e.code === 'Space' || e.code === 'Escape'){
+    if(state.dialog.open){ advanceDialog(); return; }
+    if(state.help.open){ state.help.open = false; return; }
+    if(state.win){ restart(); return; }
+  }
+});
+window.addEventListener('keyup', function(e){ keys[e.code] = false; });
+
+function restart(){
+  state.scene = 'beach';
+  state.inventory = [];
+  state.selectedItem = null;
+  state.player.x = 200;
+  state.player.y = 460;
+  state.player.tx = 200;
+  state.player.ty = 460;
+  state.player.facing = 1;
+  state.player.moving = false;
+  state.player.bob = 0;
+  state.dialog = {open: false, lines: [], idx: 0};
+  state.help = {open: false};
+  state.intro = {active: true, t: 0};
+  state.flags = {};
+  state.hover = null;
+  state.win = false;
+  state.scenes = {
+    beach: {
+      bg: 'bg_beach',
+      hotspots: [
+        {id:'sign', art:'prop_sign', x:80, y:300, w:120, h:160, on_click:signClick},
+        {id:'crowbar_head', art:null, x:340, y:340, w:70, h:130, gives:'item_crowbar', on_click:crowbarClick},
+        {id:'crowbar_handle', art:null, x:410, y:340, w:70, h:130, gives:'item_crowbar', on_click:crowbarClick},
+        {id:'crate', art:'prop_crate', x:680, y:320, w:160, h:160, on_click:crateClick},
+        {id:'to_cave', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('cave'); }},
+        {id:'to_harbor', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('harbor'); }}
+      ]
+    },
+    cave: {
+      bg: 'bg_cave',
+      hotspots: [
+        {id:'ledge', art:'prop_ledge', x:450, y:280, w:200, h:160, on_click:ledgeClick},
+        {id:'lantern', art:'item_lantern', x:720, y:340, w:100, h:100, on_click:lanternClick},
+        {id:'to_beach', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('beach'); }}
+      ]
+    },
+    lighthouse: {
+      bg: 'bg_lighthouse',
+      hotspots: [
+        {id:'lanternpost', art:'prop_lanternpost', x:400, y:200, w:120, h:180, on_click:lanternpostClick},
+        {id:'keeper', art:'npc_keeper_idle', x:650, y:260, w:140, h:200, on_click:keeperClick},
+        {id:'to_harbor', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('harbor'); }}
+      ]
+    },
+    harbor: {
+      bg: 'bg_harbor',
+      hotspots: [
+        {id:'chest', art:'prop_chest', x:450, y:320, w:160, h:160, on_click:chestClick},
+        {id:'to_beach', art:'prop_sign', x:860, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('beach'); }},
+        {id:'to_lighthouse', art:'prop_sign', x:0, y:260, w:100, h:200, isExit:true, on_click:function(){ goTo('lighthouse'); }}
+      ]
+    }
+  };
+}
+window.game = { reset: restart };
+
+/* ---------------- update ---------------- */
+function update(dt){
+  state.time += dt;
+  state.frame++;
+  state.objective = getObjective();
+  state.stepsDone = (state.flags.crateOpen?1:0) + (state.flags.crossedLedge?1:0) +
+    (state.flags.lanternTaken?1:0) + (state.flags.lanternLit?1:0) +
+    (state.flags.keeperTalked?1:0) + (state.flags.chestOpen?1:0);
+  if(state.pickupFx.t > 0) state.pickupFx.t = Math.max(0, state.pickupFx.t - dt);
+  if(state.intro.active){
+    state.intro.t += dt;
+    if(state.intro.t >= 2.2) state.intro.active = false;
+    return;
+  }
+  if(state.help.open || state.win) return;
+
+  var p = state.player;
+  var mvx = 0, mvy = 0;
+  if(!state.dialog.open){
+    if(keys['ArrowLeft'] || keys['KeyA']) mvx -= 1;
+    if(keys['ArrowRight'] || keys['KeyD']) mvx += 1;
+    if(keys['ArrowUp'] || keys['KeyW']) mvy -= 1;
+    if(keys['ArrowDown'] || keys['KeyS']) mvy += 1;
+  }
+  if(mvx || mvy){
+    var mlen = Math.sqrt(mvx * mvx + mvy * mvy);
+    var mspd = 260 * dt;
+    p.x = Math.max(40, Math.min(W - 40, p.x + (mvx / mlen) * mspd));
+    p.y = Math.max(140, Math.min(H - 90, p.y + (mvy / mlen) * mspd));
+    p.tx = p.x;
+    p.ty = p.y;
+    if(mvx) p.facing = mvx < 0 ? -1 : 1;
+    p.moving = true;
+    p.bob += dt * 12;
+    return;
+  }
+  var dx = p.tx - p.x;
+  var dy = p.ty - p.y;
+  var d = Math.sqrt(dx * dx + dy * dy);
+  if(d > 2){
+    var spd = 220 * dt;
+    if(spd > d) spd = d;
+    p.x += (dx / d) * spd;
+    p.y += (dy / d) * spd;
+    if(Math.abs(dx) > 1) p.facing = dx < 0 ? -1 : 1;
+    p.moving = true;
+    p.bob += dt * 12;
+  } else {
+    p.moving = false;
+    p.bob += dt * 3;
+  }
+}
+
+/* ---------------- drawing ---------------- */
+function drawBackground(){
+  var scene = state.scenes[state.scene];
+  if(!drawSprite(scene.bg, 0, 0, W, H)){
+    ctx.fillStyle = '#1a3040';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function drawExitArrow(h){
+  var cx = h.x + h.w / 2;
+  var cy = h.y + h.h / 2;
+  var pulse = 0.5 + 0.5 * Math.sin(state.time * 3);
+  var dir = h.x < W / 2 ? -1 : 1;
+  ctx.save();
+  ctx.globalAlpha = 0.45 + 0.4 * pulse;
+  ctx.fillStyle = '#ffd98a';
+  ctx.beginPath();
+  ctx.moveTo(cx + dir * 22, cy);
+  ctx.lineTo(cx - dir * 12, cy - 22);
+  ctx.lineTo(cx - dir * 12, cy + 22);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCrowbar(){
+  if(state.scene !== 'beach' || state.flags.crowbarTaken) return;
+  var h = null;
+  var hs = state.scenes.beach.hotspots;
+  for(var i = 0; i < hs.length; i++){ if(hs[i].id === 'crowbar_head'){ h = hs[i]; break; } }
+  if(!h || h.taken) return;
+  var cx = h.x + 70;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.26)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h.y + h.h - 8, 72, 12, 0, 0, 6.2832);
+  ctx.fill();
+  ctx.restore();
+  var img = sprite('item_crowbar');
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.save();
+    ctx.translate(cx, h.y + h.h / 2);
+    ctx.rotate(-0.10);
+    ctx.drawImage(img, -70, -65, 140, 130);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = 'rgba(255,0,255,0.25)';
+    ctx.fillRect(h.x, h.y, 140, h.h);
+  }
+}
+
+function drawHotspots(){
+  var scene = state.scenes[state.scene];
+  for(var i = 0; i < scene.hotspots.length; i++){
+    var h = scene.hotspots[i];
+    if(h.taken) continue;
+    if(h.isExit){ drawExitArrow(h); continue; }
+    if(h.art){
+      var art = h.art;
+      if(h.id === 'keeper' && state.dialog.open) art = 'npc_keeper_talk';
+      if(!drawSprite(art, h.x, h.y, h.w, h.h)){
+        ctx.fillStyle = 'rgba(255,0,255,0.25)';
+        ctx.fillRect(h.x, h.y, h.w, h.h);
+      }
+    }
+    if(state.hover === h){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,220,120,0.85)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 6]);
+      ctx.strokeRect(h.x - 2, h.y - 2, h.w + 4, h.h + 4);
+      ctx.restore();
+    }
+  }
+}
+
+function drawPlayer(){
+  var p = state.player;
+  var art = p.moving ? 'player_walk' : 'player_idle';
+  var bob = Math.sin(p.bob) * (p.moving ? 3 : 1.5);
+  var w = 110, h = 110;
+  var y = p.y - h + bob;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y + 2, 28, 8, 0, 0, 6.2832);
+  ctx.fill();
+  ctx.restore();
+  var img = sprite(art);
+  if(img && img.complete && img.naturalWidth > 0){
+    ctx.save();
+    if(p.facing < 0){
+      ctx.translate(p.x, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, -w / 2, y, w, h);
+    } else {
+      ctx.drawImage(img, p.x - w / 2, y, w, h);
+    }
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#f0f';
+    ctx.fillRect(p.x - w / 2, y, w, h);
+  }
+}
+
+function drawLighting(){
+  var scene = state.scenes[state.scene];
+  if(scene.bg === 'bg_lighthouse' && state.flags.lanternLit){
+    var g = ctx.createRadialGradient(460, 290, 0, 460, 290, 340);
+    g.addColorStop(0, 'rgba(255,190,90,0.28)');
+    g.addColorStop(1, 'rgba(255,150,60,0)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  var vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.34, W / 2, H / 2, H * 0.9);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.88)';
+  ctx.fillRect(0, 0, W, 40);
+  ctx.strokeStyle = 'rgba(255,190,110,0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(W, 40); ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 16px Georgia,serif';
+  var sceneName = state.scene.charAt(0).toUpperCase() + state.scene.slice(1);
+  ctx.fillText('LOW TIDE MYSTERY', 18, 20);
+  ctx.fillStyle = '#9fe8ff';
+  ctx.font = '13px ui-monospace,monospace';
+  ctx.fillText('— ' + sceneName, 200, 20);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#c9ffb0';
+  ctx.font = '13px ui-monospace,monospace';
+  ctx.fillText(getObjective(), W - 18, 20);
+  ctx.restore();
+}
+
+function drawInventory(){
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.9)';
+  ctx.fillRect(0, INV_Y - 4, W, H - INV_Y + 4);
+  ctx.strokeStyle = 'rgba(255,190,110,0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, INV_Y - 4); ctx.lineTo(W, INV_Y - 4); ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#8fa4c8';
+  ctx.font = '12px ui-monospace,monospace';
+  ctx.fillText('BAG', 16, INV_Y - 14);
+
+  for(var i = 0; i < state.inventory.length; i++){
+    var item = state.inventory[i];
+    var sx = INV_X0 + i * INV_SLOT;
+    var sel = state.selectedItem === item;
+    var pop = 1;
+    if(state.pickupFx.t > 0 && i === state.inventory.length - 1){
+      var k = 1 - Math.min(1, (1.6 - state.pickupFx.t) / 0.45);
+      pop = 0.55 + 0.45 * easeOutBack(Math.max(0, Math.min(1, k)));
+    }
+    ctx.save();
+    ctx.translate(sx + (INV_SLOT - 6) / 2, INV_Y + (INV_SLOT - 6) / 2);
+    ctx.scale(pop, pop);
+    ctx.translate(-(INV_SLOT - 6) / 2, -(INV_SLOT - 6) / 2);
+    ctx.fillStyle = sel ? 'rgba(255,220,120,0.25)' : 'rgba(255,255,255,0.06)';
+    ctx.fillRect(0, 0, INV_SLOT - 6, INV_SLOT - 6);
+    ctx.strokeStyle = sel ? '#ffd98a' : 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, 0, INV_SLOT - 6, INV_SLOT - 6);
+    var img = sprite(ITEM_ART[item]);
+    if(img && img.complete && img.naturalWidth > 0){
+      ctx.drawImage(img, 6, 6, INV_SLOT - 18, INV_SLOT - 18);
+    }
+    ctx.restore();
+  }
+  if(state.pickupFx.t > 0){
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,220,120,0.9)';
+    ctx.font = 'bold 13px ui-monospace,monospace';
+    ctx.fillText('+ ' + state.pickupFx.name, INV_X0 + state.inventory.length * INV_SLOT + 8, INV_Y + 26);
+  }
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#8fa4c8';
+  ctx.font = '12px ui-monospace,monospace';
+  ctx.fillText('CLICK: walk / interact · H: help · R: restart', W - 16, INV_Y - 14);
+  ctx.restore();
+}
+
+function wrapText(text, x, y, maxW, lineH){
+  var words = text.split(' ');
+  var line = '';
+  for(var i = 0; i < words.length; i++){
+    var test = line + words[i] + ' ';
+    if(ctx.measureText(test).width > maxW && line){
+      ctx.fillText(line, x, y);
+      line = words[i] + ' ';
+      y += lineH;
+    } else {
+      line = test;
+    }
+  }
+  ctx.fillText(line, x, y);
+}
+
+function drawDialog(){
+  if(!state.dialog.open) return;
+  var line = state.dialog.lines[state.dialog.idx] || '';
+  var boxY = H - 190;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.95)';
+  ctx.fillRect(60, boxY, W - 120, 120);
+  ctx.strokeStyle = 'rgba(255,190,110,0.55)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(60, boxY, W - 120, 120);
+  ctx.fillStyle = '#e8eefc';
+  ctx.font = '20px Georgia,serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  wrapText(line, 84, boxY + 24, W - 168, 26);
+  ctx.fillStyle = 'rgba(255,220,120,0.7)';
+  ctx.font = '12px ui-monospace,monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText('CLICK TO CONTINUE', W - 84, boxY + 96);
+  ctx.restore();
+}
+
+function drawHelp(){
+  if(!state.help.open) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.95)';
+  ctx.fillRect(120, 70, W - 240, H - 140);
+  ctx.strokeStyle = 'rgba(159,232,255,0.6)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(120, 70, W - 240, H - 140);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#9fe8ff';
+  ctx.font = 'bold 24px Georgia,serif';
+  ctx.fillText('HOW TO PLAY', W / 2, 110);
+  ctx.fillStyle = '#e8eefc';
+  ctx.font = '15px ui-monospace,monospace';
+  var lines = [
+    'OBJECTIVE',
+    'Solve the Low Tide Mystery before the tide returns.',
+    '',
+    'CONTROLS',
+    'Click the ground       —  walk there',
+    'Click an object        —  inspect / take / talk',
+    'Click a bag item       —  select it',
+    'Click an object with a selected item  —  use it',
+    'H  or  ?               —  toggle this help',
+    'R                      —  restart the adventure',
+    '',
+    'Talk to characters, collect objects, and combine',
+    'them to open new paths across the island.'
+  ];
+  for(var i = 0; i < lines.length; i++){
+    ctx.fillStyle = (i === 0 || i === 3) ? '#ffd98a' : '#b9c6e0';
+    ctx.font = (i === 0 || i === 3) ? 'bold 16px ui-monospace,monospace' : '14px ui-monospace,monospace';
+    ctx.fillText(lines[i], W / 2, 160 + i * 24);
+  }
+  ctx.restore();
+}
+
+var INTRO = [
+  {t: 'LOW TIDE MYSTERY', s: "Solve the island's mystery before the tide returns."},
+  {t: 'HOW TO PLAY', s: 'Click to walk · Click objects to interact · Click bag items to select · H for help'}
+];
+var INTRO_DUR = 1.1;
+
+function drawIntro(){
+  if(!state.intro.active) return;
+  var t = state.intro.t;
+  var idx = Math.floor(t / INTRO_DUR);
+  if(idx >= INTRO.length) idx = INTRO.length - 1;
+  var local = t - idx * INTRO_DUR;
+  var a = Math.min(1, local * 3) * Math.min(1, (INTRO_DUR - local) * 3);
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.94)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = a;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 54px Georgia,serif';
+  ctx.fillText(INTRO[idx].t, W / 2, H / 2 - 40);
+  ctx.fillStyle = '#a8d8e8';
+  ctx.font = 'italic 22px Georgia,serif';
+  ctx.fillText(INTRO[idx].s, W / 2, H / 2 + 30);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '13px ui-monospace,monospace';
+  ctx.fillText('CLICK OR PRESS SPACE TO SKIP', W / 2, H - 40);
+  ctx.restore();
+}
+
+function drawWin(){
+  if(!state.win) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,16,26,0.92)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = 'bold 48px Georgia,serif';
+  ctx.fillText('MYSTERY SOLVED', W / 2, H / 2 - 70);
+  ctx.fillStyle = '#a8d8e8';
+  ctx.font = 'italic 20px Georgia,serif';
+  ctx.fillText('Detective Marlow cracked the Low Tide Mystery.', W / 2, H / 2 - 10);
+  ctx.fillText('The tide rolls in. The island keeps its secrets no more.', W / 2, H / 2 + 20);
+  var a = 0.55 + 0.45 * Math.sin(state.time * 3);
+  ctx.fillStyle = 'rgba(255,217,138,' + a + ')';
+  ctx.font = 'bold 18px ui-monospace,monospace';
+  ctx.fillText('PRESS R TO PLAY AGAIN', W / 2, H / 2 + 100);
+  ctx.restore();
+}
+
+function drawPickupToast(){
+  if(state.pickupFx.t <= 0) return;
+  var k = 1 - state.pickupFx.t / 1.6;
+  var rise = 34 * easeOutCubic(Math.min(1, k * 1.6));
+  var a = state.pickupFx.t > 1.15 ? (1.6 - state.pickupFx.t) / 0.45 : Math.min(1, state.pickupFx.t / 0.5);
+  var p = state.player;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, a));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 18px Georgia,serif';
+  ctx.fillStyle = 'rgba(8,16,26,0.75)';
+  var label = '+ ' + state.pickupFx.name;
+  var tw = ctx.measureText(label).width;
+  ctx.fillRect(p.x - tw / 2 - 10, p.y - 118 - rise - 14, tw + 20, 28);
+  ctx.fillStyle = '#ffd98a';
+  ctx.fillText(label, p.x, p.y - 118 - rise);
+  ctx.restore();
+}
+
+function warmAssets(){
+  if(!_assetsReady || state._warmed) return;
+  state._warmed = true;
+  ctx.save();
+  ctx.globalAlpha = 0.001;
+  var names = Object.keys(PATHS);
+  for(var i = 0; i < names.length; i++){
+    var img = ASSETS[names[i]];
+    if(img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, 0, 0, 2, 2);
+  }
+  ctx.restore();
+}
+
+function draw(){
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+  drawCrowbar();
+  drawHotspots();
+  drawPlayer();
+  drawPickupToast();
+  drawLighting();
+  drawHUD();
+  drawInventory();
+  drawDialog();
+  drawHelp();
+  drawIntro();
+  drawWin();
+  warmAssets();
+}
+
+/* ---------------- sizing ---------------- */
+function fit(){
+  cvs.width = W;
+  cvs.height = H;
+  cvs.style.width = W + 'px';
+  cvs.style.height = H + 'px';
+}
+fit();
+window.addEventListener('resize', fit);
+
+/* ---------------- loop ---------------- */
+var last = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  try{
+    if(!last) last = now;
+    var dt = (now - last) / 1000;
+    last = now;
+    if(!isFinite(dt) || dt < 0) dt = 0;
+    if(dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+  }catch(err){
+    console.error(err);
+  }
+}
+
+loadAssets();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>

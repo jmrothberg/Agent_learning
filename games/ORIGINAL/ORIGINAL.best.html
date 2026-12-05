@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Girder Gauntlet</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#0b1020; color:#e7ecff;
+    font:16px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#10162e; border-radius:12px; box-shadow:0 10px 40px #0008;
+    max-width:96vw; max-height:90vh; touch-action:none; }
+  #hud { position:fixed; top:12px; left:12px; background:#0008; padding:8px 12px;
+    border-radius:8px; pointer-events:none; }
+  #help { position:fixed; bottom:12px; left:12px; opacity:.75; font-size:13px; }
+  #modal { position:fixed; inset:0; display:none; place-items:center;
+    background:#000a; backdrop-filter:blur(4px); }
+  #modal .card { background:#1a2348; padding:24px 28px; border-radius:14px;
+    text-align:center; box-shadow:0 20px 60px #000a; }
+  button { background:#3b62ff; color:#fff; border:0; padding:10px 18px;
+    border-radius:8px; font-size:15px; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hud">Score: <span id="score">0</span> &nbsp;|&nbsp; Lives: <span id="lives">3</span></div>
+<div id="help">&larr;/&rarr; run &middot; &uarr;/&darr; climb ladders &middot; Space jump &middot; P pause &middot; R restart</div>
+<div id="modal"><div class="card">
+  <h2 id="endTitle">Game Over</h2>
+  <p id="endMsg">Final score: <span id="endScore">0</span></p>
+  <button id="restart">Play again</button>
+</div></div>
+<script>
+(() => {
+  "use strict";
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d");
+  const scoreEl = document.getElementById("score");
+  const livesEl = document.getElementById("lives");
+  const modal = document.getElementById("modal");
+  const endTitle = document.getElementById("endTitle");
+  const endMsg = document.getElementById("endMsg");
+  const endScoreEl = document.getElementById("endScore");
+  const W = 800, H = 600;
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio||1, 2);
+    cvs.width = W*dpr; cvs.height = H*dpr;
+    cvs.style.width = W+"px"; cvs.style.height = H+"px";
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  fit(); addEventListener("resize", fit);
+
+  // ---------- assets ----------
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    'hero_idle': './hero_idle.png',
+    'hero_run1': './hero_run1.png',
+    'hero_run2': './hero_run2.png',
+    'hero_climb1': './hero_climb1.png',
+    'hero_climb2': './hero_climb2.png',
+    'hero_jump': './hero_jump.png',
+    'hero_hit': './hero_hit.png',
+    'barrel_red': './barrel_red.png',
+    'barrel_blue': './barrel_blue.png',
+    'barrel_green': './barrel_green.png',
+    'companion': './companion.png',
+    'machine': './machine.png'
+  };
+  async function loadAssets() {
+    for (const [name, src] of Object.entries(PATHS)) {
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch (e) { console.warn('asset failed', name, e); }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+  }
+  const _spriteCache = {};
+  function sprite(key) {
+    if (_spriteCache[key] !== undefined) {
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img) {
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const want = norm(key), names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      if (!hit) {
+        const toks = want.match(/[a-z]+|[0-9]+/g) || []; let best = 0;
+        let ties = [];
+        for (const n of names) { const nn = norm(n); let sc = 0;
+          for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+          if (sc > best) { best = sc; ties = [n]; }
+          else if (sc === best && sc > 0) ties.push(n); }
+        if (ties.length === 1) hit = ties[0];
+        else if (ties.length > 1) {
+          const etoks = want.match(/[a-z]+\d+|\d+|[a-z]+/g) || [];
+          let tb = -1, tbHit = ties[0];
+          for (const n of ties) {
+            const nn = norm(n); let sc2 = 0;
+            for (const t of etoks) if (t.length >= 2 && nn.includes(t)) sc2 += t.length;
+            if (sc2 > tb) { tb = sc2; tbHit = n; }
+            else if (sc2 === tb) {
+              let pref = 0;
+              for (let i = 0; i < want.length && i < nn.length && want[i] === nn[i]; i++) pref++;
+              const oh = norm(tbHit); let oldPref = 0;
+              for (let i = 0; i < want.length && i < oh.length && want[i] === oh[i]; i++) oldPref++;
+              if (pref > oldPref) tbHit = n;
+            }
+          }
+          hit = tbHit;
+        }
+      }
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) {
+      _spriteCache[key] = img;
+    } else if (_assetsReady) {
+      (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+      _spriteCache[key] = null;
+    }
+    return img || null;
+  }
+  function drawSpr(key, x, y, w, h, flip, rot) {
+    const img = sprite(key);
+    ctx.save();
+    ctx.translate(x, y);
+    if (rot) ctx.rotate(rot);
+    if (flip) ctx.scale(-1, 1);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, -w/2, -h/2, w, h);
+    } else {
+      ctx.fillStyle = '#f0f'; ctx.fillRect(-w/2, -h/2, w, h);
+      ctx.fillStyle = '#000'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('MISSING ' + key, 0, 0);
+    }
+    ctx.restore();
+  }
+
+  // ---------- sounds ----------
+  const SOUNDS = {};
+  function loadSounds() {
+    const entries = [
+      ['jump', './jump.ogg', false],
+      ['hit', './hit.ogg', false],
+      ['land', './land.ogg', false],
+      ['score', './score.ogg', false],
+      ['win', './win.ogg', false],
+      ['lose', './lose.ogg', false],
+      ['music', './music.ogg', true]
+    ];
+    for (const [name, src, loop] of entries) {
+      const a = new Audio(src);
+      a.loop = loop;
+      SOUNDS[name] = a;
+    }
+  }
+  loadSounds();
+  function play(name) {
+    const base = SOUNDS[name]; if (!base) return;
+    if (base.loop) { base.play().catch(()=>{}); return; }
+    const inst = base.cloneNode(); inst.play().catch(()=>{});
+  }
+  let _audioStarted = false;
+  function _startAudio() {
+    if (_audioStarted) return; _audioStarted = true;
+    if (SOUNDS.music) SOUNDS.music.play().catch(()=>{});
+  }
+  window.addEventListener('keydown', _startAudio, {once:true});
+  window.addEventListener('pointerdown', _startAudio, {once:true});
+
+  // ---------- input ----------
+  const keys = Object.create(null), pressed = Object.create(null);
+  const KEYMAP = { ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right",
+    KeyW:"up", KeyS:"down", KeyA:"left", KeyD:"right", Space:"act", KeyP:"pause", KeyR:"restart" };
+  addEventListener("keydown", e => {
+    const k = KEYMAP[e.code]; if (!k) return;
+    if (!keys[k]) pressed[k] = true;
+    keys[k] = true;
+    if (["up","down","left","right","act"].includes(k)) e.preventDefault();
+  }, { passive:false });
+  addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+  cvs.addEventListener("pointerdown", () => { pressed.act = true; });
+
+  // ---------- stage: one endpoint list drives everything ----------
+  const LOW_DROP = 0.035 * H; // low ends this far below high ends
+  const FLOOR_DEFS = [ // top-to-bottom [leftX, rightX, highY, downhillDir]
+    [0.16, 0.84, 0.23,  1],
+    [0.10, 0.90, 0.37, -1],
+    [0.06, 0.94, 0.51,  1],
+    [0.03, 0.97, 0.65, -1],
+    [0.02, 0.98, 0.80,  1]
+  ];
+  const platforms = FLOOR_DEFS.map(([a, b, c, d]) => {
+    const x0 = a*W, x1 = b*W, yh = c*H, yl = yh + LOW_DROP;
+    return d > 0 ? {x0, x1, y0: yh, y1: yl, dir: d}
+                 : {x0, x1, y0: yl, y1: yh, dir: d};
+  });
+  function surfaceY(f, x) {
+    return f.y0 + (f.y1 - f.y0) * (x - f.x0) / (f.x1 - f.x0);
+  }
+  // goal platform (companion) above the top floor; not part of the 5 floors
+  const GOAL = { x0: 440, x1: 640, y: 70 };
+  const GOAL_X = 590;
+  // ladders derived from the platform surfaces at each ladder x
+  const LADDER_XS = [[0.30, 0.62], [0.22, 0.70], [0.35, 0.78], [0.15, 0.60]];
+  const ladders = [];
+  for (let i = 0; i < 4; i++) {
+    for (const fx of LADDER_XS[i]) {
+      const x = fx * W;
+      ladders.push({ x, yTop: surfaceY(platforms[i], x), yBot: surfaceY(platforms[i+1], x), upper: i, lower: i+1 });
+    }
+  }
+  ladders.push({ x: 544, yTop: GOAL.y, yBot: surfaceY(platforms[0], 544), upper: "goal", lower: 0 });
+
+  function spanOf(f) { return f === "goal" ? [GOAL.x0, GOAL.x1] : [platforms[f].x0, platforms[f].x1]; }
+  function surfAt(f, x) { return f === "goal" ? GOAL.y : surfaceY(platforms[f], x); }
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  // ---------- state ----------
+  const BARREL_R = 14, BARREL_SPD = 210, GRAV = 1500, BGRAV = 900;
+  const RUN_SPD = 200, CLIMB_SPD = 130, JUMP_VY = -540;
+  const COLORS = ["barrel_red", "barrel_blue", "barrel_green"];
+
+  const state = {
+    score: 0, lives: 3, mode: "playing", paused: false, over: false, t: 0,
+    platforms, ladders, hazards: [], totalSpawned: 0, spawnT: 0,
+    player: { x: 400, y: 0, w: 26, h: 38, vx: 0, vy: 0, floor: 4, grounded: true,
+      onLadder: false, ladder: null, facing: 1, runAnim: 0, climbAnim: 0,
+      hitTimer: 0, inv: 0, grabCd: 0 }
+  };
+  function placeHeroOnFloor4() {
+    const p = state.player;
+    p.x = 400; p.floor = 4; p.y = surfAt(4, p.x) - p.h/2;
+    p.vx = 0; p.vy = 0; p.grounded = true; p.onLadder = false; p.ladder = null;
+    p.hitTimer = 0; p.inv = 2; p.grabCd = 0; p.runAnim = 0; p.climbAnim = 0;
+  }
+  function reset() {
+    state.score = 0; state.lives = 3; state.mode = "playing";
+    state.paused = false; state.over = false; state.t = 0;
+    state.hazards.length = 0; state.totalSpawned = 0; state.spawnT = 0;
+    placeHeroOnFloor4();
+    state.player.inv = 0;
+    modal.style.display = "none";
+  }
+  window.state = state;
+  window.gameState = state;
+  window.game = { reset };
+  document.getElementById("restart").onclick = () => reset();
+  placeHeroOnFloor4();
+
+  function showModal(title, msg) {
+    endTitle.textContent = title;
+    endMsg.textContent = msg;
+    endScoreEl.textContent = state.score;
+    modal.style.display = "grid";
+  }
+  function loseLife() {
+    state.lives--;
+    play("hit");
+    if (state.lives <= 0) {
+      state.mode = "over"; state.over = true;
+      play("lose");
+      showModal("Game Over", "The barrels won this time.");
+    } else {
+      state.player.hitTimer = 0.6;
+    }
+  }
+  function respawn() {
+    placeHeroOnFloor4();
+  }
+  function spawnBarrel() {
+    const f = platforms[0];
+    const x = f.x0 + 16;
+    state.hazards.push({
+      x, y: surfaceY(f, x) - BARREL_R, r: BARREL_R,
+      floor: 0, mode: "rolling", dir: f.dir,
+      rollFrame: 0, floorTrail: [0], vy: 0,
+      color: COLORS[state.totalSpawned % COLORS.length],
+      scored: false, grace: 0
+    });
+    state.totalSpawned++;
+  }
+
+  // ---------- update ----------
+  function updatePlayer(dt) {
+    const p = state.player;
+    if (p.hitTimer > 0) {
+      p.hitTimer -= dt;
+      if (p.hitTimer <= 0) respawn();
+      return;
+    }
+    if (p.inv > 0) p.inv -= dt;
+    if (p.grabCd > 0) p.grabCd -= dt;
+
+    // ladder grab (full span check)
+    if (!p.onLadder && p.grabCd <= 0) {
+      const L = state.ladders.find(L =>
+        Math.abs(p.x - L.x) < 16 &&
+        (p.y + p.h/2) >= L.yTop - 14 &&
+        (p.y - p.h/2) <= L.yBot + 14);
+      if (L && (keys.up || keys.down)) {
+        p.onLadder = true; p.ladder = L; p.x = L.x; p.vy = 0; p.grounded = false;
+      }
+    }
+
+    if (p.onLadder) {
+      const L = p.ladder;
+      if (keys.up)   { p.y -= CLIMB_SPD * dt; p.climbAnim += dt; p.facing = 1; }
+      if (keys.down) { p.y += CLIMB_SPD * dt; p.climbAnim += dt; }
+      if (keys.left)  p.facing = -1;
+      if (keys.right) p.facing = 1;
+      // top exit: snap onto the upper surface
+      if (keys.up && p.y + p.h/2 <= L.yTop + 2) {
+        p.floor = L.upper; p.y = surfAt(L.upper, L.x) - p.h/2;
+        p.onLadder = false; p.grounded = true; p.vy = 0; p.grabCd = 0.3;
+      // bottom exit: land on the lower floor
+      } else if (keys.down && p.y + p.h/2 >= L.yBot) {
+        p.floor = L.lower; p.y = surfAt(L.lower, L.x) - p.h/2;
+        p.onLadder = false; p.grounded = true; p.vy = 0; p.grabCd = 0.15;
+      }
+      return;
+    }
+
+    // horizontal run
+    if (keys.left)  { p.x -= RUN_SPD * dt; p.facing = -1; p.runAnim += RUN_SPD * dt; }
+    if (keys.right) { p.x += RUN_SPD * dt; p.facing =  1; p.runAnim += RUN_SPD * dt; }
+
+    if (p.grounded) {
+      const [s0, s1] = spanOf(p.floor);
+      p.x = clamp(p.x, s0 + 4, s1 - 4);
+      p.y = surfAt(p.floor, p.x) - p.h/2;
+      if (pressed.act) { p.vy = JUMP_VY; p.grounded = false; play("jump"); }
+    } else {
+      p.vy += GRAV * dt;
+      const prevFeet = p.y + p.h/2;
+      p.y += p.vy * dt;
+      if (p.vy > 0) {
+        const floors = ["goal", 0, 1, 2, 3, 4];
+        for (const fi of floors) {
+          const [s0, s1] = spanOf(fi);
+          if (p.x >= s0 && p.x <= s1) {
+            const sy = surfAt(fi, p.x);
+            const feet = p.y + p.h/2;
+            if (feet >= sy && prevFeet <= sy + 6) {
+              p.floor = fi; p.y = sy - p.h/2; p.vy = 0; p.grounded = true;
+              break;
+            }
+          }
+        }
+      }
+      if (p.y > H + 60) loseLife();
+    }
+  }
+
+  function updateHazards(dt) {
+    // repeating spawner: first barrel immediately, then every 2-3 s
+    state.spawnT -= dt;
+    if (state.spawnT <= 0) {
+      spawnBarrel();
+      state.spawnT = 2 + Math.random();
+    }
+    const haz = state.hazards;
+    for (let i = haz.length - 1; i >= 0; i--) {
+      const h = haz[i];
+      if (h.grace > 0) h.grace -= dt;
+      if (h.mode === "rolling") {
+        const f = platforms[h.floor];
+        const spd = BARREL_SPD;
+        h.x += h.dir * spd * dt;
+        h.rollFrame += spd * dt; // rolling face follows distance traveled
+        h.y = surfaceY(f, h.x) - h.r;
+        const past = h.dir > 0 ? h.x >= f.x1 : h.x <= f.x0;
+        if (past) {
+          h.x = h.dir > 0 ? f.x1 : f.x0; // release at that x
+          h.mode = "falling"; h.vy = 0;
+        }
+      } else { // falling
+        h.vy += BGRAV * dt;
+        h.y += h.vy * dt;
+        if (h.floor < 4) {
+          const nf = platforms[h.floor + 1];
+          if (h.x >= nf.x0 && h.x <= nf.x1) {
+            const sy = surfaceY(nf, h.x);
+            if (h.y + h.r >= sy) { // radius crosses the next floor's surface
+              h.y = sy - h.r;     // snap
+              h.floor = h.floor + 1;       // advance exactly one floor
+              h.dir = platforms[h.floor].dir; // new downhill direction
+              h.mode = "rolling";
+              h.floorTrail.push(h.floor);
+              h.vy = 0;
+              play("land");
+            }
+          }
+        }
+        if (h.y > H + 80) haz.splice(i, 1); // despawn only after the lowest floor
+      }
+    }
+  }
+
+  function collide(dt) {
+    const p = state.player;
+    if (p.hitTimer > 0 || p.inv > 0) return;
+    for (const h of state.hazards) {
+      const r = h.r || BARREL_R;
+      if (Math.abs(p.x - h.x) < p.w/2 + r + 4 &&
+          Math.abs(p.y - h.y) < p.h/2 + r*0.8) {
+        const airborne = !p.grounded && !p.onLadder;
+        if (airborne && p.y < h.y + r*0.6 && !h.scored) {
+          h.scored = true; h.grace = 0.35;
+          state.score += 100;
+          play("score");
+        } else if (!(h.scored && h.grace > 0)) {
+          loseLife();
+        }
+        break;
+      }
+    }
+    // win: reach the companion on the goal platform
+    if (state.mode === "playing" && p.floor === "goal" && p.grounded &&
+        Math.abs(p.x - GOAL_X) < 40) {
+      state.mode = "won";
+      state.score += 1000 + state.lives * 500;
+      play("win");
+      showModal("Rescued!", "Companion unit recovered.");
+    }
+  }
+
+  function update(dt) {
+    if (pressed.restart) reset();
+    if (state.mode !== "playing" || state.paused) return;
+    state.t += dt;
+    updatePlayer(dt);
+    updateHazards(dt);
+    collide(dt);
+    if (pressed.pause) state.paused = !state.paused;
+  }
+
+  // ---------- draw ----------
+  function drawGirder(x0, y0, x1, y1) {
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#2b2f45";
+    ctx.lineWidth = 14;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.strokeStyle = "#8a6a3a";
+    ctx.lineWidth = 10;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.strokeStyle = "#c89a55";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x0, y0 - 3); ctx.lineTo(x1, y1 - 3); ctx.stroke();
+    // rivets
+    const len = Math.hypot(x1 - x0, y1 - y0), n = Math.floor(len / 42);
+    ctx.fillStyle = "#e8c98c";
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      ctx.beginPath();
+      ctx.arc(x0 + (x1 - x0)*t, y0 + (y1 - y0)*t, 2.2, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+  function drawLadder(L) {
+    ctx.strokeStyle = "#cfa15a"; ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(L.x - 9, L.yTop); ctx.lineTo(L.x - 9, L.yBot);
+    ctx.moveTo(L.x + 9, L.yTop); ctx.lineTo(L.x + 9, L.yBot);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    const rungs = Math.max(2, Math.floor((L.yBot - L.yTop) / 18));
+    ctx.beginPath();
+    for (let i = 1; i <= rungs; i++) {
+      const y = L.yTop + (L.yBot - L.yTop) * i / (rungs + 0.4);
+      ctx.moveTo(L.x - 9, y); ctx.lineTo(L.x + 9, y);
+    }
+    ctx.stroke();
+  }
+  function draw() {
+    // background
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#141b38"); g.addColorStop(1, "#0d1226");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // lamp glows
+    for (const lx of [140, 400, 660]) {
+      const rg = ctx.createRadialGradient(lx, 30, 4, lx, 30, 150);
+      rg.addColorStop(0, "rgba(255,220,140,0.20)");
+      rg.addColorStop(1, "rgba(255,220,140,0)");
+      ctx.fillStyle = rg;
+      ctx.fillRect(lx - 150, 0, 300, 220);
+    }
+    // girders from the single endpoint list
+    for (const f of platforms) drawGirder(f.x0, f.y0, f.x1, f.y1);
+    drawGirder(GOAL.x0, GOAL.y, GOAL.x1, GOAL.y);
+    for (const L of state.ladders) drawLadder(L);
+
+    // machine (barrel dispenser) at the top floor's high end
+    drawSpr("machine", 140, surfaceY(platforms[0], 140) - 58, 100, 116, false, 0);
+    // companion on the goal platform
+    drawSpr("companion", GOAL_X, GOAL.y - 26, 52, 52, false, 0);
+
+    // barrels (rotating rolling face)
+    for (const h of state.hazards) {
+      const r = h.r || BARREL_R;
+      const rot = (h.dir || 1) * (h.rollFrame || 0) / r;
+      drawSpr(h.color || "barrel_red", h.x, h.y, r*2.2, r*2.2, false, rot);
+    }
+
+    // hero
+    const p = state.player;
+    const blink = p.inv > 0 && Math.floor(p.inv * 10) % 2 === 0;
+    if (!blink) {
+      let key = "hero_idle";
+      if (p.hitTimer > 0) key = "hero_hit";
+      else if (p.onLadder) key = (Math.floor(p.climbAnim * 6) % 2) ? "hero_climb1" : "hero_climb2";
+      else if (!p.grounded) key = "hero_jump";
+      else if (keys.left || keys.right) key = (Math.floor(p.runAnim / 28) % 2) ? "hero_run1" : "hero_run2";
+      drawSpr(key, p.x, p.y, 40, 48, p.facing < 0, 0);
+    }
+
+    // HUD text on canvas
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.font = "14px system-ui";
+    ctx.textAlign = "right";
+    ctx.fillText("Reach the companion at the top!", W - 14, 24);
+    ctx.textAlign = "left";
+
+    if (state.paused && state.mode === "playing") {
+      ctx.fillStyle = "#fff"; ctx.font = "32px system-ui";
+      ctx.textAlign = "center"; ctx.fillText("PAUSED", W/2, H/2);
+      ctx.textAlign = "left";
+    }
+  }
+
+  // ---------- loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    try {
+      update(dt);
+      draw();
+      scoreEl.textContent = state.score;
+      livesEl.textContent = state.lives;
+    } catch (err) {
+      console.error("game crashed:", err);
+    }
+    for (const k in pressed) pressed[k] = false;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  loadAssets();
+})();
+</script>
+</body></html>

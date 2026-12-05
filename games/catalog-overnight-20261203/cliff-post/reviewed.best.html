@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cliff Post</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#1b1226; color:#f4ecff;
+    font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#10162e; border-radius:14px; box-shadow:0 18px 60px #000a;
+    width:min(96vw, 960px); height:auto; aspect-ratio:960/540; display:block;
+    touch-action:none; }
+  .overlay { position:fixed; inset:0; display:none; place-items:center;
+    background:rgba(14,10,26,.72); backdrop-filter:blur(5px); z-index:20; padding:16px; }
+  .overlay.show { display:grid; }
+  .card { background:linear-gradient(160deg,#2a2148,#1a1530); border:1px solid #4a3d72;
+    padding:26px 32px; border-radius:18px; text-align:center; max-width:560px;
+    box-shadow:0 24px 70px #000b; }
+  .card h1 { margin:0 0 4px; font-size:34px; letter-spacing:1px;
+    background:linear-gradient(90deg,#ffd88a,#ff9e7a,#9ad7ff);
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .card h2 { margin:0 0 12px; font-size:24px; color:#ffd88a; }
+  .card .sub { margin:0 0 14px; color:#c9bce6; font-size:14px; }
+  .obj { background:#3a2f5e; border-left:4px solid #ffd88a; padding:10px 14px;
+    border-radius:8px; text-align:left; margin:0 0 14px; font-size:14px; }
+  .ctrls { display:grid; gap:6px; text-align:left; margin:0 0 14px; font-size:14px; }
+  .ctrls div { background:#241c3e; padding:7px 12px; border-radius:8px; }
+  .ctrls b { color:#9ad7ff; display:inline-block; min-width:74px; }
+  .tips { font-size:12.5px; color:#a99ec9; margin:0 0 16px; text-align:left; }
+  button { background:linear-gradient(180deg,#5b7cff,#3b52d8); color:#fff; border:0;
+    padding:11px 22px; border-radius:10px; font-size:15px; font-weight:600;
+    cursor:pointer; box-shadow:0 6px 18px #3b52d866; }
+  button:hover { filter:brightness(1.12); }
+  #hud { position:fixed; top:14px; left:14px; display:none; gap:10px;
+    pointer-events:none; z-index:10; font-size:14px; font-weight:600; }
+  #hud .pill { background:rgba(20,14,36,.72); border:1px solid #4a3d72;
+    padding:7px 13px; border-radius:999px; box-shadow:0 4px 14px #0007;
+    display:inline-block; margin-right:8px; }
+  #hud .pill span { color:#ffd88a; }
+  #helpbar { position:fixed; bottom:12px; left:50%; transform:translateX(-50%);
+    display:none; background:rgba(20,14,36,.72); border:1px solid #4a3d72;
+    padding:8px 16px; border-radius:999px; font-size:13px; color:#c9bce6;
+    z-index:10; white-space:nowrap; }
+  #helpbar b { color:#9ad7ff; }
+  #helpBtn { position:fixed; top:14px; right:14px; display:none; z-index:11;
+    width:38px; height:38px; border-radius:50%; padding:0; font-size:18px;
+    line-height:1; background:rgba(20,14,36,.8); border:1px solid #4a3d72;
+    box-shadow:0 4px 14px #0007; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
+
+<div id="hud">
+  <div class="pill">Parcels <span id="hParcels">0/6</span></div>
+  <div class="pill">Lives <span id="hLives">3</span></div>
+  <div class="pill"><span id="hSection">Section 1 of 3</span></div>
+</div>
+<div id="helpbar"><b>Arrows</b>/<b>A D</b> move &nbsp;·&nbsp; <b>SPACE</b> jump &nbsp;·&nbsp; <b>R</b> restart &nbsp;·&nbsp; <b>H</b> help &nbsp;·&nbsp; <b>P</b> pause</div>
+<button id="helpBtn" title="Controls (H)">?</button>
+
+<div id="title" class="overlay show">
+  <div class="card">
+    <h1>Cliff Post</h1>
+    <p class="sub">You are the village mail courier. Deliver the post to the hilltop station.</p>
+    <div class="obj"><b>OBJECTIVE:</b> Collect all 6 parcels and reach the hilltop station at the end of the cliffs.</div>
+    <div class="ctrls">
+      <div><b>Move</b> Arrow Keys or A / D</div>
+      <div><b>Jump</b> SPACE (also W or Up Arrow)</div>
+      <div><b>Restart</b> R &nbsp;·&nbsp; <b>Help</b> H &nbsp;·&nbsp; <b>Pause</b> P</div>
+    </div>
+    <div class="tips">Green-topped ledges are SAFE to stand on. Dark chasms, red iron spikes and swooping gulls will cost you a life. Flags are checkpoints — you respawn there.</div>
+    <button id="startBtn">Start Run (Enter)</button>
+  </div>
+</div>
+
+<div id="help" class="overlay">
+  <div class="card">
+    <h2>Controls</h2>
+    <div class="ctrls">
+      <div><b>Move</b> Arrow Keys or A / D</div>
+      <div><b>Jump</b> SPACE (also W or Up Arrow)</div>
+      <div><b>Restart</b> R — resets parcels, lives and checkpoints</div>
+      <div><b>Pause</b> P &nbsp;·&nbsp; <b>Help</b> H</div>
+    </div>
+    <div class="tips">Green grass on top = safe ledge. Red spikes, dark chasms and gulls = danger. Touch a flag to set your checkpoint. Reach the station with parcels to win.</div>
+    <button id="closeHelp">Close (H)</button>
+  </div>
+</div>
+
+<div id="end" class="overlay">
+  <div class="card">
+    <h1 id="endTitle">Delivered!</h1>
+    <p class="sub" id="endMsg"></p>
+    <button id="againBtn">Play Again (R)</button>
+  </div>
+</div>
+
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = 960, H = 540;
+const WORLD_W = 4800;
+
+function fit() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+}
+fit();
+addEventListener("resize", fit);
+
+/* ---------------- assets ---------------- */
+const ASSETS = {};
+let _assetsReady = false;
+const PATHS = {
+  courier_idle: "./game_assets/courier_idle.png",
+  courier_run: "./game_assets/courier_run.png",
+  courier_jump: "./game_assets/courier_jump.png",
+  courier_land: "./game_assets/courier_land.png",
+  parcel: "./game_assets/parcel.png",
+  station: "./game_assets/station.png",
+  checkpoint_flag: "./game_assets/checkpoint_flag.png",
+  spikes: "./game_assets/spikes.png",
+  gull: "./game_assets/gull.png",
+  bg_sky: "./game_assets/bg_sky.png",
+  bg_far: "./game_assets/bg_far.png",
+  bg_near: "./game_assets/bg_near.png"
+};
+const _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want) ||
+              names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    if (!hit) {
+      const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+      let best = 0, ties = [];
+      for (const n of names) {
+        const nn = norm(n); let sc = 0;
+        for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+        if (sc > best) { best = sc; ties = [n]; }
+        else if (sc === best && sc > 0) ties.push(n);
+      }
+      if (ties.length === 1) hit = ties[0];
+      else if (ties.length > 1) hit = ties[0];
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets() {
+  for (const [name, src] of Object.entries(PATHS)) {
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn("asset failed", name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+
+function drawSprite(key, cx, cy, w, h, flip) {
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    if (flip) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+    }
+  } else {
+    ctx.fillStyle = "#f0f";
+    ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+    ctx.fillStyle = "#000";
+    ctx.font = "11px monospace";
+    ctx.fillText("MISSING " + key, cx - w / 2 + 2, cy - h / 2 + 13);
+  }
+}
+
+/* ---------------- sounds ---------------- */
+const SOUNDS = {};
+function loadSounds() {
+  const entries = [
+    ["jump", "./game_sounds/jump.ogg", false],
+    ["pickup", "./game_sounds/pickup.ogg", false],
+    ["checkpoint", "./game_sounds/checkpoint.ogg", false],
+    ["hurt", "./game_sounds/hurt.ogg", false],
+    ["win", "./game_sounds/win.ogg", false],
+    ["music", "./game_sounds/music.ogg", true]
+  ];
+  for (const [name, src, loop] of entries) {
+    const a = new Audio(src);
+    a.loop = loop;
+    a.volume = loop ? 0.32 : 0.55;
+    SOUNDS[name] = a;
+  }
+}
+function play(name) {
+  const base = SOUNDS[name];
+  if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(() => {}); return; }
+    const inst = base.cloneNode();
+    inst.volume = base.volume;
+    inst.play().catch(() => {});
+  } catch (e) {}
+}
+let _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) SOUNDS.music.play().catch(() => {});
+}
+window.addEventListener("keydown", _startAudio, { once: true });
+window.addEventListener("pointerdown", _startAudio, { once: true });
+
+/* ---------------- world ---------------- */
+const GRAV = 1800, JUMPV = -650, WALK = 275;
+
+const platforms = [
+  { x: 0,    y: 470, w: 640, h: 80 },
+  { x: 760,  y: 470, w: 360, h: 80 },
+  { x: 1240, y: 400, w: 200, h: 150 },
+  { x: 1560, y: 470, w: 520, h: 80 },
+  { x: 2200, y: 410, w: 180, h: 140 },
+  { x: 2500, y: 470, w: 640, h: 80 },
+  { x: 3260, y: 400, w: 220, h: 150 },
+  { x: 3600, y: 470, w: 520, h: 80 },
+  { x: 4240, y: 470, w: 560, h: 80 }
+];
+
+const spikes = [
+  { x: 900,  y: 440, w: 100, h: 30 },
+  { x: 2900, y: 440, w: 120, h: 30 },
+  { x: 3850, y: 440, w: 120, h: 30 }
+];
+
+const gullDefs = [
+  { bx: 1700, by: 410, range: 150, speed: 0.9, t: 0 },
+  { bx: 3050, by: 400, range: 140, speed: 1.1, t: 1.6 },
+  { bx: 3950, by: 415, range: 150, speed: 1.0, t: 3.1 }
+];
+const gulls = gullDefs.map(g => ({ ...g, x: g.bx, y: g.by }));
+
+const parcelDefs = [
+  { x: 420,  y: 400 },
+  { x: 820,  y: 400 },
+  { x: 1300, y: 330 },
+  { x: 1800, y: 400 },
+  { x: 2550, y: 400 },
+  { x: 3350, y: 330 }
+];
+const parcels = parcelDefs.map((p, i) => ({ ...p, collected: false, bob: i * 1.1 }));
+
+const checkpoints = [
+  { x: 1600, y: 470, activated: false },
+  { x: 2650, y: 470, activated: false },
+  { x: 3700, y: 470, activated: false }
+];
+
+const player = { x: 120, y: 418, w: 36, h: 52, vx: 0, vy: 0, onGround: true, facing: 1, coyote: 0 };
+
+const state = {
+  mode: "title",
+  parcels: 0,
+  parcelsTotal: parcels.length,
+  lives: 3,
+  won: false,
+  paused: false,
+  checkpoint: 0,
+  invuln: 0,
+  landTimer: 0,
+  runT: 0,
+  t: 0,
+  scrollX: 0,
+  bgLayers: []
+};
+const camera = { x: 0 };
+let respawn = { x: 120, y: 470 };
+let jumpBuf = 0;
+
+/* ---------------- DOM ---------------- */
+const titleEl = document.getElementById("title");
+const helpEl = document.getElementById("help");
+const endEl = document.getElementById("end");
+const hudEl = document.getElementById("hud");
+const helpbarEl = document.getElementById("helpbar");
+const helpBtn = document.getElementById("helpBtn");
+const hParcels = document.getElementById("hParcels");
+const hLives = document.getElementById("hLives");
+const hSection = document.getElementById("hSection");
+const endTitle = document.getElementById("endTitle");
+const endMsg = document.getElementById("endMsg");
+
+function setMode(m) {
+  state.mode = m;
+  titleEl.classList.toggle("show", m === "title");
+  endEl.classList.toggle("show", m === "won" || m === "over");
+  const inPlay = (m === "play" || m === "paused" || m === "won" || m === "over");
+  hudEl.style.display = inPlay ? "block" : "none";
+  helpbarEl.style.display = inPlay ? "block" : "none";
+  helpBtn.style.display = inPlay ? "block" : "none";
+  if (m !== "play") helpEl.classList.remove("show");
+}
+
+function updateHUD() {
+  hParcels.textContent = state.parcels + "/" + state.parcelsTotal;
+  hLives.textContent = state.lives;
+  const sec = player.x < 1600 ? 1 : (player.x < 3200 ? 2 : 3);
+  hSection.textContent = "Section " + sec + " of 3";
+}
+
+function reset() {
+  state.parcels = 0;
+  state.lives = 3;
+  state.won = false;
+  state.paused = false;
+  state.checkpoint = 0;
+  state.invuln = 0;
+  state.landTimer = 0;
+  state.runT = 0;
+  state.t = 0;
+  respawn = { x: 120, y: 470 };
+  player.x = 120; player.y = 470 - player.h;
+  player.vx = 0; player.vy = 0; player.onGround = true;
+  player.facing = 1; player.coyote = 0;
+  camera.x = 0;
+  state.scrollX = 0;
+  jumpBuf = 0;
+  for (const p of parcels) p.collected = false;
+  for (const c of checkpoints) c.activated = false;
+  for (let i = 0; i < gulls.length; i++) { gulls[i].t = gullDefs[i].t; gulls[i].x = gullDefs[i].bx; gulls[i].y = gullDefs[i].by; }
+  updateHUD();
+}
+
+function startGame() {
+  if (state.mode !== "title") return;
+  reset();
+  setMode("play");
+  _startAudio();
+}
+
+function resetToTitle() {
+  reset();
+  setMode("title");
+}
+
+function showEnd(win) {
+  endTitle.textContent = win ? "Delivered!" : "Out of Lives";
+  endMsg.textContent = win
+    ? "You reached the hilltop station with " + state.parcels + " of " + state.parcelsTotal + " parcels. Press R to run again."
+    : "You delivered " + state.parcels + " of " + state.parcelsTotal + " parcels. Press R to try again.";
+  setMode(win ? "won" : "over");
+}
+
+function toggleHelp() {
+  if (state.mode !== "play" && state.mode !== "paused") return;
+  const open = !helpEl.classList.contains("show");
+  helpEl.classList.toggle("show", open);
+  state.paused = open;
+}
+
+document.getElementById("startBtn").onclick = startGame;
+document.getElementById("againBtn").onclick = resetToTitle;
+document.getElementById("closeHelp").onclick = toggleHelp;
+helpBtn.onclick = toggleHelp;
+
+/* ---------------- input ---------------- */
+const keys = { left: false, right: false, jump: false };
+
+addEventListener("keydown", e => {
+  const c = e.code;
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(c)) e.preventDefault();
+
+  if (c === "ArrowLeft" || c === "KeyA") keys.left = true;
+  if (c === "ArrowRight" || c === "KeyD") keys.right = true;
+  if (c === "Space" || c === "ArrowUp" || c === "KeyW") {
+    if (!keys.jump) jumpBuf = 0.14;
+    keys.jump = true;
+    if (state.mode === "title") startGame();
+  }
+  if (c === "Enter") {
+    if (state.mode === "title") startGame();
+    else if (state.mode === "won" || state.mode === "over") resetToTitle();
+  }
+  if (c === "KeyR") resetToTitle();
+  if (c === "KeyH") toggleHelp();
+  if (c === "KeyP") {
+    if (state.mode === "play") { state.paused = !state.paused; helpEl.classList.toggle("show", state.paused); }
+    else if (state.mode === "paused") { state.paused = false; helpEl.classList.remove("show"); }
+  }
+}, { passive: false });
+
+addEventListener("keyup", e => {
+  const c = e.code;
+  if (c === "ArrowLeft" || c === "KeyA") keys.left = false;
+  if (c === "ArrowRight" || c === "KeyD") keys.right = false;
+  if (c === "Space" || c === "ArrowUp" || c === "KeyW") keys.jump = false;
+});
+
+cvs.addEventListener("pointerdown", e => {
+  if (state.mode === "title") { startGame(); return; }
+  if (state.mode === "play") jumpBuf = 0.14;
+});
+
+/* ---------------- helpers ---------------- */
+function aabb(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function hurt() {
+  if (state.invuln > 0 || state.mode !== "play") return;
+  state.lives--;
+  play("hurt");
+  if (state.lives <= 0) { state.lives = 0; updateHUD(); showEnd(false); return; }
+  player.x = respawn.x;
+  player.y = respawn.y - player.h;
+  player.vx = 0; player.vy = 0; player.onGround = true;
+  state.invuln = 1.3;
+  updateHUD();
+}
+
+/* ---------------- update ---------------- */
+function update(dt) {
+  state.t += dt;
+  if (state.mode !== "play") return;
+  if (state.paused) return;
+
+  const p = player;
+
+  if (p.onGround) p.coyote = 0.12;
+  else p.coyote = Math.max(0, p.coyote - dt);
+
+  let ax = 0;
+  if (keys.left) ax -= 1;
+  if (keys.right) ax += 1;
+  p.vx = ax * WALK;
+  if (ax !== 0) p.facing = ax > 0 ? 1 : -1;
+
+  jumpBuf = Math.max(0, jumpBuf - dt);
+  if (jumpBuf > 0 && p.coyote > 0) {
+    p.vy = JUMPV;
+    p.onGround = false;
+    p.coyote = 0;
+    jumpBuf = 0;
+    play("jump");
+  }
+
+  p.vy += GRAV * dt;
+  if (p.vy > 1500) p.vy = 1500;
+
+  const py = p.y;
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+
+  if (p.x < 0) p.x = 0;
+  if (p.x + p.w > WORLD_W) p.x = WORLD_W - p.w;
+
+  const wasGround = p.onGround;
+  p.onGround = false;
+  for (const pl of platforms) {
+    if (p.x + p.w > pl.x && p.x < pl.x + pl.w) {
+      if (p.vy >= 0 && py + p.h <= pl.y + 2 && p.y + p.h >= pl.y) {
+        p.y = pl.y - p.h;
+        p.vy = 0;
+        p.onGround = true;
+      }
+    }
+  }
+  if (p.onGround && !wasGround) state.landTimer = 0.18;
+  state.landTimer = Math.max(0, state.landTimer - dt);
+  state.invuln = Math.max(0, state.invuln - dt);
+
+  if (p.y > H + 220) { hurt(); return; }
+
+  if (state.invuln <= 0) {
+    for (const s of spikes) { if (aabb(p, s)) { hurt(); return; } }
+    for (const g of gulls) {
+      if (aabb(p, { x: g.x - 26, y: g.y - 22, w: 52, h: 44 })) { hurt(); return; }
+    }
+  }
+
+  for (const pa of parcels) {
+    if (pa.collected) continue;
+    if (Math.abs((p.x + p.w / 2) - pa.x) < 44 && Math.abs((p.y + p.h / 2) - pa.y) < 58) {
+      pa.collected = true;
+      state.parcels++;
+      play("pickup");
+      updateHUD();
+    }
+  }
+
+  for (let i = 0; i < checkpoints.length; i++) {
+    const c = checkpoints[i];
+    if (!c.activated && p.x + p.w > c.x && p.x < c.x + 64) {
+      c.activated = true;
+      state.checkpoint = i;
+      respawn = { x: c.x, y: c.y };
+      play("checkpoint");
+      updateHUD();
+    }
+  }
+
+  for (const g of gulls) {
+    g.t += dt * g.speed;
+    g.x = g.bx + Math.sin(g.t) * g.range;
+    g.y = g.by + Math.sin(g.t * 1.7) * 10;
+  }
+
+  if (!state.won && p.x + p.w > 4550) {
+    state.won = true;
+    play("win");
+    showEnd(true);
+    return;
+  }
+
+  const target = p.x + p.w / 2 - W / 2;
+  camera.x += (target - camera.x) * Math.min(1, dt * 9);
+  camera.x = Math.max(0, Math.min(WORLD_W - W, camera.x));
+
+  if (p.onGround && Math.abs(p.vx) > 10) state.runT += dt;
+
+  updateHUD();
+}
+
+/* ---------------- draw ---------------- */
+const bgLayerInfo = [];
+
+/* Seamless parallax: tiles are laid edge-to-edge with ALTERNATING MIRRORED
+   copies, so the right edge of one copy always matches the left edge of the
+   next no matter what the source art looks like. One extra copy is drawn off
+   the left edge so the canvas is never left with an uncovered strip. */
+function drawLayer(key, factor, hFrac, yOff) {
+  const img = sprite(key);
+  if (!img || !img.complete || img.naturalWidth < 1) return;
+  const tw = W;
+  const th = H * hFrac;
+  const y = H - th + yOff;
+  const scroll = camera.x * factor;
+  const first = Math.floor(scroll / tw) - 1;
+  let copies = 0;
+  for (let i = first; i * tw - scroll < W; i++) {
+    const x = i * tw - scroll;
+    const flip = (((i % 2) + 2) % 2) === 1;
+    if (flip) {
+      ctx.save();
+      ctx.translate(x + tw, y);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, 0, 0, tw, th);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, x, y, tw, th);
+    }
+    copies++;
+    if (copies > 8) break;
+  }
+  bgLayerInfo.push({ key: key, width: tw, copies: copies, scroll: scroll });
+}
+
+function drawBG() {
+  bgLayerInfo.length = 0;
+  const sky = sprite("bg_sky");
+  if (sky && sky.complete && sky.naturalWidth > 0) {
+    ctx.drawImage(sky, 0, 0, W, H);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#b9a6d8");
+    g.addColorStop(0.5, "#e8c0c8");
+    g.addColorStop(1, "#f6e2c8");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+  drawLayer("bg_far", 0.18, 0.55, 34);
+  drawLayer("bg_near", 0.48, 0.62, 96);
+  state.bgLayers = bgLayerInfo;
+}
+
+function drawPlatform(pl) {
+  const x = pl.x - camera.x;
+  if (x + pl.w < -60 || x > W + 60) return;
+  const g = ctx.createLinearGradient(0, pl.y, 0, pl.y + pl.h);
+  g.addColorStop(0, "#cfa878");
+  g.addColorStop(0.35, "#a87a4e");
+  g.addColorStop(1, "#5f3d22");
+  ctx.fillStyle = g;
+  ctx.fillRect(x, pl.y, pl.w, pl.h);
+
+  ctx.fillStyle = "rgba(0,0,0,0.10)";
+  for (let i = 0; i < pl.w; i += 56) {
+    ctx.fillRect(x + i + 10, pl.y + 26, 30, 6);
+    ctx.fillRect(x + i + 26, pl.y + 48, 34, 6);
+  }
+  ctx.fillStyle = "#7fb069";
+  ctx.fillRect(x, pl.y, pl.w, 11);
+  ctx.fillStyle = "#5d8f4a";
+  ctx.fillRect(x, pl.y + 11, pl.w, 5);
+  ctx.fillStyle = "rgba(255,255,255,0.22)";
+  ctx.fillRect(x, pl.y + 1, pl.w, 2);
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.fillRect(x, pl.y + 16, pl.w, 2);
+}
+
+function drawWorld() {
+  for (const pl of platforms) drawPlatform(pl);
+
+  for (const s of spikes) {
+    const x = s.x - camera.x;
+    if (x + s.w < -60 || x > W + 60) continue;
+    drawSprite("spikes", x + s.w / 2, s.y + s.h / 2, s.w, s.h, false);
+  }
+
+  for (const c of checkpoints) {
+    const x = c.x - camera.x;
+    if (x < -90 || x > W + 90) continue;
+    const h = 104, w = 78;
+    if (c.activated) {
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = "#8ff0c0";
+      ctx.beginPath();
+      ctx.ellipse(x + 30, c.y - 6, 46, 16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    drawSprite("checkpoint_flag", x + 30, c.y - h / 2, w, h, false);
+  }
+
+  for (const pa of parcels) {
+    if (pa.collected) continue;
+    const x = pa.x - camera.x;
+    if (x < -70 || x > W + 70) continue;
+    const bob = Math.sin(state.t * 3 + pa.bob) * 6;
+    ctx.save();
+    ctx.globalAlpha = 0.30;
+    ctx.fillStyle = "#ffe9a8";
+    ctx.beginPath();
+    ctx.arc(x, pa.y + bob, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    drawSprite("parcel", x, pa.y + bob, 46, 46, false);
+  }
+
+  const sx = 4560 - camera.x;
+  if (sx > -280 && sx < W + 280) {
+    drawSprite("station", sx + 110, 470 - 112, 224, 224, false);
+  }
+
+  for (const g of gulls) {
+    const x = g.x - camera.x;
+    if (x < -90 || x > W + 90) continue;
+    const flap = Math.sin(state.t * 9 + g.t) * 3;
+    drawSprite("gull", x, g.y + flap, 66, 66, false);
+  }
+}
+
+function drawPlayer() {
+  const p = player;
+  const cx = p.x + p.w / 2 - camera.x;
+  const feet = p.y + p.h;
+
+  ctx.fillStyle = "rgba(0,0,0,0.20)";
+  ctx.beginPath();
+  ctx.ellipse(cx, feet + 3, 22, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  let key = "courier_idle";
+  let bob = 0;
+  if (!p.onGround) {
+    key = "courier_jump";
+  } else if (state.landTimer > 0) {
+    key = "courier_land";
+  } else if (Math.abs(p.vx) > 10) {
+    const idx = Math.floor(state.runT * 9) % 2;
+    key = idx === 0 ? "courier_run" : "courier_idle";
+    bob = Math.abs(Math.sin(state.runT * 9)) * 3;
+  } else {
+    bob = Math.sin(state.t * 2.2) * 2;
+  }
+
+  if (state.invuln > 0 && Math.floor(state.t * 20) % 2 === 0) return;
+
+  const sw = 68, sh = 84;
+  const dx = cx - sw / 2;
+  const dy = feet - sh + bob;
+
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    if (p.facing < 0) {
+      ctx.save();
+      ctx.translate(cx, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, -sw / 2, dy, sw, sh);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, dx, dy, sw, sh);
+    }
+  } else {
+    ctx.fillStyle = "#f0f";
+    ctx.fillRect(dx, dy, sw, sh);
+  }
+}
+
+function draw() {
+  state.scrollX = camera.x;
+  ctx.clearRect(0, 0, W, H);
+  drawBG();
+  drawWorld();
+  drawPlayer();
+
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.95);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(24,10,34,0.34)");
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (state.paused && state.mode === "play" && !helpEl.classList.contains("show")) {
+    ctx.fillStyle = "rgba(10,6,20,0.55)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ffd88a";
+    ctx.font = "bold 40px system-ui,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("PAUSED", W / 2, H / 2);
+    ctx.font = "16px system-ui,sans-serif";
+    ctx.fillStyle = "#c9bce6";
+    ctx.fillText("Press P to resume", W / 2, H / 2 + 34);
+    ctx.textAlign = "left";
+  }
+}
+
+/* ---------------- loop ---------------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch (err) {
+    console.error("game crashed:", err);
+  }
+  requestAnimationFrame(frame);
+}
+
+window.state = state;
+window.game = { reset: resetToTitle, start: startGame };
+window.player = player;
+
+loadSounds();
+reset();
+setMode("title");
+requestAnimationFrame(frame);
+loadAssets();
+})();
+</script>
+</body>
+</html>

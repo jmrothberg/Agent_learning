@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Torch Dungeon</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#05060a; font-family: "Trebuchet MS", system-ui, sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#05060a; border-radius:12px; max-width:96vw; max-height:92vh; touch-action:none; box-shadow:0 0 60px rgba(255,150,40,0.10); }
+  #pad { position:fixed; left:16px; bottom:16px; display:grid; grid-template-columns:repeat(3,52px); grid-template-rows:repeat(3,52px); gap:6px; z-index:20; }
+  #pad button { width:52px; height:52px; padding:0; border-radius:12px; border:1px solid rgba(255,170,70,0.55); background:rgba(20,16,12,0.72); color:#ffcf8a; font-size:19px; font-weight:bold; line-height:1; cursor:pointer; touch-action:none; user-select:none; -webkit-user-select:none; }
+  #pad button:active { background:rgba(255,170,70,0.38); color:#fff6e2; }
+  #pad .up { grid-column:2; grid-row:1; }
+  #pad .left { grid-column:1; grid-row:2; }
+  #pad .right { grid-column:3; grid-row:2; }
+  #pad .down { grid-column:2; grid-row:3; }
+  #actions { position:fixed; right:16px; bottom:16px; display:flex; flex-direction:column; gap:8px; align-items:flex-end; z-index:20; }
+  #actions button { min-width:108px; padding:10px 14px; border-radius:10px; border:1px solid rgba(255,170,70,0.55); background:rgba(20,16,12,0.72); color:#ffcf8a; font-family:"Trebuchet MS", system-ui, sans-serif; font-size:14px; font-weight:bold; letter-spacing:0.06em; cursor:pointer; touch-action:none; user-select:none; -webkit-user-select:none; }
+  #actions button:active { background:rgba(255,170,70,0.38); color:#fff6e2; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="640"></canvas></div>
+<div id="pad" aria-label="movement controls">
+  <button class="up" data-code="ArrowUp" aria-label="move up">&#9650;</button>
+  <button class="left" data-code="ArrowLeft" aria-label="move left">&#9664;</button>
+  <button class="right" data-code="ArrowRight" aria-label="move right">&#9654;</button>
+  <button class="down" data-code="ArrowDown" aria-label="move down">&#9660;</button>
+</div>
+<div id="actions">
+  <button id="btnStart" data-action="start">START</button>
+  <button id="btnRestart" data-action="restart">RESTART</button>
+  <button id="btnHelp" data-action="help">HELP</button>
+</div>
+<script>
+(() => {
+"use strict";
+
+const cvs = document.getElementById("c");
+const ctx = cvs.getContext("2d");
+const W = cvs.width, H = cvs.height;
+
+// ---------- assets ----------
+const ASSETS = {};
+const PATHS = {
+  'explorer_idle': './game_assets/explorer_idle.png',
+  'guard_idle': './game_assets/guard_idle.png',
+  'exit_stairs': './game_assets/exit_stairs.png',
+  'wall_block': './game_assets/wall_block.png',
+  'floor_tile': './game_assets/floor_tile.png',
+  'torch_sconce': './game_assets/torch_sconce.png',
+  'rubble_decor': './game_assets/rubble_decor.png'
+};
+let _assetsReady = false;
+const _spriteCache = {};
+function norm(s){ return String(s).toLowerCase().replace(/[^a-z0-9]/g,''); }
+function sprite(key){
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  let img = ASSETS[key];
+  if (!img) {
+    const want = norm(key), names = Object.keys(ASSETS);
+    let hit = names.find(n => norm(n) === want)
+           || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+async function loadAssets(){
+  for (const [name, src] of Object.entries(PATHS)){
+    const img = new Image();
+    img.src = src;
+    ASSETS[name] = img;
+    try { await img.decode(); } catch(e){ console.warn('asset failed', name, e); }
+  }
+  for (const k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+function drawEntity(key, cx, cy, w, h, flip){
+  const img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0){
+    if (flip){ ctx.save(); ctx.translate(cx, cy); ctx.scale(-1,1); ctx.drawImage(img, -w/2, -h/2, w, h); ctx.restore(); }
+    else ctx.drawImage(img, cx - w/2, cy - h/2, w, h);
+  } else {
+    ctx.fillStyle = '#f0f'; ctx.fillRect(cx - w/2, cy - h/2, w, h);
+    ctx.fillStyle = '#000'; ctx.font = '10px monospace';
+    ctx.fillText('MISSING ' + key, cx - w/2 + 2, cy - h/2 + 12);
+  }
+}
+
+// ---------- sounds ----------
+const SOUNDS = {};
+function loadSounds(){
+  const entries = [
+    ['step', './game_sounds/step.ogg', false],
+    ['win', './game_sounds/win.ogg', false],
+    ['lose', './game_sounds/lose.ogg', false],
+    ['music', './game_sounds/music.ogg', true]
+  ];
+  for (const [name, src, loop] of entries){
+    const a = new Audio(src); a.loop = loop; a.preload = 'auto'; SOUNDS[name] = a;
+  }
+}
+loadSounds();
+function play(name){
+  const base = SOUNDS[name]; if (!base) return;
+  if (base.loop){ try { base.play().catch(()=>{}); } catch(e){} return; }
+  try { const inst = base.cloneNode(); inst.volume = 0.6; inst.play().catch(()=>{}); } catch(e){}
+}
+let _audioStarted = false;
+function _startAudio(){
+  if (_audioStarted) return; _audioStarted = true;
+  if (SOUNDS.music){ try { SOUNDS.music.volume = 0.35; SOUNDS.music.play().catch(()=>{}); } catch(e){} }
+}
+
+// ---------- maze ----------
+const COLS = 31, ROWS = 21, CELL = 30;
+const MAP_W = COLS * CELL, MAP_H = ROWS * CELL;
+const OX = Math.floor((W - MAP_W) / 2), OY = Math.floor((H - MAP_H) / 2);
+
+let grid = [];
+function buildMaze(){
+  const g = [];
+  for (let y=0;y<ROWS;y++){ g.push(new Array(COLS).fill(1)); }
+  // carve with recursive backtracker on odd cells
+  const stack = [{x:1,y:1}];
+  g[1][1] = 0;
+  const dirs = [[0,-2],[0,2],[-2,0],[2,0]];
+  while (stack.length){
+    const cur = stack[stack.length-1];
+    const opts = [];
+    for (const [dx,dy] of dirs){
+      const nx = cur.x+dx, ny = cur.y+dy;
+      if (nx>0 && ny>0 && nx<COLS-1 && ny<ROWS-1 && g[ny][nx] === 1) opts.push([nx,ny,dx,dy]);
+    }
+    if (!opts.length){ stack.pop(); continue; }
+    const pick = opts[(Math.random()*opts.length)|0];
+    g[pick[1]][pick[0]] = 0;
+    g[cur.y + pick[3]/2][cur.x + pick[2]/2] = 0;
+    stack.push({x: pick[0], y: pick[1]});
+  }
+  // knock out a few extra walls for loops (more interesting routes)
+  for (let i=0;i<26;i++){
+    const x = 1 + ((Math.random()*(COLS-2))|0);
+    const y = 1 + ((Math.random()*(ROWS-2))|0);
+    if (g[y][x] === 1 && x>0 && y>0 && x<COLS-1 && y<ROWS-1) g[y][x] = 0;
+  }
+  // guarantee the explorer can step right and down from the start cell
+  g[1][2] = 0;
+  g[2][1] = 0;
+  // ensure border walls
+  for (let x=0;x<COLS;x++){ g[0][x]=1; g[ROWS-1][x]=1; }
+  for (let y=0;y<ROWS;y++){ g[y][0]=1; g[y][COLS-1]=1; }
+  return g;
+}
+
+// BFS path from start to exit along open cells
+function bfsPath(g, sx, sy, ex, ey){
+  const prev = new Map();
+  const q = [[sx,sy]];
+  const seen = new Set([sx+','+sy]);
+  while (q.length){
+    const [x,y] = q.shift();
+    if (x===ex && y===ey){
+      const path = [];
+      let k = x+','+y;
+      while (k){
+        const [px,py] = k.split(',').map(Number);
+        path.push({x:px,y:py});
+        k = prev.get(k) || null;
+      }
+      return path.reverse();
+    }
+    for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx=x+dx, ny=y+dy;
+      if (nx<0||ny<0||nx>=COLS||ny>=ROWS) continue;
+      if (g[ny][nx] !== 0) continue;
+      const k = nx+','+ny;
+      if (seen.has(k)) continue;
+      seen.add(k); prev.set(k, x+','+y); q.push([nx,ny]);
+    }
+  }
+  return [{x:sx,y:sy}];
+}
+
+// ---------- state ----------
+const state = {
+  phase: 'title', // title | playing | win | lose
+  grid: null,
+  player: { cx:1, cy:1, x:0, y:0, tx:0, ty:0, moving:false, t:0, facing:1, bob:0 },
+  guards: [],
+  torches: [],
+  decor: [],
+  exit: { cx:0, cy:0 },
+  time: 0,
+  playTime: 0,
+  best: 0,
+  helpOpen: false,
+  lightRadius: 200,
+  guardSense: 0,
+  won: false,
+  lost: false,
+  over: false
+};
+window.state = state;
+
+function cellCenter(cx, cy){ return { x: OX + cx*CELL + CELL/2, y: OY + cy*CELL + CELL/2 }; }
+
+function reset(){
+  state.grid = buildMaze();
+  grid = state.grid;
+  state.phase = 'title';
+  state.time = 0;
+  state.playTime = 0;
+  state.helpOpen = false;
+  state.won = false;
+  state.lost = false;
+  state.over = false;
+
+  // exit: farthest open cell from start via BFS path length
+  const p = { cx:1, cy:1 };
+  // find farthest reachable cell
+  let best = null, bestD = -1;
+  const dist = new Map();
+  dist.set('1,1', 0);
+  const q = [[1,1]];
+  while (q.length){
+    const [x,y] = q.shift();
+    const d = dist.get(x+','+y);
+    if (d > bestD){ bestD = d; best = {x,y}; }
+    for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx=x+dx, ny=y+dy;
+      if (nx<0||ny<0||nx>=COLS||ny>=ROWS) continue;
+      if (state.grid[ny][nx] !== 0) continue;
+      const k = nx+','+ny;
+      if (dist.has(k)) continue;
+      dist.set(k, d+1); q.push([nx,ny]);
+    }
+  }
+  state.exit = { cx: best.x, cy: best.y };
+
+  const startC = cellCenter(1,1);
+  state.player.cx = 1; state.player.cy = 1;
+  state.player.x = startC.x; state.player.y = startC.y;
+  state.player.tx = startC.x; state.player.ty = startC.y;
+  state.player.moving = false; state.player.t = 0; state.player.facing = 1; state.player.bob = 0;
+
+  // guards patrol along the path from exit back toward start
+  const path = bfsPath(state.grid, 1, 1, best.x, best.y);
+  state.guards = [];
+  const guardCount = 4;
+  for (let i=0;i<guardCount;i++){
+    const idx = Math.floor(path.length * (0.35 + 0.16*i));
+    const node = path[Math.min(path.length-1, idx)] || path[path.length-1];
+    const route = [];
+    // build a small patrol route along the path around idx
+    const back = Math.max(0, idx-4), fwd = Math.min(path.length-1, idx+4);
+    for (let j=back;j<=fwd;j++) route.push(path[j]);
+    if (route.length < 2) route.push(path[Math.min(path.length-1, idx+1)] || path[0]);
+    const c = cellCenter(node.x, node.y);
+    state.guards.push({
+      cx: node.x, cy: node.y,
+      x: c.x, y: c.y, tx: c.x, ty: c.y,
+      route, ri: Math.max(0, Math.min(route.length-1, idx-back)),
+      dir: 1, moving: false, t: 0, speed: 1.6 + i*0.12,
+      cooldown: 0, facing: 1, lit: false, visible: false
+    });
+  }
+
+  // torches on wall-adjacent floor cells
+  state.torches = [];
+  state.decor = [];
+  for (let y=1;y<ROWS-1;y++){
+    for (let x=1;x<COLS-1;x++){
+      if (state.grid[y][x] !== 0) continue;
+      const wallNear = state.grid[y-1][x]===1 || state.grid[y+1][x]===1 || state.grid[y][x-1]===1 || state.grid[y][x+1]===1;
+      const distFromStart = Math.abs(x-1) + Math.abs(y-1);
+      const nearStart = distFromStart > 0 && distFromStart <= 5;
+      if (wallNear && (nearStart || Math.random() < 0.045) && state.torches.length < 12){
+        const c = cellCenter(x,y);
+        state.torches.push({ x: c.x, y: c.y, r: 62 + Math.random()*22, pulse: Math.random()*6.28 });
+      } else if (Math.random() < 0.03 && state.decor.length < 22){
+        const c = cellCenter(x,y);
+        state.decor.push({ x: c.x + (Math.random()-0.5)*8, y: c.y + (Math.random()-0.5)*8, rot: Math.random()*6.28 });
+      }
+    }
+  }
+}
+
+// ---------- input ----------
+const keys = Object.create(null);
+const DIRS = {
+  ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0],
+  KeyW:[0,-1], KeyS:[0,1], KeyA:[-1,0], KeyD:[1,0]
+};
+function tryStep(dx, dy){
+  const p = state.player;
+  if (p.moving) return;
+  if (state.phase !== 'playing') return;
+  const nx = p.cx + dx, ny = p.cy + dy;
+  if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) return;
+  if (state.grid[ny][nx] !== 0) return;
+  p.cx = nx; p.cy = ny;
+  const c = cellCenter(nx, ny);
+  p.tx = c.x; p.ty = c.y;
+  p.moving = true; p.t = 0;
+  if (dx !== 0) p.facing = dx > 0 ? 1 : -1;
+  play('step');
+}
+function startGame(){
+  if (state.phase === 'title'){ state.phase = 'playing'; state.playTime = 0; }
+}
+// single entry point shared by the keyboard AND the visible on-screen pad
+function pressDir(code){
+  if (!DIRS[code]) return;
+  _startAudio();
+  if (state.phase === 'title') startGame();
+  else if (state.phase === 'win' || state.phase === 'lose'){ reset(); state.phase = 'playing'; }
+  if (state.helpOpen) return;
+  if (!keys[code]){
+    keys[code] = true;
+    tryStep(DIRS[code][0], DIRS[code][1]);
+  }
+}
+function releaseDir(code){
+  if (!DIRS[code]) return;
+  keys[code] = false;
+}
+
+window.addEventListener('keydown', e => {
+  _startAudio();
+  const code = e.code;
+  if (code === 'KeyR'){
+    e.preventDefault();
+    reset();
+    state.phase = 'playing';
+    return;
+  }
+  if (code === 'KeyH'){
+    e.preventDefault();
+    state.helpOpen = !state.helpOpen;
+    return;
+  }
+  if (code === 'Enter' || code === 'Space'){
+    e.preventDefault();
+    if (state.phase === 'title') startGame();
+    else if (state.phase === 'win' || state.phase === 'lose'){ reset(); state.phase = 'playing'; }
+    return;
+  }
+  if (DIRS[code]){
+    e.preventDefault();
+    pressDir(code);
+    return;
+  }
+});
+window.addEventListener('keyup', e => {
+  if (DIRS[e.code]) keys[e.code] = false;
+});
+window.addEventListener('pointerdown', _startAudio, { once:true });
+
+// ---------- visible on-screen controls (pointer / touch) ----------
+function bindPadButton(btn){
+  const code = btn.dataset.code;
+  if (!code || !DIRS[code]) return;
+  const down = ev => { ev.preventDefault(); pressDir(code); };
+  const up   = ev => { ev.preventDefault(); releaseDir(code); };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointerleave', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('contextmenu', ev => ev.preventDefault());
+}
+document.querySelectorAll('#pad button').forEach(bindPadButton);
+
+const btnStart = document.getElementById('btnStart');
+if (btnStart) btnStart.addEventListener('click', () => {
+  _startAudio();
+  if (state.phase === 'title') startGame();
+  else { reset(); state.phase = 'playing'; }
+});
+const btnRestart = document.getElementById('btnRestart');
+if (btnRestart) btnRestart.addEventListener('click', () => {
+  _startAudio();
+  reset();
+  state.phase = 'playing';
+});
+const btnHelp = document.getElementById('btnHelp');
+if (btnHelp) btnHelp.addEventListener('click', () => {
+  _startAudio();
+  state.helpOpen = !state.helpOpen;
+});
+
+window.game = { reset, startGame, pressDir, releaseDir };
+
+// ---------- update ----------
+const MOVE_TIME = 0.13;
+function update(dt){
+  state.time += dt;
+  if (state.phase === 'playing') state.playTime += dt;
+  const p = state.player;
+
+  // smooth move interpolation
+  if (p.moving){
+    p.t += dt;
+    const k = Math.min(1, p.t / MOVE_TIME);
+    const c = cellCenter(p.cx, p.cy);
+    const pcx = p.cx, pcy = p.cy;
+    // interpolate from previous cell center toward current
+    const prev = cellCenter(p.cx - (p.tx===c.x?0:0), p.cy);
+    // simpler: lerp stored start
+    if (p._sx === undefined){ p._sx = p.x; p._sy = p.y; }
+    p.x = p._sx + (c.x - p._sx) * k;
+    p.y = p._sy + (c.y - p._sy) * k;
+    if (k >= 1){ p.moving = false; p.x = c.x; p.y = c.y; p._sx = undefined; p._sy = undefined; }
+  } else {
+    const c = cellCenter(p.cx, p.cy);
+    p.x = c.x; p.y = c.y;
+  }
+  // a held direction (keyboard or on-screen D-pad) keeps walking
+  if (state.phase === 'playing' && !state.helpOpen && !p.moving){
+    for (const code in DIRS){
+      if (keys[code]){ tryStep(DIRS[code][0], DIRS[code][1]); break; }
+    }
+  }
+  p.bob += dt * (p.moving ? 14 : 3);
+
+  // torches flicker
+  for (const t of state.torches) t.pulse += dt * 6;
+
+  // guards
+  if (state.phase === 'playing'){
+    for (const g of state.guards){
+      if (g.moving){
+        g.t += dt * g.speed;
+        const target = g.route[g.ri];
+        const c = cellCenter(target.x, target.y);
+        const k = Math.min(1, g.t);
+        g.x = g._sx + (c.x - g._sx) * k;
+        g.y = g._sy + (c.y - g._sy) * k;
+        if (k >= 1){ g.moving = false; g.t = 0; g._sx = undefined; g._sy = undefined; }
+      } else {
+        // pick next route node
+        let ni = g.ri + g.dir;
+        if (ni < 0 || ni >= g.route.length){ g.dir *= -1; ni = g.ri + g.dir; }
+        if (ni >= 0 && ni < g.route.length && g.route[ni]){
+          g.ri = ni;
+          const c = cellCenter(g.route[ni].x, g.route[ni].y);
+          g._sx = g.x; g._sy = g.y;
+          g.tx = c.x; g.ty = c.y;
+          g.moving = true; g.t = 0;
+          g.cx = g.route[ni].x; g.cy = g.route[ni].y;
+          if (c.x !== g._sx) g.facing = c.x > g._sx ? 1 : -1;
+        }
+      }
+      // lit check
+      const dx = g.x - p.x, dy = g.y - p.y;
+      const d = Math.hypot(dx, dy);
+      g.lit = d < state.lightRadius * 0.92;
+      g.visible = g.lit;
+      // catch check
+      if (g.cooldown > 0) g.cooldown -= dt;
+      if (d < CELL * 0.62 && g.cooldown <= 0){
+        state.phase = 'lose';
+        play('lose');
+      }
+    }
+    // win check
+    if (state.phase === 'playing' && p.cx === state.exit.cx && p.cy === state.exit.cy && !p.moving){
+      state.phase = 'win';
+      play('win');
+    }
+  }
+  state.won = state.phase === 'win';
+  state.lost = state.phase === 'lose';
+  state.over = state.won || state.lost;
+}
+
+// ---------- draw ----------
+function drawWorld(){
+  // floor
+  for (let y=0;y<ROWS;y++){
+    for (let x=0;x<COLS;x++){
+      const px = OX + x*CELL, py = OY + y*CELL;
+      if (state.grid[y][x] === 0){
+        const img = sprite('floor_tile');
+        if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, px, py, CELL, CELL);
+        else { ctx.fillStyle = '#2a2b33'; ctx.fillRect(px, py, CELL, CELL); }
+      }
+    }
+  }
+  // decor
+  for (const d of state.decor){
+    drawEntity('rubble_decor', d.x, d.y, CELL*0.8, CELL*0.8);
+  }
+  // exit
+  const ec = cellCenter(state.exit.cx, state.exit.cy);
+  const pulse = 0.85 + Math.sin(state.time*3)*0.12;
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  const eg = ctx.createRadialGradient(ec.x, ec.y, 4, ec.x, ec.y, CELL*1.4);
+  eg.addColorStop(0, 'rgba(255,210,120,0.9)');
+  eg.addColorStop(1, 'rgba(255,180,60,0)');
+  ctx.fillStyle = eg;
+  ctx.beginPath(); ctx.arc(ec.x, ec.y, CELL*1.4, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+  drawEntity('exit_stairs', ec.x, ec.y, CELL*1.15*pulse, CELL*1.15*pulse);
+  // torches (wall sconce sprite + flickering flame glow)
+  for (const t of state.torches){
+    const fl = 1 + Math.sin(t.pulse)*0.12;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const fg = ctx.createRadialGradient(t.x, t.y - 4, 0, t.x, t.y - 4, CELL*0.95*fl);
+    fg.addColorStop(0, 'rgba(255,220,140,0.55)');
+    fg.addColorStop(0.45, 'rgba(255,160,60,0.22)');
+    fg.addColorStop(1, 'rgba(255,120,30,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.arc(t.x, t.y - 4, CELL*0.95*fl, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+    drawEntity('torch_sconce', t.x, t.y - 2, CELL*0.9, CELL*0.9);
+  }
+  // guards (only if lit)
+  for (const g of state.guards){
+    if (!g.visible) continue;
+    const bob = Math.sin(state.time*8 + g.cx) * 1.5;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, 0.55 + (state.lightRadius - Math.hypot(g.x-state.player.x, g.y-state.player.y)) / state.lightRadius * 0.6);
+    drawEntity('guard_idle', g.x, g.y + bob, CELL*1.05, CELL*1.05, g.facing < 0);
+    ctx.restore();
+  }
+  // walls (drawn after floor so they overlap nicely)
+  for (let y=0;y<ROWS;y++){
+    for (let x=0;x<COLS;x++){
+      if (state.grid[y][x] === 1){
+        const px = OX + x*CELL, py = OY + y*CELL;
+        const img = sprite('wall_block');
+        if (img && img.complete && img.naturalWidth > 0) ctx.drawImage(img, px, py, CELL, CELL);
+        else { ctx.fillStyle = '#15161d'; ctx.fillRect(px, py, CELL, CELL); }
+      }
+    }
+  }
+}
+
+function drawPlayer(){
+  const p = state.player;
+  const bob = Math.sin(p.bob) * 1.6;
+  // warm torch glow behind the explorer so the character reads clearly
+  ctx.save();
+  const gl = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, CELL*1.7);
+  gl.addColorStop(0, 'rgba(255,200,110,0.55)');
+  gl.addColorStop(0.5, 'rgba(255,160,60,0.22)');
+  gl.addColorStop(1, 'rgba(255,140,40,0)');
+  ctx.fillStyle = gl;
+  ctx.beginPath(); ctx.arc(p.x, p.y, CELL*1.7, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+  // drawn AFTER the darkness overlay so the explorer is always visible
+  drawEntity('explorer_idle', p.x, p.y + bob, CELL*1.35, CELL*1.35, p.facing < 0);
+}
+
+function drawLighting(){
+  // dark overlay with soft holes
+  ctx.save();
+  ctx.fillStyle = 'rgba(3,4,9,0.90)';
+  ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation = 'destination-out';
+  const p = state.player;
+  const flick = 1 + Math.sin(state.time*11)*0.03 + Math.sin(state.time*23)*0.02;
+  const r = state.lightRadius * flick;
+  const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+  g.addColorStop(0, 'rgba(0,0,0,1)');
+  g.addColorStop(0.6, 'rgba(0,0,0,0.92)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI*2); ctx.fill();
+  // torch holes
+  for (const t of state.torches){
+    const tr = t.r * (1 + Math.sin(t.pulse)*0.07);
+    const tg = ctx.createRadialGradient(t.x, t.y, 0, t.x, t.y, tr);
+    tg.addColorStop(0, 'rgba(0,0,0,0.95)');
+    tg.addColorStop(0.6, 'rgba(0,0,0,0.5)');
+    tg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = tg;
+    ctx.beginPath(); ctx.arc(t.x, t.y, tr, 0, Math.PI*2); ctx.fill();
+  }
+  // exit glow hole
+  const ec = cellCenter(state.exit.cx, state.exit.cy);
+  const eg = ctx.createRadialGradient(ec.x, ec.y, 0, ec.x, ec.y, CELL*1.6);
+  eg.addColorStop(0, 'rgba(0,0,0,0.9)');
+  eg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = eg;
+  ctx.beginPath(); ctx.arc(ec.x, ec.y, CELL*1.6, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // warm light tint
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const warm = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+  warm.addColorStop(0, 'rgba(255,170,70,0.18)');
+  warm.addColorStop(0.6, 'rgba(255,140,50,0.07)');
+  warm.addColorStop(1, 'rgba(255,120,40,0)');
+  ctx.fillStyle = warm;
+  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // vignette
+  ctx.save();
+  const vg = ctx.createRadialGradient(W/2, H/2, H*0.35, W/2, H/2, H*0.85);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0,0,W,H);
+  ctx.restore();
+}
+
+function drawHUD(){
+  // top bar
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,9,14,0.72)';
+  ctx.fillRect(0, 0, W, 46);
+  ctx.strokeStyle = 'rgba(255,170,70,0.35)';
+  ctx.beginPath(); ctx.moveTo(0,46); ctx.lineTo(W,46); ctx.stroke();
+
+  ctx.font = 'bold 18px "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffcf8a';
+  ctx.fillText('TORCH DUNGEON', 18, 30);
+
+  ctx.font = '14px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#c9c2b4';
+  ctx.fillText('Objective: reach the glowing stairs  •  avoid the guards', 200, 29);
+
+  // timer
+  const tsec = state.playTime.toFixed(1);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#9fd0ff';
+  ctx.font = 'bold 16px "Trebuchet MS", sans-serif';
+  ctx.fillText('TIME ' + tsec + 's', W - 18, 30);
+
+  // bottom controls bar
+  ctx.fillStyle = 'rgba(8,9,14,0.72)';
+  ctx.fillRect(0, H - 34, W, 34);
+  ctx.strokeStyle = 'rgba(255,170,70,0.25)';
+  ctx.beginPath(); ctx.moveTo(0,H-34); ctx.lineTo(W,H-34); ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.font = '13px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = '#b9b2a4';
+  ctx.fillText('ARROWS / WASD or on-screen D-pad   •   R restart   •   H help', W/2, H - 12);
+  ctx.restore();
+}
+
+function drawOverlay(){
+  if (state.phase === 'title'){
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,5,10,0.82)';
+    ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffcf8a';
+    ctx.font = 'bold 52px "Trebuchet MS", sans-serif';
+    ctx.fillText('TORCH DUNGEON', W/2, H/2 - 130);
+    ctx.font = '18px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#d8d0c0';
+    ctx.fillText('Carry your torch through the dark. Find the stairs. Do not be caught.', W/2, H/2 - 88);
+
+    ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffb45e';
+    ctx.fillText('OBJECTIVE', W/2, H/2 - 36);
+    ctx.font = '16px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#cfc7b8';
+    ctx.fillText('Reach the glowing staircase at the far end of the dungeon.', W/2, H/2 - 10);
+    ctx.fillText('Guards only become visible when your torchlight reaches them.', W/2, H/2 + 14);
+
+    ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffb45e';
+    ctx.fillText('CONTROLS', W/2, H/2 + 56);
+    ctx.font = '16px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#cfc7b8';
+    ctx.fillText('Arrow Keys / WASD or the on-screen D-pad — move', W/2, H/2 + 82);
+    ctx.fillText('R — restart     H — toggle help', W/2, H/2 + 106);
+
+    ctx.font = 'bold 22px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffe6b0';
+    const a = 0.6 + Math.sin(state.time*4)*0.4;
+    ctx.globalAlpha = a;
+    ctx.fillText('Press ENTER or any arrow key to begin', W/2, H/2 + 156);
+    ctx.restore();
+  } else if (state.phase === 'win' || state.phase === 'lose'){
+    ctx.save();
+    ctx.fillStyle = state.phase === 'win' ? 'rgba(30,22,6,0.82)' : 'rgba(28,6,8,0.82)';
+    ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = state.phase === 'win' ? '#ffe08a' : '#ff8a8a';
+    ctx.font = 'bold 54px "Trebuchet MS", sans-serif';
+    ctx.fillText(state.phase === 'win' ? 'YOU ESCAPED!' : 'CAUGHT!', W/2, H/2 - 60);
+    ctx.font = '20px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#e0d8c8';
+    if (state.phase === 'win'){
+      ctx.fillText('You reached the stairs in ' + state.playTime.toFixed(1) + ' seconds.', W/2, H/2 - 10);
+    } else {
+      ctx.fillText('A guard found you in the dark.', W/2, H/2 - 10);
+    }
+    ctx.font = 'bold 22px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffe6b0';
+    ctx.globalAlpha = 0.6 + Math.sin(state.time*4)*0.4;
+    ctx.fillText('Press R or ENTER to play again', W/2, H/2 + 60);
+    ctx.restore();
+  }
+  if (state.helpOpen && state.phase === 'playing'){
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,5,10,0.86)';
+    ctx.fillRect(W/2 - 300, H/2 - 150, 600, 300);
+    ctx.strokeStyle = 'rgba(255,170,70,0.5)';
+    ctx.strokeRect(W/2 - 300, H/2 - 150, 600, 300);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffcf8a';
+    ctx.font = 'bold 26px "Trebuchet MS", sans-serif';
+    ctx.fillText('HELP', W/2, H/2 - 100);
+    ctx.font = '16px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#d8d0c0';
+    ctx.fillText('Reach the glowing stairs to escape the dungeon.', W/2, H/2 - 60);
+    ctx.fillText('Guards appear only inside your torchlight.', W/2, H/2 - 34);
+    ctx.fillText('If a guard touches you, you lose.', W/2, H/2 - 8);
+    ctx.fillText('Arrow Keys / WASD — move', W/2, H/2 + 26);
+    ctx.fillText('R — restart     H — close help', W/2, H/2 + 52);
+    ctx.font = 'bold 16px "Trebuchet MS", sans-serif';
+    ctx.fillStyle = '#ffe6b0';
+    ctx.fillText('Press H to close', W/2, H/2 + 100);
+    ctx.restore();
+  }
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // background stone
+  ctx.fillStyle = '#0a0b11';
+  ctx.fillRect(0,0,W,H);
+  drawWorld();
+  drawLighting();
+  drawPlayer();
+  drawHUD();
+  drawOverlay();
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now){
+  try {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+  } catch(err){
+    console.error('frame error', err);
+  }
+  requestAnimationFrame(frame);
+}
+
+reset();
+state.phase = 'title';
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body></html>

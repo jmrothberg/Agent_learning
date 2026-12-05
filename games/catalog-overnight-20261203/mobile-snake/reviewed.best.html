@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a1418">
+<title>Mobile Snake</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{
+    margin:0;height:100%;overflow:hidden;background:#07110f;color:#eaf6f2;
+    font-family:"Trebuchet MS",Verdana,system-ui,-apple-system,sans-serif;
+    touch-action:none;-webkit-user-select:none;user-select:none;
+  }
+  #app{position:fixed;inset:0;display:flex;flex-direction:column;}
+
+  /* ---------- HUD ---------- */
+  #hud{
+    flex:0 0 auto;display:flex;align-items:center;gap:10px;
+    padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));
+    background:linear-gradient(#0d1f1c,#0a1715);
+    border-bottom:1px solid #17332d;
+  }
+  .stat{
+    display:flex;flex-direction:column;line-height:1.05;
+    font-size:10px;letter-spacing:.14em;color:#6fa89a;font-weight:700;
+  }
+  .stat b{font-size:19px;letter-spacing:.02em;color:#c9f5e4;font-variant-numeric:tabular-nums;}
+  .stat.best b{color:#ffd166;}
+  #hud .spacer{flex:1 1 auto;}
+  .hbtn{
+    width:44px;height:44px;border-radius:13px;border:1px solid #2a5a4e;
+    background:linear-gradient(#1b3b34,#122a25);color:#bfeee0;
+    font-size:19px;font-weight:700;line-height:1;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 2px 0 #081512, inset 0 1px 0 rgba(255,255,255,.08);
+  }
+  .hbtn:active{transform:translateY(1px);box-shadow:0 1px 0 #081512;}
+
+  /* ---------- STAGE ---------- */
+  #stage{flex:1 1 auto;position:relative;min-height:0;overflow:hidden;}
+  canvas{display:block;width:100%;height:100%;touch-action:none;}
+
+  /* ---------- D-PAD ---------- */
+  #pad{
+    flex:0 0 auto;display:flex;align-items:center;justify-content:flex-start;
+    padding:10px 18px calc(14px + env(safe-area-inset-bottom));
+    background:linear-gradient(#0a1715,#0d1f1c);
+    border-top:1px solid #17332d;
+  }
+  #dpad{
+    display:grid;
+    grid-template-columns:repeat(3,58px);
+    grid-template-rows:repeat(3,58px);
+    gap:7px;
+  }
+  .pad{
+    border-radius:16px;border:1px solid #2f6a5a;
+    background:linear-gradient(#1e4a40,#123029);
+    color:#a9f0d8;font-size:22px;line-height:1;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 3px 0 #06110f, inset 0 1px 0 rgba(255,255,255,.10);
+    touch-action:none;padding:0;
+  }
+  .pad:active,.pad.hot{
+    background:linear-gradient(#2f7a63,#1c4a3d);
+    color:#eafff7;transform:translateY(2px);
+    box-shadow:0 1px 0 #06110f, inset 0 1px 0 rgba(255,255,255,.16);
+  }
+  #padUp{grid-area:1/2/2/3;}
+  #padLeft{grid-area:2/1/3/2;}
+  #padRight{grid-area:2/3/3/4;}
+  #padDown{grid-area:3/2/4/3;}
+  #padHub{
+    grid-area:2/2/3/3;border-radius:50%;
+    background:radial-gradient(circle at 34% 30%, #2b6b58, #0e241f 72%);
+    border:1px solid #24564a;
+    display:flex;align-items:center;justify-content:center;
+    font-size:9px;letter-spacing:.1em;color:#5f9d8c;font-weight:700;
+  }
+  #padHint{
+    margin-left:auto;text-align:right;font-size:10.5px;line-height:1.55;
+    color:#5f9d8c;letter-spacing:.05em;max-width:150px;
+  }
+  #padHint b{color:#9fe3cd;}
+
+  /* ---------- OVERLAY ---------- */
+  #overlay{
+    position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+    padding:20px;background:rgba(4,14,12,.90);
+    -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);z-index:20;
+  }
+  #overlay.show{display:flex;}
+  .panel{
+    width:100%;max-width:360px;text-align:center;
+    background:linear-gradient(#12312a,#0b1e1a);
+    border:1px solid #2b6152;border-radius:22px;
+    padding:22px 20px 20px;
+    box-shadow:0 22px 50px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  .panel h1{
+    margin:0 0 6px;font-size:26px;letter-spacing:.10em;color:#b8f7e2;
+    text-shadow:0 2px 0 #06201a, 0 0 22px rgba(80,230,180,.35);
+  }
+  #ovSub{margin:0 0 16px;font-size:13px;line-height:1.5;color:#8fc7b6;}
+  #ovSub b{color:#ffd166;}
+  #ovControls{
+    list-style:none;margin:0 0 18px;padding:0;
+    display:flex;flex-direction:column;gap:8px;text-align:left;
+  }
+  #ovControls li{
+    display:flex;align-items:center;gap:10px;font-size:12.5px;color:#9fd6c4;
+    background:rgba(255,255,255,.035);border:1px solid rgba(120,220,190,.13);
+    border-radius:11px;padding:8px 11px;
+  }
+  #ovControls span{
+    flex:0 0 auto;font-weight:700;color:#d8fff1;font-size:12px;
+    background:#1d4a3e;border-radius:7px;padding:3px 8px;letter-spacing:.04em;
+  }
+  #btnStart{
+    width:100%;padding:15px 0;border-radius:15px;border:1px solid #46b78f;
+    background:linear-gradient(#3fd39d,#1e9a72);
+    color:#04241b;font-size:17px;font-weight:800;letter-spacing:.14em;
+    cursor:pointer;box-shadow:0 4px 0 #0d5a44, 0 0 26px rgba(60,220,160,.28);
+  }
+  #btnStart:active{transform:translateY(2px);box-shadow:0 2px 0 #0d5a44;}
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="stat">SCORE<b id="score">0</b></div>
+    <div class="stat best">BEST<b id="best">0</b></div>
+    <div class="spacer"></div>
+    <button class="hbtn" id="btnHelp" aria-label="Help">?</button>
+    <button class="hbtn" id="btnRestart" aria-label="Restart">&#8635;</button>
+  </header>
+
+  <div id="stage"><canvas id="c" width="360" height="480"></canvas></div>
+
+  <div id="pad">
+    <div id="dpad">
+      <button class="pad" id="padUp" aria-label="Up">&#9650;</button>
+      <button class="pad" id="padLeft" aria-label="Left">&#9664;</button>
+      <div id="padHub">SNAKE</div>
+      <button class="pad" id="padRight" aria-label="Right">&#9654;</button>
+      <button class="pad" id="padDown" aria-label="Down">&#9660;</button>
+    </div>
+    <div id="padHint">
+      Swipe the board<br>or use <b>arrows / WASD</b><br><b>R</b> restart &middot; <b>H</b> help
+    </div>
+  </div>
+</div>
+
+<div id="overlay" class="show">
+  <div class="panel">
+    <h1 id="ovTitle">MOBILE SNAKE</h1>
+    <p id="ovSub">Eat the apples. Grow longer. Do not hit the wall or your own tail.</p>
+    <ul id="ovControls">
+      <li><span>&#9664; &#9650; &#9660; &#9654;</span> Steer with the big D-pad</li>
+      <li><span>SWIPE</span> Drag across the board to turn</li>
+      <li><span>ARROWS</span> Arrow keys or W A S D on a keyboard</li>
+      <li><span>R / H</span> Restart &middot; reopen this help</li>
+    </ul>
+    <button id="btnStart">PLAY</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* =========================================================
+     ASSET LOADER
+     ========================================================= */
+  const ASSETS = {};
+  let _assetsReady = false;
+  const PATHS = {
+    'snake_head': './game_assets/snake_head.png',
+    'snake_body': './game_assets/snake_body.png',
+    'snake_tail': './game_assets/snake_tail.png',
+    'food_apple': './game_assets/food_apple.png',
+    'tile_ground': './game_assets/tile_ground.png',
+    'wall_stone': './game_assets/wall_stone.png'
+  };
+
+  const _spriteCache = {};
+  function sprite(key){
+    if (_spriteCache[key] !== undefined){
+      if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+      else return _spriteCache[key];
+    }
+    let img = ASSETS[key];
+    if (!img){
+      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g,'');
+      const want = norm(key);
+      const names = Object.keys(ASSETS);
+      let hit = names.find(n => norm(n) === want)
+             || names.find(n => norm(n).includes(want) || want.includes(norm(n)));
+      if (!hit){
+        const toks = want.match(/[a-z]+|[0-9]+/g) || [];
+        let best = 0, ties = [];
+        for (const n of names){
+          const nn = norm(n); let sc = 0;
+          for (const t of toks) if (t.length >= 3 && nn.includes(t)) sc += t.length;
+          if (sc > best){ best = sc; ties = [n]; }
+          else if (sc === best && sc > 0) ties.push(n);
+        }
+        if (ties.length === 1) hit = ties[0];
+        else if (ties.length > 1) hit = ties[0];
+      }
+      img = hit ? ASSETS[hit] : null;
+    }
+    if (img) _spriteCache[key] = img;
+    else if (_assetsReady){
+      (window.__assetMisses = window.__assetMisses || {})[key] = 1;
+      _spriteCache[key] = null;
+    }
+    return img || null;
+  }
+
+  function imgReady(img){ return !!(img && img.complete && img.naturalWidth > 0); }
+
+  async function loadAssets(){
+    for (const [name, src] of Object.entries(PATHS)){
+      const img = new Image();
+      img.src = src;
+      ASSETS[name] = img;
+      try { await img.decode(); } catch(e){ /* keep going */ }
+    }
+    for (const k in _spriteCache) delete _spriteCache[k];
+    _assetsReady = true;
+    window._assetsReady = true;
+    boardDirty = true;
+  }
+
+  /* =========================================================
+     SOUNDS
+     ========================================================= */
+  const SOUNDS = {};
+  function loadSounds(){
+    const entries = [
+      ['pickup', './game_sounds/pickup.ogg', false],
+      ['hit',    './game_sounds/hit.ogg',    false],
+      ['click',  './game_sounds/click.ogg',  false],
+      ['music',  './game_sounds/music.ogg',  true]
+    ];
+    for (const [name, src, loop] of entries){
+      try {
+        const a = new Audio(src);
+        a.loop = loop;
+        a.preload = 'auto';
+        SOUNDS[name] = a;
+      } catch(e){ /* ignore */ }
+    }
+  }
+  function play(name){
+    const base = SOUNDS[name];
+    if (!base) return;
+    try {
+      if (base.loop){ base.play().catch(function(){}); return; }
+      const inst = base.cloneNode();
+      inst.volume = 0.75;
+      inst.play().catch(function(){});
+    } catch(e){ /* ignore */ }
+  }
+  let _audioStarted = false;
+  function _startAudio(){
+    if (_audioStarted) return;
+    _audioStarted = true;
+    if (SOUNDS.music){
+      try { SOUNDS.music.volume = 0.32; SOUNDS.music.play().catch(function(){}); } catch(e){}
+    }
+  }
+  window.addEventListener('keydown', _startAudio, { once:true });
+  window.addEventListener('pointerdown', _startAudio, { once:true });
+
+  /* =========================================================
+     CANVAS / VIEW
+     ========================================================= */
+  const cvs = document.getElementById('c');
+  const ctx = cvs.getContext('2d');
+  const stage = document.getElementById('stage');
+  const view = { W: 360, H: 480, cs: 20, ox: 0, oy: 0, dpr: 1 };
+
+  function fit(){
+    const w = Math.max(1, stage.clientWidth);
+    const h = Math.max(1, stage.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    view.W = w; view.H = h; view.dpr = dpr;
+    cvs.width = Math.round(w * dpr);
+    cvs.height = Math.round(h * dpr);
+    cvs.style.width = w + 'px';
+    cvs.style.height = h + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    boardDirty = true;
+  }
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', function(){ setTimeout(fit, 120); });
+
+  /* =========================================================
+     GAME STATE
+     ========================================================= */
+  const COLS = 15;
+  const ROWS = 17;
+
+  const state = {
+    snake: [],
+    prev: [],
+    dir: { x: 1, y: 0 },
+    queue: [],
+    food: { x: 0, y: 0 },
+    score: 0,
+    best: 0,
+    over: false,
+    started: false,
+    acc: 0,
+    tickMs: 160,
+    mode: 'start',
+    prevMode: 'start',
+    time: 0
+  };
+  window.state = state;
+
+  const particles = [];
+
+  /* best score persistence */
+  try {
+    const raw = localStorage.getItem('mobilesnake_best');
+    const n = parseInt(raw || '0', 10);
+    if (!isNaN(n) && n > 0) state.best = n;
+  } catch(e){ /* no storage */ }
+  function saveBest(){
+    try { localStorage.setItem('mobilesnake_best', String(state.best)); } catch(e){}
+  }
+
+  /* =========================================================
+     HELPERS
+     ========================================================= */
+  function placeFood(){
+    const free = [];
+    for (let y = 0; y < ROWS; y++){
+      for (let x = 0; x < COLS; x++){
+        let occupied = false;
+        for (let i = 0; i < state.snake.length; i++){
+          if (state.snake[i].x === x && state.snake[i].y === y){ occupied = true; break; }
+        }
+        if (!occupied) free.push({ x: x, y: y });
+      }
+    }
+    if (!free.length){ state.food = { x: -1, y: -1 }; return; }
+    state.food = free[Math.floor(Math.random() * free.length)];
+  }
+
+  function updateHud(){
+    const s = document.getElementById('score');
+    const b = document.getElementById('best');
+    if (s.textContent !== String(state.score)) s.textContent = String(state.score);
+    if (b.textContent !== String(state.best)) b.textContent = String(state.best);
+  }
+
+  function resetGame(){
+    state.snake = [ { x: 7, y: 8 }, { x: 6, y: 8 }, { x: 5, y: 8 } ];
+    state.prev = state.snake.map(function(s){ return { x: s.x, y: s.y }; });
+    state.dir = { x: 1, y: 0 };
+    state.queue = [];
+    state.score = 0;
+    state.over = false;
+    state.started = false;
+    state.acc = 0;
+    state.tickMs = 160;
+    state.mode = 'start';
+    particles.length = 0;
+    placeFood();
+    updateHud();
+  }
+
+  function startGame(){
+    if (state.mode === 'help'){ closeHelp(); return; }
+    resetGame();
+    state.started = true;
+    state.over = false;
+    state.mode = 'play';
+    hideOverlay();
+    _startAudio();
+    play('click');
+  }
+
+  function restart(){
+    resetGame();
+    state.started = true;
+    state.over = false;
+    state.mode = 'play';
+    hideOverlay();
+    _startAudio();
+    play('click');
+  }
+
+  function die(){
+    if (state.over) return;
+    state.over = true;
+    state.started = false;
+    state.mode = 'over';
+    if (state.score > state.best){ state.best = state.score; saveBest(); }
+    play('hit');
+    updateHud();
+    showOverlay('over');
+  }
+
+  /* =========================================================
+     OVERLAY
+     ========================================================= */
+  const overlayEl = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle');
+  const ovSub = document.getElementById('ovSub');
+  const btnStart = document.getElementById('btnStart');
+
+  function showOverlay(mode){
+    state.mode = mode;
+    if (mode === 'start'){
+      ovTitle.textContent = 'MOBILE SNAKE';
+      ovSub.innerHTML = 'Eat the apples. Grow longer. Do not hit the wall or your own tail.';
+      btnStart.textContent = 'PLAY';
+    } else if (mode === 'over'){
+      ovTitle.textContent = 'GAME OVER';
+      ovSub.innerHTML = 'Score <b>' + state.score + '</b> &nbsp;&middot;&nbsp; Best <b>' + state.best + '</b>';
+      btnStart.textContent = 'PLAY AGAIN';
+    } else if (mode === 'help'){
+      ovTitle.textContent = 'CONTROLS';
+      ovSub.innerHTML = 'Steer with the D-pad, swipe across the board, or use the arrow keys / W A S D. Press <b>R</b> to restart, <b>H</b> for this help.';
+      btnStart.textContent = 'RESUME';
+    }
+    overlayEl.classList.add('show');
+  }
+  function hideOverlay(){ overlayEl.classList.remove('show'); }
+
+  function openHelp(){
+    if (state.mode === 'help') return;
+    state.prevMode = state.mode;
+    showOverlay('help');
+    play('click');
+  }
+  function closeHelp(){
+    if (state.mode !== 'help') return;
+    if (state.prevMode === 'play'){ state.mode = 'play'; hideOverlay(); }
+    else if (state.prevMode === 'over'){ showOverlay('over'); }
+    else { showOverlay('start'); }
+  }
+
+  btnStart.addEventListener('click', function(e){
+    e.preventDefault();
+    if (state.mode === 'help') closeHelp();
+    else startGame();
+  });
+  document.getElementById('btnHelp').addEventListener('click', function(e){
+    e.preventDefault(); openHelp();
+  });
+  document.getElementById('btnRestart').addEventListener('click', function(e){
+    e.preventDefault(); restart();
+  });
+
+  /* =========================================================
+     INPUT
+     ========================================================= */
+  function setDir(dx, dy){
+    if (state.mode !== 'play' || !state.started || state.over) return;
+    const last = state.queue.length ? state.queue[state.queue.length - 1] : state.dir;
+    if (dx === -last.x && dy === -last.y) return;   // no instant reversal
+    if (dx === last.x && dy === last.y) return;     // no duplicate
+    if (state.queue.length < 3) state.queue.push({ x: dx, y: dy });
+  }
+
+  const KEYMAP = {
+    ArrowUp:    [0, -1], KeyW: [0, -1],
+    ArrowDown:  [0,  1], KeyS: [0,  1],
+    ArrowLeft:  [-1, 0], KeyA: [-1, 0],
+    ArrowRight: [1,  0], KeyD: [1,  0]
+  };
+
+  window.addEventListener('keydown', function(e){
+    const code = e.code;
+    if (KEYMAP[code]){
+      e.preventDefault();
+      const d = KEYMAP[code];
+      if (state.mode === 'start' || state.mode === 'over'){ startGame(); }
+      setDir(d[0], d[1]);
+      flashPad(code);
+      return;
+    }
+    if (code === 'KeyR'){ e.preventDefault(); restart(); return; }
+    if (code === 'KeyH'){ e.preventDefault(); if (state.mode === 'help') closeHelp(); else openHelp(); return; }
+    if (code === 'Space' || code === 'Enter'){
+      if (state.mode !== 'play'){ e.preventDefault(); startGame(); }
+    }
+  }, { passive: false });
+
+  function flashPad(code){
+    const map = { ArrowUp:'padUp', KeyW:'padUp', ArrowDown:'padDown', KeyS:'padDown',
+                  ArrowLeft:'padLeft', KeyA:'padLeft', ArrowRight:'padRight', KeyD:'padRight' };
+    const id = map[code];
+    if (!id) return;
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.add('hot');
+    setTimeout(function(){ el.classList.remove('hot'); }, 110);
+  }
+
+  /* D-pad buttons -> same setDir path as keyboard */
+  function bindPad(id, dx, dy){
+    const el = document.getElementById(id);
+    if (!el) return;
+    const press = function(ev){
+      ev.preventDefault();
+      if (state.mode === 'start' || state.mode === 'over'){ startGame(); }
+      setDir(dx, dy);
+      el.classList.add('hot');
+      _startAudio();
+    };
+    const release = function(ev){
+      if (ev) ev.preventDefault();
+      el.classList.remove('hot');
+    };
+    el.addEventListener('pointerdown', press, { passive: false });
+    el.addEventListener('pointerup', release, { passive: false });
+    el.addEventListener('pointercancel', release, { passive: false });
+    el.addEventListener('pointerleave', release, { passive: false });
+    el.addEventListener('contextmenu', function(ev){ ev.preventDefault(); });
+  }
+  bindPad('padUp', 0, -1);
+  bindPad('padDown', 0, 1);
+  bindPad('padLeft', -1, 0);
+  bindPad('padRight', 1, 0);
+
+  /* Swipe on the board */
+  let swipe = null;
+  cvs.addEventListener('pointerdown', function(e){
+    swipe = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    _startAudio();
+    try { cvs.setPointerCapture(e.pointerId); } catch(err){}
+  }, { passive: true });
+  cvs.addEventListener('pointermove', function(e){
+    if (!swipe || e.pointerId !== swipe.id) return;
+    const dx = e.clientX - swipe.x;
+    const dy = e.clientY - swipe.y;
+    if (Math.hypot(dx, dy) < 22) return;
+    if (Math.abs(dx) > Math.abs(dy)) setDir(dx > 0 ? 1 : -1, 0);
+    else setDir(0, dy > 0 ? 1 : -1);
+    swipe = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  }, { passive: true });
+  function endSwipe(e){ if (swipe && (!e || e.pointerId === swipe.id)) swipe = null; }
+  cvs.addEventListener('pointerup', endSwipe, { passive: true });
+  cvs.addEventListener('pointercancel', endSwipe, { passive: true });
+
+  /* =========================================================
+     TICK / SIMULATION
+     ========================================================= */
+  function eat(){
+    state.score += 10;
+    if (state.score > state.best){ state.best = state.score; saveBest(); }
+    state.tickMs = Math.max(88, 160 - Math.floor(state.score / 10) * 6);
+    play('pickup');
+    burst(state.food.x, state.food.y);
+    placeFood();
+    updateHud();
+  }
+
+  function tick(){
+    // apply one queued direction
+    if (state.queue.length){
+      const d = state.queue.shift();
+      if (!(d.x === -state.dir.x && d.y === -state.dir.y)) state.dir = d;
+    }
+
+    state.prev = state.snake.map(function(s){ return { x: s.x, y: s.y }; });
+
+    const head = state.snake[0];
+    const nx = head.x + state.dir.x;
+    const ny = head.y + state.dir.y;
+
+    // wall
+    if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS){ die(); return; }
+
+    // self (the tail cell frees up this tick, so skip the last segment)
+    for (let i = 0; i < state.snake.length - 1; i++){
+      if (state.snake[i].x === nx && state.snake[i].y === ny){ die(); return; }
+    }
+
+    const ate = (nx === state.food.x && ny === state.food.y);
+    state.snake.unshift({ x: nx, y: ny });
+    if (ate) eat();
+    else state.snake.pop();
+  }
+
+  function burst(gx, gy){
+    const cs = view.cs, ox = view.ox, oy = view.oy;
+    const cx = ox + (gx + 1.5) * cs;
+    const cy = oy + (gy + 1.5) * cs;
+    for (let i = 0; i < 12; i++){
+      const a = Math.random() * Math.PI * 2;
+      const sp = 45 + Math.random() * 110;
+      particles.push({
+        x: cx, y: cy,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+        life: 0.55, max: 0.55,
+        r: 1.6 + Math.random() * 2.6,
+        c: Math.random() < 0.55 ? '#ff6b6b' : '#ffd166'
+      });
+    }
+  }
+
+  function update(dt){
+    state.time += dt;
+
+    if (state.mode === 'play' && state.started && !state.over){
+      state.acc += dt * 1000;
+      let guard = 0;
+      while (state.acc >= state.tickMs && guard++ < 6){
+        state.acc -= state.tickMs;
+        tick();
+        if (state.over){ state.acc = 0; break; }
+      }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--){
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0){ particles.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 260 * dt;
+      p.vx *= 0.97;
+    }
+  }
+
+  /* =========================================================
+     BOARD PRE-RENDER
+     ========================================================= */
+  const boardCv = document.createElement('canvas');
+  const bctx = boardCv.getContext('2d');
+  let boardDirty = true;
+  let boardKey = '';
+
+  function renderBoard(cs, gw, gh){
+    boardCv.width = cs * gw;
+    boardCv.height = cs * gh;
+    for (let r = 0; r < gh; r++){
+      for (let c = 0; c < gw; c++){
+        const wall = (r === 0 || c === 0 || r === gh - 1 || c === gw - 1);
+        const img = sprite(wall ? 'wall_stone' : 'tile_ground');
+        if (imgReady(img)){
+          bctx.drawImage(img, c * cs, r * cs, cs, cs);
+        } else {
+          bctx.fillStyle = wall ? '#2f4a44' : '#123029';
+          bctx.fillRect(c * cs, r * cs, cs, cs);
+        }
+      }
+    }
+    // soft depth: darken the outer wall ring slightly
+    bctx.fillStyle = 'rgba(0,0,0,0.18)';
+    bctx.fillRect(0, 0, cs * gw, cs);
+    bctx.fillRect(0, cs * (gh - 1), cs * gw, cs);
+    bctx.fillRect(0, 0, cs, cs * gh);
+    bctx.fillRect(cs * (gw - 1), 0, cs, cs * gh);
+  }
+
+  /* =========================================================
+     DRAW
+     ========================================================= */
+  function draw(){
+    const W = view.W, H = view.H;
+
+    // background
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0b1d1a');
+    bg.addColorStop(1, '#050e0d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const gw = COLS + 2, gh = ROWS + 2;
+    const cs = Math.max(8, Math.floor(Math.min(W / gw, H / gh)));
+    const bw = cs * gw, bh = cs * gh;
+    const ox = Math.floor((W - bw) / 2);
+    const oy = Math.floor((H - bh) / 2);
+    view.cs = cs; view.ox = ox; view.oy = oy;
+
+    const key = cs + 'x' + gw + 'x' + gh;
+    if (boardDirty || key !== boardKey || !_assetsReady){
+      renderBoard(cs, gw, gh);
+      boardKey = key;
+      boardDirty = false;
+    }
+
+    // board drop shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.65)';
+    ctx.shadowBlur = 22;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = '#0a1a17';
+    ctx.fillRect(ox, oy, bw, bh);
+    ctx.restore();
+
+    ctx.drawImage(boardCv, ox, oy);
+
+    // vignette over the board for depth
+    const vg = ctx.createRadialGradient(
+      ox + bw / 2, oy + bh / 2, Math.min(bw, bh) * 0.22,
+      ox + bw / 2, oy + bh / 2, Math.max(bw, bh) * 0.78
+    );
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(ox, oy, bw, bh);
+
+    // ---- food ----
+    if (state.food.x >= 0){
+      const bob = Math.sin(state.time * 4.2) * cs * 0.07;
+      const fx = ox + (state.food.x + 1.5) * cs;
+      const fy = oy + (state.food.y + 1.5) * cs + bob;
+      const pulse = 1 + Math.sin(state.time * 4.2) * 0.05;
+
+      ctx.save();
+      ctx.globalAlpha = 0.30;
+      ctx.fillStyle = '#ff5b5b';
+      ctx.beginPath();
+      ctx.arc(fx, fy, cs * 0.62 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      const fimg = sprite('food_apple');
+      const fs = cs * 1.02 * pulse;
+      if (imgReady(fimg)){
+        ctx.drawImage(fimg, fx - fs / 2, fy - fs / 2, fs, fs);
+      } else {
+        ctx.fillStyle = '#e33';
+        ctx.beginPath(); ctx.arc(fx, fy, cs * 0.36, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // ---- snake ----
+    const animating = (state.mode === 'play' && state.started && !state.over);
+    const t = animating ? Math.min(1, state.acc / state.tickMs) : 1;
+    const n = state.snake.length;
+
+    for (let i = 0; i < n; i++){
+      const cur = state.snake[i];
+      const pv = state.prev[i] || cur;
+      const px = pv.x + (cur.x - pv.x) * t;
+      const py = pv.y + (cur.y - pv.y) * t;
+      const cx = ox + (px + 1.5) * cs;
+      const cy = oy + (py + 1.5) * cs;
+
+      // direction for rotation
+      let ax = 1, ay = 0;
+      if (i === 0){
+        ax = state.dir.x; ay = state.dir.y;
+      } else {
+        const a = state.snake[i - 1] || cur;
+        const b = state.snake[i + 1] || cur;
+        ax = a.x - b.x; ay = a.y - b.y;
+      }
+      if (ax === 0 && ay === 0){ ax = 1; ay = 0; }
+      const ang = Math.atan2(ay, ax);
+
+      // contact shadow
+      ctx.save();
+      ctx.globalAlpha = 0.26;
+      ctx.fillStyle = '#000';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + cs * 0.30, cs * 0.33, cs * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      let key2 = 'snake_body';
+      let size = cs * 1.16;
+      if (i === 0){ key2 = 'snake_head'; size = cs * 1.30; }
+      else if (i === n - 1 && n > 1){ key2 = 'snake_tail'; size = cs * 1.10; }
+
+      const img = sprite(key2);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      if (imgReady(img)){
+        ctx.drawImage(img, -size / 2, -size / 2, size, size);
+      } else {
+        ctx.fillStyle = (i === 0) ? '#7ef0b5' : '#3fbf8a';
+        ctx.beginPath(); ctx.arc(0, 0, size * 0.42, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // ---- particles ----
+    for (let i = 0; i < particles.length; i++){
+      const p = particles[i];
+      const a = Math.max(0, p.life / p.max);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.c;
+      ctx.fillRect(p.x - p.r / 2, p.y - p.r / 2, p.r, p.r);
+    }
+    ctx.globalAlpha = 1;
+
+    updateHud();
+  }
+
+  /* =========================================================
+     MAIN LOOP
+     ========================================================= */
+  let last = 0;
+  function loop(now){
+    requestAnimationFrame(loop);
+    try {
+      if (!last) last = now;
+      let dt = (now - last) / 1000;
+      last = now;
+      if (!isFinite(dt) || dt < 0) dt = 0;
+      if (dt > 0.05) dt = 0.05;
+
+      if (stage.clientWidth !== view.W || stage.clientHeight !== view.H) fit();
+
+      update(dt);
+      draw();
+    } catch(err){
+      console.error('frame error', err);
+    }
+  }
+
+  /* =========================================================
+     BOOT
+     ========================================================= */
+  window.game = { reset: resetGame, start: startGame, restart: restart };
+
+  fit();
+  resetGame();
+  showOverlay('start');
+  loadSounds();
+  loadAssets();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

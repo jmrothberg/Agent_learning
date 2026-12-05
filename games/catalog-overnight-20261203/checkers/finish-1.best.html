@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Candy Checkers</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; height:100%; background:#1b1330; color:#f5ecff;
+    font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden; }
+  #wrap { position:fixed; inset:0; display:grid; place-items:center; }
+  canvas { background:#241a3d; border-radius:16px;
+    box-shadow:0 18px 60px #000a, 0 0 0 2px #ffffff14;
+    max-width:96vw; max-height:92vh; touch-action:none; cursor:pointer; }
+  .panel { position:fixed; inset:0; display:grid; place-items:center;
+    background:#120b22cc; backdrop-filter:blur(6px); z-index:10; }
+  .card { background:linear-gradient(160deg,#2e2150,#1d1436);
+    border:1px solid #ffffff22; padding:26px 30px; border-radius:18px;
+    max-width:540px; box-shadow:0 24px 70px #000b; }
+  .card h1 { margin:0 0 8px; font-size:26px; letter-spacing:.5px;
+    background:linear-gradient(90deg,#ffd84d,#ffb020,#c98bff);
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .card p { margin:8px 0; font-size:14.5px; color:#d9cdf0; }
+  .card b { color:#ffe9a8; }
+  .card button { margin-top:14px; background:linear-gradient(180deg,#ffd84d,#f0a81e);
+    color:#3a2400; border:0; padding:11px 22px; border-radius:10px; font-size:15px;
+    font-weight:700; cursor:pointer; box-shadow:0 6px 18px #f0a81e55; }
+  .card button:hover { filter:brightness(1.08); }
+  #end { display:none; }
+  #help { display:grid; }
+  #hint { position:fixed; left:0; right:0; bottom:6px; text-align:center;
+    font-size:12px; color:#c9bce8aa; z-index:5; pointer-events:none; }
+</style></head>
+<body>
+<div id="wrap"><canvas id="c" width="800" height="600"></canvas></div>
+<div id="hint">Press R to restart &middot; H for help</div>
+
+<div id="help" class="panel"><div class="card">
+  <h1>Candy Checkers</h1>
+  <p><b>Objective:</b> Capture every purple jelly piece &mdash; or leave the computer with no legal move.</p>
+  <p><b>How to start:</b> Press <b>Start Game</b>. You play the glossy <b>gold candy</b> pieces at the bottom and always move first.</p>
+  <p><b>Controls:</b> Click a gold piece to select it, then click a highlighted square to move. Captures are mandatory and chain into multi-jumps. Reach the far rank to be crowned a King. <b>H</b> reopens this help &middot; <b>R</b> restarts.</p>
+  <button id="startBtn">Start Game</button>
+</div></div>
+
+<div id="end" class="panel"><div class="card">
+  <h1 id="endTitle">You win!</h1>
+  <p id="endMsg"></p>
+  <button id="againBtn">Play again (R)</button>
+</div></div>
+
+<script>
+(function () {
+"use strict";
+
+// ---------------------------------------------------------------- canvas
+var cvs = document.getElementById("c");
+var ctx = cvs.getContext("2d");
+var helpEl = document.getElementById("help");
+var endEl = document.getElementById("end");
+var endTitle = document.getElementById("endTitle");
+var endMsg = document.getElementById("endMsg");
+
+var W = 800, H = 600;
+function fit() {
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.style.width = W + "px"; cvs.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fit();
+addEventListener("resize", fit);
+
+// ---------------------------------------------------------------- assets
+var ASSETS = {};
+var _assetsReady = false;
+var PATHS = {
+  gold_man: "./game_assets/gold_man.png",
+  gold_man_hop: "./game_assets/gold_man_hop.png",
+  gold_king: "./game_assets/gold_king.png",
+  purple_man: "./game_assets/purple_man.png",
+  purple_man_hop: "./game_assets/purple_man_hop.png",
+  purple_king: "./game_assets/purple_king.png",
+  board_bg: "./game_assets/board_bg.png"
+};
+async function loadAssets() {
+  var names = Object.keys(PATHS);
+  for (var i = 0; i < names.length; i++) {
+    var name = names[i];
+    var img = new Image();
+    img.src = PATHS[name];
+    ASSETS[name] = img;
+    try { await img.decode(); } catch (e) { console.warn("asset failed", name, e); }
+  }
+  for (var k in _spriteCache) delete _spriteCache[k];
+  _assetsReady = true;
+  window._assetsReady = true;
+}
+var _spriteCache = {};
+function sprite(key) {
+  if (_spriteCache[key] !== undefined) {
+    if (_spriteCache[key] === null && !_assetsReady) delete _spriteCache[key];
+    else return _spriteCache[key];
+  }
+  var img = ASSETS[key];
+  if (!img) {
+    var norm = function (s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ""); };
+    var want = norm(key);
+    var names = Object.keys(ASSETS);
+    var hit = null;
+    for (var i = 0; i < names.length; i++) { if (norm(names[i]) === want) { hit = names[i]; break; } }
+    if (!hit) {
+      for (var j = 0; j < names.length; j++) {
+        var nn = norm(names[j]);
+        if (nn.indexOf(want) >= 0 || want.indexOf(nn) >= 0) { hit = names[j]; break; }
+      }
+    }
+    img = hit ? ASSETS[hit] : null;
+  }
+  if (img) _spriteCache[key] = img;
+  else if (_assetsReady) { (window.__assetMisses = window.__assetMisses || {})[key] = 1; _spriteCache[key] = null; }
+  return img || null;
+}
+
+// ---------------------------------------------------------------- sounds
+var SOUNDS = {};
+function loadSounds() {
+  var entries = [
+    ["hop", "./game_sounds/hop.ogg", false],
+    ["capture", "./game_sounds/capture.ogg", false],
+    ["king", "./game_sounds/king.ogg", false],
+    ["win", "./game_sounds/win.ogg", false],
+    ["lose", "./game_sounds/lose.ogg", false],
+    ["click", "./game_sounds/click.ogg", false],
+    ["music", "./game_sounds/music.ogg", true]
+  ];
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    try {
+      var a = new Audio(e[1]);
+      a.loop = !!e[2];
+      a.volume = e[0] === "music" ? 0.35 : 0.7;
+      SOUNDS[e[0]] = a;
+    } catch (err) { /* ignore */ }
+  }
+}
+loadSounds();
+function play(name) {
+  var base = SOUNDS[name];
+  if (!base) return;
+  try {
+    if (base.loop) { base.play().catch(function () {}); return; }
+    var inst = base.cloneNode();
+    inst.volume = base.volume;
+    inst.play().catch(function () {});
+  } catch (e) { /* ignore */ }
+}
+var _audioStarted = false;
+function _startAudio() {
+  if (_audioStarted) return;
+  _audioStarted = true;
+  if (SOUNDS.music) { try { SOUNDS.music.play().catch(function () {}); } catch (e) {} }
+}
+window.addEventListener("keydown", _startAudio, { once: true });
+window.addEventListener("pointerdown", _startAudio, { once: true });
+
+// ---------------------------------------------------------------- board geometry
+var TILE = 58;
+var BOARD_OX = Math.round((W - TILE * 8) / 2);
+var BOARD_OY = 62;
+
+function tileXY(r, c) {
+  return { x: BOARD_OX + c * TILE + TILE / 2, y: BOARD_OY + r * TILE + TILE / 2 };
+}
+
+// ---------------------------------------------------------------- checkers rules
+function other(side) { return side === "gold" ? "purple" : "gold"; }
+
+function initBoard() {
+  var b = [];
+  for (var r = 0; r < 8; r++) {
+    var row = [];
+    for (var c = 0; c < 8; c++) row.push(null);
+    b.push(row);
+  }
+  for (var rr = 0; rr < 8; rr++) {
+    for (var cc = 0; cc < 8; cc++) {
+      if ((rr + cc) % 2 !== 1) continue;
+      if (rr < 3) b[rr][cc] = { color: "purple", king: false };
+      else if (rr > 4) b[rr][cc] = { color: "gold", king: false };
+    }
+  }
+  return b;
+}
+
+function pieceMoves(board, r, c, capturesOnly) {
+  var caps = [], moves = [];
+  var p = board[r][c];
+  if (!p) return { caps: caps, moves: moves };
+  var dirs = [];
+  if (p.color === "gold" || p.king) dirs.push(-1);
+  if (p.color === "purple" || p.king) dirs.push(1);
+  for (var di = 0; di < dirs.length; di++) {
+    var dr = dirs[di];
+    for (var s = -1; s <= 1; s += 2) {
+      var dc = s;
+      var mr = r + dr, mc = c + dc, tr = r + 2 * dr, tc = c + 2 * dc;
+      if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+        var mid = board[mr][mc];
+        if (mid && mid.color !== p.color && !board[tr][tc]) {
+          caps.push({ fromR: r, fromC: c, toR: tr, toC: tc, capR: mr, capC: mc });
+        }
+      }
+      if (!capturesOnly && mr >= 0 && mr < 8 && mc >= 0 && mc < 8 && !board[mr][mc]) {
+        moves.push({ fromR: r, fromC: c, toR: mr, toC: mc });
+      }
+    }
+  }
+  return { caps: caps, moves: moves };
+}
+
+function allMoves(board, color) {
+  var caps = [], normal = [];
+  for (var r = 0; r < 8; r++) {
+    for (var c = 0; c < 8; c++) {
+      var p = board[r][c];
+      if (!p || p.color !== color) continue;
+      var m = pieceMoves(board, r, c, false);
+      for (var i = 0; i < m.caps.length; i++) caps.push(m.caps[i]);
+      for (var j = 0; j < m.moves.length; j++) normal.push(m.moves[j]);
+    }
+  }
+  return caps.length ? caps : normal;
+}
+
+// full-turn chains (for the AI search)
+function expandChains(board, r, c, path, out) {
+  var p = board[r][c];
+  if (!p) return;
+  var caps = pieceMoves(board, r, c, true).caps;
+  if (!caps.length) { if (path.length) out.push(path.slice()); return; }
+  for (var i = 0; i < caps.length; i++) {
+    var mv = caps[i];
+    var wasKing = p.king;
+    board[r][c] = null;
+    var victim = board[mv.capR][mv.capC];
+    board[mv.capR][mv.capC] = null;
+    board[mv.toR][mv.toC] = p;
+    var promoted = false;
+    if (!p.king && ((p.color === "gold" && mv.toR === 0) || (p.color === "purple" && mv.toR === 7))) {
+      p.king = true; promoted = true;
+    }
+    path.push(mv);
+    if (promoted) out.push(path.slice());
+    else expandChains(board, mv.toR, mv.toC, path, out);
+    path.pop();
+    p.king = wasKing;
+    board[mv.toR][mv.toC] = null;
+    board[mv.capR][mv.capC] = victim;
+    board[r][c] = p;
+  }
+}
+
+function allTurnMoves(board, color) {
+  var caps = [];
+  for (var r = 0; r < 8; r++) {
+    for (var c = 0; c < 8; c++) {
+      var p = board[r][c];
+      if (!p || p.color !== color) continue;
+      expandChains(board, r, c, [], caps);
+    }
+  }
+  if (caps.length) return caps;
+  var normal = [];
+  for (var r2 = 0; r2 < 8; r2++) {
+    for (var c2 = 0; c2 < 8; c2++) {
+      var p2 = board[r2][c2];
+      if (!p2 || p2.color !== color) continue;
+      var m = pieceMoves(board, r2, c2, false);
+      for (var i = 0; i < m.moves.length; i++) normal.push([m.moves[i]]);
+    }
+  }
+  return normal;
+}
+
+function cloneBoard(b) {
+  var out = [];
+  for (var r = 0; r < 8; r++) {
+    var row = [];
+    for (var c = 0; c < 8; c++) {
+      var p = b[r][c];
+      row.push(p ? { color: p.color, king: p.king } : null);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function applyTurnMove(board, move) {
+  var nb = cloneBoard(board);
+  for (var i = 0; i < move.length; i++) {
+    var mv = move[i];
+    var p = nb[mv.fromR][mv.fromC];
+    if (!p) continue;
+    nb[mv.fromR][mv.fromC] = null;
+    if (mv.capR != null) nb[mv.capR][mv.capC] = null;
+    nb[mv.toR][mv.toC] = p;
+    if (!p.king && ((p.color === "gold" && mv.toR === 0) || (p.color === "purple" && mv.toR === 7))) p.king = true;
+  }
+  return nb;
+}
+
+function evaluate(board, side) {
+  var s = 0;
+  for (var r = 0; r < 8; r++) {
+    for (var c = 0; c < 8; c++) {
+      var p = board[r][c];
+      if (!p) continue;
+      var v = p.king ? 3.2 : 1;
+      if (!p.king) {
+        if (p.color === "gold") v += (7 - r) * 0.07;
+        else v += r * 0.07;
+      }
+      s += (p.color === side ? 1 : -1) * v;
+    }
+  }
+  return s;
+}
+
+var _nodes = 0;
+function negamax(board, depth, alpha, beta, side) {
+  _nodes++;
+  var moves = allTurnMoves(board, side);
+  if (!moves.length) return -1000 - depth;
+  if (depth <= 0) return evaluate(board, side);
+  if (_nodes > 20000) return evaluate(board, side);
+  var best = -Infinity;
+  for (var i = 0; i < moves.length; i++) {
+    var nb = applyTurnMove(board, moves[i]);
+    var sc = -negamax(nb, depth - 1, -beta, -alpha, other(side));
+    if (sc > best) best = sc;
+    if (best > alpha) alpha = best;
+    if (alpha >= beta) break;
+  }
+  return best;
+}
+
+function pickCpuMove(board, side, depth) {
+  var moves = allTurnMoves(board, side);
+  if (!moves.length) return null;
+  _nodes = 0;
+  var best = -Infinity, bestMv = moves[0], alpha = -Infinity;
+  for (var i = 0; i < moves.length; i++) {
+    var nb = applyTurnMove(board, moves[i]);
+    var sc = -negamax(nb, depth - 1, -Infinity, -alpha, other(side));
+    if (sc > best) { best = sc; bestMv = moves[i]; }
+    if (sc > alpha) alpha = sc;
+  }
+  return bestMv;
+}
+
+// ---------------------------------------------------------------- state
+var state = {
+  board: initBoard(),
+  turn: "gold",
+  selected: null,
+  legalMoves: [],
+  animating: false,
+  anim: null,
+  cpuThinking: false,
+  over: false,
+  winner: null,
+  captures: { gold: 0, purple: 0 },
+  score: 0,
+  showHelp: true,
+  t: 0
+};
+var cpuTimer = null;
+var particles = [];
+var puffs = [];
+var shake = 0;
+var scorePop = 0;
+var lastPoints = 10;
+
+function legalMovesFor(r, c) {
+  var p = state.board[r][c];
+  if (!p) return [];
+  var all = allMoves(state.board, p.color);
+  var out = [];
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].fromR === r && all[i].fromC === c) out.push(all[i]);
+  }
+  return out;
+}
+
+state.legalMovesFor = legalMovesFor;
+
+state.select = function (r, c) {
+  if (state.over || state.animating) return false;
+  var moves = legalMovesFor(r, c);
+  if (!moves.length) { state.selected = null; state.legalMoves = []; return false; }
+  state.selected = { r: r, c: c };
+  state.legalMoves = moves;
+  return true;
+};
+
+state.tryMove = function (r, c) {
+  if (state.over || state.animating) return false;
+  var mv = null;
+  for (var i = 0; i < state.legalMoves.length; i++) {
+    if (state.legalMoves[i].toR === r && state.legalMoves[i].toC === c) { mv = state.legalMoves[i]; break; }
+  }
+  if (!mv) return false;
+  startMove(mv);
+  return true;
+};
+
+// ---------------------------------------------------------------- animation
+function startMove(mv) {
+  var piece = state.board[mv.fromR][mv.fromC];
+  if (!piece) return;
+  state.animating = true;
+  state.anim = {
+    fromR: mv.fromR, fromC: mv.fromC, toR: mv.toR, toC: mv.toC,
+    capR: mv.capR != null ? mv.capR : null,
+    capC: mv.capC != null ? mv.capC : null,
+    piece: piece, t: 0, dur: 0.30
+  };
+  state.board[mv.fromR][mv.fromC] = null;
+  state.selected = null;
+  state.legalMoves = [];
+  play("hop");
+}
+
+function spawnConfetti(r, c, color) {
+  var pos = tileXY(r, c);
+  var cols = color === "gold"
+    ? ["#ffd84d", "#ffe98a", "#fff6cf", "#ffb020"]
+    : ["#b06cff", "#d9b3ff", "#8a3ffc", "#e8d5ff"];
+  for (var i = 0; i < 20; i++) {
+    var a = Math.random() * Math.PI * 2;
+    var sp = 70 + Math.random() * 190;
+    particles.push({
+      x: pos.x, y: pos.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90,
+      life: 0.55 + Math.random() * 0.35, max: 0.9,
+      col: cols[i % cols.length],
+      s: 3 + Math.random() * 4,
+      rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 14
+    });
+  }
+}
+
+function finishHop() {
+  var a = state.anim;
+  if (!a) return;
+  state.board[a.toR][a.toC] = a.piece;
+  var promoted = false;
+
+  if (a.capR != null) {
+    var victim = state.board[a.capR][a.capC];
+    if (victim) {
+      state.board[a.capR][a.capC] = null;
+      state.captures[a.piece.color] = (state.captures[a.piece.color] || 0) + 1;
+      puffs.push({ r: a.capR, c: a.capC, color: victim.color, king: !!victim.king, t: 0, dur: 0.34 });
+      spawnConfetti(a.capR, a.capC, victim.color);
+      shake = 1;
+      if (a.piece.color === "gold") { scorePop = 1; lastPoints = 10; }
+    }
+    play("capture");
+  }
+
+  if (!a.piece.king) {
+    if ((a.piece.color === "gold" && a.toR === 0) || (a.piece.color === "purple" && a.toR === 7)) {
+      a.piece.king = true;
+      promoted = true;
+      spawnConfetti(a.toR, a.toC, "gold");
+      play("king");
+    }
+  }
+
+  state.anim = null;
+  state.animating = false;
+  state.score = state.captures.gold * 10;
+
+  if (!promoted) {
+    var more = pieceMoves(state.board, a.toR, a.toC, true).caps;
+    if (more.length) {
+      state.selected = { r: a.toR, c: a.toC };
+      state.legalMoves = more;
+      if (state.turn === "purple") {
+        state.cpuThinking = true;
+        state.animating = true;
+        cpuTimer = setTimeout(function () {
+          cpuTimer = null;
+          state.cpuThinking = false;
+          state.animating = false;
+          if (state.over) return;
+          var still = pieceMoves(state.board, a.toR, a.toC, true).caps;
+          if (still.length) startMove(still[0]);
+          else endTurn();
+        }, 340);
+      }
+      return;
+    }
+  }
+  endTurn();
+}
+
+function endTurn() {
+  state.animating = false;
+  state.selected = null;
+  state.legalMoves = [];
+  state.turn = other(state.turn);
+  checkGameOver();
+  if (!state.over && state.turn === "purple") scheduleCpu();
+}
+
+function scheduleCpu() {
+  state.cpuThinking = true;
+  state.animating = true;
+  cpuTimer = setTimeout(function () {
+    cpuTimer = null;
+    try {
+      var chain = pickCpuMove(state.board, "purple", 3);
+      state.cpuThinking = false;
+      state.animating = false;
+      if (chain && chain.length) startMove(chain[0]);
+      else checkGameOver();
+    } catch (e) {
+      console.error("cpu error", e);
+      state.cpuThinking = false;
+      state.animating = false;
+      checkGameOver();
+    }
+  }, 380);
+}
+
+function checkGameOver() {
+  if (state.over) return;
+  var moves = allMoves(state.board, state.turn);
+  if (!moves.length) {
+    state.over = true;
+    state.winner = other(state.turn);
+    play(state.winner === "gold" ? "win" : "lose");
+    showEnd();
+  }
+}
+
+function showEnd() {
+  if (state.winner === "gold") {
+    endTitle.textContent = "You win!";
+    endMsg.textContent = "All purple jelly captured or blocked. Gold score: " + state.score + ". Press R to play again.";
+  } else {
+    endTitle.textContent = "Purple jelly wins";
+    endMsg.textContent = "Your gold candy has no moves left. Press R to try again.";
+  }
+  endEl.style.display = "grid";
+}
+
+// ---------------------------------------------------------------- input
+function handleClick(r, c) {
+  if (state.over || state.animating || state.cpuThinking) return;
+  if (state.turn !== "gold") return;
+  var mv = null;
+  for (var i = 0; i < state.legalMoves.length; i++) {
+    if (state.legalMoves[i].toR === r && state.legalMoves[i].toC === c) { mv = state.legalMoves[i]; break; }
+  }
+  if (mv) { startMove(mv); return; }
+  var p = state.board[r][c];
+  if (p && p.color === "gold") {
+    var moves = legalMovesFor(r, c);
+    if (moves.length) {
+      state.selected = { r: r, c: c };
+      state.legalMoves = moves;
+      play("click");
+    } else {
+      state.selected = null;
+      state.legalMoves = [];
+    }
+  } else {
+    state.selected = null;
+    state.legalMoves = [];
+  }
+}
+
+cvs.addEventListener("pointerdown", function (e) {
+  _startAudio();
+  if (state.showHelp) return;
+  var rect = cvs.getBoundingClientRect();
+  var x = (e.clientX - rect.left) * (W / rect.width);
+  var y = (e.clientY - rect.top) * (H / rect.height);
+  var c = Math.floor((x - BOARD_OX) / TILE);
+  var r = Math.floor((y - BOARD_OY) / TILE);
+  if (r < 0 || r > 7 || c < 0 || c > 7) return;
+  handleClick(r, c);
+});
+
+addEventListener("keydown", function (e) {
+  if (e.code === "KeyR") { e.preventDefault(); reset(); return; }
+  if (e.code === "KeyH") {
+    e.preventDefault();
+    state.showHelp = !state.showHelp;
+    helpEl.style.display = state.showHelp ? "grid" : "none";
+    return;
+  }
+  if (e.code === "Escape" && state.showHelp) {
+    state.showHelp = false;
+    helpEl.style.display = "none";
+  }
+}, { passive: false });
+
+document.getElementById("startBtn").onclick = function () {
+  state.showHelp = false;
+  helpEl.style.display = "none";
+  _startAudio();
+};
+document.getElementById("againBtn").onclick = function () { reset(); };
+
+// ---------------------------------------------------------------- reset
+function reset() {
+  if (cpuTimer) { clearTimeout(cpuTimer); cpuTimer = null; }
+  state.board = initBoard();
+  state.turn = "gold";
+  state.selected = null;
+  state.legalMoves = [];
+  state.animating = false;
+  state.anim = null;
+  state.cpuThinking = false;
+  state.over = false;
+  state.winner = null;
+  state.captures = { gold: 0, purple: 0 };
+  state.score = 0;
+  state.t = 0;
+  state.showHelp = false;
+  particles.length = 0;
+  puffs.length = 0;
+  shake = 0;
+  scorePop = 0;
+  helpEl.style.display = "none";
+  endEl.style.display = "none";
+}
+window.game = { reset: reset };
+window.state = state;
+
+window.__clickTile = function (r, c) {
+  var rect = cvs.getBoundingClientRect();
+  var x = BOARD_OX + c * TILE + TILE / 2;
+  var y = BOARD_OY + r * TILE + TILE / 2;
+  var cx = rect.left + x * (rect.width / W);
+  var cy = rect.top + y * (rect.height / H);
+  var ev = new PointerEvent("pointerdown", { clientX: cx, clientY: cy, bubbles: true });
+  cvs.dispatchEvent(ev);
+};
+window.__harnessHotspotCenters = function () {
+  var out = [];
+  for (var r = 0; r < 8; r++) {
+    for (var c = 0; c < 8; c++) {
+      var p = state.board[r][c];
+      if (p && p.color === "gold") {
+        var pos = tileXY(r, c);
+        out.push({ id: "piece_" + r + "_" + c, cx: pos.x, cy: pos.y, r: r, c: c });
+      }
+    }
+  }
+  for (var i = 0; i < state.legalMoves.length; i++) {
+    var m = state.legalMoves[i];
+    var d = tileXY(m.toR, m.toC);
+    out.push({ id: "dest_" + m.toR + "_" + m.toC, cx: d.x, cy: d.y, r: m.toR, c: m.toC });
+  }
+  return out;
+};
+
+// ---------------------------------------------------------------- draw helpers
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function spriteKey(p, hopping) {
+  if (p.king) return p.color === "gold" ? "gold_king" : "purple_king";
+  if (hopping) return p.color === "gold" ? "gold_man_hop" : "purple_man_hop";
+  return p.color === "gold" ? "gold_man" : "purple_man";
+}
+
+function drawPiece(p, cx, cy, size, hopping) {
+  var key = spriteKey(p, hopping);
+  var img = sprite(key);
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, cx - size / 2, cy - size / 2, size, size);
+  } else {
+    ctx.fillStyle = p.color === "gold" ? "#ffd84d" : "#b06cff";
+    ctx.beginPath(); ctx.arc(cx, cy, size * 0.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#000"; ctx.font = "10px monospace"; ctx.textAlign = "center";
+    ctx.fillText("MISSING " + key, cx, cy + 3);
+  }
+}
+
+function drawShadow(cx, cy, rad) {
+  ctx.save();
+  ctx.globalAlpha = 0.28;
+  ctx.fillStyle = "#1a0f2e";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + rad * 0.55, rad, rad * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- update
+function update(dt) {
+  state.t += dt;
+
+  if (state.anim) {
+    state.anim.t += dt;
+    if (state.anim.t >= state.anim.dur) finishHop();
+  }
+
+  for (var i = particles.length - 1; i >= 0; i--) {
+    var pt = particles[i];
+    pt.life -= dt;
+    if (pt.life <= 0) { particles.splice(i, 1); continue; }
+    pt.vy += 520 * dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    pt.rot += pt.vr * dt;
+  }
+
+  for (var qi = puffs.length - 1; qi >= 0; qi--) {
+    puffs[qi].t += dt;
+    if (puffs[qi].t >= puffs[qi].dur) puffs.splice(qi, 1);
+  }
+
+  if (shake > 0) shake = Math.max(0, shake - dt * 4.2);
+  if (scorePop > 0) scorePop = Math.max(0, scorePop - dt * 1.5);
+}
+
+// ---------------------------------------------------------------- draw
+function draw() {
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#2a1d4a");
+  g.addColorStop(1, "#150f28");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // capture impact shake
+  var shx = 0, shy = 0;
+  if (shake > 0) {
+    shx = (Math.random() - 0.5) * shake * 16;
+    shy = (Math.random() - 0.5) * shake * 16;
+  }
+  ctx.save();
+  ctx.translate(shx, shy);
+
+  // board plate: generated board art forms the FRAME around the squares
+  var bg = sprite("board_bg");
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = "#3a2a5e";
+  roundRect(BOARD_OX - 16, BOARD_OY - 16, TILE * 8 + 32, TILE * 8 + 32, 18);
+  ctx.fill();
+  ctx.restore();
+
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    ctx.save();
+    roundRect(BOARD_OX - 16, BOARD_OY - 16, TILE * 8 + 32, TILE * 8 + 32, 18);
+    ctx.clip();
+    ctx.drawImage(bg, BOARD_OX - 16, BOARD_OY - 16, TILE * 8 + 32, TILE * 8 + 32);
+    ctx.restore();
+  }
+
+  // crisp, high-contrast solid squares (no translucent pattern over them)
+  for (var r = 0; r < 8; r++) {
+    for (var c = 0; c < 8; c++) {
+      var x = BOARD_OX + c * TILE, y = BOARD_OY + r * TILE;
+      var dark = (r + c) % 2 === 1;
+      ctx.fillStyle = dark ? "#4a3a78" : "#f4efe2";
+      ctx.fillRect(x, y, TILE, TILE);
+      ctx.strokeStyle = dark ? "rgba(18,10,34,0.60)" : "rgba(60,40,100,0.32)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
+    }
+  }
+
+  // crisp outer border so the playfield edge reads clearly
+  ctx.save();
+  ctx.strokeStyle = "rgba(20,10,40,0.85)";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(BOARD_OX - 1.5, BOARD_OY - 1.5, TILE * 8 + 3, TILE * 8 + 3);
+  ctx.restore();
+
+  // selected highlight
+  if (state.selected) {
+    var sx = BOARD_OX + state.selected.c * TILE;
+    var sy = BOARD_OY + state.selected.r * TILE;
+    ctx.save();
+    ctx.strokeStyle = "#ffd84d";
+    ctx.lineWidth = 4;
+    ctx.shadowColor = "#ffd84d";
+    ctx.shadowBlur = 16;
+    roundRect(sx + 3, sy + 3, TILE - 6, TILE - 6, 9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // legal destination markers
+  for (var li = 0; li < state.legalMoves.length; li++) {
+    var m = state.legalMoves[li];
+    var cx = BOARD_OX + m.toC * TILE + TILE / 2;
+    var cy = BOARD_OY + m.toR * TILE + TILE / 2;
+    ctx.save();
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = m.capR != null ? "#ff6b8a" : "#3fd39b";
+    ctx.beginPath();
+    ctx.arc(cx, cy, TILE * 0.17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "rgba(255,255,255,0.8)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // pieces (gentle candy bob keeps the board alive at idle)
+  for (var pr = 0; pr < 8; pr++) {
+    for (var pc = 0; pc < 8; pc++) {
+      var p = state.board[pr][pc];
+      if (!p) continue;
+      var pos = tileXY(pr, pc);
+      var bob = Math.sin(state.t * 2.1 + (pr * 0.8 + pc * 0.55)) * 1.8;
+      var isSel = !!(state.selected && state.selected.r === pr && state.selected.c === pc);
+      drawShadow(pos.x, pos.y, TILE * 0.32);
+      drawPiece(p, pos.x, pos.y + bob - (isSel ? 3 : 0), TILE * 0.86, isSel);
+    }
+  }
+
+  // animating piece
+  if (state.anim) {
+    var a = state.anim;
+    var tt = Math.min(1, a.t / a.dur);
+    var p0 = tileXY(a.fromR, a.fromC);
+    var p1 = tileXY(a.toR, a.toC);
+    var ax = p0.x + (p1.x - p0.x) * tt;
+    var ay = p0.y + (p1.y - p0.y) * tt - Math.sin(Math.PI * tt) * TILE * 0.55;
+    drawShadow(p0.x + (p1.x - p0.x) * tt, p0.y + (p1.y - p0.y) * tt, TILE * 0.32 * (1 - tt * 0.45));
+    var sq = 1 + Math.sin(Math.PI * tt) * 0.14;
+    drawPiece(a.piece, ax, ay, TILE * 0.86 * sq, true);
+  }
+
+  // capture puffs: the captured piece squashes flat and fades away
+  for (var qi = 0; qi < puffs.length; qi++) {
+    var pf = puffs[qi];
+    var kk = Math.min(1, pf.t / pf.dur);
+    var pp = tileXY(pf.r, pf.c);
+    var pkey = pf.color === "gold"
+      ? (pf.king ? "gold_king" : "gold_man")
+      : (pf.king ? "purple_king" : "purple_man");
+    var pimg = sprite(pkey);
+    var base = TILE * 0.86;
+    var pw = base * (1 + 0.34 * kk) * (1 - 0.35 * kk);
+    var ph = base * (1 - 0.62 * kk);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - kk * 1.05);
+    if (pimg && pimg.complete && pimg.naturalWidth > 0) {
+      ctx.drawImage(pimg, pp.x - pw / 2, pp.y - ph / 2, pw, ph);
+    }
+    ctx.restore();
+  }
+
+  // confetti
+  for (var pi = 0; pi < particles.length; pi++) {
+    var pt = particles[pi];
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, pt.life / pt.max);
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(pt.rot);
+    ctx.fillStyle = pt.col;
+    ctx.fillRect(-pt.s / 2, -pt.s / 2, pt.s, pt.s * 0.62);
+    ctx.restore();
+  }
+
+  // ------------------------------------------------ HUD
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  ctx.font = "bold 20px system-ui, sans-serif";
+  var tg = ctx.createLinearGradient(BOARD_OX, 0, BOARD_OX + 260, 0);
+  tg.addColorStop(0, "#ffd84d");
+  tg.addColorStop(0.6, "#ffb020");
+  tg.addColorStop(1, "#c98bff");
+  ctx.fillStyle = tg;
+  ctx.fillText("CANDY CHECKERS", BOARD_OX, 26);
+
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillStyle = "#c9bce8";
+  ctx.fillText("Gold captures: " + state.captures.gold + "   ·   Score: " + state.score, BOARD_OX, 48);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#d9b3ff";
+  ctx.fillText("Purple captures: " + state.captures.purple, BOARD_OX + TILE * 8, 48);
+
+  // turn banner
+  ctx.textAlign = "center";
+  ctx.font = "bold 15px system-ui, sans-serif";
+  var by = BOARD_OY + TILE * 8 + 22;
+  if (state.over) {
+    ctx.fillStyle = state.winner === "gold" ? "#ffd84d" : "#d9b3ff";
+    ctx.fillText(state.winner === "gold" ? "You win!  Press R to play again" : "Purple jelly wins.  Press R to retry", W / 2, by);
+  } else if (state.cpuThinking) {
+    var pulse = 0.55 + 0.45 * Math.sin(state.t * 6);
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = "#d9b3ff";
+    ctx.fillText("Purple jelly is thinking…", W / 2, by);
+    ctx.globalAlpha = 1;
+  } else if (state.turn === "gold") {
+    ctx.fillStyle = "#ffd84d";
+    ctx.fillText(state.selected ? "Choose a highlighted square" : "Your turn — click a gold candy piece", W / 2, by);
+  } else {
+    ctx.fillStyle = "#d9b3ff";
+    ctx.fillText("Purple jelly's turn", W / 2, by);
+  }
+
+  ctx.font = "12px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(200,185,230,0.75)";
+  ctx.fillText("H: help   ·   R: restart", W / 2, by + 20);
+
+  // crowned-king legend so the king art is always visible in the HUD
+  var gk = sprite("gold_king"), pk = sprite("purple_king");
+  if (gk && gk.complete && gk.naturalWidth > 0) ctx.drawImage(gk, W / 2 - 176, by + 8, 24, 24);
+  if (pk && pk.complete && pk.naturalWidth > 0) ctx.drawImage(pk, W / 2 + 152, by + 8, 24, 24);
+
+  // score pop: a rising "+10" on each gold capture
+  if (scorePop > 0) {
+    ctx.globalAlpha = Math.min(1, scorePop);
+    ctx.font = "bold " + Math.round(15 + 11 * scorePop) + "px system-ui, sans-serif";
+    ctx.fillStyle = "#ffe98a";
+    ctx.textAlign = "center";
+    ctx.fillText("+" + lastPoints, BOARD_OX + TILE * 4, 48 - 16 * scorePop);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- loop
+var last = performance.now();
+function frame(now) {
+  var dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  try {
+    update(dt);
+    draw();
+  } catch (err) {
+    console.error("game crashed:", err);
+  }
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+loadAssets();
+
+})();
+</script>
+</body></html>
