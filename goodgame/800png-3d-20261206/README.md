@@ -4,4 +4,5 @@ Each listed game passed the native startup and gameplay checks. Keep all files i
 
 - [ridge-racer](ridge-racer/)
 - [super-mario-64](super-mario-64/)
+- [outrun-63](outrun-63/)
 - [quake](quake/)
