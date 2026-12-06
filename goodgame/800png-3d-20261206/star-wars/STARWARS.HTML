@@ -1,0 +1,465 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html><head><title>Canal Run</title></head><body>
+<canvas id="c" width="800" height="600"></canvas>
+<script data-ku5p-canvas>
+var ctx = document.getElementById("c").getContext("2d");
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, "Canal Run|Left/Right steer. Space fires. R restarts.");
+
+var HORIZON = 226;
+var FOCAL = 720;
+var CAMY = 92;
+
+var state = {
+  player: {x: 400, tilt: 0, cool: 0},
+  bullets: [],
+  drones: [],
+  props: [],
+  bits: [],
+  score: 0,
+  lives: 3,
+  dist: 0,
+  spawnZ: 0,
+  course: 8200,
+  finishSpawned: 0,
+  won: 0,
+  over: 0,
+  flash: 0,
+  left: 0,
+  right: 0,
+  fire: 0,
+  t: 0
+};
+
+function rnd(lo, hi) { return lo + Math.random() * (hi - lo); }
+
+function reset() {
+  state.player.x = 400;
+  state.player.tilt = 0;
+  state.player.cool = 0;
+  state.bullets.length = 0;
+  state.drones.length = 0;
+  state.props.length = 0;
+  state.bits.length = 0;
+  state.score = 0;
+  state.lives = 3;
+  state.dist = 0;
+  state.spawnZ = 0;
+  state.finishSpawned = 0;
+  state.won = 0;
+  state.over = 0;
+  state.flash = 0;
+  state.left = 0;
+  state.right = 0;
+  state.fire = 0;
+  state.t = 0;
+  // pylons along the banks
+  var i;
+  for (i = 0; i < 12; i++) {
+    addPylon(300 + i * 420, -1);
+    addPylon(300 + i * 420, 1);
+  }
+  ctx.fillStyle = "#000000"; ctx.fillRect(0, 22, 800, 578);
+}
+
+function addPylon(z, side) {
+  if (state.props.length > 110) return;
+  state.props.push({kind: 0, z: z, side: side, h: rnd(70, 130)});
+}
+
+function addGate(z) {
+  if (state.props.length > 110) return;
+  state.props.push({kind: 1, z: z, wide: rnd(150, 235), top: rnd(120, 165), done: 0});
+}
+
+function addDrone(z) {
+  if (state.drones.length > 24) return;
+  state.drones.push({z: z, x: rnd(-200, 200), y: rnd(30, 95), ph: rnd(0, 6.28), dead: 0});
+}
+
+function px(x, z) { return 400 + FOCAL * x / z; }
+function py(y, z) { return HORIZON + FOCAL * (CAMY - y) / z; }
+
+function line(x1, y1, x2, y2, col, w) {
+  ctx.strokeStyle = col; ctx.lineWidth = w || 1.5;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+
+function drawShip() {
+  var x = state.player.x, y = 508;
+  var tl = state.player.tilt;
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#5FF6FF";
+  ctx.beginPath();
+  ctx.moveTo(x, y - 30);
+  ctx.lineTo(x - 24 + tl * 6, y + 20);
+  ctx.lineTo(x - 9 + tl * 3, y + 10);
+  ctx.lineTo(x, y + 18);
+  ctx.lineTo(x + 9 + tl * 3, y + 10);
+  ctx.lineTo(x + 24 + tl * 6, y + 20);
+  ctx.closePath();
+  ctx.stroke();
+  line(x, y - 26, x + tl * 8, y - 44, "#FFFFFF", 1.5);
+  ctx.fillStyle = "#5FF6FF";
+  ctx.fillRect(x - 3, y - 32, 6, 5);
+  // engine wash
+  ctx.globalAlpha = 0.5 + 0.35 * Math.sin(state.t * 0.35);
+  line(x - 5, y + 20, x - 5, y + 30, "#FFB03A", 2);
+  line(x + 5, y + 20, x + 5, y + 30, "#FFB03A", 2);
+  ctx.globalAlpha = 1;
+}
+
+function drawProps() {
+  var i, p, z;
+  var list = state.props.slice(0);
+  list.sort(function (a, b) { return b.z - a.z; });
+  for (i = 0; i < list.length; i++) {
+    p = list[i];
+    z = p.z;
+    if (z < 14 || z > 2400) continue;
+    if (p.kind === 0) {
+      var wx = p.side * 268;
+      var bx = px(wx, z), by = py(0, z);
+      var tx = px(wx, z), ty = py(p.h, z);
+      var fade = Math.min(1, (2400 - z) / 1400);
+      ctx.globalAlpha = 0.35 + 0.65 * fade;
+      line(bx, by, tx, ty, p.side < 0 ? "#FF4E9B" : "#FF4E9B", 2);
+      line(tx - 7, ty, tx + 7, ty, "#FFE24E", 2);
+      line(tx - 4, ty + 9, tx + 4, ty + 9, "#FFE24E", 1.5);
+      ctx.globalAlpha = 1;
+    } else {
+      var gw = p.wide;
+      var lx = px(-gw, z), rx = px(gw, z);
+      var ty2 = py(p.top, z), by2 = py(0, z);
+      var col = p.done ? "#3A3A4A" : "#FFE24E";
+      line(lx, by2, lx, ty2, col, 2);
+      line(rx, by2, rx, ty2, col, 2);
+      line(lx, ty2, rx, ty2, "#5FF6FF", 2);
+      line(lx, by2, rx, by2, "#5FF6FF", 2);
+      ctx.globalAlpha = 0.55;
+      line(px(-gw * 0.6, z), py(p.top * 0.55, z), px(gw * 0.6, z), py(p.top * 0.55, z), "#5FF6FF", 1);
+      ctx.globalAlpha = 1;
+    }
+  }
+  // canal banks
+  var zz = 2400, b1 = px(-268, zz), b2 = px(268, zz);
+  line(b1, py(0, zz), px(-268, 60), py(0, 60), "#1E3C63", 1.5);
+  line(b2, py(0, zz), px(268, 60), py(0, 60), "#1E3C63", 1.5);
+}
+
+function drawFinish(z) {
+  if (z < 14 || z > 2600) return;
+  var lx = px(-250, z), rx = px(250, z);
+  var ty = py(150, z), by = py(0, z);
+  line(lx, by, lx, ty, "#7CFF6B", 3);
+  line(rx, by, rx, ty, "#7CFF6B", 3);
+  line(lx, ty, rx, ty, "#FFFFFF", 3);
+  line(lx, by, rx, by, "#FFFFFF", 2);
+  ctx.fillStyle = "#7CFF6B"; ctx.font = "14px monospace";
+  ctx.fillText("FINISH", Math.max(4, (lx + rx) / 2 - 24), Math.max(40, ty - 10));
+}
+
+function drawDrones() {
+  var i, d, sx, sy, r;
+  var list = state.drones.slice(0);
+  list.sort(function (a, b) { return b.z - a.z; });
+  for (i = 0; i < list.length; i++) {
+    d = list[i];
+    if (d.dead || d.z < 12) continue;
+    sx = px(d.x + Math.sin(state.t * 0.03 + d.ph) * 26, d.z);
+    sy = py(d.y, d.z);
+    r = Math.max(3, FOCAL * 34 / d.z);
+    if (sx < -40 || sx > 840) continue;
+    ctx.strokeStyle = "#FF3B3B"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx - r, sy); ctx.lineTo(sx, sy - r * 0.7);
+    ctx.lineTo(sx + r, sy); ctx.lineTo(sx, sy + r * 0.7);
+    ctx.closePath(); ctx.stroke();
+    line(sx - r, sy, sx + r, sy, "#FF9E3B", 1);
+    line(sx, sy - r * 0.7, sx, sy + r * 0.7, "#FF9E3B", 1);
+    ctx.fillStyle = "#FFE24E";
+    ctx.fillRect(sx - 2, sy - 2, 4, 4);
+    if (d.z < 700) {
+      ctx.globalAlpha = 0.5;
+      line(sx - r * 0.5, sy + r * 0.75, sx - r * 1.1, sy + r * 1.6, "#FF3B3B", 1);
+      line(sx + r * 0.5, sy + r * 0.75, sx + r * 1.1, sy + r * 1.6, "#FF3B3B", 1);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawBullets() {
+  var i, b;
+  for (i = 0; i < state.bullets.length; i++) {
+    b = state.bullets[i];
+    line(b.x, b.y, b.x - b.vx * 1.4, b.y - b.vy * 1.4, "#FFFFFF", 2);
+    ctx.fillStyle = "#7CFF6B";
+    ctx.fillRect(b.x - 2, b.y - 2, 4, 4);
+  }
+}
+
+function drawBits() {
+  var i, b;
+  for (i = 0; i < state.bits.length; i++) {
+    b = state.bits[i];
+    ctx.globalAlpha = Math.max(0, b.life / 24);
+    line(b.x, b.y, b.x + b.vx * 2, b.y + b.vy * 2, b.col, 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function burst(x, y, col, n) {
+  var i;
+  for (i = 0; i < n; i++) {
+    if (state.bits.length > 50) break;
+    state.bits.push({x: x, y: y, vx: rnd(-3, 3), vy: rnd(-3, 3), life: 24, col: col});
+  }
+}
+
+function hud() {
+  ctx.fillStyle = "#000000"; ctx.fillRect(0, 22, 800, 30);
+  ctx.fillStyle = "#5FF6FF"; ctx.font = "16px monospace";
+  ctx.fillText("SCORE " + state.score, 12, 42);
+  ctx.fillStyle = "#FFE24E";
+  ctx.fillText("LIVES", 220, 42);
+  var i;
+  for (i = 0; i < state.lives; i++) {
+    ctx.strokeStyle = "#FFE24E"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(292 + i * 22, 32); ctx.lineTo(302 + i * 22, 46);
+    ctx.lineTo(282 + i * 22, 46); ctx.closePath(); ctx.stroke();
+  }
+  ctx.fillStyle = "#7CFF6B"; ctx.font = "14px monospace";
+  var pct = Math.min(100, Math.floor(state.dist / state.course * 100));
+  ctx.fillText("COURSE " + pct + "%", 620, 42);
+  ctx.strokeStyle = "#1E3C63"; ctx.lineWidth = 1;
+  ctx.strokeRect(620, 50, 168, 4);
+  ctx.fillStyle = "#7CFF6B"; ctx.fillRect(620, 50, 168 * pct / 100, 4);
+}
+
+function frame() {
+  state.t++;
+  if (state.flash > 0) state.flash--;
+  var spd = state.won || state.over ? 0 : 13;
+
+  // steering
+  if (!state.over) {
+    if (state.left) state.player.tilt = Math.max(-1, state.player.tilt - 0.16);
+    if (state.right) state.player.tilt = Math.min(1, state.player.tilt + 0.16);
+    state.player.x += state.player.tilt * 5.4;
+    if (state.player.x < 96) { state.player.x = 96; state.player.tilt = 0; }
+    if (state.player.x > 704) { state.player.x = 704; state.player.tilt = 0; }
+  }
+  state.player.tilt *= 0.86;
+  if (Math.abs(state.player.tilt) < 0.02) state.player.tilt = 0;
+  if (state.player.cool > 0) state.player.cool--;
+  if (state.fire && !state.over && state.player.cool <= 0) {
+    state.player.cool = 7;
+    state.bullets.push({x: state.player.x + state.player.tilt * 8, y: 486,
+      vx: state.player.tilt * 3.4, vy: -15});
+    sound(0, 1000, 9, 4, -90);
+  }
+
+  // advance course
+  if (!state.won && !state.over) state.dist += spd;
+  var i, j, b, d, p, sx, sy, r;
+
+  // pylons / gates scroll
+  for (i = state.props.length - 1; i >= 0; i--) {
+    state.props[i].z -= spd;
+    if (state.props[i].z < 10) {
+      if (state.props[i].kind === 1 && !state.props[i].done && !state.won && !state.over) {
+        // gate passed; reward if lined up
+        sx = px(0, 60);
+        if (Math.abs(state.player.x - 400) < state.props[i].wide * 1.4) {
+          state.score += 25;
+          sound(2, 660, 6, 5, 90);
+        }
+      }
+      state.props[i] = state.props[state.props.length - 1];
+      state.props.pop();
+    }
+  }
+  // keep pylons spawning
+  if (state.spawnZ < state.dist + 2600 && state.dist < state.course) {
+    addPylon(state.dist + 2600, -1);
+    addPylon(state.dist + 2600, 1);
+    state.spawnZ = state.dist + 2600;
+  }
+  if (state.dist > 400 && Math.floor(state.dist / 700) > Math.floor((state.dist - spd) / 700)) {
+    addGate(state.dist + 2300);
+  }
+  if (state.dist > 600 && Math.floor(state.dist / 420) > Math.floor((state.dist - spd) / 420)) {
+    addDrone(state.dist + rnd(1500, 2300));
+  }
+  if (!state.finishSpawned && state.dist > state.course - 2600) {
+    state.finishSpawned = 1;
+    state.props.push({kind: 2, z: state.course - state.dist + 80, done: 0});
+  }
+
+  // bullets
+  for (i = state.bullets.length - 1; i >= 0; i--) {
+    b = state.bullets[i];
+    b.x += b.vx; b.y += b.vy;
+    if (b.y < 30 || b.x < 0 || b.x > 800) {
+      state.bullets[i] = state.bullets[state.bullets.length - 1];
+      state.bullets.pop();
+    }
+  }
+
+  // drones
+  for (i = state.drones.length - 1; i >= 0; i--) {
+    d = state.drones[i];
+    d.z -= spd;
+    if (d.dead) { state.drones.splice(i, 1); continue; }
+    if (d.z < 55) {
+      sx = px(d.x, 60);
+      if (Math.abs(sx - state.player.x) < 62 && !state.won && !state.over) {
+        state.lives--;
+        state.flash = 14;
+        burst(state.player.x, 500, "#FF3B3B", 14);
+        sound(3, 140, 12, 12, -3);
+        if (state.lives <= 0) { state.lives = 0; state.over = 1; }
+      }
+      state.drones.splice(i, 1);
+    }
+  }
+
+  // collisions bullet/drone
+  for (i = state.bullets.length - 1; i >= 0; i--) {
+    b = state.bullets[i];
+    for (j = state.drones.length - 1; j >= 0; j--) {
+      d = state.drones[j];
+      if (d.dead || d.z < 20) continue;
+      sx = px(d.x + Math.sin(state.t * 0.03 + d.ph) * 26, d.z);
+      sy = py(d.y, d.z);
+      r = Math.max(8, FOCAL * 34 / d.z);
+      if (Math.abs(b.x - sx) < r + 6 && Math.abs(b.y - sy) < r + 6) {
+        d.dead = 1;
+        state.score += 100;
+        burst(sx, sy, "#FF3B3B", 12);
+        sound(1, 300, 12, 8, -40);
+        state.bullets[i] = state.bullets[state.bullets.length - 1];
+        state.bullets.pop();
+        break;
+      }
+    }
+  }
+
+  // particles
+  for (i = state.bits.length - 1; i >= 0; i--) {
+    b = state.bits[i];
+    b.x += b.vx; b.y += b.vy; b.life--;
+    if (b.life <= 0) {
+      state.bits[i] = state.bits[state.bits.length - 1];
+      state.bits.pop();
+    }
+  }
+
+  // finish gate reached
+  if (!state.finishSpawned) { }
+  for (i = 0; i < state.props.length; i++) {
+    p = state.props[i];
+    if (p.kind === 2 && p.z < 60 && !state.won && !state.over) {
+      state.won = 1;
+      state.score += 500;
+      sound(2, 880, 12, 20, 60);
+    }
+  }
+
+  // draw
+  ctx.fillStyle = state.flash > 0 ? "#2A0000" : "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+
+  // vanishing lines of the canal
+  var k;
+  for (k = 0; k < 7; k++) {
+    var zz = 80 + k * 330 - (state.dist % 330);
+    if (zz <= 40) continue;
+    var yy = py(0, zz);
+    ctx.globalAlpha = 0.35;
+    line(px(-268, zz), yy, px(268, zz), yy, "#12324F", 1);
+    ctx.globalAlpha = 1;
+  }
+  line(px(-268, 46), py(0, 46), px(-268, 2400), py(0, 2400), "#1E3C63", 1.5);
+  line(px(268, 46), py(0, 46), px(268, 2400), py(0, 2400), "#1E3C63", 1.5);
+  line(0, HORIZON, 800, HORIZON, "#0E2237", 1);
+
+  drawProps();
+  for (i = 0; i < state.props.length; i++) {
+    if (state.props[i].kind === 2) drawFinish(state.props[i].z);
+  }
+  drawDrones();
+  drawBullets();
+  drawBits();
+  drawShip();
+
+  // reticle ahead of the ship, aligned with heading
+  var rx = state.player.x + state.player.tilt * 150;
+  var ry = 330;
+  ctx.strokeStyle = "#7CFF6B"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(rx, ry, 14, 0, 6.283); ctx.stroke();
+  line(rx - 22, ry, rx - 8, ry, "#7CFF6B", 1.5);
+  line(rx + 8, ry, rx + 22, ry, "#7CFF6B", 1.5);
+  line(rx, ry - 22, rx, ry - 8, "#7CFF6B", 1.5);
+  line(rx, ry + 8, rx, ry + 22, "#7CFF6B", 1.5);
+
+  hud();
+
+  if (state.over) {
+    ctx.fillStyle = "#000000"; ctx.globalAlpha = 0.7;
+    ctx.fillRect(150, 220, 500, 130);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#FF3B3B"; ctx.lineWidth = 3;
+    ctx.strokeRect(150, 220, 500, 130);
+    ctx.fillStyle = "#FF3B3B"; ctx.font = "28px monospace";
+    ctx.fillText("HULL BREACHED", 226, 268);
+    ctx.fillStyle = "#FFFFFF"; ctx.font = "16px monospace";
+    ctx.fillText("SCORE " + state.score + "   PRESS R TO RESTART", 216, 312);
+  } else if (state.won) {
+    ctx.fillStyle = "#000000"; ctx.globalAlpha = 0.7;
+    ctx.fillRect(150, 220, 500, 130);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#7CFF6B"; ctx.lineWidth = 3;
+    ctx.strokeRect(150, 220, 500, 130);
+    ctx.fillStyle = "#7CFF6B"; ctx.font = "28px monospace";
+    ctx.fillText("COURSE CLEARED", 236, 268);
+    ctx.fillStyle = "#FFFFFF"; ctx.font = "16px monospace";
+    ctx.fillText("SCORE " + state.score + "   PRESS R TO RESTART", 216, 312);
+  } else {
+    ctx.fillStyle = "#FFFFFF"; ctx.font = "13px monospace";
+    ctx.fillText("ARROWS STEER   SPACE FIRE   R RESTART", 16, 590);
+  }
+
+  tbSessionFrame(frame);
+}
+
+tbSessionListen("keydown", function (e) {
+  var k = e.keyCode;
+  if (k === 37 || e.code === "ArrowLeft") state.left = 1;
+  if (k === 39 || e.code === "ArrowRight") state.right = 1;
+  if (k === 32 || e.code === "Space") { state.fire = 1; if (e.preventDefault) e.preventDefault(); }
+  if (k === 82 || e.code === "KeyR") reset();
+});
+tbSessionListen("keyup", function (e) {
+  var k = e.keyCode;
+  if (k === 37 || e.code === "ArrowLeft") state.left = 0;
+  if (k === 39 || e.code === "ArrowRight") state.right = 0;
+  if (k === 32 || e.code === "Space") state.fire = 0;
+});
+tbSessionListen("mousedown", function (e) {
+  if (e.clientY > 520) { if (e.clientX < 400) state.left = 1; else state.right = 1; }
+  else state.fire = 1;
+});
+tbSessionListen("mouseup", function () {
+  state.left = 0; state.right = 0; state.fire = 0;
+});
+
+reset();
+tbSessionProgram("STARWARS.HTM");
+tbSessionFrame(frame);
+</script>
+</body></html>
