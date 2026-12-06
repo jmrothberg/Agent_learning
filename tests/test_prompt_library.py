@@ -18,11 +18,12 @@ def test_p800_picker_uses_native_prompts():
         if row.get("browser_only") and not row.get("prompt_800"):
             assert not prompt
             continue
-        if "p800_art_reference" not in row:
+        if "prompt_800" not in row:
             assert prompt.startswith(row["prompt"].strip())
         else:
             assert prompt.startswith(row["prompt_800"] + " ")
-            assert f"Art reference: {row['p800_art_reference']}." in prompt
+            if reference := row.get("p800_art_reference"):
+                assert f"Art reference: {reference}." in prompt
             assert "Visual details:" in row["prompt_800"]
         game_class = row["expect"]["outline"].removeprefix("outline-")
         assert prompt.endswith(f"Game class: {game_class}.")

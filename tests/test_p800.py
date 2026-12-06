@@ -477,3 +477,26 @@ def test_native_probe_recovers_escaped_comparison_and_trailing_semicolon():
 
     probe = {"before": "state.yaw;", "expr": "state.yaw &gt; before;"}
     assert asyncio.run(check_probe(None, Realm(), probe)) is True
+
+
+def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
+    from eval.p800_catalog import select_games, stage_storage_package
+
+    assert select_games([66])[0]["name"] == "quake"
+    case = tmp_path / "work"
+    export = case / "for_storage"
+    export.mkdir(parents=True)
+    (export / "GAME.HTML").write_text("compiled output")
+    (export / "GAME.ARTX").write_bytes(b"art")
+    (case / "request.txt").write_text("working file")
+    shelf = tmp_path / "ready"
+    shelf.mkdir()
+    destination = shelf / "quake"
+
+    assert not stage_storage_package(case, destination, {"ok": True, "soft_warnings": ["startup unverified"]})
+    assert not destination.exists()
+    assert stage_storage_package(case, destination, {"ok": True, "soft_warnings": []})
+    assert sorted(path.name for path in destination.iterdir()) == ["GAME.ARTX", "GAME.HTML"]
+    assert (export / "GAME.HTML").is_file()
+    with pytest.raises(FileExistsError):
+        stage_storage_package(case, destination, {"ok": True})

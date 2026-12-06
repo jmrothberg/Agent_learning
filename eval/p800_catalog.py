@@ -6,6 +6,7 @@ to request a change, or create an empty reply.txt to accept the build as reviewe
 import argparse
 import asyncio
 import json
+import shutil
 import sys
 import subprocess
 import threading
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from agent import GameAgent
 from assets import jmr_title_stem
-from backend import BackendInfo, make_backend
+from backend import BackendInfo, make_backend, running_mlx_cluster_models
 import p800
 from p800_library import new_run, work_readme
 from prompt_library import effective_prompt, get_prompt, load_prompt_library
@@ -30,11 +31,11 @@ from prompt_library import effective_prompt, get_prompt, load_prompt_library
 def select_games(numbers):
     catalog = {row["n"]: row for row in load_prompt_library()}
     if not numbers:
-        return [row for row in catalog.values() if not row.get("browser_only")]
+        return [row for row in catalog.values() if effective_prompt(row, p800_mode=True)]
     if missing := set(numbers) - catalog.keys():
         raise ValueError(f"Unknown catalog numbers: {sorted(missing)}")
     rows = [catalog[n] for n in dict.fromkeys(numbers)]
-    if unsupported := [row["title"] for row in rows if row.get("browser_only")]:
+    if unsupported := [row["title"] for row in rows if not effective_prompt(row, p800_mode=True)]:
         raise ValueError(f"Browser-only games: {', '.join(unsupported)}")
     return rows
 
@@ -48,12 +49,17 @@ def write_report(folder):
         events = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
         if not events:
             continue
-        last = events[-1]
+        last = next((e for e in reversed(events) if e["kind"] != "storage_package"), events[-1])
         tests = [e for e in events if e["kind"] == "test"]
         report = (tests[-1].get("data") or {}) if tests else {}
         notes = [e["text"] for e in events if e["kind"] == "player_feedback"]
+        storage = next((e for e in reversed(events) if e["kind"] == "storage_package"), None)
         opened = any(case.glob("*.p800.html"))
-        if last["kind"] == "done":
+        if storage is not None and storage.get("data", {}).get("ready"):
+            status = "Ready for storage"
+        elif storage is not None:
+            status = "Held by harness"
+        elif last["kind"] == "done":
             status = "Completed with warnings" if report.get("soft_warnings") else "Completed cleanly"
         elif last["kind"] in ("exception", "error"):
             status = "Stopped on error"
@@ -96,7 +102,21 @@ def write_report(folder):
     return output
 
 
-async def build(row, active, info, output, accept_passing, games_dir, auto_finish):
+def stage_storage_package(case, destination, report):
+    """Expose only a finished board package with passing harness checks."""
+    export = case / "for_storage"
+    if not report.get("ok") or report.get("soft_warnings") or not any(export.glob("*.HTML")):
+        return False
+    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
+        package = Path(scratch) / "package"
+        shutil.copytree(export, package)
+        if destination.exists():
+            raise FileExistsError(f"Storage folder already exists: {destination}")
+        package.rename(destination)
+    return True
+
+
+async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready):
     async with active:
         row = get_prompt(row["n"])
         folder = output / f"{row['n']:02d}-{row['name']}"
@@ -105,9 +125,11 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
         goal = effective_prompt(row, p800_mode=True)
         (folder / "request.txt").write_text(goal)
         agent = GameAgent(backend=make_backend(info), out_path=folder / (stem + ".html"))
-        agent._p800_public_folder = games_dir / row["name"]
-        agent._p800_public_folder.mkdir(exist_ok=True, parents=True)
-        work_readme(folder, agent._p800_public_folder)
+        destination = games_dir / row["name"]
+        if not storage_ready:
+            agent._p800_public_folder = destination
+            destination.mkdir(exist_ok=True, parents=True)
+            work_readme(folder, destination)
         agent._p800_mode = True
         agent.set_step_mode(True)
         with (folder / "events.jsonl").open("a", buffering=1) as events:
@@ -117,6 +139,10 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                 async for event in agent.run_with_restarts(goal):
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
+                    if storage_ready and event.kind == "done":
+                        staged = stage_storage_package(folder, destination, agent._last_test_report)
+                        record("storage_package", str(destination) if staged else "Harness checks did not clear.",
+                               {"ready": staged})
                     if event.kind != "await_user":
                         continue
                     report = agent._last_test_report
@@ -147,13 +173,21 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
 async def run(args):
     with urlopen(args.endpoint.rstrip("/") + "/v1/models") as response:
         model = json.load(response)["data"][0]
-    info = BackendInfo("vllm", model["id"], "local vLLM", args.endpoint, model.get("max_model_len"))
+    info = next(
+        (cluster for cluster in running_mlx_cluster_models()
+         if cluster.endpoint == args.endpoint.rstrip("/")),
+        BackendInfo("vllm", model["id"], "local model server", args.endpoint, model.get("max_model_len")),
+    )
     args.output.mkdir(exist_ok=True, parents=True)
+    delivery = ("Ready-to-drag FPGA packages appear directly in the games folder. "
+                if args.storage_ready else "Open the games folder for the Chrome files and FPGA packages. ")
     (args.output / "README.md").write_text(
-        "# Game batch\n\nOpen the games folder for the Chrome files and FPGA packages. "
+        f"# Game batch\n\n{delivery}"
         "Each numbered folder here holds the request and log for one game. "
         "The finished batch summary is harness-review.md.\n")
     print(f"P800 catalog results: {args.output.resolve()}", flush=True)
+    if args.storage_ready:
+        args.games_dir.mkdir(exist_ok=True, parents=True)
     active = asyncio.Semaphore(args.parallel)
     # Diffusion shares one local pipeline. Only asset generation is serialized.
     lock = threading.Lock()
@@ -166,7 +200,7 @@ async def run(args):
 
     p800.generate_assets = generate_on_device
     try:
-        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir, args.auto_finish)
+        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir, args.auto_finish, args.storage_ready)
                                for row in select_games(args.games)))
     finally:
         p800.generate_assets = generate
@@ -178,6 +212,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="Working files and run report (default: build-history)")
     parser.add_argument("--games-dir", type=Path, default=ROOT / "games", help="One public board folder per title")
     parser.add_argument("--auto-finish", action="store_true", help="Record gameplay warnings and finish without waiting for a player.")
+    parser.add_argument("--storage-ready", action="store_true",
+                        help="Place only passing board packages directly in --games-dir, one folder per title.")
     parser.add_argument("--parallel", type=int)
     parser.add_argument("--report", action="store_true", help="Summarize an existing run without starting the local model.")
     parser.add_argument("--batch-worker", action="store_true", help=argparse.SUPPRESS)
@@ -210,6 +246,8 @@ if __name__ == "__main__":
             command = [sys.executable, str(Path(__file__).resolve()), "--batch-worker",
                        "--output", str(args.output.resolve()), "--endpoint", args.endpoint,
                        "--parallel", str(args.parallel), "--games-dir", str(args.games_dir.resolve())]
+            if args.storage_ready:
+                command.append("--storage-ready")
             if args.auto_finish:
                 command.append("--auto-finish")
             if args.accept_passing:

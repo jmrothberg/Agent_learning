@@ -25,3 +25,5 @@ The two-Mac GLM server keeps up to four prompt-cache entries on each Mac. The be
 reports reused prompt tokens when the server exposes them. Use the existing
 measurements for known improvements. Repeat the benchmark only when comparing
 a change whose effect on this setup is still uncertain.
+
+Use `p800_catalog.py --auto-finish --storage-ready --games-dir READY` with your batch options to put passing KU5P packages directly under `READY`. Each game folder contains the files to copy together. The batch keeps previews, warnings, and working files in its build-history directory.
