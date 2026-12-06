@@ -6,6 +6,16 @@
 
 Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
 
+## Publish /800png games and the FPGA disk
+
+Keep each verified package in its own folder under `goodgame/800png-*/`. Commit and push the package files to `main`, then run this from the repository root.
+
+```sh
+.venv/bin/python scripts/stage_p800_catalog.py --publish
+```
+
+This refreshes the playable library, per-game storage ZIPs, and the full FPGA disk on GitHub Pages. [Package layout and local preview](scripts/README.md#publish-800png-games)
+
 ## Update a Mac or Linux checkout
 
 Run `git pull --ff-only origin main` from the existing Agent_learning folder on each computer. Both systems use the same source and bundled P800 runtime. Generated games and build history stay on the computer that created them. After a dependency change, run `.venv/bin/python -m pip install -r requirements.txt`.
