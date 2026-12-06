@@ -1,0 +1,537 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html><head><title>Ruins of the Six Shards</title></head><body>
+<canvas id="c" width="800" height="600"></canvas>
+<script data-ku5p-canvas>
+var ctx = document.getElementById("c").getContext("2d");
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, "Ruins of the Six Shards|ArrowUp move forward, Space jump, Left/Right orbit camera. Collect six shards and reach the gate.");
+
+var heroSheet = new Image(); heroSheet.src = "jmr:spr:0";
+var shardSheet = new Image(); shardSheet.src = "jmr:spr:1";
+var ruinSheet = new Image(); ruinSheet.src = "jmr:spr:2";
+var liftSheet = new Image(); liftSheet.src = "jmr:spr:3";
+var hazardSheet = new Image(); hazardSheet.src = "jmr:spr:4";
+var gateSheet = new Image(); gateSheet.src = "jmr:spr:5";
+var bgSheet = new Image(); bgSheet.src = "jmr:spr:6";
+
+var state = {
+  player: {x: 0, y: 0, z: 0, vy: 0, grounded: true, anim: 0, facing: 1, landT: 0},
+  camYaw: 0.0,
+  keys: {up: 0, down: 0, left: 0, right: 0, strafeL: 0, strafeR: 0},
+  shardsCollected: 0,
+  checkX: 0, checkY: 0, checkZ: 0,
+  liftT: 0,
+  timeMs: 0,
+  lastMs: 0,
+  msgT: 0,
+  flashT: 0,
+  won: false,
+  falling: false
+};
+
+var shards = [
+  {x: 0,   y: 42, z: 150, got: false, ph: 0.0},
+  {x: 105, y: 42, z: 330, got: false, ph: 1.0},
+  {x: -90, y: 98, z: 520, got: false, ph: 2.0},
+  {x: 35,  y: 42, z: 730, got: false, ph: 3.0},
+  {x: -120,y: 42, z: 900, got: false, ph: 4.0},
+  {x: 0,   y: 110,z: 1110,got: false, ph: 5.0}
+];
+
+var platforms = [
+  {x: 0,   z: 20,   w: 180, d: 140, top: 0,  kind: 0},
+  {x: 0,   z: 170,  w: 150, d: 110, top: 0,  kind: 0},
+  {x: 105, z: 340,  w: 130, d: 100, top: 0,  kind: 0},
+  {x: 0,   z: 500,  w: 170, d: 110, top: 54, kind: 1},
+  {x: -95, z: 650,  w: 125, d: 100, top: 54, kind: 1},
+  {x: 45,  z: 770,  w: 130, d: 110, top: 0,  kind: 0},
+  {x: -100,z: 920,  w: 145, d: 110, top: 0,  kind: 0},
+  {x: 0,   z: 1080, w: 220, d: 150, top: 54, kind: 1},
+  {x: 0,   z: 1220, w: 260, d: 170, top: 54, kind: 2}
+];
+
+var lift = {x: 0, z: 585, w: 120, d: 90, baseTop: 0, top: 0, active: true};
+var hazards = [
+  {x: 0,   z: 300,  w: 46, d: 46, top: 0, phase: 0.0},
+  {x: 45,  z: 770,  w: 46, d: 46, top: 0, phase: 2.1}
+];
+
+var gate = {x: 0, z: 1248, y: 54, locked: true};
+
+function reset() {
+  state.player.x = 0; state.player.y = 0; state.player.z = 0;
+  state.player.vy = 0; state.player.grounded = true; state.player.anim = 0;
+  state.player.facing = 1; state.player.landT = 0;
+  state.camYaw = 0.0;
+  state.keys.up = 0; state.keys.down = 0; state.keys.left = 0;
+  state.keys.right = 0; state.keys.strafeL = 0; state.keys.strafeR = 0;
+  state.shardsCollected = 0;
+  state.checkX = 0; state.checkY = 0; state.checkZ = 0;
+  state.liftT = 0; state.timeMs = 0; state.msgT = 150; state.flashT = 0;
+  state.won = false; state.falling = false;
+  for (var i = 0; i < shards.length; i++) shards[i].got = false;
+  ctx.fillStyle = "#000000"; ctx.fillRect(0, 22, 800, 578);
+  drawScene(0);
+}
+
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+function platformAt(x, z, y) {
+  for (var i = 0; i < platforms.length; i++) {
+    var p = platforms[i];
+    if (Math.abs(x - p.x) <= p.w * 0.5 + 6 && Math.abs(z - p.z) <= p.d * 0.5 + 6) {
+      if (y >= p.top - 8) return p;
+    }
+  }
+  if (lift.active && Math.abs(x - lift.x) <= lift.w * 0.5 + 4 && Math.abs(z - lift.z) <= lift.d * 0.5 + 4 && y >= lift.top - 12) return lift;
+  return null;
+}
+
+function supportBelow(x, z, y) {
+  var best = null;
+  for (var i = 0; i < platforms.length; i++) {
+    var p = platforms[i];
+    if (Math.abs(x - p.x) <= p.w * 0.5 + 5 && Math.abs(z - p.z) <= p.d * 0.5 + 5) {
+      if (p.top <= y + 12 && (best === null || p.top > best.top)) best = p;
+    }
+  }
+  if (lift.active && Math.abs(x - lift.x) <= lift.w * 0.5 + 4 && Math.abs(z - lift.z) <= lift.d * 0.5 + 4) {
+    if (lift.top <= y + 12 && (best === null || lift.top > best.top)) best = lift;
+  }
+  return best;
+}
+
+function respawn() {
+  state.player.x = state.checkX; state.player.y = state.checkY; state.player.z = state.checkZ;
+  state.player.vy = 0; state.player.grounded = true; state.falling = false;
+  state.flashT = 24; state.msgT = 90;
+  sound(0, 160, 8, 10, -4);
+}
+
+function startLift() { state.liftT = 0; }
+
+function updateCamera(dt) {
+  if (state.keys.left) state.camYaw -= 1.7 * dt;
+  if (state.keys.right) state.camYaw += 1.7 * dt;
+  if (state.keys.strafeL) state.camYaw -= 0.9 * dt;
+  if (state.keys.strafeR) state.camYaw += 0.9 * dt;
+}
+
+function updatePlayer(dt) {
+  var p = state.player;
+  var mvF = (state.keys.up ? 1 : 0) - (state.keys.down ? 1 : 0);
+  var mvS = 0;
+  var speed = 130;
+  var fx = Math.sin(state.camYaw), fz = Math.cos(state.camYaw);
+  var rx = Math.cos(state.camYaw), rz = -Math.sin(state.camYaw);
+  var mx = fx * mvF + rx * mvS;
+  var mz = fz * mvF + rz * mvS;
+  var moving = Math.abs(mx) + Math.abs(mz) > 0.01;
+  if (moving) {
+    p.x += mx * speed * dt;
+    p.z += mz * speed * dt;
+    p.facing = mx >= 0 ? 1 : -1;
+    p.anim += dt * 8;
+  } else {
+    p.anim += dt * 2;
+  }
+  p.x = clamp(p.x, -360, 360);
+  p.z = clamp(p.z, -90, 1320);
+
+  // Lift motion: rises and lowers, carrying the player with it.
+  state.liftT += dt;
+  var prevTop = lift.top;
+  lift.top = 0 + 38 * (0.5 + 0.5 * Math.sin(state.liftT * 1.7));
+  var onLift = p.grounded && Math.abs(p.x - lift.x) <= lift.w * 0.5 + 10 && Math.abs(p.z - lift.z) <= lift.d * 0.5 + 10 && Math.abs(p.y - prevTop) < 18;
+  if (onLift) p.y += lift.top - prevTop;
+
+  if (p.grounded) {
+    var sup = supportBelow(p.x, p.z, p.y + 18);
+    if (sup === null) {
+      p.grounded = false;
+      p.vy = -12;
+    } else if (p.y > sup.top + 14) {
+      p.grounded = false;
+      p.vy = 0;
+    } else {
+      p.y = sup.top;
+    }
+  }
+
+  if (state.keys.jump && p.grounded && !state.won) {
+    p.vy = 235;
+    p.grounded = false;
+    state.keys.jump = 0;
+    sound(0, 520, 9, 5, 160);
+  }
+
+  if (!p.grounded) {
+    p.vy -= 520 * dt;
+    p.y += p.vy * dt;
+    if (p.vy <= 0) {
+      var landing = supportBelow(p.x, p.z, p.y + 16);
+      if (landing !== null && p.y <= landing.top + 4) {
+        p.y = landing.top;
+        p.vy = 0;
+        p.grounded = true;
+        p.landT = 14;
+        sound(3, 90, 5, 3, -8);
+      }
+    }
+  }
+  p.landT = Math.max(0, p.landT - 1);
+
+  if (p.y < -220) {
+    state.falling = false;
+    respawn();
+  }
+
+  // Checkpoint at raised ruin 3 (platform index 3)
+  if (p.grounded && Math.abs(p.x) < 100 && Math.abs(p.z - 500) < 70 && p.y > 40) {
+    if (state.checkZ < 400) {
+      state.checkX = 0; state.checkY = 54; state.checkZ = 500;
+      state.msgT = 100;
+    }
+  }
+
+  // Collect shards
+  for (var i = 0; i < shards.length; i++) {
+    var s = shards[i];
+    if (!s.got) {
+      var dx = p.x - s.x;
+      var dz = p.z - s.z;
+      var dy = (p.y + 24) - s.y;
+      if (Math.hypot(dx, dz) < 38 && Math.abs(dy) < 62) {
+        s.got = true;
+        state.shardsCollected++;
+        state.msgT = 80;
+        state.flashT = 8;
+        sound(1, 900 + state.shardsCollected * 90, 9, 7, 30);
+      }
+    }
+  }
+
+  // Gate
+  if (Math.abs(p.x - gate.x) < 70 && Math.abs(p.z - gate.z) < 50 && p.y > 20) {
+    if (state.shardsCollected >= 6 && !state.won) {
+      state.won = true;
+      state.msgT = 9999;
+      sound(2, 660, 10, 20, 0);
+      sound(1, 990, 8, 24, 2);
+    }
+  }
+
+  // Hazards (visible timing: pylon pulses dangerous then retracts)
+  for (var h = 0; h < hazards.length; h++) {
+    var hz = hazards[h];
+    var cycle = (state.timeMs * 0.001 + hz.phase) % 2.6;
+    var dangerous = cycle < 0.75;
+    if (dangerous && Math.abs(p.x - hz.x) < 40 && Math.abs(p.z - hz.z) < 40 && p.y < 52) {
+      if (state.player.y >= 0) {
+        respawn();
+        break;
+      }
+    }
+  }
+}
+
+function drawScene(dt) {
+  state.timeMs += dt * 1000;
+  var flash = state.flashT > 0;
+  state.flashT = Math.max(0, state.flashT - 1);
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.drawImage(bgSheet, 0, 0, 800, 600);
+
+  // dark transparent play area frame accent
+  ctx.fillStyle = "#080B12";
+  ctx.fillRect(0, 22, 800, 8);
+  ctx.fillStyle = "#D9C48A";
+  ctx.fillRect(0, 30, 800, 2);
+
+  drawWorld();
+  ctx.restore();
+
+  drawHud();
+
+  if (flash) {
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 22, 800, 578);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function project(wx, wy, wz, yaw, camX, camY, camZ) {
+  var dx = wx - camX;
+  var dy = wy - camY;
+  var dz = wz - camZ;
+  var fx = Math.sin(yaw), fz = Math.cos(yaw);
+  var rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  var depth = dx * fx + dz * fz;
+  if (depth < 20) depth = 20;
+  var horiz = dx * rx + dz * rz;
+  var scale = 300 / depth;
+  return {x: 400 + horiz * scale, y: 332 - dy * scale, s: scale, d: depth};
+}
+
+var drawList = [];
+
+function byDepth(a, b) { return b.pr.d - a.pr.d; }
+
+function collectGeometry(yaw, camX, camY, camZ) {
+  drawList.length = 0;
+  var i;
+  var pr;
+  for (i = 0; i < platforms.length; i++) {
+    var pl = platforms[i];
+    pr = project(pl.x, pl.top, pl.z, yaw, camX, camY, camZ);
+    if (pr.d > 35) drawList.push({type: 0, ref: pl, pr: pr});
+  }
+  pr = project(lift.x, lift.top, lift.z, yaw, camX, camY, camZ);
+  if (pr.d > 35) drawList.push({type: 1, ref: lift, pr: pr});
+  for (i = 0; i < hazards.length; i++) {
+    var h = hazards[i];
+    pr = project(h.x, h.top, h.z, yaw, camX, camY, camZ);
+    if (pr.d > 35) drawList.push({type: 3, ref: h, pr: pr});
+  }
+  for (i = 0; i < shards.length; i++) {
+    var sh = shards[i];
+    if (!sh.got) {
+      pr = project(sh.x, sh.y, sh.z, yaw, camX, camY, camZ);
+      if (pr.d > 35) drawList.push({type: 2, ref: sh, pr: pr});
+    }
+  }
+  pr = project(gate.x, gate.y, gate.z, yaw, camX, camY, camZ);
+  if (pr.d > 35) drawList.push({type: 4, ref: gate, pr: pr});
+}
+
+function drawPlayerShadow(p, yaw, camX, camY, camZ, topY) {
+  var shp = project(p.x, topY, p.z, yaw, camX, camY, camZ);
+  var shs = clamp(shp.s, 0.35, 2.2);
+  ctx.globalAlpha = 0.34;
+  ctx.fillStyle = "#000000";
+  ctx.beginPath();
+  ctx.ellipse(shp.x, shp.y + 8, 24 * shs, 8 * shs, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawLandDust(px, py, ps) {
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = "#E8D9B0";
+  ctx.beginPath();
+  ctx.ellipse(px, py + 18 * ps, 26 * ps, 7 * ps, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawPlayerOnScreen(p, yaw, camX, camY, camZ) {
+  var sup = supportBelow(p.x, p.z, p.y + 12);
+  if (sup !== null) drawPlayerShadow(p, yaw, camX, camY, camZ, sup.top + 1);
+  var pp = project(p.x, p.y + 30, p.z, yaw, camX, camY, camZ);
+  var ps = clamp(pp.s, 0.45, 2.8);
+  var pose = 0;
+  if (!p.grounded) pose = 2;
+  else if (p.landT > 0) pose = 3;
+  else if (state.keys.up || state.keys.down) pose = 1;
+  ctx.save();
+  ctx.translate(pp.x, pp.y);
+  ctx.scale(p.facing * ps, ps);
+  ctx.drawImage(heroSheet, pose * 64, 0, 64, 64, -32, -58, 64, 64);
+  ctx.restore();
+  if (p.landT > 6) drawLandDust(pp.x, pp.y, ps);
+}
+
+function drawWorld() {
+  var p = state.player;
+  var yaw = state.camYaw;
+  var camX = p.x - Math.sin(yaw) * 230;
+  var camY = p.y + 118;
+  var camZ = p.z - Math.cos(yaw) * 230;
+  collectGeometry(yaw, camX, camY, camZ);
+  drawList.sort(byDepth);
+  for (var i = 0; i < drawList.length; i++) {
+    var it = drawList[i];
+    if (it.type === 0) drawPlatformSprite(it.ref, it.pr, it.ref.kind === 2);
+    else if (it.type === 1) drawLiftSprite(it.ref, it.pr);
+    else if (it.type === 2) drawShardSprite(it.ref, it.pr);
+    else if (it.type === 3) drawHazardSprite(it.ref, it.pr);
+    else drawGateSprite(it.ref, it.pr);
+  }
+  drawPlayerOnScreen(p, yaw, camX, camY, camZ);
+}
+
+function drawPlatformSprite(pl, pr, final) {
+  var sc = clamp(pr.s, 0.22, 2.2);
+  var dw = pl.w * sc * 1.55;
+  var dh = pl.d * sc * 1.3;
+  ctx.globalAlpha = 0.92;
+  ctx.drawImage(ruinSheet, 0, 0, 160, 96, pr.x - dw * 0.5, pr.y - dh * 0.55, dw, dh);
+  ctx.globalAlpha = 1;
+  if (final) {
+    ctx.globalAlpha = 0.7;
+    ctx.fillStyle = "#C9B36A";
+    ctx.fillRect(pr.x - dw * 0.43, pr.y - dh * 0.52, dw * 0.86, 2);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawLiftSprite(l, pr) {
+  var sc = clamp(pr.s, 0.25, 2.0);
+  var dw = l.w * sc * 1.5;
+  var dh = l.d * sc * 1.2;
+  ctx.drawImage(liftSheet, 0, 0, 160, 64, pr.x - dw * 0.5, pr.y - dh * 0.36, dw, dh);
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = "#FFD66B";
+  ctx.fillRect(pr.x - dw * 0.4, pr.y - dh * 0.3, dw * 0.8, 2 * sc);
+  ctx.globalAlpha = 1;
+}
+
+function drawShardSprite(s, pr) {
+  var sc = clamp(pr.s, 0.4, 2.4);
+  var bob = Math.sin(state.timeMs * 0.004 + s.ph) * 8 * sc;
+  ctx.save();
+  ctx.translate(pr.x, pr.y + bob);
+  ctx.scale(sc, sc);
+  ctx.globalAlpha = 0.25;
+  ctx.fillStyle = "#69F0FF";
+  ctx.beginPath(); ctx.ellipse(0, -24, 20, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.drawImage(shardSheet, 0, 0, 32, 48, -16, -48, 32, 48);
+  ctx.restore();
+}
+
+function drawHazardSprite(h, pr) {
+  var cycle = (state.timeMs * 0.001 + h.phase) % 2.6;
+  var dangerous = cycle < 0.75;
+  var sc = clamp(pr.s, 0.3, 2.0);
+  var liftHeight = dangerous ? 1 : 0.55;
+  ctx.save();
+  ctx.translate(pr.x, pr.y);
+  ctx.scale(sc, sc * liftHeight);
+  ctx.globalAlpha = dangerous ? 1 : 0.55;
+  ctx.drawImage(hazardSheet, 0, 0, 48, 128, -24, -128, 48, 128);
+  ctx.restore();
+  ctx.globalAlpha = dangerous ? 0.55 : 0.15;
+  ctx.fillStyle = dangerous ? "#FF6D5B" : "#88A0B8";
+  ctx.beginPath(); ctx.ellipse(pr.x, pr.y + 2, 22 * sc, 7 * sc, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawGateSprite(g, pr) {
+  var sc = clamp(pr.s, 0.35, 1.8);
+  ctx.save();
+  ctx.translate(pr.x, pr.y);
+  ctx.scale(sc, sc);
+  ctx.globalAlpha = state.shardsCollected >= 6 ? 1 : 0.7;
+  ctx.drawImage(gateSheet, 0, 0, 128, 160, -64, -160, 128, 160);
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  if (state.shardsCollected >= 6) {
+    ctx.fillStyle = "#FFE58A";
+    ctx.fillRect(pr.x - 42 * sc, pr.y - 155 * sc, 84 * sc, 3);
+  } else {
+    ctx.fillStyle = "#9BAAB8";
+    ctx.fillRect(pr.x - 30 * sc, pr.y - 120 * sc, 60 * sc, 3);
+  }
+}
+
+function drawHud() {
+  var p = state.player;
+  ctx.globalAlpha = 0.78;
+  ctx.fillStyle = "#05070B";
+  ctx.fillRect(0, 22, 800, 38);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#F2DFA8";
+  ctx.font = "16px monospace";
+  ctx.fillText("SHARDS " + state.shardsCollected + "/6", 18, 46);
+  ctx.fillText("X " + Math.round(p.x) + "  Y " + Math.round(p.y) + "  Z " + Math.round(p.z), 178, 46);
+  ctx.fillStyle = state.shardsCollected >= 6 ? "#FFE58A" : "#B9C6D0";
+  ctx.fillText(state.shardsCollected >= 6 ? "GATE OPEN" : "GATE LOCKED", 500, 46);
+  ctx.fillStyle = "#9BD6E8";
+  ctx.fillText("LIFT", 654, 46);
+  ctx.fillStyle = "#FFD66B";
+  ctx.fillRect(696, 36, 82, 8);
+  var lx = 696 + 82 * clamp(lift.top / 38, 0, 1);
+  ctx.fillStyle = "#FF7B5A"; ctx.fillRect(lx - 2, 33, 4, 14);
+
+  // help strip below playfield
+  ctx.globalAlpha = 0.86;
+  ctx.fillStyle = "#05070B";
+  ctx.fillRect(0, 560, 800, 40);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#E7D9B2";
+  ctx.font = "14px monospace";
+  ctx.fillText("ARROWUP move/walk   SPACE jump   LEFT/RIGHT orbit camera   A/D orbit   ENTER restart", 10, 578);
+
+  // checkpoint / message
+  if (state.msgT > 0) {
+    state.msgT--;
+    ctx.globalAlpha = clamp(state.msgT / 30, 0, 1);
+    ctx.fillStyle = "#D8F6FF";
+    ctx.font = "17px monospace";
+    var msg = state.shardsCollected >= 6 ? "THE GATE IS OPEN - REACH THE EXIT" : "CHECKPOINT SET  /  SHARDS " + state.shardsCollected + " OF 6";
+    if (state.won) msg = "COURSE CLEAR - PRESS ENTER TO RESTART";
+    ctx.fillText(msg, 172, 530);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state.won) {
+    ctx.globalAlpha = 0.78;
+    ctx.fillStyle = "#03060A";
+    ctx.fillRect(140, 220, 520, 112);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#FFE58A"; ctx.lineWidth = 2; ctx.strokeRect(140, 220, 520, 112);
+    ctx.fillStyle = "#FFF2BC";
+    ctx.font = "28px monospace";
+    ctx.fillText("THE SIX SHARDS ARE YOURS", 178, 264);
+    ctx.font = "16px monospace";
+    ctx.fillText("ENTER restarts the expedition", 266, 296);
+  }
+}
+
+function frame(ts) {
+  var dt = 0.0167;
+  if (state.lastMs > 0 && ts > state.lastMs) dt = Math.min(0.05, (ts - state.lastMs) / 1000);
+  state.lastMs = ts;
+  updateCamera(dt);
+  if (!state.won) updatePlayer(dt);
+  drawScene(dt);
+  tbSessionFrame(frame);
+}
+
+tbSessionListen("keydown", function(e) {
+  if (e.keyCode === 37 || e.code === "ArrowLeft") state.keys.left = 1;
+  if (e.keyCode === 39 || e.code === "ArrowRight") state.keys.right = 1;
+  if (e.keyCode === 38 || e.code === "ArrowUp") state.keys.up = 1;
+  if (e.keyCode === 40 || e.code === "ArrowDown") state.keys.down = 1;
+  if (e.keyCode === 32 || e.code === " " || e.code === "Space") state.keys.jump = 1;
+  if (e.keyCode === 65 || e.code === "KeyA") state.keys.strafeL = 1;
+  if (e.keyCode === 68 || e.code === "KeyD") state.keys.strafeR = 1;
+  if (e.keyCode === 13 || e.code === "Enter") reset();
+});
+tbSessionListen("keyup", function(e) {
+  if (e.keyCode === 37 || e.code === "ArrowLeft") state.keys.left = 0;
+  if (e.keyCode === 39 || e.code === "ArrowRight") state.keys.right = 0;
+  if (e.keyCode === 38 || e.code === "ArrowUp") state.keys.up = 0;
+  if (e.keyCode === 40 || e.code === "ArrowDown") state.keys.down = 0;
+  if (e.keyCode === 32 || e.code === " " || e.code === "Space") state.keys.jump = 0;
+  if (e.keyCode === 65 || e.code === "KeyA") state.keys.strafeL = 0;
+  if (e.keyCode === 68 || e.code === "KeyD") state.keys.strafeR = 0;
+});
+tbSessionListen("mousedown", function(e) {
+  if (e.button === 0) state.keys.jump = 1;
+});
+tbSessionListen("mouseup", function(e) {
+  if (e.button === 0) state.keys.jump = 0;
+});
+
+reset();
+tbSessionProgram("SUPERMAR.HTM");
+tbSessionFrame(frame);
+</script>
+</body></html>
