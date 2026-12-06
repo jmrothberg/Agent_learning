@@ -3643,6 +3643,8 @@ class CodingBoxApp(App):
                 await self._cmd_new(arg)
             elif cmd == "batch":
                 self._cmd_batch(arg)
+            elif cmd == "publish":
+                self._cmd_publish(arg)
             elif cmd in ("games", "game", "library", "prompts"):
                 self._cmd_games(arg)
             elif cmd in ("goodgame", "good"):
@@ -3837,6 +3839,7 @@ class CodingBoxApp(App):
             "  [b]/new <goal>[/b]                start a fresh game with the /model already picked (and /lora if staged)",
             "                                  [dim]bare /new clears the game and waits. It does not change /model, /lora, or /640png[/dim]",
             "  [b]/batch 4 9 21[/b]               build three P800 games in parallel · /batch status",
+            "  [b]/publish[/b]                   publish both game libraries · /publish 800png or /publish regular",
             "  [b]/games [N][/b]                 list curated prompts · /games N loads #N into the input box",
             "                                  [dim]aliases /library /prompts · ship first if a session is running[/dim]",
             "  [b]/goodgame[/b]                  copy the game folder (HTML + sprites/sounds) → goodgame/ [dim](not gitignored)[/dim]",
@@ -5204,6 +5207,39 @@ class CodingBoxApp(App):
             return
         self._p800_batch_folder = folder
         self._log_info(_esc(message))
+
+    def _cmd_publish(self, arg: str) -> None:
+        kind = arg.lower() or "all"
+        if kind not in {"all", "800png", "regular"}:
+            self._log_info("Use /publish, /publish 800png, or /publish regular.")
+            return
+        if getattr(self, "_publish_running", False):
+            self._log_info("Publishing is already running.")
+            return
+        self._publish_running = True
+        self._log_info("Publishing the selected game libraries to GitHub Pages…")
+        self.run_worker(self._run_publish(kind), group="publish")
+
+    async def _run_publish(self, kind: str) -> None:
+        root = Path(__file__).resolve().parent
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, str(root / "scripts/stage_p800_catalog.py"), "--publish", "--kind", kind],
+                cwd=root, capture_output=True, text=True,
+            )
+            if result.returncode:
+                self._log_error((result.stderr or result.stdout).strip() or "GitHub Pages publish failed.")
+                return
+            for line in result.stdout.splitlines():
+                if line.startswith("Published "):
+                    self._log_info(_esc(line))
+            for library in ("800png", "regular") if kind == "all" else (kind,):
+                self._log_info(f"https://jmrothberg.github.io/Agent_learning/{library}/")
+        except OSError as error:
+            self._log_error(str(error))
+        finally:
+            self._publish_running = False
 
     def _cmd_games(self, arg: str) -> None:
         """/games — list curated prompts; /games <N> loads prompt #N into input.

@@ -2,19 +2,21 @@
 
 **[Play the games on GitHub Pages](https://jmrothberg.github.io/Agent_learning/games/)** · 65 games in the current catalog, plus earlier builds and curated examples.
 
-**[Play the /800png library or download the FPGA disk](https://jmrothberg.github.io/Agent_learning/800png/)**
+**[Play the /800png library or download the FPGA disk](https://jmrothberg.github.io/Agent_learning/800png/)** · **[Regular game library](https://jmrothberg.github.io/Agent_learning/regular/)**
 
 Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
 
-## Publish /800png games and the FPGA disk
+## Publish games and the FPGA disk
 
-Keep each verified package in its own folder under `goodgame/800png-*/`. Commit and push the package files to `main`, then run this from the repository root.
+Keep each verified game in its own folder under [goodgame/800png](goodgame/800png/) for KU5P or [goodgame/regular](goodgame/regular/) for browser games. Commit and push those files to `main`.
+
+In `chat.py`, type `/publish` for both libraries, `/publish 800png` for the native library and disk, or `/publish regular` for browser games. Run the equivalent shell command from the repository root.
 
 ```sh
 .venv/bin/python scripts/stage_p800_catalog.py --publish
 ```
 
-This refreshes the playable library, per-game storage ZIPs, and the full FPGA disk on GitHub Pages. [Package layout and local preview](scripts/README.md#publish-800png-games)
+Add `--kind 800png` or `--kind regular` to publish one folder. The /800png library includes per-game storage ZIPs and the full FPGA disk. [Package layout and local preview](scripts/README.md#publish-games)
 
 ## Update a Mac or Linux checkout
 

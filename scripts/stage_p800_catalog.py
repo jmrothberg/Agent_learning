@@ -4,10 +4,14 @@ from html import escape
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
+
+from stage_game_catalog import STATIC_SUFFIXES, EXCLUDED_DIRS
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "p800_runtime"))
@@ -20,7 +24,9 @@ def packages():
     library = (ROOT / "memory" / "prompt_library.jsonl").read_text(encoding="utf-8")
     titles = {row["name"]: row["title"] for row in map(json.loads, library.splitlines())}
     games = {}
-    for folder in sorted((ROOT / "goodgame").glob("800png-*/*")):
+    source_root = ROOT / "goodgame"
+    folders = sorted(source_root.glob("800png-*/*")) + sorted((source_root / "800png").glob("*"))
+    for folder in folders:
         if not folder.is_dir() or not re.fullmatch(r"[a-z0-9-]+", folder.name):
             continue
         sources = list(folder.glob("*.HTML"))
@@ -45,7 +51,7 @@ def stage(destination):
     destination.mkdir(parents=True, exist_ok=True)
     games = packages()
     if not games:
-        raise ValueError("No published /800png games under goodgame/800png-*/")
+        raise ValueError("No published /800png games under goodgame/800png/")
     card = {}
     for path in (ROOT / "p800_runtime" / "storage").iterdir():
         if path.is_file():
@@ -80,10 +86,44 @@ def stage(destination):
     return len(games)
 
 
-PAGES_LINK = '<p><a href="../800png/">Play /800png or download the FPGA disk</a></p>'
+P800_LINK = '<p><a href="../800png/">Play /800png or download the FPGA disk</a></p>'
+REGULAR_LINK = '<p><a href="../regular/">Regular games</a></p>'
 
 
-def publish():
+def stage_regular(destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    cards = []
+    for folder in sorted((ROOT / "goodgame" / "regular").glob("*")):
+        if not folder.is_dir() or not re.fullmatch(r"[a-z0-9-]+", folder.name):
+            continue
+        source = folder / "index.html"
+        if not source.is_file():
+            sources = list(folder.glob("*.html"))
+            if len(sources) != 1:
+                raise ValueError(f"Expected index.html or one playable HTML file in {folder}")
+            source = sources[0]
+        for file in folder.rglob("*"):
+            relative = file.relative_to(folder)
+            if (not file.is_file() or file.is_symlink() or file.suffix.lower() not in STATIC_SUFFIXES
+                    or any(part.startswith(".") or part in EXCLUDED_DIRS for part in relative.parts)):
+                continue
+            target = destination / folder.name / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, target)
+        title = escape(folder.name.replace("-", " ").title())
+        href = folder.name + "/" + quote(source.name)
+        cards.append(f'<li><h2>{title}</h2><div><a class="play" href="{href}">Play</a></div></li>')
+    index = (INDEX.replace("/800png Game Library", "Regular Game Library")
+             .replace("Play with the KU5P Toolbox at 800 × 600. On a phone, tap “Show keyboard.”",
+                      "Play browser games from the regular collection.")
+             .replace('<a class="disk" href="800png-disk.zip" download>Download the full FPGA disk</a>',
+                      '<a class="disk" href="../games/">Browse the existing game catalog</a>')
+             .replace("{{games}}", "\n".join(cards)))
+    (destination / "index.html").write_text(index, encoding="utf-8")
+    return len(cards)
+
+
+def publish(kind):
     remote = subprocess.check_output(["git", "remote", "get-url", "--push", "origin"], cwd=ROOT, text=True).strip()
     with TemporaryDirectory(prefix="p800-pages-") as tmp:
         checkout = Path(tmp) / "pages"
@@ -93,22 +133,28 @@ def publish():
 
         subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", "--single-branch",
                         "--branch", "gh-pages", remote, str(checkout)], check=True)
-        git("sparse-checkout", "set", "--no-cone", "/games/index.html", "/800png/")
+        git("sparse-checkout", "set", "--no-cone", "/games/index.html", "/800png/", "/regular/")
         git("checkout", "gh-pages")
-        count = stage(checkout / "800png")
+        folders = ("800png", "regular") if kind == "all" else (kind,)
+        counts = {}
+        for folder in folders:
+            build = stage if folder == "800png" else stage_regular
+            counts[folder] = build(checkout / folder)
         catalog = checkout / "games" / "index.html"
         page = catalog.read_text(encoding="utf-8")
-        if PAGES_LINK not in page:
-            heading = "<h1>Play Coding Box games</h1>"
-            if heading not in page:
-                raise ValueError("Could not find the main Games heading on gh-pages")
-            catalog.write_text(page.replace(heading, heading + "\n" + PAGES_LINK, 1), encoding="utf-8")
-        git("add", "--", "800png", "games/index.html")
+        heading = "<h1>Play Coding Box games</h1>"
+        if heading not in page:
+            raise ValueError("Could not find the main Games heading on gh-pages")
+        for folder, link in (("800png", P800_LINK), ("regular", REGULAR_LINK)):
+            if folder in folders and link not in page:
+                page = page.replace(heading, heading + "\n" + link, 1)
+        catalog.write_text(page, encoding="utf-8")
+        git("add", "--", *folders, "games/index.html")
         changes = subprocess.check_output(["git", "diff", "--cached", "--name-only"], cwd=checkout)
         if changes:
-            git("commit", "-m", "Refresh the /800png game library and FPGA disk")
+            git("commit", "-m", "Refresh the published game libraries")
             git("push", "origin", "gh-pages")
-    return count
+    return counts
 
 
 INDEX = """<!doctype html>
@@ -154,11 +200,16 @@ INDEX = """<!doctype html>
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, nargs="?", help="Output directory for the /800png page")
-    parser.add_argument("--publish", action="store_true", help="Publish /800png to the existing gh-pages branch")
+    parser.add_argument("--publish", action="store_true", help="Publish the game libraries to gh-pages")
+    parser.add_argument("--kind", choices=("all", "800png", "regular"), help="Select a library")
     args = parser.parse_args()
     if args.publish == (args.destination is not None):
         parser.error("Choose an output directory or --publish.")
     if args.publish:
-        print(f"Published {publish()} /800png games.")
+        for folder, count in publish(args.kind or "all").items():
+            print(f"Published {count} games in {folder}/.")
     else:
-        print(f"Staged {stage(args.destination)} /800png games.")
+        if args.kind == "all":
+            parser.error("Choose one library for a local output directory.")
+        build = stage_regular if args.kind == "regular" else stage
+        print(f"Staged {build(args.destination)} games.")

@@ -36,6 +36,7 @@ _TOPIC_BLURBS: dict[str, str] = {
     "server": "/server on — run MLX on oMLX",
     "session": "/new /seed sticky staging, /reset /retry",
     "batch": "/batch 4 9 21 builds P800 games together; /batch status for progress",
+    "publish": "/publish updates the 800png and regular GitHub Pages libraries",
     "games": "/games curated prompt library, /games N to load",
     "revert": "/revert /rewind roll back HTML file",
     "unqueue": "/unqueue drop your last typed feedback only",
@@ -822,6 +823,12 @@ _HELP_TOPICS: dict[str, list[str]] = {
         "[b]/audit[/b]    playbook bullet earnings from traces",
         "[b]/list[/b]     model inventory",
     ],
+    "publish": [
+        "[bold cyan]/publish — update GitHub Pages[/bold cyan]",
+        "Use [b]/publish[/b] for both libraries or [b]/publish 800png[/b] or [b]/publish regular[/b] for one.",
+        "Keep verified packages under goodgame/800png/ or goodgame/regular/ and push them to main.",
+        "800png includes the FPGA disk and per-game storage ZIPs. Regular contains standard browser builds.",
+    ],
     "goodgame": [
         "[bold cyan]/goodgame — save a keeper[/bold cyan]",
         "  [dim]alias: /good[/dim]",
@@ -1035,6 +1042,7 @@ _TOPIC_ALIASES: dict[str, str] = {
     "audit": "inspect",
     "open": "inspect",
     "edit": "inspect",
+    "publish": "publish",
     "goodgame": "goodgame",
     "good": "goodgame",
 }
@@ -1066,6 +1074,7 @@ def quick_start_lines() -> list[str]:
         "  [b]/wait off[/b] lets the same workflow keep going on its own.",
         "  [b]/open[/b] opens the game. Type feedback about what happened when you played.",
         "  [b]/look[/b] requests a screenshot review. Chromium checks every pass.",
+        "  [b]/publish[/b] updates the 800png and regular libraries. See [b]/help publish[/b].",
         "",
         "  [b]/help 640[/b]  JMR targets   [b]/help roles[/b]  Optional reviewers and planner",
         "  [b]/help topics[/b]  Topic index   [b]/help commands[/b]  Full command reference",

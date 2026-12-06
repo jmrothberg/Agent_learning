@@ -201,3 +201,19 @@ def test_help_judge_is_vlm_critique_not_check():
     lines = tui_help.help_topic_lines("vlm-critique") or []
     text = "\n".join(lines).lower()
     assert "vision" in text or "screen" in text
+
+
+def test_publish_is_in_quick_help_and_dispatches(monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from chat import CodingBoxApp
+
+    assert "/publish" in "\n".join(tui_help.quick_start_lines())
+    assert tui_help.normalize_help_topic("publish") == "publish"
+    app = CodingBoxApp()
+    app._log = MagicMock()
+    publish = MagicMock()
+    monkeypatch.setattr(app, "_cmd_publish", publish)
+    asyncio.run(app._handle_slash("/publish regular"))
+    publish.assert_called_once_with("regular")
