@@ -352,6 +352,12 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 diagnostic += ("\nSplit the named function into smaller drawing or update helpers. "
                                "Move the declarations they use into those helpers. Renaming one variable "
                                "leaves the same number of names in the frame.")
+            if "string table overflow" in diagnostic:
+                diagnostic += ("\nReuse a small fixed set of color values and vary canvas alpha numerically. "
+                               "Check startup and draw loops for strings built from coordinates or per-frame colors.")
+            if "object slots 33 > 32" in diagnostic:
+                diagnostic += ("\nKeep each runtime record to 32 properties. "
+                               "Split large records by purpose and use numeric arrays for indexed game data.")
             size = re.search(r"array length (\d+) > \d+", diagnostic)
             if size:
                 matches = named_array_locations(source.read_text(), int(size[1]))
