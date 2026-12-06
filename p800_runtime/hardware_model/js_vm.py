@@ -3472,7 +3472,7 @@ class JsHwVm:
                     if slot not in obj and len(obj) >= OBJECT_SLOTS:
                         self._value64_fault(
                             f"object slots {len(obj) + 1} > {OBJECT_SLOTS} "
-                            f"at IP {op_ip}"
+                            f"writing key {self._value_strings[slot]!r} at IP {op_ip}"
                         )
                         return
                     obj[slot] = value
@@ -3741,7 +3741,8 @@ class JsHwVm:
                         continue
                 if arg0 not in obj and len(obj) >= OBJECT_SLOTS:
                     self._value64_fault(
-                        f"object slots {len(obj) + 1} > {OBJECT_SLOTS} at IP {op_ip}"
+                        f"object slots {len(obj) + 1} > {OBJECT_SLOTS} "
+                        f"writing property {property_name!r} at IP {op_ip}"
                     )
                     return
                 obj[arg0] = value

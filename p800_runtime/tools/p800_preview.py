@@ -66,6 +66,12 @@ def check_browser_services(code):
         "createPattern",
     }
     for i, (_, _, line) in enumerate(tokens):
+        if words[i:i + 3] == ["new", "Uint8Array", "("]:
+            raise ValueError(
+                f"Game script line {line}: Uint8Array needs data-ku5p-logic and "
+                'the "use ku5p 1" directive. For ordinary scripts, use numeric '
+                "array rows of up to 128 entries."
+            )
         if (
             words[i] in contexts
             and words[i + 1 : i + 2] == ["."]

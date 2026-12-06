@@ -500,3 +500,24 @@ def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
     assert (export / "GAME.HTML").is_file()
     with pytest.raises(FileExistsError):
         stage_storage_package(case, destination, {"ok": True})
+
+
+def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
+    from p800 import candidate
+
+    prefix = '<!DOCTYPE html>\n<html><body><canvas width="800" height="600"></canvas>\n'
+    final = prefix + '<script>var finalDraft = true;</script></body></html>'
+    html = candidate("<html_file>" + prefix + prefix + final + "</html_file>", None)
+    assert html.count("<canvas") == 1
+    assert html.endswith(final)
+
+
+def test_p800_rejects_ordinary_typed_array_before_it_becomes_a_record(tmp_path):
+    from p800 import validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "TEST.html"
+    source.write_text(starter.replace("var ctx", "var tiles = new Uint8Array(400);\nvar ctx", 1))
+    with pytest.raises(ValueError, match="Uint8Array needs data-ku5p-logic"):
+        asyncio.run(validate(source, "TEST", [], root))

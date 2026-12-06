@@ -2,6 +2,7 @@
 
 import asyncio
 from html import unescape
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -49,6 +50,38 @@ class UnmatchedModelEdits(ValueError):
                          "unique anchors, including their surrounding context.\n" + "\n".join(details))
 
 
+def recover_restarted_document(html):
+    """Take the final complete document after abandoned stream prefixes."""
+    class Boundaries(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.doctype = None
+            self.starts = []
+            self.ends = []
+
+        def handle_decl(self, decl):
+            if decl.lower().split() == ["doctype", "html"]:
+                self.doctype = self.getpos()
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "html":
+                self.starts.append(self.doctype or self.getpos())
+                self.doctype = None
+
+        def handle_endtag(self, tag):
+            if tag == "html":
+                self.ends.append(self.getpos())
+
+    boundaries = Boundaries()
+    boundaries.feed(html)
+    if len(boundaries.starts) > 1 and len(boundaries.ends) == 1:
+        line, column = boundaries.starts[-1]
+        if (line, column) < boundaries.ends[0]:
+            lines = html.splitlines(keepends=True)
+            return lines[line - 1][column:] + "".join(lines[line:])
+    return html
+
+
 def candidate(reply, source):
     from agent_stream import StreamMaterializeMixin
 
@@ -62,6 +95,9 @@ def candidate(reply, source):
         html = StreamMaterializeMixin._extract_html(reply)
         if not html:
             raise ValueError("Return a complete HTML document inside <html_file>.")
+        # A restarted stream can leave partial document prefixes before the
+        # coder's final complete document. Keep that document as emitted.
+        html = recover_restarted_document(html)
     if "jmr-toolbox: resident-v2" not in html:
         html = "<!-- jmr-toolbox: resident-v2 -->\n" + html
     if "jmr-clean-ui:" not in html:
@@ -156,7 +192,12 @@ async def check_probe(page, game, probe, evidence=None):
     # inside JSON. Restore the expression before wrapping it in JavaScript.
     expr = _normalize_probe_expr(unescape(probe["expr"]))
     if probe.get("wait_until"):
-        await game.wait_for_function(_normalize_probe_expr(unescape(probe["wait_until"])))
+        wait_until = _normalize_probe_expr(unescape(probe["wait_until"]))
+        if evidence is not None:
+            evidence["waiting_for"] = wait_until
+        await game.wait_for_function(wait_until)
+        if evidence is not None:
+            evidence.pop("waiting_for", None)
     before = await game.evaluate(_normalize_probe_expr(unescape(probe["before"]))) if "before" in probe else None
     if evidence is not None and "before" in probe:
         evidence["before_value"] = before
@@ -267,7 +308,10 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None):
                     if passed is not True:
                         warnings.append(f"Failed game probe {probe['name']}: {probe['expr']}")
                 except Exception as exc:
-                    evidence["error"] = str(exc) or "Timed out waiting for game frames."
+                    if not str(exc) and "waiting_for" in evidence:
+                        evidence["error"] = f"Timed out before input waiting for {evidence['waiting_for']}."
+                    else:
+                        evidence["error"] = str(exc) or "Timed out waiting for game frames."
                     warnings.append(f"Game probe {probe['name']}: {evidence['error']}")
                 if observe is not None:
                     observe(evidence)
