@@ -1,0 +1,744 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html><head><title>Quake Corridors</title></head><body>
+<canvas id="c" width="800" height="600"></canvas>
+<script data-host="chrome">
+window.JMR_SPR=["QUAKE-0.png","QUAKE-1.png","QUAKE-2.png","QUAKE-3.png","QUAKE-4.png"];
+</script>
+<script>
+var ctx = document.getElementById("c").getContext("2d");
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, "Quake Corridors|WASD move, arrows turn, Space fire, E use, R restart.");
+
+var atlas0 = new Image(); atlas0.src = "jmr:spr:0";
+var atlas1 = new Image(); atlas1.src = "jmr:spr:1";
+var atlas2 = new Image(); atlas2.src = "jmr:spr:2";
+var atlas3 = new Image(); atlas3.src = "jmr:spr:3";
+var atlas4 = new Image(); atlas4.src = "jmr:spr:4";
+
+/* QUAKE-0: 0 wall_stone, 1 wall_metal                       64x64 cells */
+/* QUAKE-1: grunt idle/attack/hit, sentry idle/attack/hit     64x96 cells */
+/* QUAKE-2: warden idle/attack/hit                            96x128 cells */
+/* QUAKE-3: health, ammo, keycard                              32x32 cells */
+/* QUAKE-4: weapon idle, weapon fire                          320x220 cells */
+
+var STRIPS = 100;
+var STRIP_W = 8;
+var VIEW_TOP = 22;
+var VIEW_H = 578;
+var HORIZON = VIEW_TOP + 289;
+
+/* ---------------- level definitions ---------------- */
+function makeMap(rows) {
+  var m = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var line = [];
+    for (var j = 0; j < r.length; j++) {
+      var ch = r.charAt(j);
+      if (ch === "#") line.push(1);
+      else if (ch === "=") line.push(2);
+      else if (ch === "D") line.push(3);
+      else line.push(0);
+    }
+    m.push(line);
+  }
+  return m;
+}
+
+/* three original connected levels */
+var RAW = [
+  [
+    "########################",
+    "#..........#...........#",
+    "#..P.......#....A......#",
+    "#..........#...........#",
+    "#.....##...#...####....#",
+    "#.....##.......#..#....#",
+    "#..........#...#..#....#",
+    "######.#####...#..#....#",
+    "#..........#...####....#",
+    "#..K.......#...........#",
+    "#..........#......S....#",
+    "#.....##...#...........#",
+    "#.....##...#....D......#",
+    "#..........#...........#",
+    "########################"
+  ],
+  [
+    "########################",
+    "#........#.............#",
+    "#..P.....#.....S.......#",
+    "#........#.............#",
+    "#...##...#....####.....#",
+    "#...##........#..#.....#",
+    "#........#....#..#.....#",
+    "####.#####....#..#.....#",
+    "#........#....####.....#",
+    "#...A....#.............#",
+    "#........#.....A.......#",
+    "#...###..#.............#",
+    "#...###..#.....D.......#",
+    "#...K....#.............#",
+    "########################"
+  ],
+  [
+    "########################",
+    "#..........#...........#",
+    "#..P.......#....S......#",
+    "#..........#...........#",
+    "#....###...#...####....#",
+    "#....###.......#..#....#",
+    "#..........#...#..#....#",
+    "######.#####...#..#....#",
+    "#..........#...####....#",
+    "#..K.......#...........#",
+    "#..........#....A......#",
+    "#.....##...#...........#",
+    "#.....##...#....D......#",
+    "#..........#....W......#",
+    "########################"
+  ]
+];
+
+var MAP_W = 24, MAP_H = 15;
+
+var state = {
+  level: 1,
+  ammo: 40,
+  health: 100,
+  keycards: 0,
+  muzzleFlash: 0,
+  fireCooldown: 0,
+  hitFlash: 0,
+  message: "",
+  messageTime: 0,
+  mode: "title",   /* title, play, dead, victory, levelclear */
+  player: { x: 2.5, y: 2.5, angle: 0.6 },
+  map: null,
+  enemies: [],
+  pickups: [],
+  exitOpen: false,
+  exitCell: { x: 0, y: 0 },
+  turnLeft: 0, turnRight: 0, fwd: 0, back: 0, strafeL: 0, strafeR: 0,
+  time: 0,
+  frames: 0
+};
+
+var depth = [];
+
+function reset() {
+  state.level = 1;
+  state.ammo = 40;
+  state.health = 100;
+  state.keycards = 0;
+  state.muzzleFlash = 0;
+  state.fireCooldown = 0;
+  state.hitFlash = 0;
+  state.message = "";
+  state.messageTime = 0;
+  state.mode = "play";
+  state.fwd = 0; state.back = 0; state.strafeL = 0; state.strafeR = 0;
+  state.turnLeft = 0; state.turnRight = 0;
+  loadLevel(1);
+}
+
+function loadLevel(n) {
+  state.level = n;
+  var rows = RAW[n - 1];
+  state.map = makeMap(rows);
+  state.enemies = [];
+  state.pickups = [];
+  state.exitOpen = false;
+  state.player.x = 0; state.player.y = 0; state.player.angle = 0;
+  state.keycards = 0;
+  for (var y = 0; y < state.map.length; y++) {
+    for (var x = 0; x < state.map[y].length; x++) {
+      var cell = state.map[y][x];
+      var ch = rows[y].charAt(x);
+      if (ch === "P") {
+        state.player.x = x + 0.5;
+        state.player.y = y + 0.5;
+        state.player.angle = 0.6;
+      } else if (ch === "A") {
+        state.pickups.push({ kind: "ammo", x: x + 0.5, y: y + 0.5, taken: false });
+      } else if (ch === "H") {
+        state.pickups.push({ kind: "health", x: x + 0.5, y: y + 0.5, taken: false });
+      } else if (ch === "K") {
+        state.pickups.push({ kind: "key", x: x + 0.5, y: y + 0.5, taken: false });
+      } else if (ch === "S") {
+        state.enemies.push({ type: "grunt", x: x + 0.5, y: y + 0.5, hp: 3, cool: 60, frame: 0, anim: 0, dead: false });
+      } else if (ch === "W") {
+        state.enemies.push({ type: "warden", x: x + 0.5, y: y + 0.5, hp: 12, cool: 70, frame: 0, anim: 0, dead: false });
+      } else if (cell === 3) {
+        state.exitCell.x = x; state.exitCell.y = y;
+      }
+    }
+  }
+  /* a couple of health pickups to make later levels fair */
+  if (n >= 2) {
+    state.pickups.push({ kind: "health", x: 3.5, y: 13.5, taken: false });
+  }
+  if (n >= 3) {
+    state.pickups.push({ kind: "ammo", x: 20.5, y: 1.5, taken: false });
+    state.pickups.push({ kind: "health", x: 3.5, y: 8.5, taken: false });
+  }
+  state.muzzleFlash = 0;
+  state.message = "LEVEL " + n + " - FIND THE RED KEYCARD";
+  state.messageTime = 150;
+}
+
+function say(s) {
+  state.message = s;
+  state.messageTime = 120;
+}
+
+function isWall(mx, my) {
+  if (mx < 0 || my < 0 || my >= state.map.length || mx >= state.map[0].length) return 1;
+  return state.map[my][mx] !== 0;
+}
+
+function tryMove(nx, ny) {
+  var r = 0.22;
+  if (!isWall(Math.floor(nx - r), Math.floor(state.player.y)) &&
+      !isWall(Math.floor(nx + r), Math.floor(state.player.y))) state.player.x = nx;
+  if (!isWall(Math.floor(state.player.x), Math.floor(ny - r)) &&
+      !isWall(Math.floor(state.player.x), Math.floor(ny + r))) state.player.y = ny;
+}
+
+/* ---------------- input ---------------- */
+function keyDown(e) {
+  var k = e.keyCode;
+  if (k === 87) state.fwd = 1;
+  if (k === 83) state.back = 1;
+  if (k === 65) state.strafeL = 1;
+  if (k === 68) state.strafeR = 1;
+  if (k === 37) state.turnLeft = 1;
+  if (k === 39) state.turnRight = 1;
+  if (k === 32) { e.preventDefault && e.preventDefault(); fire(); }
+  if (k === 69) interact();
+  if (k === 82) reset();
+  if (k === 13 && state.mode === "title") reset();
+}
+function keyUp(e) {
+  var k = e.keyCode;
+  if (k === 87) state.fwd = 0;
+  if (k === 83) state.back = 0;
+  if (k === 65) state.strafeL = 0;
+  if (k === 68) state.strafeR = 0;
+  if (k === 37) state.turnLeft = 0;
+  if (k === 39) state.turnRight = 0;
+}
+tbSessionListen("keydown", keyDown);
+tbSessionListen("keyup", keyUp);
+tbSessionListen("mousedown", function(e) {
+  if (state.mode === "title") { reset(); return; }
+  if (e.button === 0) fire();
+});
+tbSessionListen("mousemove", function(e) {
+  if (state.mode !== "play") return;
+  if (e.movementX) state.player.angle += e.movementX * 0.004;
+});
+
+function fire() {
+  if (state.mode !== "play") return;
+  if (state.fireCooldown > 0) return;
+  if (state.ammo <= 0) { say("OUT OF AMMO - PRESS E ON AMMO"); sound(3, 200, 8, 6, -20); return; }
+  state.ammo--;
+  state.fireCooldown = 14;
+  state.muzzleFlash = 5;
+  sound(0, 1100, 10, 4, -300);
+  /* hit scan: nearest enemy within a narrow cone */
+  var best = null, bestD = 999;
+  for (var i = 0; i < state.enemies.length; i++) {
+    var en = state.enemies[i];
+    if (en.dead) continue;
+    var dx = en.x - state.player.x, dy = en.y - state.player.y;
+    var d = Math.hypot(dx, dy);
+    if (d > 15 || d >= bestD) continue;
+    var a = Math.atan2(dy, dx) - state.player.angle;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    if (Math.abs(a) < 0.22) { best = en; bestD = d; }
+  }
+  if (best) {
+    best.hp--;
+    best.anim = 12;
+    if (best.hp <= 0) {
+      best.dead = true;
+      sound(3, 120, 10, 14, -40);
+      say("ENEMY DOWN");
+    } else {
+      sound(1, 600, 8, 4, -100);
+    }
+  }
+}
+
+function interact() {
+  if (state.mode !== "play") return;
+  /* pickups: E collects when close */
+  for (var i = 0; i < state.pickups.length; i++) {
+    var p = state.pickups[i];
+    if (p.taken) continue;
+    var d = Math.hypot(p.x - state.player.x, p.y - state.player.y);
+    if (d < 1.2) {
+      p.taken = true;
+      if (p.kind === "ammo") { state.ammo += 10; say("+10 AMMO"); sound(0, 800, 8, 5, 300); }
+      if (p.kind === "health") { state.health = Math.min(100, state.health + 25); say("+25 HEALTH"); sound(0, 500, 8, 6, 200); }
+      if (p.kind === "key") { state.keycards = 1; say("RED KEYCARD ACQUIRED"); sound(0, 1000, 10, 8, 300); }
+      return;
+    }
+  }
+  /* exit door */
+  var ex = state.exitCell.x + 0.5, ey = state.exitCell.y + 0.5;
+  var de = Math.hypot(ex - state.player.x, ey - state.player.y);
+  if (de < 1.6) {
+    if (state.keycards > 0) {
+      state.exitOpen = true;
+      state.keycards = 0;
+      sound(0, 400, 10, 12, 200);
+      if (state.level >= 3) {
+        say("FINAL ENCOUNTER DONE");
+        state.mode = "victory";
+      } else {
+        say("LEVEL CLEAR");
+        state.mode = "levelclear";
+        state.messageTime = 90;
+      }
+    } else {
+      say("LOCKED - NEED A RED KEYCARD");
+      sound(3, 150, 6, 8, -10);
+    }
+  }
+}
+
+/* ---------------- update ---------------- */
+function update(dt) {
+  state.frames++;
+  if (state.messageTime > 0) state.messageTime--;
+  if (state.muzzleFlash > 0) state.muzzleFlash--;
+  if (state.fireCooldown > 0) state.fireCooldown--;
+  if (state.hitFlash > 0) state.hitFlash--;
+
+  if (state.mode === "levelclear") {
+    state.time++;
+    if (state.time > 90) { state.time = 0; loadLevel(state.level + 1); state.mode = "play"; }
+    return;
+  }
+  if (state.mode !== "play") return;
+
+  var turnSpeed = 0.055;
+  if (state.turnLeft) state.player.angle -= turnSpeed;
+  if (state.turnRight) state.player.angle += turnSpeed;
+
+  var speed = 0.075;
+  var c = Math.cos(state.player.angle), s = Math.sin(state.player.angle);
+  var mx = 0, my = 0;
+  if (state.fwd) { mx += c * speed; my += s * speed; }
+  if (state.back) { mx -= c * speed; my -= s * speed; }
+  if (state.strafeL) { mx += s * speed; my -= c * speed; }
+  if (state.strafeR) { mx -= s * speed; my += c * speed; }
+  if (mx !== 0 || my !== 0) tryMove(state.player.x + mx, state.player.y + my);
+
+  /* enemies */
+  for (var i = 0; i < state.enemies.length; i++) {
+    var en = state.enemies[i];
+    if (en.dead) continue;
+    if (en.anim > 0) en.anim--;
+    var dx = state.player.x - en.x, dy = state.player.y - en.y;
+    var d = Math.hypot(dx, dy);
+    if (d < 0.7) { damagePlayer(1); en.cool = 40; }
+    if (d < 7.5) {
+      /* face player with a bit of strafing */
+      if (en.cool > 0) en.cool--;
+      else {
+        en.anim = 10;
+        en.cool = 55 + Math.floor(Math.random() * 30);
+        if (Math.abs(Math.atan2(dy, dx) - state.player.angle) < 1.3) damagePlayer(en.type === "warden" ? 12 : 6);
+      }
+    }
+  }
+
+  /* walk-over pickups so forward movement collects, too */
+  for (var j = 0; j < state.pickups.length; j++) {
+    var p = state.pickups[j];
+    if (p.taken) continue;
+    if (Math.hypot(p.x - state.player.x, p.y - state.player.y) < 0.5) {
+      p.taken = true;
+      if (p.kind === "ammo") { state.ammo += 10; say("+10 AMMO"); sound(0, 800, 8, 5, 300); }
+      if (p.kind === "health") { state.health = Math.min(100, state.health + 25); say("+25 HEALTH"); sound(0, 500, 8, 6, 200); }
+      if (p.kind === "key") { state.keycards = 1; say("RED KEYCARD ACQUIRED"); sound(0, 1000, 10, 8, 300); }
+    }
+  }
+}
+
+function damagePlayer(n) {
+  state.health -= n;
+  state.hitFlash = 8;
+  sound(3, 90, 10, 8, -10);
+  if (state.health <= 0) {
+    state.health = 0;
+    state.mode = "dead";
+    say("YOU DIED - PRESS R");
+  }
+}
+
+/* ---------------- raycasting ---------------- */
+function castRays() {
+  var px = state.player.x, py = state.player.y;
+  var a = state.player.angle;
+  var dirX = Math.cos(a), dirY = Math.sin(a);
+  var planeLen = 0.66; /* tan(33deg) ish */
+  var planeX = -dirY * planeLen, planeY = dirX * planeLen;
+  var horizon = HORIZON;
+  var map = state.map;
+
+  ctx.fillStyle = "#141416"; ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+  ctx.fillStyle = "#1c1b1a"; ctx.fillRect(0, horizon, 800, VIEW_TOP + VIEW_H - horizon);
+
+  for (var i = 0; i < STRIPS; i++) {
+    var cameraX = (2 * i) / STRIPS - 1;
+    var rdx = dirX + planeX * cameraX;
+    var rdy = dirY + planeY * cameraX;
+    var mapX = Math.floor(px), mapY = Math.floor(py);
+    var deltaX = Math.abs(1 / (rdx === 0 ? 0.00001 : rdx));
+    var deltaY = Math.abs(1 / (rdy === 0 ? 0.00001 : rdy));
+    var stepX, stepY, sideX, sideY;
+    if (rdx < 0) { stepX = -1; sideX = (px - mapX) * deltaX; }
+    else { stepX = 1; sideX = (mapX + 1 - px) * deltaX; }
+    if (rdy < 0) { stepY = -1; sideY = (py - mapY) * deltaY; }
+    else { stepY = 1; sideY = (mapY + 1 - py) * deltaY; }
+
+    var hit = 0, side = 0, guard = 0;
+    while (hit === 0 && guard++ < 64) {
+      if (sideX < sideY) { sideX += deltaX; mapX += stepX; side = 0; }
+      else { sideY += deltaY; mapY += stepY; side = 1; }
+      if (mapY < 0 || mapX < 0 || mapY >= map.length || mapX >= map[0].length) hit = 1;
+      else if (map[mapY][mapX] !== 0) hit = 1;
+    }
+    var perp = side === 0 ? (sideX - deltaX) : (sideY - deltaY);
+    if (perp < 0.05) perp = 0.05;
+    depth[i] = perp;
+
+    var lineH = VIEW_H / perp;
+    var top = horizon - lineH / 2;
+    var bot = horizon + lineH / 2;
+
+    var cell = (mapY >= 0 && mapX >= 0 && mapY < map.length && mapX < map[0].length) ? map[mapY][mapX] : 1;
+    var atlas = (cell === 2 || cell === 3) ? atlas0 : atlas0;
+    var tex = (cell === 2 || cell === 3) ? 1 : 0;
+
+    /* texture x */
+    var wallX;
+    if (side === 0) wallX = py + perp * rdy;
+    else wallX = px + perp * rdx;
+    wallX -= Math.floor(wallX);
+    var texX = 1 - wallX;
+    var sxCell = ((cell === 2 || cell === 3) ? 1 : 0) * 64;
+    var sx = sxCell + Math.floor(texX * 56);
+
+    var alpha = 1 - Math.min(0.72, perp * 0.035);
+    ctx.globalAlpha = alpha;
+
+    var dTop = top, dBot = bot;
+    var cTop = Math.max(VIEW_TOP, dTop);
+    var cBot = Math.min(VIEW_TOP + VIEW_H, dBot);
+    if (cBot > cTop) {
+      var vh = dBot - dTop;
+      var sy = (cTop - dTop) / vh * 64;
+      var sh = (cBot - cTop) / vh * 64;
+      if (sh < 1) sh = 1;
+      if (sy + sh > 64) sh = 64 - sy;
+      ctx.drawImage(atlas, sx, sy, 8, sh, i * STRIP_W, cTop, STRIP_W, cBot - cTop);
+    }
+    /* subtle topographic darkening toward edge */
+    ctx.globalAlpha = 1;
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ---------------- sprites ---------------- */
+function drawSprite(img, sx, sy, sw, sh, cx, cy, worldDist, screenH, up, atlasSize) {
+  /* screen-space size based on distance */
+  var size = Math.min(560, (VIEW_H / worldDist) * screenH);
+  var w = size * (sw / atlasSize);
+  var h = size * (sh / atlasSize) * 2.2;
+  if (h > 540) h = 540;
+  var x0 = cx - w / 2;
+  var yBase = HORIZON + (VIEW_H / worldDist) * 0.12 + up;
+  var y0 = yBase - h;
+  if (y0 < VIEW_TOP) y0 = VIEW_TOP;
+  var x1 = x0 + w;
+
+  var startStrip = Math.max(0, Math.floor(x0 / STRIP_W));
+  var endStrip = Math.min(STRIPS - 1, Math.floor((x1 - 1) / STRIP_W));
+  for (var i = startStrip; i <= endStrip; i++) {
+    if (depth[i] < worldDist * 0.92) continue;
+    var dx0 = Math.max(x0, i * STRIP_W);
+    var dx1 = Math.min(x1, (i + 1) * STRIP_W);
+    if (dx1 <= dx0) continue;
+    var frac0 = (dx0 - x0) / w;
+    var frac1 = (dx1 - x0) / w;
+    var ssx = sx + frac0 * sw;
+    var ssw = Math.max(0.5, (frac1 - frac0) * sw);
+    ctx.drawImage(img, ssx, sy, ssw, sh, dx0, y0, dx1 - dx0, h);
+  }
+}
+
+function drawEntities() {
+  var list = [];
+  for (var i = 0; i < state.enemies.length; i++) {
+    var en = state.enemies[i];
+    if (en.dead) continue;
+    en.dist = Math.hypot(en.x - state.player.x, en.y - state.player.y);
+    list.push({ x: en.x, y: en.y, d: en.dist, type: "enemy", ref: en });
+  }
+  for (var j = 0; j < state.pickups.length; j++) {
+    var p = state.pickups[j];
+    if (p.taken) continue;
+    p.dist = Math.hypot(p.x - state.player.x, p.y - state.player.y);
+    list.push({ x: p.x, y: p.y, d: p.dist, type: "pickup", ref: p });
+  }
+  /* insert sort, far to near */
+  for (var a = 1; a < list.length; a++) {
+    var key = list[a];
+    var b = a - 1;
+    while (b >= 0 && list[b].d < key.d) { list[b + 1] = list[b]; b--; }
+    list[b + 1] = key;
+  }
+
+  var a2 = state.player.angle;
+  for (var k = 0; k < list.length; k++) {
+    var it = list[k];
+    var dx = it.x - state.player.x, dy = it.y - state.player.y;
+    var ang = Math.atan2(dy, dx) - a2;
+    while (ang > Math.PI) ang -= Math.PI * 2;
+    while (ang < -Math.PI) ang += Math.PI * 2;
+    if (Math.abs(ang) > 1.05) continue;
+    var screenX = 400 + Math.tan(ang) * (400 / 0.66);
+    if (it.type === "enemy") {
+      var en = it.ref;
+      var sheet, sx, sy, sw, sh, size;
+      if (en.type === "warden") { sheet = atlas2; sw = 96; sh = 128; size = 96; sx = (en.anim > 0 ? 1 : 0) * 96; sy = 0; }
+      else { sheet = atlas1; sw = 64; sh = 96; size = 64; sx = (en.anim > 0 ? 1 : 0) * 64; sy = 0; }
+      drawSprite(sheet, sx, sy, sw, sh, screenX, 0, it.d, sh, -10, size);
+    } else {
+      var pkind = it.ref.kind;
+      var sx2 = (pkind === "key" ? 2 : pkind === "ammo" ? 1 : 0) * 32;
+      drawSprite(atlas3, sx2, 0, 32, 32, screenX, 0, it.d, 32, -6, 32);
+    }
+  }
+}
+
+/* ---------------- HUD / overlay ---------------- */
+function drawWeapon() {
+  var w = 320, h = 220;
+  var cell = state.muzzleFlash > 0 ? 1 : 0;
+  var sx = cell * 320;
+  /* weapon overlay last, screen space, bottom-center */
+  var drawW = 300;
+  var drawH = 206;
+  var baseX = 400 - drawW / 2;
+  var baseY = 600 - drawH + 8;
+  if (state.muzzleFlash > 0) baseY -= 2;
+  ctx.drawImage(atlas4, sx, 0, w, h, baseX, baseY, drawW, drawH);
+}
+
+function drawCrosshair() {
+  var cx = 400, cy = HORIZON;
+  ctx.fillStyle = state.muzzleFlash > 0 ? "#ffe080" : "#e8e8e8";
+  ctx.fillRect(cx - 12, cy - 1, 8, 2);
+  ctx.fillRect(cx + 4, cy - 1, 8, 2);
+  ctx.fillRect(cx - 1, cy - 12, 2, 8);
+  ctx.fillRect(cx - 1, cy + 4, 2, 8);
+  ctx.fillStyle = "#ff3020";
+  ctx.fillRect(cx - 1, cy - 1, 2, 2);
+}
+
+function drawMinimap() {
+  var scale = 4;
+  var mw = MAP_W * scale, mh = MAP_H * scale;
+  var ox = 800 - mw - 20, oy = VIEW_TOP + 12;
+  ctx.globalAlpha = 0.72;
+  ctx.fillStyle = "#050508";
+  ctx.fillRect(ox - 4, oy - 4, mw + 8, mh + 8);
+  ctx.globalAlpha = 1;
+  for (var y = 0; y < MAP_H; y++) {
+    for (var x = 0; x < MAP_W; x++) {
+      var c = state.map[y][x];
+      if (c === 0) continue;
+      ctx.fillStyle = c === 3 ? (state.keycards > 0 ? "#ffcf30" : "#a02020") : (c === 2 ? "#6a7a8a" : "#565650");
+      ctx.fillRect(ox + x * scale, oy + y * scale, scale - 1, scale - 1);
+    }
+  }
+  var px = ox + state.player.x * scale, py = oy + state.player.y * scale;
+  ctx.fillStyle = "#eaff40";
+  ctx.fillRect(px - 2, py - 2, 4, 4);
+  var hx = px + Math.cos(state.player.angle) * 7, hy = py + Math.sin(state.player.angle) * 7;
+  ctx.fillStyle = "#eaff40";
+  ctx.fillRect(hx - 1, hy - 1, 2, 2);
+
+  ctx.fillStyle = "#b8b8b0";
+  ctx.font = "12px monospace";
+  ctx.fillText("MAP", ox, oy + mh + 16);
+}
+
+function drawHUD() {
+  /* health + ammo panel */
+  ctx.globalAlpha = 0.82;
+  ctx.fillStyle = "#050608";
+  ctx.fillRect(14, VIEW_TOP + 10, 244, 70);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "#5a5a5a";
+  ctx.strokeRect(14, VIEW_TOP + 10, 244, 70);
+
+  ctx.fillStyle = "#d8d8d0";
+  ctx.font = "16px monospace";
+  ctx.fillText("HEALTH", 26, VIEW_TOP + 34);
+  ctx.fillStyle = state.health > 35 ? "#6cff6c" : "#ff6040";
+  ctx.fillRect(110, VIEW_TOP + 22, Math.max(0, state.health) * 1.2, 14);
+
+  ctx.fillStyle = "#d8d8d0";
+  ctx.fillText("AMMO", 26, VIEW_TOP + 62);
+  ctx.fillStyle = "#ffd040";
+  ctx.font = "20px monospace";
+  ctx.fillText(String(state.ammo), 110, VIEW_TOP + 64);
+
+  ctx.fillStyle = state.keycards > 0 ? "#ff4030" : "#404040";
+  ctx.fillRect(196, VIEW_TOP + 50, 16, 16);
+  ctx.strokeStyle = "#aaaaaa";
+  ctx.strokeRect(196, VIEW_TOP + 50, 16, 16);
+
+  ctx.fillStyle = "#9aa0a8";
+  ctx.font = "14px monospace";
+  ctx.fillText("LEVEL " + state.level, 26, VIEW_TOP + 78);
+  ctx.fillText("WASD MOVE  ARROWS TURN  SPACE FIRE  E USE  R RESTART", 26, VIEW_TOP + 100);
+
+  /* health danger vignette */
+  if (state.hitFlash > 0) {
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = "#ff0000";
+    ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state.messageTime > 0) {
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(160, 470, 480, 40);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#f0e080";
+    ctx.font = "18px monospace";
+    var msg = state.message;
+    if (msg.length > 40) msg = msg.substring(0, 40);
+    ctx.fillText(msg, 180, 496);
+  }
+}
+
+/* ---------------- title screen ---------------- */
+var titleDrawn = false;
+function drawTitle() {
+  ctx.fillStyle = "#0a0a10";
+  ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+  /* decorative corridor lines */
+  for (var i = 0; i < 12; i++) {
+    var w = 60 + i * 30;
+    ctx.globalAlpha = 0.14;
+    ctx.fillStyle = i % 2 ? "#4a5058" : "#6a5040";
+    ctx.fillRect(400 - w, VIEW_TOP + 40 + i * 6, w * 2, 4);
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = "#c8b060";
+  ctx.font = "52px monospace";
+  ctx.fillText("QUAKE CORRIDORS", 142, 130);
+  ctx.fillStyle = "#8a8a80";
+  ctx.font = "18px monospace";
+  ctx.fillText("THREE STONE LEVELS - FIND THE RED KEYCARD", 172, 176);
+
+  ctx.fillStyle = "#e0e0d8";
+  ctx.font = "20px monospace";
+  ctx.fillText("CONTROLS", 340, 236);
+  ctx.font = "17px monospace";
+  ctx.fillStyle = "#c0c0b8";
+  ctx.fillText("W A S D   MOVE / STRAFE", 240, 274);
+  ctx.fillText("LEFT / RIGHT ARROW   TURN", 240, 304);
+  ctx.fillText("SPACE   FIRE", 240, 334);
+  ctx.fillText("E   USE / COLLECT / OPEN EXIT", 240, 364);
+  ctx.fillText("R   RESTART", 240, 394);
+  ctx.fillStyle = "#ffd040";
+  ctx.font = "22px monospace";
+  ctx.fillText("PRESS ENTER OR CLICK TO START", 172, 468);
+  ctx.fillStyle = "#6a6a60";
+  ctx.font = "14px monospace";
+  ctx.fillText("RED KEYCARD UNLOCKS EXIT.  SURVIVE ALL THREE LEVELS.", 176, 508);
+}
+
+function drawEnd() {
+  ctx.globalAlpha = 0.75;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = state.mode === "victory" ? "#80ff90" : "#ff6040";
+  ctx.font = "42px monospace";
+  var t = state.mode === "victory" ? "VICTORY" : "DEFEAT";
+  ctx.fillText(t, 400 - t.length * 13, 250);
+  ctx.fillStyle = "#e0e0d8";
+  ctx.font = "20px monospace";
+  ctx.fillText("PRESS R OR ENTER TO RESTART", 194, 330);
+}
+
+/* ---------------- frame ---------------- */
+function frame() {
+  if (state.mode === "title") {
+    if (!titleDrawn) { drawTitle(); titleDrawn = true; }
+    tbSessionFrame(frame);
+    return;
+  }
+  titleDrawn = false;
+
+  if (state.mode === "dead" || state.mode === "victory") {
+    castRays();
+    drawEntities();
+    drawWeapon();
+    drawHUD();
+    drawEnd();
+    tbSessionFrame(frame);
+    return;
+  }
+
+  if (state.mode === "levelclear") {
+    state.time++;
+    if (state.time > 90) { state.time = 0; loadLevel(state.level + 1); state.mode = "play"; }
+    castRays();
+    drawEntities();
+    drawHUD();
+    ctx.globalAlpha = 0.6; ctx.fillStyle = "#000000"; ctx.fillRect(0, 220, 800, 160); ctx.globalAlpha = 1;
+    ctx.fillStyle = "#ffd040"; ctx.font = "34px monospace";
+    ctx.fillText("LEVEL CLEAR", 288, 290);
+    ctx.fillStyle = "#e0e0d8"; ctx.font = "18px monospace";
+    ctx.fillText("NEXT LEVEL LOADS...", 298, 330);
+    tbSessionFrame(frame);
+    return;
+  }
+
+  update();
+  castRays();
+  drawEntities();
+  drawCrosshair();
+  drawWeapon();
+  drawHUD();
+  drawMinimap();
+
+  /* welcome message overlay on first frames */
+  tbSessionFrame(frame);
+}
+
+reset();
+state.mode = "title";
+drawTitle();
+tbSessionProgram("QUAKE.HTM");
+tbSessionFrame(frame);
+</script>
+</body></html>

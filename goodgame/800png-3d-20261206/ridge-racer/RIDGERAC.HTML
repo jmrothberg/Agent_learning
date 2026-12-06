@@ -1,0 +1,824 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html><head><title>Ridge Racer</title></head><body>
+<canvas id="c" width="800" height="600"></canvas>
+<script data-ku5p-canvas>
+var ctx = document.getElementById("c").getContext("2d");
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, "Ridge Racer|Mountain circuit, 3 laps. Enter starts, R restarts.");
+
+/* ---------- constants ---------- */
+var SEGLEN = 200;            /* world units per segment */
+var ROADW = 1400;            /* half-width of road in world units */
+var LANEW = ROADW * 0.5;
+var NSEG = 720;              /* total segments per lap */
+var DRAWDIST = 90;           /* segments projected ahead */
+var CAMH = 1500;             /* camera height */
+var DEPTH = 0.84;            /* 1/tan(fov/2) */
+var LAPS = 3;
+var TRACKLEN = NSEG * SEGLEN;
+var CHECKPOINTS = [0.34, 0.67, 1.0];  /* fractional positions of 3 checkpoints */
+var TOPCELL = 21;            /* finder menu rows 0..21 are off limits */
+
+/* ---------- state ---------- */
+var state = {
+  phase: "title",            /* title | countdown | race | finished */
+  lap: 1,
+  nextCheckpoint: 0,
+  score: 0,
+  time: 0,
+  countdown: 0,
+  boost: 0,
+  boostTimer: 0,
+  message: "",
+  messageTimer: 0,
+  best: 0,
+  player: {
+    pos: 0,                  /* world distance along track */
+    x: 0,                    /* lateral offset, -1..1 relative to ROADW */
+    speed: 0,                /* world units per frame-ish (displayed) */
+    heading: 0,              /* radians, visual yaw of the car */
+    steer: 0,
+    offset: 0                /* pixel jitter for feel */
+  },
+  rivals: [],
+  keys: {},
+  boosters: []               /* pickup positions along track */
+};
+
+function reset() {
+  state.phase = "countdown";
+  state.lap = 1;
+  state.nextCheckpoint = 0;
+  state.score = 0;
+  state.time = 0;
+  state.countdown = 190;     /* frames ~3.2s */
+  state.boost = 0;
+  state.boostTimer = 0;
+  state.message = "";
+  state.messageTimer = 0;
+  state.player.pos = 0;
+  state.player.x = 0;
+  state.player.speed = 0;
+  state.player.heading = 0;
+  state.player.steer = 0;
+  state.keys = {};
+
+  /* rivals: 4 opponents spread over the track, each with its own lane and pace */
+  state.rivals = [];
+  var i;
+  for (i = 0; i < 4; i++) {
+    state.rivals.push({
+      pos: (i + 1) * 90,           /* slightly ahead of the player */
+      lane: -0.62 + i * 0.41,
+      speed: 0,
+      targetSpeed: 34 + i * 5,
+      w: 0,
+      col: i
+    });
+  }
+
+  /* boost pickups: every ~1/9 of the track, off the racing line */
+  state.boosters = [];
+  for (i = 0; i < 9; i++) {
+    state.boosters.push({
+      pos: (i + 0.5) * (TRACKLEN / 9),
+      lane: (i % 2 === 0) ? 0.62 : -0.62,
+      taken: 0
+    });
+  }
+
+  clearField();
+  drawTitle();
+}
+
+function clearField() {
+  ctx.fillStyle = "#0a0e18";
+  ctx.fillRect(0, 22, 800, 578);
+}
+
+/* ---------- track ---------- */
+/* Short segmented mountain circuit: series of sine bends with elevation. */
+function segCurve(i) {
+  var phase = i % 240;
+  if (phase < 60) return 0;
+  if (phase < 120) return Math.sin((phase - 60) * Math.PI / 60) * 1.4;
+  if (phase < 150) return 0;
+  if (phase < 210) return -Math.sin((phase - 150) * Math.PI / 60) * 1.6;
+  return 0;
+}
+function segHill(i) {
+  var p = i % 180;
+  return Math.sin(p * Math.PI / 180) * 620 + Math.sin(i * 0.043) * 260;
+}
+
+/* elevation at a fractional segment index (interpolated) */
+function segY(i) {
+  var a = Math.floor(i) % NSEG;
+  var f = i - Math.floor(i);
+  return segHill(a) * (1 - f) + segHill((a + 1) % NSEG) * f;
+}
+
+/* ---------- projection ---------- */
+function projectPoint(worldX, worldZ, camX, camY, camZ) {
+  var cz = worldZ - camZ;
+  if (cz < 1) cz = 1;
+  var scale = DEPTH / cz;
+  return {
+    x: 400 + scale * (worldX - camX) * 400,
+    y: 300 - scale * (segY(0) + 0 - camY) * 300,
+    w: scale * ROADW * 400,
+    s: scale,
+    z: cz
+  };
+}
+
+/* Full segment projection used by the road renderer. */
+function makeProj(worldX, wy, worldZ, camX, camY, camZ) {
+  var cz = worldZ - camZ;
+  if (cz < 1) cz = 1;
+  var scale = DEPTH / cz;
+  return {
+    x: 400 + scale * (worldX - camX) * 400,
+    y: 300 - scale * (wy - camY) * 300,
+    w: scale * ROADW * 400,
+    s: scale,
+    z: cz
+  };
+}
+
+/* ---------- helpers ---------- */
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function wrapPos(p) {
+  while (p < 0) p += TRACKLEN;
+  while (p >= TRACKLEN) p -= TRACKLEN;
+  return p;
+}
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+/* ---------- road drawing ---------- */
+var drawScratch = { count: 0 };
+
+function renderRoad() {
+  var pos = state.player.pos;
+  var baseIdx = Math.floor(pos / SEGLEN);
+  var baseFrac = (pos % SEGLEN) / SEGLEN;
+
+  var camY = segY(pos / SEGLEN) + CAMH;
+  var camX = state.player.x * ROADW;
+
+  /* sky + mountains (mountain setting must be visible at speed) */
+  drawSky(camY, pos);
+
+  var maxY = 600;
+  var accX = 0;     /* accumulated lateral drift from curvature */
+  var accDX = 0;
+  var n;
+  var lastProjTop = null;
+
+  /* build projected quads */
+  var prev = null;
+  for (n = 0; n <= DRAWDIST; n++) {
+    var idx = (baseIdx + n) % NSEG;
+    var curve = segCurve(idx);
+    var worldZ = (baseIdx + n) * SEGLEN;
+    var wy = segHill(idx);
+    var off = (n === 0) ? -(curve * baseFrac) : 0;
+    var cx = accX + off;
+
+    var p = makeProj(cx, wy, worldZ, camX, camY, pos);
+    /* road quad from previous projection to this one */
+    if (prev !== null && n > 0) {
+      var shade = (Math.floor(idx / 3) % 2) === 0;
+      var grass = shade ? "#16321c" : "#123018";
+      var rd = shade ? "#3a3f4a" : "#343944";
+      /* grass / ground */
+      var y0 = p.y, y1 = prev.y;
+      if (y1 > y0 && y1 > TOPCELL) {
+        var topY = Math.max(y0, TOPCELL);
+        ctx.fillStyle = "#1a2a1a";
+        ctx.fillRect(0, topY, 800, Math.max(1, y1 - topY));
+        /* road */
+        ctx.beginPath();
+        ctx.moveTo(prev.x - prev.w, prev.y);
+        ctx.lineTo(prev.x + prev.w, prev.y);
+        ctx.lineTo(p.x + p.w, p.y);
+        ctx.lineTo(p.x - p.w, p.y);
+        ctx.closePath();
+        ctx.fillStyle = rd;
+        ctx.fill();
+
+        /* rumble strips */
+        var rumble = (Math.floor(idx / 2) % 2) === 0 ? "#c8322c" : "#e8e8e8";
+        ctx.beginPath();
+        ctx.moveTo(prev.x - prev.w, prev.y);
+        ctx.lineTo(prev.x - prev.w * 0.86, prev.y);
+        ctx.lineTo(p.x - p.w * 0.86, p.y);
+        ctx.lineTo(p.x - p.w, p.y);
+        ctx.closePath();
+        ctx.fillStyle = rumble;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(prev.x + prev.w * 0.86, prev.y);
+        ctx.lineTo(prev.x + prev.w, prev.y);
+        ctx.lineTo(p.x + p.w, p.y);
+        ctx.lineTo(p.x + p.w * 0.86, p.y);
+        ctx.closePath();
+        ctx.fill();
+
+        /* centre dashes */
+        if ((Math.floor(idx / 2) % 2) === 0) {
+          ctx.beginPath();
+          ctx.moveTo(prev.x - prev.w * 0.03, prev.y);
+          ctx.lineTo(prev.x + prev.w * 0.03, prev.y);
+          ctx.lineTo(p.x + p.w * 0.03, p.y);
+          ctx.lineTo(p.x - p.w * 0.03, p.y);
+          ctx.closePath();
+          ctx.fillStyle = "#d8d24a";
+          ctx.fill();
+        }
+
+        /* barriers along the outer edges */
+        drawBarrier(prev, p, -1);
+        drawBarrier(prev, p, 1);
+      }
+    }
+    prev = p;
+    accX = accX + accDX;
+    accDX = accDX + curve;
+  }
+}
+
+function drawBarrier(a, b, side) {
+  var ax = a.x + side * (a.w + 26 * a.s * 400 / 400 * 1);
+  var bx = b.x + side * (b.w + 26);
+  ax = a.x + side * a.w * 1.06;
+  bx = b.x + side * b.w * 1.06;
+  var ah = 26 * a.s * 300;
+  var bh = 26 * b.s * 300;
+  if (ah < 0.4 && bh < 0.4) return;
+  ctx.beginPath();
+  ctx.moveTo(ax, a.y);
+  ctx.lineTo(bx, b.y);
+  ctx.lineTo(bx, b.y - bh);
+  ctx.lineTo(ax, a.y - ah);
+  ctx.closePath();
+  ctx.fillStyle = "#6b6f78";
+  ctx.fill();
+}
+
+function drawSky(camY, pos) {
+  var horizon = 300 + (camY - CAMH) * 0.02 + 40;
+  if (horizon < 40) horizon = 40;
+  if (horizon > 400) horizon = 400;
+  /* sky gradient (linear, title palette) */
+  var g = ctx.createLinearGradient(0, 22, 0, horizon);
+  g.addColorStop(0, "#12224a");
+  g.addColorStop(0.55, "#3a5c86");
+  g.addColorStop(1, "#9fb8c8");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 22, 800, Math.max(1, horizon - 22));
+
+  /* distant mountain ridges, three parallax layers */
+  var drift = (pos * 0.02) % 800;
+  drawRidge(horizon, 0.55, 190, "#2c3b52", drift * 0.35);
+  drawRidge(horizon, 0.75, 140, "#22303f", drift * 0.6);
+  drawRidge(horizon, 1.0, 96, "#1a2632", drift);
+  /* ground fill below horizon handled by segment quads */
+  ctx.fillStyle = "#1a2a1a";
+  ctx.fillRect(0, horizon, 800, 600 - horizon);
+}
+
+function drawRidge(horizon, amp, height, col, shift) {
+  ctx.beginPath();
+  ctx.moveTo(-40, horizon);
+  var x;
+  for (x = -40; x <= 840; x += 40) {
+    var k = (x + shift) * 0.006;
+    var y = horizon - (Math.sin(k) * 0.5 + 0.5) * height * amp - 18;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(840, horizon);
+  ctx.closePath();
+  ctx.fillStyle = col;
+  ctx.fill();
+}
+
+/* ---------- sprites (procedural) ---------- */
+function drawCarAt(sx, sy, sc, colour, isPlayer, yaw) {
+  if (sc <= 0.01) return;
+  var w = 120 * sc;
+  var h = 62 * sc;
+  if (w < 2) w = 2;
+  if (h < 2) h = 2;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(yaw * 0.28);
+  /* shadow */
+  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = "#000000";
+  ctx.beginPath();
+  ctx.ellipse(0, 2 * sc, w * 0.62, h * 0.30, 0, 0, Math.PI * 2, false);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  /* body */
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.moveTo(-w * 0.5, 0);
+  ctx.lineTo(-w * 0.42, -h * 0.55);
+  ctx.lineTo(-w * 0.16, -h * 0.95);
+  ctx.lineTo(w * 0.16, -h * 0.95);
+  ctx.lineTo(w * 0.42, -h * 0.55);
+  ctx.lineTo(w * 0.5, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  /* cockpit / distinctive silhouette */
+  ctx.fillStyle = "rgba(20,26,40,0.92)";
+  ctx.beginPath();
+  ctx.moveTo(-w * 0.22, -h * 0.52);
+  ctx.lineTo(-w * 0.10, -h * 0.90);
+  ctx.lineTo(w * 0.10, -h * 0.90);
+  ctx.lineTo(w * 0.22, -h * 0.52);
+  ctx.closePath();
+  ctx.fill();
+
+  /* rear wing (gives a unique outline) */
+  ctx.fillStyle = isPlayer ? "#ffe14a" : "#20242c";
+  ctx.fillRect(-w * 0.52, -h * 0.42, w * 0.16, h * 0.10);
+  ctx.fillRect(w * 0.36, -h * 0.42, w * 0.16, h * 0.10);
+
+  if (isPlayer) {
+    /* flame/boost accent under the car */
+    if (state.player.speed > 46 || state.boostTimer > 0) {
+      ctx.fillStyle = "rgba(255,150,40,0.85)";
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.18, -h * 0.05);
+      ctx.lineTo(0, -h * 0.05 + h * 0.55 * Math.random());
+      ctx.lineTo(w * 0.18, -h * 0.05);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/* ---------- world sprites ---------- */
+function drawWorldSprites() {
+  var pos = state.player.pos;
+  var baseIdx = Math.floor(pos / SEGLEN);
+  var camY = segY(pos / SEGLEN) + CAMH;
+  var camX = state.player.x * ROADW;
+
+  /* gather drawables with depth, then sort far to near */
+  var list = [];
+  var i;
+  /* boost pickups */
+  for (i = 0; i < state.boosters.length; i++) {
+    var b = state.boosters[i];
+    if (b.taken) continue;
+    var d = b.pos - pos;
+    if (d < 0) d += TRACKLEN;
+    if (d > SEGLEN * DRAWDIST * 0.9) continue;
+    list.push({ d: d, kind: 1, lane: b.lane, obj: b });
+  }
+  /* rivals */
+  for (i = 0; i < state.rivals.length; i++) {
+    var r = state.rivals[i];
+    var dr = r.pos - pos;
+    if (dr < 0) dr += TRACKLEN;
+    if (dr > SEGLEN * DRAWDIST * 0.9) continue;
+    list.push({ d: dr, kind: 2, lane: r.lane, obj: r });
+  }
+  /* checkpoint gates */
+  for (i = 0; i < CHECKPOINTS.length; i++) {
+    var target = CHECKPOINTS[i];
+    /* gate at lapFraction * TRACKLEN */
+    var gp = target * TRACKLEN;
+    var dg = gp - pos;
+    if (dg < 0) dg += TRACKLEN;
+    if (dg > SEGLEN * DRAWDIST * 0.9) continue;
+    list.push({ d: dg, kind: 3, lane: 0, obj: { idx: i } });
+  }
+  list.sort(function (a, b) { return b.d - a.d; });
+
+  for (i = 0; i < list.length; i++) {
+    var it = list[i];
+    var sc = DEPTH / (it.d < 1 ? 1 : it.d);
+    var sx = 400 + sc * (it.lane * ROADW - camX) * 400;
+    var roadY = segY((pos + it.d) / SEGLEN);
+    var sy = 300 - sc * (roadY - camY) * 300;
+    var sz = sc * ROADW * 400;
+
+    if (it.kind === 1) {
+      /* boost pickup: glowing chevron */
+      var bh = Math.max(3, sc * 900);
+      ctx.fillStyle = "#42e0ff";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - bh);
+      ctx.lineTo(sx + bh * 0.5, sy - bh * 0.35);
+      ctx.lineTo(sx + bh * 0.22, sy - bh * 0.35);
+      ctx.lineTo(sx + bh * 0.22, sy);
+      ctx.lineTo(sx - bh * 0.22, sy);
+      ctx.lineTo(sx - bh * 0.22, sy - bh * 0.35);
+      ctx.lineTo(sx - bh * 0.5, sy - bh * 0.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#e8ffff";
+      ctx.lineWidth = Math.max(1, sc * 40);
+      ctx.stroke();
+    } else if (it.kind === 2) {
+      var cols = ["#d0402e", "#2f7fd0", "#3fa03c", "#c8a02a"];
+      drawCarAt(sx, sy, sc * 1.6, cols[it.obj.col % 4], false, 0);
+    } else if (it.kind === 3) {
+      /* checkpoint gate: unmistakable arch */
+      var gw = Math.max(10, sz * 1.25);
+      var gh = Math.max(8, sc * 2100);
+      var isNext = (it.obj.idx === state.nextCheckpoint);
+      var glow = isNext ? "#ffe14a" : "#4a6a8a";
+      ctx.fillStyle = isNext ? "rgba(255,225,74,0.22)" : "rgba(74,106,138,0.14)";
+      ctx.fillRect(sx - gw, sy - gh, gw * 2, gh);
+      ctx.strokeStyle = glow;
+      ctx.lineWidth = Math.max(2, sc * 90);
+      ctx.strokeRect(sx - gw, sy - gh, gw * 2, gh);
+      /* pillars */
+      ctx.fillStyle = glow;
+      ctx.fillRect(sx - gw, sy - gh, Math.max(2, gw * 0.12), gh);
+      ctx.fillRect(sx + gw - Math.max(2, gw * 0.12), sy - gh, Math.max(2, gw * 0.12), gh);
+      /* banner text */
+      if (isNext && gw > 30) {
+        ctx.fillStyle = "#0a0e18";
+        ctx.font = Math.max(9, Math.round(sc * 260)) + "px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("NEXT", sx, sy - gh + Math.max(10, sc * 320));
+        ctx.textAlign = "left";
+      }
+    }
+  }
+}
+
+/* ---------- player car draw ---------- */
+function drawPlayer() {
+  var px = 400 + state.player.x * 260;
+  var py = 470;
+  var bounce = Math.sin(state.player.pos * 0.05) * state.player.speed * 0.03;
+  drawCarAt(px, py + bounce, 1.0, "#e8482e", true, state.player.heading);
+}
+
+/* ---------- HUD ---------- */
+function drawHUD() {
+  /* panel below finder rows */
+  ctx.fillStyle = "rgba(8,12,20,0.82)";
+  ctx.fillRect(0, 22, 800, 26);
+  ctx.font = "16px monospace";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ffe14a";
+  ctx.fillText("LAP " + state.lap + "/" + LAPS, 10, 40);
+
+  var cpNames = ["CP 1", "CP 2", "CP 3", "FINISH"];
+  ctx.fillStyle = "#7fe0ff";
+  ctx.fillText("NEXT: " + cpNames[state.nextCheckpoint], 130, 40);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("SCORE " + state.score, 300, 40);
+
+  /* speed bar */
+  var spd = Math.abs(state.player.speed);
+  ctx.fillStyle = "#2a3444";
+  ctx.fillRect(450, 30, 150, 12);
+  var frac = clamp(spd / 120, 0, 1);
+  ctx.fillStyle = frac > 0.8 ? "#ff5a3c" : "#42e0ff";
+  ctx.fillRect(450, 30, 150 * frac, 12);
+  ctx.strokeStyle = "#8898a8";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(450, 30, 150, 12);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(Math.round(spd * 3) + " km/h", 615, 41);
+
+  /* boost meter */
+  ctx.fillStyle = "#2a3444";
+  ctx.fillRect(680, 30, 110, 12);
+  ctx.fillStyle = "#ffe14a";
+  ctx.fillRect(680, 30, 110 * clamp(state.player.speed / 160, 0, 1) * 0 + 0, 12);
+  var bf = clamp(state.boostTimer / 90, 0, 1);
+  ctx.fillStyle = "#ff9a1e";
+  ctx.fillRect(680, 30, 110 * bf, 12);
+  ctx.strokeStyle = "#8898a8";
+  ctx.strokeRect(680, 30, 110, 12);
+
+  /* controls hint (kept visible during play) */
+  ctx.fillStyle = "rgba(8,12,20,0.72)";
+  ctx.fillRect(0, 556, 800, 44);
+  ctx.fillStyle = "#cfd8e4";
+  ctx.font = "14px monospace";
+  ctx.fillText("UP accelerate   DOWN brake   LEFT/RIGHT steer   R restart", 12, 574);
+  ctx.fillStyle = "#ffe14a";
+  ctx.fillText("Take checkpoints in order. Grab cyan chevrons for boost.", 12, 592);
+
+  /* timed message */
+  if (state.messageTimer > 0) {
+    ctx.textAlign = "center";
+    ctx.font = "22px monospace";
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(200, 78, 400, 40);
+    ctx.fillStyle = "#ffe14a";
+    ctx.fillText(state.message, 400, 106);
+    ctx.textAlign = "left";
+  }
+}
+
+/* ---------- screens ---------- */
+function drawTitle() {
+  clearField();
+  /* backdrop */
+  var g = ctx.createLinearGradient(0, 22, 0, 600);
+  g.addColorStop(0, "#0d1a30");
+  g.addColorStop(1, "#0a0e18");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 22, 800, 578);
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe14a";
+  ctx.font = "44px monospace";
+  ctx.fillText("RIDGE RACER", 400, 120);
+
+  ctx.fillStyle = "#7fe0ff";
+  ctx.font = "20px monospace";
+  ctx.fillText("Mountain Circuit - 3 Laps", 400, 156);
+
+  ctx.fillStyle = "#dfe8f2";
+  ctx.font = "17px monospace";
+  ctx.fillText("OBJECTIVE", 400, 208);
+  ctx.fillStyle = "#b8c8d8";
+  ctx.font = "16px monospace";
+  ctx.fillText("Beat four rivals over three laps.", 400, 234);
+  ctx.fillText("Pass checkpoint 1, 2 and 3 in order each lap.", 400, 258);
+  ctx.fillText("Cross the finish gate to score the lap.", 400, 282);
+
+  ctx.fillStyle = "#dfe8f2";
+  ctx.font = "17px monospace";
+  ctx.fillText("CONTROLS", 400, 330);
+  ctx.fillStyle = "#b8c8d8";
+  ctx.font = "16px monospace";
+  ctx.fillText("ENTER  start race", 400, 356);
+  ctx.fillText("UP  accelerate        DOWN  brake", 400, 380);
+  ctx.fillText("LEFT / RIGHT  steer   R  restart", 400, 404);
+  ctx.fillText("Cyan chevrons  =  boost pickup", 400, 428);
+
+  ctx.fillStyle = "#ffe14a";
+  ctx.font = "20px monospace";
+  ctx.fillText("PRESS ENTER TO START", 400, 500);
+  ctx.fillStyle = "#7a8a9a";
+  ctx.font = "14px monospace";
+  ctx.fillText("Works offline - no network needed.", 400, 534);
+  ctx.textAlign = "left";
+}
+
+function drawCountdown() {
+  renderRoad();
+  drawWorldSprites();
+  drawPlayer();
+  drawHUD();
+  var n = Math.ceil(state.countdown / 60);
+  ctx.textAlign = "center";
+  ctx.font = "86px monospace";
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(300, 200, 200, 120);
+  ctx.fillStyle = "#ffe14a";
+  ctx.fillText(n > 0 ? String(n) : "GO", 400, 292);
+  ctx.font = "18px monospace";
+  ctx.fillStyle = "#cfd8e4";
+  ctx.fillText("Hold UP to accelerate", 400, 336);
+  ctx.textAlign = "left";
+}
+
+function drawFinished() {
+  renderRoad();
+  drawWorldSprites();
+  drawPlayer();
+  drawHUD();
+  ctx.fillStyle = "rgba(4,8,16,0.78)";
+  ctx.fillRect(150, 180, 500, 220);
+  ctx.strokeStyle = "#ffe14a";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(150, 180, 500, 220);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe14a";
+  ctx.font = "38px monospace";
+  ctx.fillText("RACE COMPLETE", 400, 236);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "22px monospace";
+  ctx.fillText("SCORE  " + state.score, 400, 286);
+  ctx.fillText("TIME  " + Math.round(state.time / 60) + "s", 400, 320);
+  ctx.fillStyle = "#7fe0ff";
+  ctx.font = "18px monospace";
+  ctx.fillText("Press R to restart", 400, 366);
+  ctx.textAlign = "left";
+}
+
+/* ---------- physics / rules ---------- */
+function updateRace() {
+  var p = state.player;
+  var k = state.keys;
+  var throttle = (k.ArrowUp || k.KeyW || k.up) ? 1 : 0;
+  var brake = (k.ArrowDown || k.KeyS || k.down) ? 1 : 0;
+  var left = (k.ArrowLeft || k.KeyA || k.left) ? 1 : 0;
+  var right = (k.ArrowRight || k.KeyD || k.right) ? 1 : 0;
+
+  var maxFwd = 118 + (state.boostTimer > 0 ? 46 : 0);
+  if (throttle) {
+    p.speed += (maxFwd - p.speed) * 0.045;
+  } else if (brake) {
+    p.speed -= 3.2;
+  } else {
+    p.speed *= 0.992;
+  }
+  if (p.speed < 0) p.speed = 0;
+  if (p.speed > maxFwd) p.speed -= 1.5;
+
+  /* steering: rate scales with speed but stays responsive at low speed */
+  var grip = 0.55 + Math.min(1, p.speed / 70) * 0.45;
+  var steerIn = right - left;
+  p.steer = p.steer * 0.78 + steerIn * 0.22;
+  var turn = p.steer * grip * 0.052;
+
+  p.heading = turn * 2.4;   /* visible yaw angle in radians */
+  p.x = clamp(p.x + turn * (0.6 + p.speed / 140), -0.96, 0.96);
+
+  /* road curvature pushes the car outward, forcing real steering */
+  var segIdx = Math.floor(wrapPos(p.pos) / SEGLEN) % NSEG;
+  var cv = segCurve(segIdx);
+  p.x = clamp(p.x + cv * (p.speed / 3200), -0.96, 0.96);
+
+  /* moving forward */
+  p.pos = wrapPos(p.pos + p.speed);
+
+  /* off-road penalty */
+  var offRoad = Math.abs(p.x) > 0.88;
+  if (offRoad) {
+    p.speed *= 0.955;
+    state.message = "OFF ROAD - SLOWING";
+    state.messageTimer = 20;
+  }
+
+  if (state.boostTimer > 0) state.boostTimer -= 1;
+
+  state.time += 1;
+
+  /* rivals */
+  var i;
+  for (i = 0; i < state.rivals.length; i++) {
+    var r = state.rivals[i];
+    r.speed += (r.targetSpeed - r.speed) * 0.05;
+    r.pos = wrapPos(r.pos + r.speed);
+  }
+
+  /* boost pickups */
+  for (i = 0; i < state.boosters.length; i++) {
+    var b = state.boosters[i];
+    if (b.taken) continue;
+    var d = b.pos - p.pos;
+    if (d < -60) d += TRACKLEN;
+    if (d > TRACKLEN - 60) d -= TRACKLEN;
+    if (Math.abs(d) < 90 && Math.abs(p.x - b.lane) < 0.34) {
+      b.taken = 1;
+      state.boostTimer = 90;
+      state.score += 15;
+      state.message = "BOOST!";
+      state.messageTimer = 40;
+      sound(0, 900, 11, 8, 60);
+    }
+  }
+
+  /* checkpoints in order */
+  var frac = p.pos / TRACKLEN;
+  var targetFrac = CHECKPOINTS[state.nextCheckpoint];
+  if (state.nextCheckpoint < CHECKPOINTS.length) {
+    /* wrap-aware crossing test */
+    var dTarget = targetFrac * TRACKLEN - p.pos;
+    if (dTarget < -SEGLEN * 4) dTarget += TRACKLEN;
+    if (dTarget > TRACKLEN - SEGLEN * 4) dTarget -= TRACKLEN;
+    if (Math.abs(dTarget) < SEGLEN * 5) {
+      state.score += 60;
+      state.nextCheckpoint += 1;
+      state.message = (state.nextCheckpoint < CHECKPOINTS.length)
+        ? "CHECKPOINT " + state.nextCheckpoint + " CLEARED"
+        : "FINAL GATE CLEARED - HEAD TO FINISH";
+      state.messageTimer = 70;
+      sound(0, 1400, 10, 6, 0);
+    }
+  }
+
+  /* lap completion: requires all checkpoints taken */
+  if (state.nextCheckpoint >= CHECKPOINTS.length) {
+    var overLine = p.pos < 90 || p.pos > TRACKLEN - 90;
+    if (overLine && state.lapLock !== 1) {
+      state.lapLock = 1;
+      state.score += 200;
+      if (state.lap >= LAPS) {
+        state.phase = "finished";
+        sound(1, 620, 12, 20, 0);
+      } else {
+        state.lap += 1;
+        state.nextCheckpoint = 0;
+        /* re-arm pickups for the new lap */
+        for (i = 0; i < state.boosters.length; i++) state.boosters[i].taken = 0;
+        state.message = "LAP " + state.lap;
+        state.messageTimer = 70;
+        sound(0, 1000, 11, 8, 40);
+      }
+    }
+  }
+  if (!(p.pos < 90 || p.pos > TRACKLEN - 90)) state.lapLock = 0;
+}
+
+/* ---------- input ---------- */
+function keyName(e) {
+  if (e.code) return e.code;
+  return "";
+}
+
+tbSessionListen("keydown", function (e) {
+  var code = e.code || "";
+  var kc = e.keyCode || 0;
+  var k = state.keys;
+
+  if (kc === 38 || code === "ArrowUp" || code === "KeyW") k.up = 1;
+  if (kc === 40 || code === "ArrowDown" || code === "KeyS") k.down = 1;
+  if (kc === 37 || code === "ArrowLeft" || code === "KeyA") k.left = 1;
+  if (kc === 39 || code === "ArrowRight" || code === "KeyD") k.right = 1;
+
+  if (kc === 13 || code === "Enter") {
+    if (state.phase === "title") {
+      reset();
+    }
+  }
+  if (kc === 82 || code === "KeyR") {
+    if (state.phase !== "title") reset();
+    else reset();
+  }
+});
+
+tbSessionListen("keyup", function (e) {
+  var code = e.code || "";
+  var kc = e.keyCode || 0;
+  var k = state.keys;
+  if (kc === 38 || code === "ArrowUp" || code === "KeyW") k.up = 0;
+  if (kc === 40 || code === "ArrowDown" || code === "KeyS") k.down = 0;
+  if (kc === 37 || code === "ArrowLeft" || code === "KeyA") k.left = 0;
+  if (kc === 39 || code === "ArrowRight" || code === "KeyD") k.right = 0;
+});
+
+/* pointer steering fallback */
+tbSessionListen("mousedown", function (e) {
+  if (e.clientY < TOPCELL) return;
+  if (state.phase === "title") { reset(); return; }
+  if (e.clientX < 400) state.keys.left = 1;
+  else state.keys.right = 1;
+});
+tbSessionListen("mouseup", function () {
+  state.keys.left = 0;
+  state.keys.right = 0;
+});
+
+/* ---------- frame loop ---------- */
+var lastPhase = "";
+function frame() {
+  if (state.phase === "title") {
+    drawTitle();
+  } else if (state.phase === "countdown") {
+    if (state.countdown > 0) {
+      state.countdown -= 1;
+      if (state.countdown === 0) {
+        state.phase = "race";
+        state.message = "GO!";
+        state.messageTimer = 50;
+        sound(0, 1250, 11, 10, 0);
+      }
+    }
+    drawCountdown();
+  } else if (state.phase === "race") {
+    updateRace();
+    if (state.messageTimer > 0) state.messageTimer -= 1;
+    renderRoad();
+    drawWorldSprites();
+    drawPlayer();
+    drawHUD();
+  } else if (state.phase === "finished") {
+    if (state.messageTimer > 0) state.messageTimer -= 1;
+    drawFinished();
+  }
+  tbSessionFrame(frame);
+}
+
+reset();
+state.phase = "title";
+drawTitle();
+tbSessionProgram("RIDGERAC.HTM");
+tbSessionFrame(frame);
+</script>
+</body></html>
