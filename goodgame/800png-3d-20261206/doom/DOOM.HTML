@@ -1,0 +1,945 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html><head><title>Foundry 7</title></head><body>
+<canvas id="c" width="800" height="600"></canvas>
+<script data-ku5p-canvas>
+var ctx = document.getElementById("c").getContext("2d");
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, "Foundry 7|Industrial maze shooter. Arrow keys move/turn, mouse aims, Space fires. Kill the Warden, take the keycard, reach the exit.");
+
+var atlas0 = new Image(); atlas0.src = "jmr:spr:0";
+var atlas1 = new Image(); atlas1.src = "jmr:spr:1";
+var atlas2 = new Image(); atlas2.src = "jmr:spr:2";
+var atlas3 = new Image(); atlas3.src = "jmr:spr:3";
+var atlas4 = new Image(); atlas4.src = "jmr:spr:4";
+var atlas5 = new Image(); atlas5.src = "jmr:spr:5";
+var atlas6 = new Image(); atlas6.src = "jmr:spr:6";
+
+var HORIZON = 311;
+var FOV = Math.PI / 3;
+var PROJ = 692.8;
+var STRIPS = 112;
+var STRIPW = 800 / STRIPS;
+var depth = [];
+for (var di = 0; di < STRIPS; di++) depth.push(0);
+
+var map = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,1],
+  [1,0,2,2,2,0,2,2,0,0,1,0,2,2,0,1],
+  [1,0,0,0,2,0,0,0,0,0,1,0,0,2,0,1],
+  [1,2,2,0,2,2,2,2,0,2,1,2,0,2,0,1],
+  [1,0,0,0,0,0,0,0,0,2,1,0,0,0,0,1],
+  [1,0,2,2,2,2,0,2,2,2,1,0,2,2,2,1],
+  [1,0,0,0,0,3,0,0,0,0,0,0,0,0,2,1],
+  [1,2,2,0,2,0,2,2,0,2,2,2,0,0,2,1],
+  [1,0,0,0,2,0,0,0,0,0,0,0,0,2,2,1],
+  [1,0,2,2,2,2,0,2,2,2,2,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,2,0,2,2,0,1],
+  [1,2,2,0,2,0,2,0,0,0,2,0,0,0,0,1],
+  [1,0,0,0,2,0,2,0,2,0,2,2,2,0,0,1],
+  [1,0,2,2,2,0,0,0,2,0,0,0,0,4,0,1],
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+];
+
+var enemies = [];
+var pickups = [];
+var state = {
+  mode: "title",
+  titleDrawn: 0,
+  player: {x: 1.5, y: 1.5, angle: 0, health: 100},
+  ammo: 24,
+  key: 0,
+  bossDead: 0,
+  won: 0,
+  dead: 0,
+  up: 0,
+  down: 0,
+  turnL: 0,
+  turnR: 0,
+  strafeL: 0,
+  strafeR: 0,
+  fireHeld: 0,
+  fireCd: 0,
+  weaponAnim: 0,
+  weaponTimer: 0,
+  hitMark: 0,
+  hitKill: 0,
+  message: "",
+  messageTimer: 0,
+  time: 0,
+  lastTime: 0,
+  mouseX: -1
+};
+
+var rayDist = 0;
+var rayType = 1;
+var rayTex = 0;
+var raySide = 0;
+var rayMapX = 0;
+var rayMapY = 0;
+
+function clamp(v, lo, hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function normAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function isWall(x, y) {
+  var cx = Math.floor(x);
+  var cy = Math.floor(y);
+  if (cx < 0 || cy < 0 || cx >= 16 || cy >= 16) return 1;
+  return map[cy][cx] > 0 ? 1 : 0;
+}
+
+function canStand(x, y, r) {
+  if (x - r < 0.05 || y - r < 0.05 || x + r > 15.95 || y + r > 15.95) return false;
+  if (isWall(x - r, y - r)) return false;
+  if (isWall(x + r, y - r)) return false;
+  if (isWall(x - r, y + r)) return false;
+  if (isWall(x + r, y + r)) return false;
+  return true;
+}
+
+function los(x1, y1, x2, y2) {
+  var dx = x2 - x1;
+  var dy = y2 - y1;
+  var d = Math.hypot(dx, dy);
+  var steps = Math.ceil(d / 0.16);
+  if (steps < 2) return true;
+  for (var i = 1; i < steps; i++) {
+    var t = i / steps;
+    if (isWall(x1 + dx * t, y1 + dy * t)) return false;
+  }
+  return true;
+}
+
+function setMessage(t) {
+  state.message = t;
+  state.messageTimer = 2.8;
+}
+
+function addEnemy(x, y, hp, boss, patrol) {
+  enemies.push({
+    x: x, y: y, hp: hp, maxHp: hp,
+    boss: boss ? 1 : 0,
+    scale: boss ? 1.35 : 1.0,
+    patrolAngle: patrol,
+    patrolTimer: 1.5,
+    attackTimer: 0,
+    cooldown: 0.5,
+    mode: 0,
+    flash: 0,
+    dist: 0
+  });
+}
+
+function addPickup(x, y, type) {
+  pickups.push({x: x, y: y, type: type, active: 1});
+}
+
+function initEnemies() {
+  enemies = [];
+  addEnemy(6.5, 3.5, 3, 0, 0.4);
+  addEnemy(8.5, 5.5, 3, 0, 2.1);
+  addEnemy(3.5, 7.5, 3, 0, 1.2);
+  addEnemy(10.5, 7.5, 3, 0, 3.3);
+  addEnemy(6.5, 11.5, 4, 0, 0.8);
+  addEnemy(13.5, 12.5, 7, 1, 2.8);
+}
+
+function initPickups() {
+  pickups = [];
+  addPickup(2.5, 3.5, 0);
+  addPickup(5.5, 5.5, 1);
+  addPickup(9.5, 9.5, 0);
+  addPickup(12.5, 10.5, 1);
+  addPickup(12.5, 12.5, 2);
+}
+
+function reset() {
+  state.mode = "title";
+  state.titleDrawn = 0;
+  state.player = {x: 1.5, y: 1.5, angle: 0, health: 100};
+  state.ammo = 24;
+  state.key = 0;
+  state.bossDead = 0;
+  state.won = 0;
+  state.dead = 0;
+  state.up = 0;
+  state.down = 0;
+  state.turnL = 0;
+  state.turnR = 0;
+  state.strafeL = 0;
+  state.strafeR = 0;
+  state.fireHeld = 0;
+  state.fireCd = 0;
+  state.weaponAnim = 0;
+  state.weaponTimer = 0;
+  state.hitMark = 0;
+  state.hitKill = 0;
+  state.message = "";
+  state.messageTimer = 0;
+  state.time = 0;
+  state.lastTime = 0;
+  state.mouseX = -1;
+  initEnemies();
+  initPickups();
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+}
+
+function startGame() {
+  reset();
+  state.mode = "play";
+  state.titleDrawn = 1;
+  setMessage("FIND THE KEYCARD. KILL THE WARDEN. REACH THE EXIT.");
+}
+
+var rcHit = 0;
+var rcSide = 0;
+var rcN = 0;
+
+function castRay(px, py, ang) {
+  rcDx = Math.cos(ang);
+  rcDy = Math.sin(ang);
+  rcMx = Math.floor(px);
+  rcMy = Math.floor(py);
+  rcDdx = rcDx === 0 ? 1000000 : Math.abs(1 / rcDx);
+  rcDdy = rcDy === 0 ? 1000000 : Math.abs(1 / rcDy);
+  if (rcDx < 0) {
+    rcStepX = -1;
+    rcSdx = (px - rcMx) * rcDdx;
+  } else {
+    rcStepX = 1;
+    rcSdx = (rcMx + 1 - px) * rcDdx;
+  }
+  if (rcDy < 0) {
+    rcStepY = -1;
+    rcSdy = (py - rcMy) * rcDdy;
+  } else {
+    rcStepY = 1;
+    rcSdy = (rcMy + 1 - py) * rcDdy;
+  }
+  rcSide = 0;
+  rcHit = 0;
+  rcN = 0;
+  while (rcN < 42 && rcHit === 0) {
+    if (rcSdx < rcSdy) {
+      rcSdx += rcDdx;
+      rcMx += rcStepX;
+      rcSide = 0;
+    } else {
+      rcSdy += rcDdy;
+      rcMy += rcStepY;
+      rcSide = 1;
+    }
+    if (rcMx < 0 || rcMy < 0 || rcMx >= 16 || rcMy >= 16) {
+      rcHit = 1;
+      rayType = 1;
+    } else if (map[rcMy][rcMx] > 0) {
+      rcHit = 1;
+      rayType = map[rcMy][rcMx];
+    }
+    rcN++;
+  }
+  if (rcHit === 0) rayType = 1;
+  if (rcSide === 0) {
+    rayDist = (rcMx - px + (1 - rcStepX) / 2) / rcDx;
+  } else {
+    rayDist = (rcMy - py + (1 - rcStepY) / 2) / rcDy;
+  }
+  if (rayDist < 0.04) rayDist = 0.04;
+  if (rcSide === 0) {
+    rayTex = py + rayDist * rcDy;
+  } else {
+    rayTex = px + rayDist * rcDx;
+  }
+  rayTex = rayTex - Math.floor(rayTex);
+  rayTex = Math.floor(rayTex * 128);
+  if (rayTex < 0) rayTex = 0;
+  if (rayTex > 127) rayTex = 127;
+  raySide = rcSide;
+  rayMapX = rcMx;
+  rayMapY = rcMy;
+}
+
+function tryFire() {
+  if (state.mode !== "play" || state.dead || state.won) return;
+  if (state.fireCd > 0) return;
+  if (state.ammo <= 0) {
+    setMessage("OUT OF AMMO");
+    sound(3, 70, 6, 4, 0);
+    return;
+  }
+  state.ammo--;
+  state.fireCd = 0.28;
+  state.weaponAnim = 1;
+  state.weaponTimer = 0.11;
+  state.hitKill = 0;
+  sound(0, 140, 12, 5, -40);
+  sound(3, 900, 5, 3, -120);
+
+  var best = -1;
+  var bestDist = 999;
+  var px = state.player.x;
+  var py = state.player.y;
+  for (var i = 0; i < enemies.length; i++) {
+    var e = enemies[i];
+    if (e.hp <= 0) continue;
+    var dx = e.x - px;
+    var dy = e.y - py;
+    var d = Math.hypot(dx, dy);
+    if (d > 18) continue;
+    var a = normAngle(Math.atan2(dy, dx) - state.player.angle);
+    if (Math.abs(a) < 0.115 && los(px, py, e.x, e.y)) {
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+  }
+  if (best >= 0) {
+    var en = enemies[best];
+    en.hp--;
+    en.flash = 0.18;
+    state.hitMark = 0.22;
+    sound(1, 620, 8, 4, 25);
+    if (en.hp <= 0) {
+      state.hitKill = 1;
+      if (en.boss) {
+        state.bossDead = 1;
+        setMessage("WARDEN DOWN - TAKE THE KEYCARD");
+      } else {
+        setMessage("TARGET DOWN");
+      }
+    }
+  } else {
+    state.hitMark = 0;
+  }
+}
+
+tbSessionListen("keydown", function(e) {
+  var k = e.keyCode;
+  if (k === 13 || e.code === "Enter") {
+    if (state.mode === "title" || state.mode === "dead" || state.mode === "won") startGame();
+    return;
+  }
+  if (k === 32 || e.code === " ") {
+    state.fireHeld = 1;
+    tryFire();
+  }
+  if (k === 38 || k === 87) state.up = 1;
+  if (k === 40 || k === 83) state.down = 1;
+  if (k === 37) state.turnL = 1;
+  if (k === 39) state.turnR = 1;
+  if (k === 65) state.strafeL = 1;
+  if (k === 68) state.strafeR = 1;
+});
+
+tbSessionListen("keyup", function(e) {
+  var k = e.keyCode;
+  if (k === 32 || e.code === " ") state.fireHeld = 0;
+  if (k === 38 || k === 87) state.up = 0;
+  if (k === 40 || k === 83) state.down = 0;
+  if (k === 37) state.turnL = 0;
+  if (k === 39) state.turnR = 0;
+  if (k === 65) state.strafeL = 0;
+  if (k === 68) state.strafeR = 0;
+});
+
+tbSessionListen("mousemove", function(e) {
+  if (state.mode !== "play" || state.dead || state.won) return;
+  var mx = e.movementX;
+  if (mx === undefined || mx === 0) {
+    if (state.mouseX >= 0) mx = e.clientX - state.mouseX;
+    else mx = 0;
+  }
+  state.mouseX = e.clientX;
+  state.player.angle += mx * 0.0032;
+});
+
+tbSessionListen("mousedown", function(e) {
+  if (e.button === 0 && state.mode === "play" && !state.dead && !state.won) {
+    state.fireHeld = 1;
+    tryFire();
+  }
+});
+
+tbSessionListen("mouseup", function(e) {
+  if (e.button === 0) state.fireHeld = 0;
+});
+
+function updateTimers(dt) {
+  state.time += dt;
+  if (state.messageTimer > 0) state.messageTimer -= dt;
+  if (state.fireCd > 0) state.fireCd -= dt;
+  if (state.hitMark > 0) state.hitMark -= dt;
+  if (state.weaponTimer > 0) {
+    state.weaponTimer -= dt;
+    if (state.weaponTimer <= 0) {
+      if (state.weaponAnim === 1) {
+        state.weaponAnim = 2;
+        state.weaponTimer = 0.09;
+      } else {
+        state.weaponAnim = 0;
+      }
+    }
+  }
+  if (state.fireHeld) tryFire();
+}
+
+function updatePlayer(dt) {
+  var p = state.player;
+  p.angle += (state.turnR - state.turnL) * 2.35 * dt;
+  var fx = Math.cos(p.angle);
+  var fy = Math.sin(p.angle);
+  var mvx = 0;
+  var mvy = 0;
+  if (state.up) {
+    mvx += fx;
+    mvy += fy;
+  }
+  if (state.down) {
+    mvx -= fx;
+    mvy -= fy;
+  }
+  if (state.strafeR) {
+    mvx += Math.cos(p.angle + Math.PI / 2);
+    mvy += Math.sin(p.angle + Math.PI / 2);
+  }
+  if (state.strafeL) {
+    mvx -= Math.cos(p.angle + Math.PI / 2);
+    mvy -= Math.sin(p.angle + Math.PI / 2);
+  }
+  var len = Math.hypot(mvx, mvy);
+  if (len > 0) {
+    mvx /= len;
+    mvy /= len;
+    var speed = 2.45 * dt;
+    var nx = p.x + mvx * speed;
+    var ny = p.y + mvy * speed;
+    if (canStand(nx, p.y, 0.24)) p.x = nx;
+    if (canStand(p.x, ny, 0.24)) p.y = ny;
+  }
+}
+
+function enemyFollow(e, edx, edy, edist, dt) {
+  var ux = edx / edist;
+  var uy = edy / edist;
+  var sp = (e.boss ? 1.05 : 1.45) * dt;
+  var ex = e.x + ux * sp;
+  var ey = e.y + uy * sp;
+  if (canStand(ex, ey, 0.25)) {
+    e.x = ex;
+    e.y = ey;
+  } else if (canStand(ex, e.y, 0.25)) {
+    e.x = ex;
+  } else if (canStand(e.x, ey, 0.25)) {
+    e.y = ey;
+  }
+  e.mode = 1;
+}
+
+function enemyStrike(e) {
+  var p = state.player;
+  e.attackTimer = 0.36;
+  e.cooldown = e.boss ? 0.85 : 1.15;
+  p.health -= e.boss ? 12 : 7;
+  if (p.health < 0) p.health = 0;
+  sound(3, 120, 9, 7, -35);
+  setMessage(e.boss ? "WARDEN STRIKE!" : "HIT!");
+  if (p.health <= 0) {
+    state.dead = 1;
+    state.mode = "dead";
+    setMessage("YOU FELL. ENTER TO RESTART.");
+  }
+}
+
+function enemyPatrol(e, dt) {
+  if (e.patrolTimer > 0) e.patrolTimer -= dt;
+  else {
+    e.patrolAngle = Math.random() * Math.PI * 2;
+    e.patrolTimer = 1.5 + Math.random() * 3;
+  }
+  var psp = 0.55 * dt;
+  var px2 = e.x + Math.cos(e.patrolAngle) * psp;
+  var py2 = e.y + Math.sin(e.patrolAngle) * psp;
+  if (canStand(px2, py2, 0.24)) {
+    e.x = px2;
+    e.y = py2;
+    e.mode = 1;
+  } else {
+    e.patrolAngle += 1.7;
+    e.mode = 0;
+  }
+}
+
+function updateEnemies(dt) {
+  var p = state.player;
+  for (var i = 0; i < enemies.length; i++) {
+    var e = enemies[i];
+    if (e.hp <= 0) continue;
+    var edx = p.x - e.x;
+    var edy = p.y - e.y;
+    var edist = Math.hypot(edx, edy);
+    e.dist = edist;
+    if (e.flash > 0) e.flash -= dt;
+    if (e.cooldown > 0) e.cooldown -= dt;
+    if (e.attackTimer > 0) e.attackTimer -= dt;
+    if (edist < 11 && los(e.x, e.y, p.x, p.y)) {
+      e.patrolTimer = 1.2 + Math.random() * 2;
+      if (edist > 2.1) enemyFollow(e, edx, edy, edist, dt);
+      else {
+        e.mode = 2;
+        if (e.cooldown <= 0) enemyStrike(e);
+      }
+    } else {
+      enemyPatrol(e, dt);
+    }
+    if (e.hp > 0 && e.attackTimer > 0) e.mode = 2;
+  }
+}
+
+function grabPickup(pk) {
+  var p = state.player;
+  if (pk.type === 0) {
+    if (p.health < 100) {
+      p.health = Math.min(100, p.health + 25);
+      pk.active = 0;
+      setMessage("HEALTH +25");
+      sound(1, 820, 8, 6, 70);
+    }
+  } else if (pk.type === 1) {
+    if (state.ammo < 60) {
+      state.ammo = Math.min(60, state.ammo + 8);
+      pk.active = 0;
+      setMessage("AMMO +8");
+      sound(1, 560, 8, 5, 50);
+    }
+  } else {
+    if (!state.key) {
+      state.key = 1;
+      pk.active = 0;
+      setMessage("KEYCARD ACQUIRED");
+      sound(0, 1000, 9, 8, 140);
+    }
+  }
+}
+
+function updatePickups(dt) {
+  var p = state.player;
+  for (var i = 0; i < pickups.length; i++) {
+    var pk = pickups[i];
+    if (!pk.active) continue;
+    if (Math.hypot(pk.x - p.x, pk.y - p.y) < 0.58) grabPickup(pk);
+  }
+}
+
+function updateExit() {
+  var p = state.player;
+  var exitDist = Math.hypot(p.x - 13.5, p.y - 14.5);
+  if (exitDist < 1.35) {
+    if (!state.bossDead) {
+      setMessage("EXIT SEALED: KILL THE WARDEN");
+    } else if (!state.key) {
+      setMessage("KEYCARD REQUIRED");
+    } else {
+      state.won = 1;
+      state.mode = "won";
+      setMessage("EXIT SECURED");
+      sound(0, 420, 12, 22, 300);
+    }
+  }
+}
+
+function update(dt) {
+  if (state.mode !== "play") return;
+  updateTimers(dt);
+  updatePlayer(dt);
+  updateEnemies(dt);
+  if (state.mode !== "play") return;
+  updatePickups(dt);
+  updateExit();
+}
+
+function drawBackground() {
+  ctx.globalAlpha = 0.9;
+  ctx.drawImage(atlas2, 128, 0, 128, 128, 0, 22, 800, 289);
+  ctx.drawImage(atlas2, 0, 0, 128, 128, 0, 311, 800, 289);
+  ctx.globalAlpha = 1;
+  ctx.globalAlpha = 0.30;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#101018";
+  ctx.globalAlpha = 0.45;
+  ctx.fillRect(0, 289, 800, 22);
+  ctx.globalAlpha = 1;
+}
+
+function drawWalls() {
+  var p = state.player;
+  for (var i = 0; i < STRIPS; i++) {
+    var rayAng = p.angle - FOV / 2 + (i + 0.5) * FOV / STRIPS;
+    castRay(p.x, p.y, rayAng);
+    var dist = rayDist;
+    if (dist < 0.05) dist = 0.05;
+    depth[i] = dist;
+    var lineH = PROJ / dist;
+    if (lineH > 2400) lineH = 2400;
+    var x = i * STRIPW;
+    var y0 = HORIZON - lineH / 2;
+    if (rayType === 3) {
+      ctx.drawImage(atlas1, 128 + rayTex, 0, 1, 256, x, y0, STRIPW + 1, lineH);
+    } else if (rayType === 4) {
+      ctx.drawImage(atlas1, rayTex, 0, 1, 256, x, y0, STRIPW + 1, lineH);
+    } else if (rayType === 2) {
+      ctx.drawImage(atlas0, 128 + rayTex, 0, 1, 128, x, y0, STRIPW + 1, lineH);
+    } else {
+      ctx.drawImage(atlas0, rayTex, 0, 1, 128, x, y0, STRIPW + 1, lineH);
+    }
+    if (raySide === 1) {
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(x, y0, STRIPW + 1, lineH);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function billboardX(dx, dy) {
+  var p = state.player;
+  var ang = normAngle(Math.atan2(dy, dx) - p.angle);
+  if (Math.abs(ang) > FOV * 0.72) return -1;
+  var ca = Math.cos(ang);
+  if (Math.abs(ca) < 0.01) return -1;
+  return 400 + PROJ * Math.sin(ang) / ca;
+}
+
+function occluded(sx, dist) {
+  var si = Math.floor(sx / STRIPW);
+  if (si < 0 || si >= STRIPS) return false;
+  return depth[si] < dist - 0.18;
+}
+
+function drawPickups(now) {
+  var p = state.player;
+  for (var i = 0; i < pickups.length; i++) {
+    var pk = pickups[i];
+    if (!pk.active) continue;
+    var dx = pk.x - p.x;
+    var dy = pk.y - p.y;
+    var dist = Math.hypot(dx, dy);
+    if (dist < 0.18) continue;
+    var sx = billboardX(dx, dy);
+    if (sx < 0) continue;
+    var h = PROJ / dist * 0.38;
+    if (sx + h / 2 < 0 || sx - h / 2 > 800) continue;
+    if (occluded(sx, dist)) continue;
+    var bob = Math.sin(now * 0.006 + pk.x * 3 + pk.y * 2) * h * 0.12;
+    var bottom = HORIZON + (PROJ * 0.5) / dist + bob;
+    ctx.drawImage(atlas4, pk.type * 48, 0, 48, 48, sx - h / 2, bottom - h, h, h);
+  }
+}
+
+function drawEnemies(now) {
+  var p = state.player;
+  for (var a = 0; a < enemies.length; a++) {
+    for (var b = a + 1; b < enemies.length; b++) {
+      if (enemies[b].dist > enemies[a].dist) {
+        var tmp = enemies[a];
+        enemies[a] = enemies[b];
+        enemies[b] = tmp;
+      }
+    }
+  }
+  for (var i = 0; i < enemies.length; i++) {
+    var e = enemies[i];
+    if (e.hp <= 0) continue;
+    var dx = e.x - p.x;
+    var dy = e.y - p.y;
+    var dist = Math.hypot(dx, dy);
+    if (dist < 0.18) continue;
+    var sx = billboardX(dx, dy);
+    if (sx < 0) continue;
+    var h = (PROJ / dist) * 1.05 * e.scale;
+    var w = h * (96 / 128);
+    if (sx + w / 2 < 0 || sx - w / 2 > 800) continue;
+    if (occluded(sx, dist)) continue;
+    var bottom = HORIZON + (PROJ * 0.5) / dist * e.scale;
+    var y = bottom - h;
+    var frame = e.mode;
+    if (frame > 2) frame = 2;
+    if (e.flash > 0) ctx.globalAlpha = 0.78;
+    ctx.drawImage(atlas3, frame * 96, 0, 96, 128, sx - w / 2, y, w, h);
+    ctx.globalAlpha = 1;
+    if (e.boss) {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(sx - w * 0.32, y - 12, w * 0.64, 7);
+      ctx.fillStyle = "#FF3030";
+      ctx.fillRect(sx - w * 0.32, y - 12, w * 0.64 * (e.hp / e.maxHp), 7);
+    }
+  }
+}
+
+function drawWorld(now) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 22, 800, 578);
+  ctx.clip();
+  drawBackground();
+  drawWalls();
+  drawPickups(now);
+  drawEnemies(now);
+  ctx.restore();
+}
+
+function drawWeapon() {
+  var f = 0;
+  if (state.weaponTimer > 0 && state.weaponAnim > 0) f = state.weaponAnim;
+  ctx.drawImage(atlas5, f * 160, 0, 160, 200, 300, 345, 200, 250);
+  if (f === 1 && state.weaponTimer > 0) {
+    ctx.drawImage(atlas6, 0, 0, 64, 64, 372, 300, 56, 56);
+  }
+}
+
+function drawCrosshair() {
+  var cx = 400;
+  var cy = HORIZON;
+  if (state.hitMark > 0) {
+    ctx.strokeStyle = "#FF3030";
+    ctx.lineWidth = 3;
+  } else {
+    ctx.strokeStyle = "#E0E0E0";
+    ctx.lineWidth = 2;
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - 12, cy);
+  ctx.lineTo(cx - 4, cy);
+  ctx.moveTo(cx + 4, cy);
+  ctx.lineTo(cx + 12, cy);
+  ctx.moveTo(cx, cy - 12);
+  ctx.lineTo(cx, cy - 4);
+  ctx.moveTo(cx, cy + 4);
+  ctx.lineTo(cx, cy + 12);
+  ctx.stroke();
+  if (state.hitMark > 0) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 18, 18, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (state.hitKill) {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 26, 26, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawMap() {
+  var mx = 720;
+  var my = 26;
+  var cs = 4;
+  ctx.globalAlpha = 0.72;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(mx - 4, my - 4, 72, 72);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "#806030";
+  ctx.strokeRect(mx - 4, my - 4, 72, 72);
+  for (var r = 0; r < 16; r++) {
+    for (var c = 0; c < 16; c++) {
+      var v = map[r][c];
+      if (v === 0) ctx.fillStyle = "#202020";
+      else if (v === 4) ctx.fillStyle = "#00FF60";
+      else if (v === 3) ctx.fillStyle = "#C08030";
+      else ctx.fillStyle = "#707070";
+      ctx.fillRect(mx + c * cs, my + r * cs, cs, cs);
+    }
+  }
+  for (var i = 0; i < pickups.length; i++) {
+    if (pickups[i].active && pickups[i].type === 2) {
+      ctx.fillStyle = "#60C0FF";
+      ctx.fillRect(mx + Math.floor(pickups[i].x) * cs, my + Math.floor(pickups[i].y) * cs, cs, cs);
+    }
+  }
+  for (var j = 0; j < enemies.length; j++) {
+    if (enemies[j].hp > 0) {
+      ctx.fillStyle = enemies[j].boss ? "#FF8000" : "#FF3030";
+      ctx.fillRect(mx + Math.floor(enemies[j].x) * cs, my + Math.floor(enemies[j].y) * cs, cs, cs);
+    }
+  }
+  ctx.fillStyle = "#FFFF40";
+  ctx.fillRect(mx + Math.floor(state.player.x) * cs, my + Math.floor(state.player.y) * cs, cs, cs);
+}
+
+function drawHUD() {
+  ctx.textAlign = "left";
+  ctx.globalAlpha = 0.68;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(8, 24, 300, 78);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "#806030";
+  ctx.strokeRect(8, 24, 300, 78);
+
+  ctx.drawImage(atlas4, 0, 0, 48, 48, 18, 32, 26, 26);
+  ctx.drawImage(atlas4, 48, 0, 48, 48, 18, 64, 26, 26);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = "15px monospace";
+  ctx.fillText("HEALTH " + state.player.health, 52, 50);
+  ctx.fillText("AMMO " + state.ammo, 52, 82);
+
+  if (state.key) {
+    ctx.drawImage(atlas4, 96, 0, 48, 48, 212, 32, 22, 22);
+    ctx.fillStyle = "#60C0FF";
+    ctx.fillText("KEY", 238, 50);
+  } else {
+    ctx.fillStyle = "#707070";
+    ctx.fillText("KEY", 236, 50);
+  }
+  ctx.fillStyle = "#909090";
+  ctx.font = "11px monospace";
+  ctx.fillText("X " + (Math.floor(state.player.x * 10) / 10), 52, 96);
+  ctx.font = "15px monospace";
+
+  var msg = "";
+  var ed = Math.hypot(state.player.x - 13.5, state.player.y - 14.5);
+  if (state.mode === "play" && ed < 1.35) {
+    if (!state.bossDead) msg = "EXIT SEALED: KILL THE WARDEN";
+    else if (!state.key) msg = "KEYCARD REQUIRED";
+  }
+  if (msg === "" && state.messageTimer > 0) msg = state.message;
+  if (msg !== "") {
+    ctx.textAlign = "center";
+    ctx.font = "15px monospace";
+    ctx.fillStyle = "#FFD040";
+    ctx.fillText(msg, 400, 40);
+  }
+  ctx.textAlign = "left";
+
+  drawMap();
+
+  ctx.globalAlpha = 0.62;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(8, 542, 300, 52);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#C8C8C8";
+  ctx.font = "11px monospace";
+  ctx.fillText("ARROWUP/W MOVE  ARROWDOWN/S BACK", 16, 558);
+  ctx.fillText("A/D STRAFE  MOUSE/ARROWS AIM", 16, 574);
+  ctx.fillText("SPACE/CLICK FIRE  ENTER RESTART", 16, 590);
+}
+
+function drawTitle() {
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+  ctx.globalAlpha = 0.45;
+  ctx.drawImage(atlas0, 0, 0, 128, 128, 0, 22, 800, 310);
+  ctx.drawImage(atlas2, 0, 0, 128, 128, 0, 332, 800, 268);
+  ctx.globalAlpha = 0.62;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+  ctx.globalAlpha = 1;
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#E8C040";
+  ctx.font = "bold 46px monospace";
+  ctx.fillText("FOUNDRY 7", 400, 104);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = "17px monospace";
+  ctx.fillText("INDUSTRIAL MAZE SHOOTER", 400, 136);
+
+  ctx.strokeStyle = "#C08020";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(150, 162, 500, 246);
+  ctx.fillStyle = "#FFD040";
+  ctx.font = "15px monospace";
+  ctx.fillText("CLEAR THE FOUNDRY - KILL THE WARDEN", 400, 190);
+  ctx.fillStyle = "#D0D0D0";
+  ctx.font = "15px monospace";
+  ctx.fillText("MOUSE / LEFT+RIGHT ARROWS : AIM", 400, 222);
+  ctx.fillText("ARROWUP / W : MOVE FORWARD", 400, 248);
+  ctx.fillText("ARROWDOWN / S : MOVE BACK", 400, 274);
+  ctx.fillText("A / D : STRAFE", 400, 300);
+  ctx.fillText("SPACE / CLICK : FIRE", 400, 326);
+  ctx.fillText("ENTER : START", 400, 352);
+  ctx.fillStyle = "#60C0FF";
+  ctx.font = "13px monospace";
+  ctx.fillText("TAKE THE KEYCARD. THE GREEN EXIT AWAITS.", 400, 384);
+
+  ctx.drawImage(atlas3, 0, 0, 96, 128, 96, 428, 96, 128);
+  ctx.drawImage(atlas5, 0, 0, 160, 200, 600, 418, 128, 160);
+  ctx.globalAlpha = 0.85;
+  ctx.drawImage(atlas6, 0, 0, 64, 64, 636, 388, 52, 52);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "left";
+}
+
+function drawEndOverlay() {
+  ctx.globalAlpha = 0.70;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 22, 800, 578);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "center";
+  if (state.mode === "won") {
+    ctx.fillStyle = "#60FF80";
+    ctx.font = "bold 42px monospace";
+    ctx.fillText("EXIT SECURED", 400, 250);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "18px monospace";
+    ctx.fillText("THE WARDEN FALLS. YOU ESCAPE THE FOUNDRY.", 400, 294);
+    ctx.fillStyle = "#FFD040";
+    ctx.fillText("ENTER RESTARTS", 400, 344);
+  } else {
+    ctx.fillStyle = "#FF4040";
+    ctx.font = "bold 42px monospace";
+    ctx.fillText("YOU DIED", 400, 250);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "18px monospace";
+    ctx.fillText("THE FOUNDRY CLAIMS ANOTHER.", 400, 294);
+    ctx.fillStyle = "#FFD040";
+    ctx.fillText("ENTER TO REDEPLOY", 400, 344);
+  }
+  ctx.textAlign = "left";
+}
+
+function frame(ts) {
+  if (!ts) ts = performance.now();
+  if (!state.lastTime) state.lastTime = ts;
+  var dt = (ts - state.lastTime) / 1000;
+  if (dt < 0) dt = 0;
+  if (dt > 0.09) dt = 0.09;
+  state.lastTime = ts;
+
+  if (state.mode === "title") {
+    if (!state.titleDrawn) {
+      drawTitle();
+      state.titleDrawn = 1;
+    }
+    tbSessionFrame(frame);
+    return;
+  }
+
+  if (state.mode === "play") update(dt);
+
+  drawWorld(ts);
+  drawHUD();
+  drawCrosshair();
+  drawWeapon();
+  if (state.mode === "dead" || state.mode === "won") drawEndOverlay();
+
+  tbSessionFrame(frame);
+}
+
+reset();
+tbSessionProgram("DOOM.HTM");
+tbSessionFrame(frame);
+</script>
+</body></html>
