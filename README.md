@@ -2,6 +2,8 @@
 
 **[Play the games on GitHub Pages](https://jmrothberg.github.io/Agent_learning/games/)** · 65 games in the current catalog, plus earlier builds and curated examples.
 
+**[Play the /800png library or download the FPGA disk](https://jmrothberg.github.io/Agent_learning/800png/)**
+
 Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
 
 ## Update a Mac or Linux checkout
