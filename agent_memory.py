@@ -24,6 +24,9 @@ inherits this mixin, so every `self.*` attribute reference (`self._memory`,
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from shutil import copyfileobj
+from tempfile import NamedTemporaryFile
 
 from memory import (
     BulletHit,
@@ -37,6 +40,9 @@ from memory import (
     render_vlm_checklist_section,
     VLM_CHECKLIST_SKIP_IDS,
 )
+from modality import jmr_target_forbids_webgl
+
+_THREE_RUNTIME = Path(__file__).resolve().parent / "game-helpers" / "three" / "three-game-r160.min.js"
 
 # Browser snippets the PYTHON mint CompileErrors or the VM faults
 # (measured 2026-10-12: shift/sin/cos/pow, performance.now, Object.create).
@@ -630,11 +636,43 @@ class MemoryRetrievalMixin:
             # (state/order/traps/tuning/probes) under a 3600-char cap —
             # ~+600 tokens in the smallest prompt of the session. Code
             # stage stays shallow at 1400 so iterate prompts never grow.
+            browser_tools = not (
+                getattr(self, "_p800_mode", False)
+                or getattr(self, "_simulator_mode", False)
+                or getattr(self, "_jmr_png_mode", False)
+                or jmr_target_forbids_webgl(goal)
+            )
+            runtime_path = ""
+            if (
+                stage == "plan" and browser_tools and outline
+                and outline.item.recipe.get("browser_tools") and _THREE_RUNTIME.is_file()
+            ):
+                runtime = self.out_path.parent / "browser-libs" / _THREE_RUNTIME.name
+                try:
+                    runtime.parent.mkdir(parents=True, exist_ok=True)
+                    if not runtime.is_file() or runtime.stat().st_size != _THREE_RUNTIME.stat().st_size:
+                        with NamedTemporaryFile(dir=runtime.parent, delete=False) as pending:
+                            pending_path = Path(pending.name)
+                            try:
+                                with _THREE_RUNTIME.open("rb") as source:
+                                    copyfileobj(source, pending)
+                                pending.close()
+                                pending_path.replace(runtime)
+                            finally:
+                                pending_path.unlink(missing_ok=True)
+                    runtime_path = f"./browser-libs/{runtime.name}"
+                    if "local three.js helper" in goal.casefold():
+                        self._required_browser_runtime = runtime_path
+                except OSError as exc:
+                    browser_tools = False
+                    self._trace({"kind": "browser_runtime_stage_error", "err": str(exc)})
             block = render_opening_book_block(
                 outline, playtests, asset_audits, animation_audits,
                 char_budget=char_budget if char_budget is not None else (3600 if stage == "plan" else 1400),
                 deep=deep if deep is not None else (stage == "plan"),
                 vlm_checklist=vlm_checklist,
+                browser_tools=browser_tools,
+                browser_runtime_path=runtime_path,
             )
 
             def _row(kind: str, hit: OpeningBookHit) -> dict:
@@ -665,6 +703,7 @@ class MemoryRetrievalMixin:
                     "hits": trace_hits,
                     "modality_tokens": mod_toks,
                     "outline_fallback": outline_fallback,
+                    "browser_runtime": runtime_path or None,
                     "selected_chars": sum(
                         len(json.dumps(
                             hit.get("recipe") or {},

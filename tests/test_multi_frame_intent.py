@@ -78,13 +78,11 @@ def test_idle_wait_probe_coaching_is_not_multi_frame():
     ) == []
 
 
-def test_dragons_lair_canonical_goal_not_multi_frame_from_pose_words():
-    """Pose words in the QTE goal are prompt-edit instructions, not a
-    multi-frame roster ask. Cap must stay default unless frames/walk/etc."""
+def test_cinematic_qte_catalog_goal_requests_multi_frame_assets():
     from prompt_library import load_prompt_library
+
     goal = next(p["prompt"] for p in load_prompt_library() if p["name"] == "dragons-lair")
-    assert "ASSET MUSTS" not in goal
-    assert _detect_multi_frame_intent(goal) == []
+    assert "poses" in _detect_multi_frame_intent(goal)
 
 
 def test_positive_multi_frame_goals_match():

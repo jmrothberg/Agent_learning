@@ -27,6 +27,18 @@ from p800_library import new_run, work_readme
 from prompt_library import effective_prompt, get_prompt, load_prompt_library
 
 
+def select_games(numbers):
+    catalog = {row["n"]: row for row in load_prompt_library()}
+    if not numbers:
+        return [row for row in catalog.values() if not row.get("browser_only")]
+    if missing := set(numbers) - catalog.keys():
+        raise ValueError(f"Unknown catalog numbers: {sorted(missing)}")
+    rows = [catalog[n] for n in dict.fromkeys(numbers)]
+    if unsupported := [row["title"] for row in rows if row.get("browser_only")]:
+        raise ValueError(f"Browser-only games: {', '.join(unsupported)}")
+    return rows
+
+
 def write_report(folder):
     """Summarize observed events, including failures before the first preview."""
     lines = []
@@ -154,14 +166,8 @@ async def run(args):
 
     p800.generate_assets = generate_on_device
     try:
-        catalog = load_prompt_library()
-        selected = args.games or [row["n"] for row in catalog]
-        by_n = {row["n"]: row for row in catalog}
-        missing = set(selected) - by_n.keys()
-        if missing:
-            raise ValueError(f"Unknown catalog numbers: {sorted(missing)}")
-        await asyncio.gather(*(build(by_n[n], active, info, args.output, args.accept_passing, args.games_dir, args.auto_finish)
-                               for n in dict.fromkeys(selected)))
+        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir, args.auto_finish)
+                               for row in select_games(args.games)))
     finally:
         p800.generate_assets = generate
 
@@ -196,10 +202,10 @@ if __name__ == "__main__":
     else:
         if args.output.exists() and any(p.name not in {"runner.log", "README.md"} for p in args.output.iterdir()):
             args.output = Path(tempfile.mkdtemp(prefix="run-", dir=args.output))
-        requested = list(dict.fromkeys(args.games or [row["n"] for row in load_prompt_library()]))
-        available = {row["n"] for row in load_prompt_library()}
-        if missing := set(requested) - available:
-            parser.error(f"Unknown catalog numbers: {sorted(missing)}")
+        try:
+            requested = [row["n"] for row in select_games(args.games)]
+        except ValueError as error:
+            parser.error(str(error))
         for start in range(0, len(requested), args.parallel):
             command = [sys.executable, str(Path(__file__).resolve()), "--batch-worker",
                        "--output", str(args.output.resolve()), "--endpoint", args.endpoint,

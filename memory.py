@@ -2706,6 +2706,7 @@ _VISUAL_MATCH_STOPWORDS: frozenset[str] = frozenset({
 # strong-hooked canvas-puzzle-grid). Matching markers is case-insensitive.
 # TARGET=/640 also matches TARGET=/640png (prefix).
 _GOAL_APPENDIX_MARKERS = (
+    "\nReference game:",
     "SPRITE SCALE (required):",
     "SPRITE SCALE:",
     "TARGET=/640png",
@@ -4150,13 +4151,15 @@ def render_opening_book_block(
     char_budget: int = 2600,
     deep: bool = False,
     vlm_checklist: str | None = None,
+    browser_tools: bool = False,
+    browser_runtime_path: str = "",
 ) -> str:
     """Compact trusted/lower-confidence recipes for prompts.
 
     `deep=True` (plan stage) additionally renders the matched outline's
     structured recipe fields (state/order/traps/tuning/probes). Code-stage
     callers keep the default shallow render so iterate-loop prompts never
-    grow with book depth.
+    grow with book depth. Browser tool advice is opt-in for browser builds.
     """
     sections: list[str] = []
     outline_has_recipe = False
@@ -4167,7 +4170,19 @@ def render_opening_book_block(
             f"{item.content}"
         )
         if deep:
-            recipe_text = _render_outline_recipe(getattr(item, "recipe", None))
+            tools = item.recipe.get("browser_tools") if browser_tools else None
+            if tools:
+                if browser_runtime_path:
+                    outline_text += (
+                        f"\nThree.js is supplied at {browser_runtime_path}. For this build use that "
+                        "classic script instead of a CDN or other Three.js import. It exposes the "
+                        "core and chosen addons on the same THREE global."
+                    )
+                outline_text += (
+                    "\nOptional browser tools:\n"
+                    + "\n".join(f"- {tool}" for tool in tools)
+                )
+            recipe_text = _render_outline_recipe(item.recipe)
             if recipe_text:
                 outline_text += "\n" + recipe_text
                 outline_has_recipe = True

@@ -110,6 +110,7 @@ from tools import (
     format_micro_probes_for_model,
     format_report_for_model,
     run_micro_probes,
+    missing_browser_runtime,
     score_test_report,
 )
 # Probe-result handlers (impossible-probe downgrade, eval-error quarantine,
@@ -1117,6 +1118,7 @@ class GameAgent(
         # test result.
         self._active_bullet_ids: list[str] = []
         self._active_opening_book_recipes: list[dict] = []
+        self._required_browser_runtime = ""
         self._active_skeleton: str | None = None
         # Visual playtest recipe id matched for this session, plus the
         # names of any auto_probes injected into self._probes by it.
@@ -4555,10 +4557,15 @@ class GameAgent(
         self._stopped_early_reason = None
         try:
             if getattr(self, "_p800_mode", False):
-                from p800 import run_game
-                async for ev in run_game(self, goal, continuation=continuation,
-                                         plan_only=plan_only, patch_only=patch_only):
-                    yield ev
+                from p800 import P800ModelStreamError, run_game
+                try:
+                    async for ev in run_game(self, goal, continuation=continuation,
+                                             plan_only=plan_only, patch_only=patch_only):
+                        yield ev
+                except P800ModelStreamError as error:
+                    self._trace({"kind": "p800_model_stream_failure", "error": str(error)})
+                    yield AgentEvent("activity", "idle")
+                    yield AgentEvent("error", f"P800 model request failed: {error}")
                 return
             async for ev in self._run_phase_a_and_first_build(
                 goal,
@@ -8194,6 +8201,10 @@ class GameAgent(
             # the browser; warnings pass through and Chromium gets the
             # final word.
             mp = run_micro_probes(new_html, out_path=self.out_path)
+            runtime_error = missing_browser_runtime(new_html, self._required_browser_runtime)
+            if runtime_error:
+                mp["errors"].append(runtime_error)
+                mp["ok"] = False
             if continuation_full_rewrite:
                 suppressed = (
                     self._mark_unused_media_as_stale_for_continuation(mp)
@@ -10400,6 +10411,7 @@ class GameAgent(
         self._last_screenshot_after = None
         self._active_bullet_ids = []
         self._active_opening_book_recipes = []
+        self._required_browser_runtime = ""
         self._active_visual_playtest_recipe_id = None
         self._active_visual_playtest_auto_probes = []
         self._restart_attempt_idx = 0
@@ -10477,6 +10489,13 @@ class GameAgent(
         if not self._current_file:
             return
         if self.browser is None:
+            return
+        runtime_error = missing_browser_runtime(
+            self._current_file, getattr(self, "_required_browser_runtime", ""),
+        )
+        if runtime_error:
+            self._trace({"kind": "final_iter_test_blocked", "reason": runtime_error})
+            yield self._record(AgentEvent("info", runtime_error))
             return
         try:
             self.out_path.write_text(self._current_file, encoding="utf-8")

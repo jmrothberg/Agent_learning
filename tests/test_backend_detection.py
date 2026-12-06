@@ -85,6 +85,9 @@ def clear_env(monkeypatch):
     for key in ("OLLAMA_MODEL", "CHAT_OLLAMA_MODEL", "MLX_MODEL", "LLM_BACKEND",
                 "OLLAMA_HOST", "MLX_SERVER_URL", "MLX_HOST", "OMLX_SERVER_URL", "VLLM_SERVER_URL", "VLLM_SERVER_URL2", "VLLM_SERVER_URL3"):
         monkeypatch.delenv(key, raising=False)
+    for prefix in ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER"):
+        for suffix in ("MODEL", "URL", "CHECKPOINT"):
+            monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
     # A relocated oMLX port must not leak into the next test.
     monkeypatch.setattr(backend, "_OMLX_ENDPOINT_OVERRIDE", None)
 
@@ -1681,6 +1684,44 @@ def test_cluster_model_uses_configured_endpoint_and_reconnects(monkeypatch):
         ("ready", model), ("request", endpoint),
         ("ready", model), ("request", endpoint),
     ]
+
+
+def test_default_mlx_uses_the_live_cluster_alias(monkeypatch):
+    model = "DeepSeek-Lossless"
+    endpoint = "http://127.0.0.1:8082"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", "resident-checkpoint")
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({
+        endpoint + "/v1/models": {"data": [{"id": "resident-checkpoint"}]},
+    }))
+    monkeypatch.setattr(backend, "list_local_mlx_models", _fake_local_mlx(["/local/other-model"]))
+    info = backend.detect_backend("mlx")
+    assert (info.model, info.endpoint) == (model, endpoint)
+    monkeypatch.setenv("MLX_MODEL", "/local/explicit-model")
+    assert backend.detect_backend("mlx").model == "/local/explicit-model"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", "different-checkpoint")
+    assert backend.running_mlx_cluster_models() == []
+
+
+def test_local_checkpoint_respects_active_cluster_memory_budget(monkeypatch, tmp_path):
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", "DeepSeek-Lossless")
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", "http://127.0.0.1:8082")
+    monkeypatch.setenv("MLX_CLUSTER_MAX_OTHER_MODEL_GIB", "1")
+    monkeypatch.setattr(backend, "_omlx_model_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(backend, "_tcp_port_open", lambda host, port: port == 8082)
+    for name, size in (("large", 2 * 1024**3), ("small", 1024**2)):
+        folder = tmp_path / name
+        folder.mkdir()
+        with (folder / "weights.safetensors").open("wb") as weight:
+            weight.truncate(size)
+    assert backend._local_model_cluster_conflict("small", "http://127.0.0.1:8000") is None
+    assert backend._local_model_cluster_conflict("large", "http://another-mac:8000") is None
+    with pytest.raises(RuntimeError, match="DeepSeek-Lossless"):
+        backend.ensure_omlx_server(model="large")
+    client = backend.MLXServerBackend(backend.BackendInfo("mlx", "large", "test", "http://127.0.0.1:8000"))
+    response = asyncio.run(client.stream_chat([]))
+    assert response.connection_failed and "above the 1 GiB allowance" in response.error_message
 
 
 def test_lossless_deepseek_keeps_both_existing_model_routes(monkeypatch, tmp_path):

@@ -45,6 +45,35 @@ def test_server_off_and_on(monkeypatch):
     assert "ON" in logged or "on" in logged.lower()
 
 
+def test_live_thunderbolt_model_has_a_star_and_is_the_unstaged_default(monkeypatch):
+    import backend
+
+    app = _bare_app()
+    model = "DeepSeek-Lossless"
+    local = "DeepSeek-V4.1-Flash-oQ4e"
+    endpoint = "http://127.0.0.1:8082"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
+    info = backend.BackendInfo("mlx", model, "running", endpoint)
+    monkeypatch.setattr(backend, "running_mlx_cluster_models", lambda: [info])
+    monkeypatch.setattr(backend, "list_ollama_inventory", lambda: ([], set()))
+    monkeypatch.setattr(backend, "list_mlx_inventory", lambda: ([local, model], None))
+    monkeypatch.setattr(backend, "omlx_list_loaded_model_ids", lambda **kwargs: [])
+    monkeypatch.setattr(backend, "detect_backend", lambda *_: info)
+    app._refresh_listing = lambda: [("mlx", local), ("mlx", model)]
+    app._log = MagicMock()
+    app._session_model = local
+    app._session_backend_info = backend.BackendInfo("mlx", local, "previous", "http://127.0.0.1:8000")
+    app._cmd_list_models()
+    rows = [call.args[0] for call in app._log.call_args_list]
+    assert any(f"* {model}" in row and "Two Macs" in row for row in rows)
+    assert any(local in row and "Single Mac" in row and "*" not in row for row in rows)
+    assert app._resolve_primary_backend_info() == info
+    app._next_model = "explicit-choice"
+    app._next_backend = "ollama"
+    assert app._resolve_primary_backend_info().model == "explicit-choice"
+
+
 def test_model_n_server_stages_mlx_via_omlx(monkeypatch):
     app = _bare_app()
     app._last_listing = [

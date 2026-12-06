@@ -150,9 +150,13 @@ def effective_prompt(
     `/640png`: same `prompt_640` base (no three.js / CDN / WebGL) with the
     TARGET/art lines rewritten for STEM-N.png + jmr:spr:N sheets.
     Media mode: always `prompt`.
+    Browser-only entries can opt into /800png with an explicit prompt_800.
     """
     if p800_mode:
-        goal = (rec.get("prompt_800") or rec["prompt"]).strip()
+        native_goal = str(rec.get("prompt_800") or "").strip()
+        if rec.get("browser_only") and not native_goal:
+            return ""
+        goal = native_goal or rec["prompt"].strip()
         if method := rec.get("p800_art_mode"):
             goal += f" Artwork method: {method}."
         if reference := rec.get("p800_art_reference"):
@@ -160,6 +164,8 @@ def effective_prompt(
         if outline := rec.get("expect", {}).get("outline"):
             goal += " Game class: " + outline.removeprefix("outline-") + "."
         return goal
+    if rec.get("browser_only") and (simulator_mode or jmr_png_mode):
+        return ""
     if jmr_png_mode:
         alt = rec.get("prompt_640")
         if isinstance(alt, str) and alt.strip():

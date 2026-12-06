@@ -20,6 +20,7 @@ from agent import GameAgent
 from agent_prompts import PromptBuildingMixin
 from memory import GameMemory, Playbook, find_best_visual_playtest
 from modality import detect_fps_navigation_modality
+from prompt_library import effective_prompt, get_prompt
 from prompts_v1 import input_moves_player_probe_expr
 from tools import _threejs_manual_navigation_basis_risk
 
@@ -130,8 +131,50 @@ def test_pointer_lock_component_threejs_convention() -> None:
     obj = json.loads(line)
     code = obj["recipe"]["code"]
     assert "fx = -Math.sin(yaw)" in code
+    assert "rx = Math.cos(yaw), rz = -Math.sin(yaw)" in code
     assert "yaw -= e.movementX" in code
     assert "fz = Math.cos(p.yaw)" not in code
+
+
+@pytest.mark.parametrize(
+    ("number", "collision_tools", "model_loader"),
+    [
+        (21, True, True),   # Doom
+        (55, True, True),   # Doom campaign
+        (65, True, True),   # Quake target practice
+        (58, True, True),   # Super Mario 64
+        (22, False, True),  # Minecraft
+        (56, False, True),  # Minecraft campaign
+        (23, False, False),  # OutRun
+    ],
+)
+def test_browser_3d_addons_follow_game_class(tmp_path, number, collision_tools, model_loader):
+    agent = GameAgent(
+        model="stub", out_path=tmp_path / "game.html", memory_root=PROJECT_ROOT / "memory",
+    )
+    entry = get_prompt(number)
+    block, hits = agent._retrieve_opening_book_block(effective_prompt(entry), char_budget=3000)
+
+    assert hits[0]["id"] == entry["expect"]["outline"]
+    assert ("Octree" in block) == collision_tools
+    assert ("Capsule" in block) == collision_tools
+    assert ("GLTFLoader" in block) == model_loader
+    if entry["expect"]["outline"] == "outline-3d-first-person":
+        assert "W moves along view heading" in block
+
+
+@pytest.mark.parametrize("mode", ["_p800_mode", "_simulator_mode", "_jmr_png_mode"])
+def test_hardware_prompt_skips_browser_3d_addons(tmp_path, mode):
+    agent = GameAgent(
+        model="stub", out_path=tmp_path / "game.html", memory_root=PROJECT_ROOT / "memory",
+    )
+    setattr(agent, mode, True)
+    # Even if the goal contains browser wording, target selection gates the tools.
+    block, hits = agent._retrieve_opening_book_block(effective_prompt(get_prompt(65)), char_budget=3000)
+
+    assert hits[0]["id"] == "outline-3d-first-person"
+    assert "W moves along view heading" in block
+    assert not any(tool in block for tool in ("Octree", "Capsule", "GLTFLoader"))
 
 
 @pytest.fixture
@@ -311,3 +354,58 @@ def test_continuation_feedback_in_playbook_query(tmp_path: Path) -> None:
     fb_evs = [e for e in events if e.get("kind") == "playbook_retrieved"]
     assert fb_evs
     assert fb_evs[-1].get("feedback_in_query") is True
+
+
+def test_opening_book_repairs_incomplete_browser_runtime(tmp_path: Path) -> None:
+    from agent_memory import _THREE_RUNTIME
+
+    goal = "Build an original 3D first-person browser game with mouse look and WASD"
+    agent = _make_agent(tmp_path, goal)
+    runtime = tmp_path / "browser-libs" / _THREE_RUNTIME.name
+    runtime.parent.mkdir()
+    runtime.write_bytes(b"incomplete")
+
+    block, hits = agent._retrieve_opening_book_block(goal, stage="plan")
+
+    assert hits[0]["id"] == "outline-3d-first-person"
+    assert f"./browser-libs/{runtime.name}" in block
+    assert runtime.read_bytes() == _THREE_RUNTIME.read_bytes()
+
+
+def test_browser_runtime_copy_failure_preserves_opening_book(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent_memory
+
+    goal = "Build an original 3D first-person browser game with mouse look and WASD"
+    agent = _make_agent(tmp_path, goal)
+    events = []
+    monkeypatch.setattr(agent, "_trace", events.append)
+
+    def fail_copy(source, destination):
+        destination.write(b"incomplete")
+        raise OSError("test copy failure")
+
+    monkeypatch.setattr(agent_memory, "copyfileobj", fail_copy)
+    block, hits = agent._retrieve_opening_book_block(goal, stage="plan")
+
+    assert hits[0]["id"] == "outline-3d-first-person"
+    assert "Three.js is supplied at" not in block
+    assert not list((tmp_path / "browser-libs").iterdir())
+    assert any(event["kind"] == "browser_runtime_stage_error" for event in events)
+
+
+def test_explicit_local_three_requirement_distinguishes_canvas_and_local_bundle(tmp_path: Path) -> None:
+    from tools import missing_browser_runtime
+
+    goal = "Build a 3D first-person browser shooter using the local Three.js helper."
+    agent = _make_agent(tmp_path, goal)
+    agent._retrieve_opening_book_block(goal, stage="plan")
+    expected = agent._required_browser_runtime
+
+    assert expected == "./browser-libs/three-game-r160.min.js"
+    assert missing_browser_runtime("<canvas></canvas>", expected)
+    assert missing_browser_runtime(
+        '<script src="https://example.invalid/browser-libs/three-game-r160.min.js"></script>', expected,
+    )
+    assert not missing_browser_runtime(f'<script src="{expected}"></script>', expected)

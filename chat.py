@@ -3994,8 +3994,9 @@ class CodingBoxApp(App):
 
     def _cmd_list_models(self) -> None:
         listing = self._refresh_listing()
-        ollama_installed, ollama_loaded = backend_mod.list_ollama_inventory()
-        mlx_downloaded, mlx_active = backend_mod.list_mlx_inventory()
+        _, ollama_loaded = backend_mod.list_ollama_inventory()
+        _, mlx_active = backend_mod.list_mlx_inventory()
+        running_cluster_models = {info.model for info in backend_mod.running_mlx_cluster_models()}
 
         if not listing:
             self._log_error(
@@ -4015,7 +4016,7 @@ class CodingBoxApp(App):
             omlx_loaded = []
         self._log(
             "[dim]  [O]llama / [M]LX / [V]LLM / open[X]AI / [C]laude  ·  "
-            "* = loaded now (Ollama / oMLX / in-process MLX)  ·  ← active = bound to this session  ·  "
+            "* = loaded now, including two-Mac servers  ·  ← active = bound to this session  ·  "
             "← staged = next /new  ·  "
             "[magenta]VLM[/magenta] = can read screenshots (vision-language) · "
             "[dim]text[/dim] = text-only[/dim]"
@@ -4031,15 +4032,14 @@ class CodingBoxApp(App):
                 loaded = "*" if name in ollama_loaded else " "
             elif b == "mlx":
                 tag = "M"
-                loaded = (
-                    "*"
-                    if backend_mod.mlx_name_is_resident(
+                loaded = "*" if (
+                    name in running_cluster_models
+                    or backend_mod.mlx_name_is_resident(
                         name,
                         in_process_active=mlx_active,
                         omlx_loaded=omlx_loaded,
                     )
-                    else " "
-                )
+                ) else " "
             elif b == "vllm":
                 tag, loaded = "V", "*"
             elif b == "openai":
@@ -4108,6 +4108,10 @@ class CodingBoxApp(App):
                 badge = " [magenta]\\[VLM][/magenta]"
             else:
                 badge = " [dim]\\[text][/dim]"
+            if b == "mlx" and backend_mod.mlx_cluster_endpoint(name):
+                badge += " [cyan]\\[Two Macs · Thunderbolt][/cyan]"
+            elif b == "mlx" and backend_mod.requires_omlx_server(name):
+                badge += " [dim]\\[Single Mac][/dim]"
 
             self._log(
                 f"  [{i:>2}] [b]{tag}[/b] {loaded} {_esc(display)}"
@@ -5236,15 +5240,11 @@ class CodingBoxApp(App):
             )
             for g in games:
                 mark = ""
-                if getattr(self, "_jmr_png_mode", False) and str(
-                    g.get("prompt_640") or ""
-                ).strip():
-                    mark = " (640png)"
-                elif (
-                    self._simulator_mode
-                    and str(g.get("prompt_640") or "").strip()
-                ):
-                    mark = " (640)"
+                if not g.get("browser_only") and str(g.get("prompt_640") or "").strip():
+                    if getattr(self, "_jmr_png_mode", False):
+                        mark = " (640png)"
+                    elif self._simulator_mode:
+                        mark = " (640)"
                 self._log(f"  [cyan]{g['n']:>2}[/cyan]  {_esc(g['title'])}{mark}")
             self._log_info(
                 f"e.g. [b]/games 1[/b] loads prompt #1 into the input — "
@@ -5284,6 +5284,9 @@ class CodingBoxApp(App):
             jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
             p800_mode=bool(getattr(self, "_p800_mode", False)),
         )
+        if not goal_text:
+            self._log_error(f"{_esc(match['title'])} has no prompt for this hardware mode.")
+            return
         try:
             inp = self.query_one("#user-input", Input)
             inp.value = goal_text
@@ -6097,15 +6100,6 @@ class CodingBoxApp(App):
                 source="/model staged (sticky)",
                 endpoint=backend_mod.ollama_endpoint_url(1),
             )
-        if self._session_model and self._session_backend_info:
-            prev = self._session_backend_info
-            return backend_mod.BackendInfo(
-                name=prev.name,
-                model=self._session_model,
-                source="previous session (sticky)",
-                endpoint=prev.endpoint,
-                context_length=prev.context_length,
-            )
         try:
             info = backend_mod.detect_backend(self._next_backend)
         except RuntimeError as e:
@@ -6144,9 +6138,6 @@ class CodingBoxApp(App):
             return False
         self._session_backend_info = info
         self._session_model = info.model
-        # Latch sticky /load like `_start_session` so a later /new reuses it.
-        self._next_backend = info.name
-        self._next_model = info.model
         self.title = f"{CHAT_APP_TITLE} — {info.name.upper()} · {info.model}"
         self._log_info(
             f"Using [b]{info.name.upper()}[/b] · [b]{_esc(info.model)}[/b] "
@@ -7445,15 +7436,6 @@ class CodingBoxApp(App):
                 source="/model staged (sticky)",
                 endpoint=backend_mod.ollama_endpoint_url(1),
             )
-        elif self._session_model and self._session_backend_info:
-            prev = self._session_backend_info
-            info = backend_mod.BackendInfo(
-                name=prev.name,
-                model=self._session_model,
-                source="previous session (sticky)",
-                endpoint=prev.endpoint,
-                context_length=prev.context_length,
-            )
         else:
             try:
                 info = backend_mod.detect_backend(self._next_backend)
@@ -7513,9 +7495,6 @@ class CodingBoxApp(App):
         self._session_backend_info = info
         model_name = info.model
         self._session_model = model_name
-        # Latch for the next /new — keeps the backend+model unless /load clears it.
-        self._next_backend = info.name
-        self._next_model = info.model
 
         # Close Chromium BEFORE in-process MLX load. /new after GLM leaves
         # Playwright pipes in the fd table; mlx_vlm.load then raises

@@ -363,6 +363,19 @@ def test_24_strict_failure_classifier_cors():
     assert "file://-safe" in hint
 
 
+def test_24_strict_frame_check_ignores_only_browser_pointer_capture_denial():
+    denied = "UNCAUGHT: The root document of this element is not valid for pointer lock."
+    classify = tools._classify_strict_file_failure
+
+    assert classify([denied], [], {"raf_ran": True}) == ("", "", "")
+    assert classify([denied], [], {"raf_ran": False})[0] == "render_loop_missing"
+    kind, summary, _ = classify(
+        [denied, "UNCAUGHT: TypeError: renderer is undefined"], [], {"raf_ran": True},
+    )
+    assert kind == "render_loop_missing"
+    assert "renderer is undefined" in summary
+
+
 def test_24_format_renders_strict_runtime_summary():
     r = _stub_report()
     r["strict_file_runtime"] = {

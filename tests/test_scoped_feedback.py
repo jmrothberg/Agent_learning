@@ -751,3 +751,11 @@ def test_media_directive_allows_missing_sprite_plus_loader_patch(tmp_path: Path)
     assert "animation/image is MISSING" in rendered
     assert "ONE small" in rendered
     assert "asset loader/list" in rendered
+
+
+def test_reopening_to_check_art_does_not_require_a_save_probe():
+    from agent_feedback import _scoped_probe_keywords
+
+    feedback = "I still see the old rifle when I reopen the game. Put the flash at the visible muzzle."
+    assert _scoped_probe_keywords(feedback) == ["muzzle"]
+    assert _scoped_probe_keywords("Keep my checkpoint when I reopen the game") == ["save"]

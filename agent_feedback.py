@@ -170,11 +170,9 @@ def _feedback_vocab(category: str, base: tuple[str, ...]) -> tuple[str, ...]:
 # route to a ONE-PATCH behavior fix path (not media-only regen). Added for
 # Mortal Kombat trace where "turn around / facing / CPU behavior" got
 # misrouted into art regeneration.
-_SAVE_SCOPE_RE = re.compile(
-    r"\b(?:reopen(?:s|ed|ing)?|reload(?:s|ed|ing)?|"
-    r"persist(?:s|ed|ing|ence)?|sav(?:e[ds]?|ing))\b",
-    re.I,
-)
+_SAVE_SCOPE_RE = re.compile(r"\b(?:persist(?:s|ed|ing|ence)?|sav(?:e[ds]?|ing))\b", re.I)
+_REOPEN_RE = re.compile(r"\b(?:reopen|reload)(?:s|ed|ing)?\b", re.I)
+_PERSISTED_STATE_RE = re.compile(r"\b(?:progress|score|checkpoint|inventory|settings|savegame)s?\b", re.I)
 _SCOPED_BEHAVIOR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bturn(?:\s*-\s*|\s+)around\b", re.I),
     re.compile(r"\bfac(?:e|es|ing)\b", re.I),
@@ -1000,6 +998,8 @@ def _scoped_probe_keywords(text: str, limit: int = 3) -> list[str]:
         "save",
         "crash",
         "roll",
+        "muzzle",
+        "crosshair",
         "fire",
         "dodge",
         "wave",
@@ -1012,7 +1012,9 @@ def _scoped_probe_keywords(text: str, limit: int = 3) -> list[str]:
     out: list[str] = []
     for key in ordered:
         if key == "save":
-            match = _SAVE_SCOPE_RE.search(lo)
+            match = _SAVE_SCOPE_RE.search(lo) or (
+                _REOPEN_RE.search(lo) and _PERSISTED_STATE_RE.search(lo)
+            )
         else:
             match = re.search(rf"\b{re.escape(key)}(?:s|es|ed|ing)?\b", lo)
         if match:

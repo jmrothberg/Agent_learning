@@ -66,6 +66,8 @@ For the test command and game-writing guide, see the [P800 runtime README](p800_
 
 Choose **GLM-5.3-MLX-8bit** or **DeepSeek-V4.1-Flash-1017-Lossless** from the same picker. The main Mac runs chat and Chromium and starts the worker over SSH. Both Macs calculate each response together over Thunderbolt RDMA, using the weights already on each Mac. The first request can take longer while they load. GLM uses two direct links. Lossless DeepSeek uses one for inference. Local single-Mac models use the same picker.
 
+`/list` marks a running model with `*` and labels the two-Mac entries **Two Macs · Thunderbolt**. A new build with no model selected uses the running two-Mac model if one is available. A model you pick explicitly stays selected across builds.
+
 The [two-Mac guide](scripts/GLM_CLUSTER.md) explains the cable settings, private local configuration, startup, and how to shut it off or reset it.
 
 ## Repository map

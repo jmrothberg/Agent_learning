@@ -15,9 +15,11 @@ IGNORED = {"eval_seed_edits", "traces", "goals", "game-memory"}
 GENERIC_TITLES = {"game", "html game", "untitled", "game prototype"}
 
 
-def game_title(path: Path) -> str:
+def game_title(path: Path, catalog_titles: dict[Path, str] | None = None) -> str:
+    if catalog_titles and path.parent in catalog_titles:
+        return catalog_titles[path.parent]
     if path.parent.name == "3d-corridor":
-        return "Observatory Scanner"
+        return "Quake — Target Practice"
     source = path.read_text(encoding="utf-8", errors="replace")
     match = re.search(r"<title[^>]*>(.*?)</title>", source, re.IGNORECASE | re.DOTALL)
     if match:
@@ -69,7 +71,20 @@ def catalog_build_verified(path: Path) -> bool:
     return False
 
 
+def catalog_titles_by_folder() -> dict[Path, str]:
+    rows = (ROOT / "memory" / "prompt_library.jsonl").read_text(encoding="utf-8").splitlines()
+    titles = {row["n"]: row["title"] for row in map(json.loads, rows) if "n" in row}
+    by_folder = {}
+    for manifest in GAMES.glob("catalog-overnight-*/jobs.json"):
+        for job in json.loads(manifest.read_text(encoding="utf-8")):
+            source = re.fullmatch(r"prompt catalog #(\d+)", job.get("source", ""))
+            if source and (title := titles.get(int(source[1]))):
+                by_folder[manifest.parent / job["name"]] = title
+    return by_folder
+
+
 def accepted_games() -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
+    catalog_titles = catalog_titles_by_folder()
     newest: dict[tuple[str, ...], Path] = {}
     for path in GAMES.rglob("*.best.html"):
         relative = path.relative_to(GAMES)
@@ -91,21 +106,21 @@ def accepted_games() -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
     for key, path in newest.items():
         if len(key) < 2 or not (key[0] == RECENT or key[0].startswith("catalog-overnight-")):
             continue
-        slug = "observatory-scanner" if key[1] == "3d-corridor" else key[1]
+        slug = "quake-65" if key[1] == "3d-corridor" else key[1]
         older = latest_catalog.get(slug)
         if older is None or path.stat().st_mtime_ns > older.stat().st_mtime_ns:
             latest_catalog[slug] = path
 
-    recent = [(game_title(path), path) for path in latest_catalog.values()]
+    recent = [(game_title(path, catalog_titles), path) for path in latest_catalog.values()]
     earlier = []
     for key, path in newest.items():
         if key[0] == RECENT or key[0].startswith("catalog-overnight-"):
             continue
         if key[0] in OLDER_BATCHES and len(key) > 1:
-            slug = "observatory-scanner" if key[1] == "3d-corridor" else key[1]
+            slug = "quake-65" if key[1] == "3d-corridor" else key[1]
             if slug in latest_catalog:
                 continue
-        earlier.append((game_title(path), path))
+        earlier.append((game_title(path, catalog_titles), path))
     return recent, earlier
 
 

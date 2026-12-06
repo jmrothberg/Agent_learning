@@ -54,6 +54,22 @@ def test_sprite_draw_wiring_passes_when_sprite_called(tmp_path: Path) -> None:
     assert not any("SPRITE_DRAW_WIRING" in e for e in rep.get("errors") or [])
 
 
+def test_sprite_draw_wiring_defers_three_with_canvas_hud_to_browser(tmp_path: Path) -> None:
+    assets = tmp_path / "game_assets"
+    assets.mkdir()
+    for i in range(4):
+        (assets / f"tex_{i}.png").write_bytes(b"fake")
+    html = _minimal_html(
+        "const renderer = new THREE.WebGLRenderer();"
+        "const frame = () => {"
+        "ctx.fillRect(0,0,20,20);ctx.fillRect(0,0,5,5);ctx.fillRect(5,5,3,3);"
+        "renderer.render(scene, camera);requestAnimationFrame(frame);"
+        "};requestAnimationFrame(frame);"
+    )
+    report = run_micro_probes(html, out_path=tmp_path / "game.html")
+    assert not any("SPRITE_DRAW_WIRING" in error for error in report["errors"])
+
+
 def test_sprite_draw_wiring_passes_jmr_drawimage_with_fillrects(
     tmp_path: Path,
 ) -> None:

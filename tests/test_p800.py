@@ -271,7 +271,26 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     plan = next(e.text for e in events if e.kind == "plan")
     assert "Maze and controls" in plan and "yellow hero" in plan
     assert "ArrowLeft" in plan and "missing a playable control check" in current[3][1]["content"]
-    assert "original Pac-Man arcade artwork" in current[2][1]["content"]
+    assert get_prompt(4)["p800_art_reference"] in current[2][1]["content"]
+
+
+def test_p800_reports_a_disconnected_planner_without_crashing(tmp_path):
+    class Backend:
+        info = SimpleNamespace(name="mlx", model="fixture", endpoint="http://127.0.0.1:8000")
+
+        async def stream_chat(self, messages, **kwargs):
+            return SimpleNamespace(crashed=True, error_message="Server disconnected without a response.")
+
+    async def run():
+        agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "MAZE.html")
+        agent._p800_mode = True
+        return [event async for event in agent.run("Make a maze game")]
+
+    events = asyncio.run(run())
+    assert events[-1].kind == "error"
+    assert "Server disconnected" in events[-1].text
+    assert events[-2].kind == "activity" and events[-2].text == "idle"
+    assert not (tmp_path / "MAZE.html").exists()
 
 
 def test_p800_partial_model_edits_can_be_reanchored_as_one_transaction():
@@ -376,3 +395,61 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     (review / "review.json").write_text("{}")
     batch.batch_command("feedback 4 The ghosts stop after I lose a life.", games, "", folder)
     assert (review / "reply.txt").read_text() == "The ghosts stop after I lose a life."
+
+
+@pytest.mark.parametrize("source", [
+    '<script src="./browser-libs/three-game-r160.min.js"></script>',
+    '<script>const renderer = new THREE.WebGLRenderer();</script>',
+    '<script>canvas.getContext("webgl2");</script>',
+])
+def test_native_validation_rejects_browser_renderer_before_compile(tmp_path, source):
+    from p800 import validate
+
+    html = tmp_path / "game.html"
+    html.write_text(source)
+    with pytest.raises(ValueError, match="native Canvas 2D"):
+        asyncio.run(validate(html, "GAME", [], tmp_path))
+
+
+def test_native_canvas_check_allows_2d_and_ignores_comments():
+    from tools import native_canvas_runtime_error
+
+    html = """<!-- <script src="test.js"></script> -->
+    <script>
+    // canvas.getContext("webgl");
+    canvas.getContext("2d");
+    </script>"""
+    assert not native_canvas_runtime_error(html)
+
+
+def test_opaque_tiling_material_can_pack_without_exempting_foreground(tmp_path):
+    from assets import is_repeating_surface
+    from p800_sprites import check_poses
+
+    path = tmp_path / "opaque.png"
+    Image.new("RGBA", (16, 16), (30, 40, 50, 255)).save(path)
+    floor = {"name": "stone_floor", "prompt": "seamless stone floor texture"}
+    pickup = {"name": "stone_pickup", "prompt": "stone pickup with repeating surface texture on a transparent background"}
+    assert is_repeating_surface(floor)
+    assert not is_repeating_surface(pickup)
+    errors = {}
+    assert check_poses(
+        {floor["name"]: path, pickup["name"]: path}, errors,
+        opaque_surfaces={floor["name"]},
+    ) == {floor["name"]: path}
+    assert "opaque backdrop" in errors[pickup["name"]]
+
+
+def test_native_probe_recovers_escaped_comparison_and_trailing_semicolon():
+    from p800 import check_probe
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if expression == "state.yaw":
+                return 0
+            assert expression == "before => (state.yaw > before)"
+            assert args == (0,)
+            return True
+
+    probe = {"before": "state.yaw;", "expr": "state.yaw &gt; before;"}
+    assert asyncio.run(check_probe(None, Realm(), probe)) is True

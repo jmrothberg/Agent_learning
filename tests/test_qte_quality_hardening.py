@@ -41,31 +41,18 @@ def test_dragons_lair_prompt_requires_generated_media_wiring():
     prompt = rec["prompt"]
     assert rec["expect"]["visual_recipe"] == "canvas-cutscene-qte"
     assert rec["expect"]["outline"] == "outline-cutscene-qte"
-    # Visual-first; 8-scene arcade list is a default template, goal can override count/style.
-    assert "VISUAL RULE" in prompt
-    assert "USER GOAL WINS" in prompt
-    assert "DEFAULT 8-SCENE TEMPLATE" in prompt
-    assert "10 scenes" in prompt  # explicit flexibility example for the model
-    assert "cartoon" in prompt.lower()
-    assert "bg_drawbridge" in prompt and "bg_dragons_lair" in prompt
     for term in (
-        "drawImage(bg",
-        "0-index state.scene",
-        "onended/onerror",
-        "requestAnimationFrame(frame) immediately",
-        "pipeline runs up front",
-        "<assets>",
-        "<sounds>",
-        "<videos>",
-        "SCENES array",
-        "bg_*",
-        "knight_*",
-        "key_*",
+        "eight playable peril scenes",
+        "a moving hazard",
+        "a fair reaction window",
+        "duck",
+        "jump",
+        "dodge",
+        "sword",
+        "opening, defeat and victory cutscene videos",
+        "Keep the game playable if a video is unavailable",
     ):
         assert term in prompt, f"missing {term!r}"
-    assert ("cutscene videos" in prompt or "I2V videos" in prompt) and "intro" in prompt and "victory" in prompt
-    assert "18 video" not in prompt
-    assert "hazardPath:{from:{x,y}" not in prompt
 
 
 def test_dragons_lair_outline_lists_eight_canonical_scenes():

@@ -79,8 +79,8 @@ def batch_command(arg, games, endpoint, folder=None):
             raise ValueError("Use --parallel followed by a positive number.")
         parallel = int(words[index + 1])
         del words[index:index + 2]
-    rows = load_prompt_library()
-    available = {row["n"] for row in rows}
+    catalog = {row["n"]: row for row in load_prompt_library()}
+    rows = [row for row in catalog.values() if not row.get("browser_only")]
     if words == ["all"]:
         ids = [row["n"] for row in rows]
     elif words == ["missing"]:
@@ -89,8 +89,10 @@ def batch_command(arg, games, endpoint, folder=None):
             return "Every listed game already has FPGA files.", folder
     elif words and all(word.isdigit() for word in words):
         ids = list(dict.fromkeys(map(int, words)))
-        if set(ids) - available:
+        if set(ids) - catalog.keys():
             raise ValueError("Unknown game number. Use /games to see the list.")
+        if unsupported := [catalog[n]["title"] for n in ids if catalog[n].get("browser_only")]:
+            raise ValueError(f"Browser-only games: {', '.join(unsupported)}")
     else:
         raise ValueError(USAGE)
     output = new_run(games, "batch")

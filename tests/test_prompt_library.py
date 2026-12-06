@@ -15,6 +15,9 @@ def test_p800_picker_uses_native_prompts():
 
     for row in load_prompt_library(_SHIPPED):
         prompt = effective_prompt(row, p800_mode=True)
+        if row.get("browser_only") and not row.get("prompt_800"):
+            assert not prompt
+            continue
         if "p800_art_reference" not in row:
             assert prompt.startswith(row["prompt"].strip())
         else:
@@ -26,7 +29,7 @@ def test_p800_picker_uses_native_prompts():
         assert "Game class:" not in effective_prompt(row)
         assert "<done/>" not in prompt
         if row["name"] == "asteroids":
-            assert "Math.random()" in prompt
+            assert "65 and 100 percent" in prompt
 
 _REPO = Path(__file__).parent.parent
 _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
@@ -34,7 +37,7 @@ _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
 
 def test_shipped_library_loads_and_is_numbered_contiguously():
     games = load_prompt_library(_SHIPPED)
-    assert len(games) == 65
+    assert len(games) == 66
     # Numbered 1..N with no gaps, sorted.
     assert [g["n"] for g in games] == list(range(1, len(games) + 1))
 
@@ -43,7 +46,7 @@ def test_showcase_genres_present():
     """Beyond the arcade classics, the library must cover the genres the
     agent has dedicated recipes+outlines+skeletons for (2026-05-31 audit)."""
     names = {g["name"] for g in load_prompt_library(_SHIPPED)}
-    for genre in ("doom", "minecraft", "outrun", "chess", "zelda", "monkey-island"):
+    for genre in ("doom", "quake", "minecraft", "outrun", "chess", "zelda", "monkey-island"):
         assert genre in names, f"missing showcase genre: {genre}"
     assert "dragons-lair" in names
     for vector_game in ("battlezone", "star-wars"):
@@ -105,6 +108,8 @@ def test_every_entry_has_prompt_640_for_simulator():
     from prompt_library import effective_prompt
 
     for g in load_prompt_library(_SHIPPED):
+        if g.get("browser_only"):
+            continue
         p640 = g.get("prompt_640")
         assert isinstance(p640, str) and len(p640) > 40, g["name"]
         assert "TARGET=/640" in p640 or "pixel" in p640.lower(), g["name"]
@@ -142,6 +147,9 @@ def test_640png_uses_jmr_prompt_not_media_threejs():
     assert "target=/640png" in mc
     for g in load_prompt_library(_SHIPPED):
         out = effective_prompt(g, jmr_png_mode=True)
+        if g.get("browser_only"):
+            assert not out
+            continue
         assert "TARGET=/640png" in out, g["name"]
         assert "using three.js from CDN" not in out, g["name"]
     # Vector-stroke class: /640png must not demand PNG sheets or "columns"
@@ -207,14 +215,11 @@ def test_prompts_use_direct_openers_no_style_hedging():
     """The menu sends a direct build request for each target."""
     hedging_tokens = ("should", "try to", "strongly prefer")
     for g in load_prompt_library(_SHIPPED):
-        for key in ("prompt", "prompt_640"):
-            head = g[key][:120].lower()
-            assert "inspired" not in head, (g["name"], key)
-            assert not head.startswith(("build a original ", "build an original ")), (g["name"], key)
+        for key in ("prompt", "prompt_640", "prompt_800"):
+            text = g.get(key, "").lower()
+            assert "inspired" not in text and "-style" not in text, (g["name"], key)
         prompt = g["prompt"]
-        assert prompt.startswith(("Build a ", "Build an ")), (
-            f"#{g['n']} {g['name']}: prompt must start with 'Build a/an'"
-        )
+        assert prompt.startswith(("Build ", "Make ")), g["name"]
         first_sentence = prompt.split(".")[0]
         low_first = first_sentence.lower()
         assert "-style" not in low_first, (
@@ -279,3 +284,19 @@ def test_maze_prompt_has_reachable_pickups_and_one_home_door():
         reached.update(more)
         pending.extend(more)
     assert reached == corridors
+
+
+def test_quake_uses_explicit_p800_prompt_without_browser_dependencies():
+    from prompt_library import effective_prompt
+
+    quake = get_prompt(66, _SHIPPED)
+    assert quake["title"] == "Quake"
+    goal = effective_prompt(quake, p800_mode=True)
+    assert goal.startswith(quake["prompt_800"])
+    assert "Artwork method: generated PNGs." in goal
+    assert "Game class: 3d-first-person." in goal
+    assert "800×600 canvas" in goal
+    assert "local Three.js helper" not in goal
+    assert not effective_prompt(quake, jmr_png_mode=True)
+    assert not effective_prompt(quake, simulator_mode=True)
+    assert effective_prompt(quake) == quake["prompt"]

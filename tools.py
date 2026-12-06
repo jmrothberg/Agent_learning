@@ -1723,7 +1723,15 @@ def _classify_strict_file_failure(
     canvas_info: dict[str, Any] | None,
 ) -> tuple[str, str, str]:
     """Map strict-file failures to one concise class + one concise fix hint."""
-    merged = [*(page_errors or []), *(console_errors or [])]
+    # Stock headless Chromium can deny pointer capture after clicking the
+    # start button even while the game renders and keyboard input works.
+    # Keep genuine frame and input checks independent of this browser denial.
+    capture_denied = "the root document of this element is not valid for pointer lock"
+    page_errors = [
+        message for message in (page_errors or [])
+        if capture_denied not in message.lower()
+    ]
+    merged = [*page_errors, *(console_errors or [])]
     low = "\n".join(merged).lower()
     first = (merged[0] if merged else "").strip()
     cors_markers = ("securityerror", "cross-origin", "blocked by cors")
@@ -3123,6 +3131,33 @@ def _jmr_target_errors(html: str, canvas: dict | None, *, png: bool) -> list[str
     return errors
 
 
+def native_canvas_runtime_error(html: str) -> str:
+    """Reject browser-renderer dependencies before compiling native builds."""
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    for attrs, body in _SCRIPT_BLOCK_RE.findall(html):
+        if re.search(r"(?:^|\s)src\s*=", attrs, re.I):
+            return "Use inline native Canvas 2D drawing. External scripts are unavailable on /800png."
+        code = _JS_NOISE_RE.sub(lambda match: match[0] if match.group("string") else " ", body)
+        if re.search(r"\b(?:THREE\s*\.|WebGLRenderer\b)", _strip_js_noise(body)) or re.search(
+            r"""\bgetContext\s*\(\s*(['"])(?:experimental-)?webgl2?\1""", code, re.I,
+        ):
+            return "Use native Canvas 2D drawing. Three.js and WebGL are unavailable on /800png."
+    return ""
+
+
+def missing_browser_runtime(html: str, expected: str) -> str:
+    """Return the preflight error for a missing required local script."""
+    if not expected:
+        return ""
+    for attrs, _ in _SCRIPT_BLOCK_RE.findall(html):
+        match = re.search(r"""(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))""", attrs, re.I)
+        if match:
+            src = next(group for group in match.groups() if group is not None)
+            if src.removeprefix("./") == expected.removeprefix("./"):
+                return ""
+    return f"LOCAL_BROWSER_RUNTIME_MISSING: Load the supplied script {expected} before rendering."
+
+
 def run_micro_probes(
     html: str, out_path: "Path | None" = None
 ) -> dict[str, Any]:
@@ -3549,6 +3584,13 @@ def _check_sprite_draw_wiring(
                 "calls ctx.drawImage. Wire entities with img.src='jmr:spr:N' + "
                 "drawImage — fillRect alone is not enough."
             ]
+        return []
+    # In a Three.js scene, Canvas2D rectangles may belong only to a minimap
+    # or HUD. The browser checks the rendered scene and asset loads directly.
+    code = _strip_js_noise(body)
+    if re.search(r"\bnew\s+THREE\.WebGLRenderer\s*\(", code) and re.search(
+        r"\.render\s*\(", code,
+    ):
         return []
     if fill_n >= 3 and sprite_calls <= 1 and draw_n <= max(1, fill_n // 4):
         return [
@@ -5036,6 +5078,11 @@ class LiveBrowser:
                 opening_probe = checks_opening(p)
                 if opening_probe:
                     await self._page.goto(file_url, wait_until="load", timeout=10_000)
+                    # Keycaps often render as separate text nodes: "W A S D".
+                    # Respect the opening-screen assertion without requiring
+                    # the game to restyle its controls to suit a probe.
+                    if "innerText" in pexpr:
+                        pexpr = pexpr.replace("/WASD/i", r"/\bW\s*A\s*S\s*D\b/i")
                 elif restore_play_after_opening:
                     await self._page.goto(file_url, wait_until="load", timeout=10_000)
                     report_intro_dismissed = await self._dismiss_probe_intro() or report_intro_dismissed

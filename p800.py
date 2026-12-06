@@ -1,6 +1,7 @@
 """Agent_learning target for the single KU5P and its native Chrome player."""
 
 import asyncio
+from html import unescape
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import tempfile
 
 from assets import (
     generate_assets,
+    is_repeating_surface,
     jmr_atlas_layout,
     jmr_title_stem,
     materialize_jmr_png_sheets,
@@ -30,6 +32,10 @@ def preview_path(source):
 
 class GameplayFault(ValueError):
     """The running program itself stopped during a player action."""
+
+
+class P800ModelStreamError(RuntimeError):
+    """The model connection failed while handling a P800 turn."""
 
 
 class UnmatchedModelEdits(ValueError):
@@ -142,11 +148,16 @@ async def run_probe(page, game, expr):
 
 
 async def check_probe(page, game, probe, evidence=None):
+    from tools import _normalize_probe_expr
+
     if probe.get("input_error"):
         raise ValueError(probe["input_error"])
+    # Planning replies sometimes encode comparison operators as HTML entities
+    # inside JSON. Restore the expression before wrapping it in JavaScript.
+    expr = _normalize_probe_expr(unescape(probe["expr"]))
     if probe.get("wait_until"):
-        await game.wait_for_function(probe["wait_until"])
-    before = await game.evaluate(probe["before"]) if "before" in probe else None
+        await game.wait_for_function(_normalize_probe_expr(unescape(probe["wait_until"])))
+    before = await game.evaluate(_normalize_probe_expr(unescape(probe["before"]))) if "before" in probe else None
     if evidence is not None and "before" in probe:
         evidence["before_value"] = before
     if "click" in probe or "drag" in probe:
@@ -192,8 +203,8 @@ async def check_probe(page, game, probe, evidence=None):
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", probe["wait_frames"])
         if "before" in probe:
-            return await game.evaluate("before => (" + probe["expr"] + ")", before)
-        return await run_probe(page, game, probe["expr"])
+            return await game.evaluate("before => (" + expr + ")", before)
+        return await run_probe(page, game, expr)
     finally:
         if held is not None:
             await page.keyboard.up(held)
@@ -305,6 +316,11 @@ def named_array_locations(html, length):
 
 async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, public_folder=None):
     """Open the portable game on startup. Run gameplay probes in a separate browser."""
+    from tools import native_canvas_runtime_error
+
+    runtime_error = native_canvas_runtime_error(source.read_text(encoding="utf-8"))
+    if runtime_error:
+        raise ValueError(runtime_error)
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         preview = Path(tmp) / "preview.html"
         export = Path(tmp) / "for_storage"
@@ -463,14 +479,18 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 if retry_empty_build:
                     raise ValueError("The model returned no visible code.")
             return text
+        options = {"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}
+        if stage in ("p800_plan", "p800_plan_retry") and (limit := agent._plan_stage_max_tokens()):
+            options["max_tokens"] = limit
         response = await backend.stream_chat(
-            messages, options={"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}, cancel_event=stop,
+            messages, options=options, cancel_event=stop,
             on_token=token_callback if stream else None,
         )
         if stop.is_set():
             raise asyncio.CancelledError
-        if getattr(response, "crashed", False) or getattr(response, "stalled", False):
-            raise RuntimeError(getattr(response, "error_message", None) or "P800 model stream stopped.")
+        if (getattr(response, "connection_failed", False) or getattr(response, "crashed", False)
+                or getattr(response, "stalled", False)):
+            raise P800ModelStreamError(getattr(response, "error_message", None) or "P800 model stream stopped.")
         agent._trace({
             "kind": "assistant_reply", "stage": stage, "content": response.text,
             "completion_tokens": getattr(response, "completion_tokens", None),
@@ -589,8 +609,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         return
     specs = parse_assets_block(plan, max_assets="all")
     specs = [spec for spec in specs if spec["name"] not in sheets]
+    opaque_surfaces = {spec["name"] for spec in specs if is_repeating_surface(spec)}
     for spec in specs:
-        if not spec["name"].startswith("bg_"):
+        if not spec["name"].startswith("bg_") and spec["name"] not in opaque_surfaces:
             spec["prompt"] += ". Isolated cutout sprite with clear padding around the silhouette, no frame, panel, grid, or shadow on the background."
         if art_reference:
             spec["art_reference"] = art_reference
@@ -603,7 +624,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         render_errors = {}
         poses = await asyncio.to_thread(generate_assets, specs, path.parent / "p800_poses", errors=render_errors)
         rejected = set(poses)
-        poses = await asyncio.to_thread(check_poses, poses, render_errors)
+        poses = await asyncio.to_thread(check_poses, poses, render_errors, opaque_surfaces=opaque_surfaces)
         rejected.difference_update(poses)
         missing_poses = [spec for spec in specs if spec["name"] not in poses]
         if missing_poses:
@@ -617,7 +638,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                            if spec["name"] in rejected else spec for spec in retry_specs]
             recovered = await asyncio.to_thread(generate_assets, retry_specs, path.parent / "p800_poses",
                                                 errors=render_errors)
-            poses.update(await asyncio.to_thread(check_poses, recovered, render_errors))
+            poses.update(await asyncio.to_thread(check_poses, recovered, render_errors, opaque_surfaces=opaque_surfaces))
             poses = {spec["name"]: poses[spec["name"]] for spec in specs if spec["name"] in poses}
         # A continuation keeps the indices of every previously published sheet.
         if sheets:

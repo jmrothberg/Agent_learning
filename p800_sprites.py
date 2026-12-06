@@ -78,12 +78,12 @@ def prepare_pose(path, *, background=False):
             clean.save(tmp, format="PNG")
         os.replace(tmp.name, path)
 
-def check_poses(poses, errors):
+def check_poses(poses, errors, *, opaque_surfaces=()):
     """Return the sprites that can be packed and describe each rejected pose."""
     valid = {}
     for name, path in poses.items():
         try:
-            prepare_pose(path, background=name.startswith("bg_"))
+            prepare_pose(path, background=name.startswith("bg_") or name in opaque_surfaces)
             valid[name] = path
         except (OSError, ValueError) as error:
             errors[name] = str(error)

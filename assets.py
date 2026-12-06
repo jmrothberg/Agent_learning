@@ -2127,12 +2127,7 @@ def generate_assets(
         size = spec.get("size") or _parse_size(_default_size_for_prompt(prompt))
         from_image = spec.get("from_image")
         strength = spec.get("strength")
-        repeating_surface = (
-            not from_image
-            and re.search(r"\b(?:tileable|seamless|repeating|edge[- ]to[- ]edge)\b", prompt, re.I)
-            and re.search(r"\b(?:tile|texture|surface|material)\b", prompt, re.I)
-            and not re.search(r"\btransparent background\b", prompt, re.I)
-        )
+        repeating_surface = is_repeating_surface(spec)
         parent_prompt = (
             prompt_by_name.get(from_image)
             or prompt_by_name.get(_safe_filename(from_image))
@@ -2640,6 +2635,17 @@ def _ensure_sprite_bg_prompt(prompt: str, generator: Any) -> str:
     if "solid pure white" in low or "plain white background" in low:
         return p
     return f"{p}, {_FLUX2_BG_SUFFIX}" if p else _FLUX2_BG_SUFFIX
+
+
+def is_repeating_surface(spec: dict) -> bool:
+    """Identify an explicitly tileable texture rather than a sprite cutout."""
+    prompt = spec.get("prompt", "")
+    return (
+        not spec.get("from_image")
+        and bool(re.search(r"\b(?:tileable|seamless|repeating|edge[- ]to[- ]edge)\b", prompt, re.I))
+        and bool(re.search(r"\b(?:tile|texture|surface|material)\b", prompt, re.I))
+        and not re.search(r"\btransparent background\b", prompt, re.I)
+    )
 
 
 def _is_full_bleed_asset_name(name: str) -> bool:

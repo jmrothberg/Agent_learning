@@ -2203,6 +2203,10 @@ class MLXServerBackend(Backend):
         if self.info.name == "vllm" and managed_ada_model(self.info.model, self.info.endpoint):
             await asyncio.to_thread(prepare_ada_model)
         cluster = mlx_cluster_endpoint(self.info.model)
+        if not cluster and self.info.name == "mlx":
+            conflict = await asyncio.to_thread(_local_model_cluster_conflict, self.info.model, self.info.endpoint)
+            if conflict:
+                return StreamResult("", 0, 0.0, True, connection_failed=True, error_message=conflict)
         last: StreamResult | None = None
         # GLM-5.3 6-bit (~289GB) cannot share Metal with Qwen Flash-Next (~198GB).
         # Pinned models are not LRU-evicted; oMLX returns 507 instead
@@ -2337,9 +2341,13 @@ class MLXServerBackend(Backend):
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
             if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
                 body["enable_thinking"] = think_kw["enable_thinking"]
-                if stage == "plan" and body["enable_thinking"] and requested_think_level() in ("low", "medium"):
-                    # The short structured plan needs room to reach its tags.
-                    # Reserve that room without capping reasoning on the build.
+                if (
+                    stage in ("plan", "p800_plan", "p800_plan_retry", "p800_build", "p800_continue")
+                    and body["enable_thinking"]
+                    and requested_think_level() in ("low", "medium")
+                ):
+                    # Leave room for the structured plan or native source.
+                    # P800 has already planned separately before its build.
                     body["reasoning_budget_tokens"] = 1536
 
         started = time.monotonic()
@@ -4274,7 +4282,7 @@ def _try_omlx_already_loaded() -> BackendInfo | None:
 
 
 def _try_mlx() -> BackendInfo | None:
-    """Resolve MLX: explicit env, else oMLX resident, else first local folder."""
+    """Resolve MLX: explicit choice, running cluster, resident model, or disk."""
     env_model = (os.environ.get("MLX_MODEL") or "").strip()
     if _mlx_server_mode_requested() and not mlx_cluster_endpoint(env_model):
         return _try_mlx_server()
@@ -4282,6 +4290,8 @@ def _try_mlx() -> BackendInfo | None:
         return _mlx_backend_info_for_model(
             env_model, source=f"MLX_MODEL env: {env_model!r}",
         )
+    if running_clusters := running_mlx_cluster_models():
+        return running_clusters[0]
     resident = _try_omlx_already_loaded()
     if resident is not None:
         return resident
@@ -4290,6 +4300,8 @@ def _try_mlx() -> BackendInfo | None:
 
 def _try_mlx_in_process() -> BackendInfo | None:
     """Resolve which local MLX folder to use when nothing is already loaded."""
+    if MLXBackend._loaded_path:
+        return _mlx_backend_info_for_model(MLXBackend._loaded_path, source="MLX already loaded")
     local = list_local_mlx_models()
     chat_local = [p for p in local if _is_chat_capable_tag(p)]
     if len(chat_local) == 1:
@@ -4439,6 +4451,22 @@ def mlx_cluster_endpoint(model: str) -> str | None:
     return os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") or None
 
 
+def running_mlx_cluster_models() -> list[BackendInfo]:
+    """Return configured two-Mac models confirmed by their live servers."""
+    running = []
+    for prefix in _MLX_CLUSTER_PREFIXES:
+        model = os.environ.get(f"{prefix}_MODEL", "").strip()
+        endpoint = mlx_cluster_endpoint(model)
+        if not endpoint:
+            continue
+        payload = _http_get_json(endpoint + "/v1/models", timeout=0.5)
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        expected = mlx_server_api_model_id(model, endpoint)
+        if any(isinstance(row, dict) and row.get("id") == expected for row in (rows or [])):
+            running.append(BackendInfo("mlx", model, "two-Mac Thunderbolt server is running", endpoint))
+    return running
+
+
 class MLXClusterBusy(RuntimeError):
     """Another model currently needs the memory required by the cluster."""
 
@@ -4542,6 +4570,39 @@ def _make_room_for_mlx_cluster() -> None:
             total += int(current.get("model_memory_used", used)) - used
     if total > budget:
         raise MLXClusterBusy("GLM is queued until the active model work finishes.")
+
+
+def _local_model_cluster_conflict(model: str, endpoint: str) -> str | None:
+    """Apply the configured cluster memory budget before a single-Mac load."""
+    raw_budget = os.environ.get("MLX_CLUSTER_MAX_OTHER_MODEL_GIB", "").strip()
+    host, _ = _endpoint_host_port(endpoint)
+    if not model or not raw_budget.isdigit() or not _loopback_host(host) or mlx_cluster_endpoint(model):
+        return None
+
+    checkpoint = Path(model).expanduser()
+    if not checkpoint.is_absolute():
+        checkpoint = Path(_omlx_model_dir()) / omlx_api_model_id(model)
+    try:
+        weights = sum(path.stat().st_size for path in checkpoint.glob("*.safetensors"))
+    except OSError:
+        return None
+    gib = 1024**3
+    if weights <= int(raw_budget) * gib:
+        return None
+
+    for prefix in _MLX_CLUSTER_PREFIXES:
+        running_model = os.environ.get(f"{prefix}_MODEL", "").strip()
+        running_endpoint = mlx_cluster_endpoint(running_model)
+        if not running_endpoint:
+            continue
+        running_host, running_port = _endpoint_host_port(running_endpoint)
+        if _loopback_host(running_host) and running_port and _tcp_port_open(running_host, running_port):
+            return (
+                f"{omlx_api_model_id(model)} has {weights / gib:.0f} GiB of weights, above the "
+                f"{raw_budget} GiB allowance while the two-Mac model {running_model} is running. "
+                f"Select {running_model} for this build, or stop that server before loading the single-Mac model."
+            )
+    return None
 
 
 async def wait_for_mlx_cluster_server(
@@ -5633,6 +5694,9 @@ def ensure_omlx_server(
     """
     global _OMLX_ENDPOINT_OVERRIDE
     endpoint = omlx_default_endpoint()
+    conflict = _local_model_cluster_conflict(model or "", endpoint)
+    if conflict:
+        raise RuntimeError(conflict)
     try:
         changed = apply_omlx_speed_defaults()
     except OSError:
@@ -5952,7 +6016,8 @@ def list_mlx_inventory() -> tuple[list[str], str | None]:
             downloaded.append(active)
         return list(dict.fromkeys([*downloaded, *cluster_models])), active
 
-    active = MLXBackend._loaded_path or (os.environ.get("MLX_MODEL") or "").strip() or None
+    active = MLXBackend._loaded_path
+    configured = (os.environ.get("MLX_MODEL") or "").strip()
     local_paths = list_local_mlx_models()
 
     merged: list[str] = []
@@ -5972,6 +6037,8 @@ def list_mlx_inventory() -> tuple[list[str], str | None]:
         seen.add(base)
     if active and active not in seen and not _is_broken_glm53_6bit(active):
         merged.append(active)
+    if configured and configured not in seen and not _is_broken_glm53_6bit(configured):
+        merged.append(configured)
     return list(dict.fromkeys([*merged, *cluster_models])), active
 
 

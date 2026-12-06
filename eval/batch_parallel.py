@@ -81,9 +81,13 @@ def _load_goals(args) -> list[tuple[str, str]]:
     if not goals:
         return []
     out: list[tuple[str, str]] = []
+    used_labels: set[str] = set()
     for i, g in enumerate(goals, 1):
         slug = "".join(c if c.isalnum() else "_" for c in g.lower())[:32].strip("_")
         label = slug or f"job_{i:02d}"
+        while label in used_labels:
+            label = f"{label}_{i:02d}"
+        used_labels.add(label)
         out.append((label, g))
     return out
 
@@ -176,37 +180,30 @@ async def _run_job(
     out_path: Path | None,
     env: dict[str, str],
     job_timeout: float,
+    log_path: Path,
 ) -> JobResult:
     async with sem:
         t0 = time.monotonic()
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
         notes: list[str] = []
-        try:
-            stdout, _ = await asyncio.wait_for(
-                proc.communicate(), timeout=job_timeout,
+        with log_path.open("wb") as log:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, env=env, stdout=log, stderr=asyncio.subprocess.STDOUT,
             )
-            exit_code = proc.returncode or 0
-        except asyncio.TimeoutError:
-            proc.kill()
             try:
+                exit_code = await asyncio.wait_for(proc.wait(), timeout=job_timeout)
+            except asyncio.TimeoutError:
+                if proc.returncode is None:
+                    proc.kill()
                 await proc.wait()
-            except Exception:
-                pass
-            exit_code = 124
-            notes.append(
-                f"job_timeout: exceeded {job_timeout:.0f}s wall — subprocess killed"
-            )
-            stdout = b""
+                exit_code = 124
+                notes.append(f"job_timeout: exceeded {job_timeout:.0f}s wall — subprocess killed")
         dt = time.monotonic() - t0
-        if stdout:
-            tail = stdout.decode("utf-8", errors="replace").strip().splitlines()
-            if tail:
-                notes.append("last line: " + tail[-1][:200])
+        notes.append(f"log: {log_path}")
+        with log_path.open("rb") as log:
+            log.seek(max(0, log_path.stat().st_size - 4096))
+            tail = log.read().decode("utf-8", errors="replace").strip().splitlines()
+        if tail:
+            notes.append("last line: " + tail[-1][:200])
         return JobResult(
             label=label,
             goal=goal,
@@ -225,16 +222,25 @@ async def main_async(args) -> int:
         return 2
 
     # The Ada checkout has its own serving profile. The Mac uses MLX.
-    if sys.platform.startswith("linux"):
-        from dotenv import load_dotenv
-        load_dotenv(REPO_ROOT / ".env", override=False)
+    from dotenv import load_dotenv
+
+    load_dotenv(REPO_ROOT / ".env", override=False)
     if args.backend is None:
         ada = backend_mod.managed_ada_model("Qwen4-35B-A3B-FP8", backend_mod.vllm_endpoint_url())
         args.backend = "vllm" if ada else "mlx-server"
     endpoint_var = "VLLM_SERVER_URL" if args.backend == "vllm" else "MLX_SERVER_URL"
     default_url = (backend_mod.vllm_endpoint_url() if args.backend == "vllm"
                    else backend_mod._mlx_server_endpoint_url())
-    server_url = (args.server or default_url).rstrip("/")
+    cluster_url = None
+    if args.backend == "mlx-server" and not args.server:
+        if args.model:
+            cluster_url = backend_mod.mlx_cluster_endpoint(args.model)
+        elif not os.environ.get("MLX_SERVER_URL") and not os.environ.get("MLX_MODEL"):
+            running = backend_mod.running_mlx_cluster_models()
+            if len(running) == 1:
+                args.model = running[0].model
+                cluster_url = running[0].endpoint
+    server_url = (args.server or cluster_url or default_url).rstrip("/")
     os.environ[endpoint_var] = server_url
     os.environ["LLM_BACKEND"] = args.backend
 
@@ -258,6 +264,11 @@ async def main_async(args) -> int:
 
     try:
         info = backend_mod.detect_backend(args.backend)
+        model = args.model or info.model
+        api_model = (
+            backend_mod.mlx_server_api_model_id(model, server_url)
+            if args.backend == "mlx-server" else model
+        )
         if args.backend == "vllm" and backend_mod.managed_ada_model(info.model, server_url):
             await asyncio.to_thread(backend_mod.prepare_ada_model)
     except Exception as e:
@@ -266,8 +277,8 @@ async def main_async(args) -> int:
 
     if not args.skip_preflight:
         try:
-            await _preflight_server(server_url, info.model, timeout=args.preflight_timeout)
-            print(f"preflight OK · model={info.model!r}")
+            await _preflight_server(server_url, api_model, timeout=args.preflight_timeout)
+            print(f"preflight OK · model={api_model!r}")
         except Exception as e:  # noqa: BLE001
             print(
                 f"{args.backend} preflight failed at {server_url!r}: {e}",
@@ -276,7 +287,7 @@ async def main_async(args) -> int:
             return 2
 
     print(
-        f"batch_parallel · server={server_url} · model={info.model!r} · "
+        f"batch_parallel · server={server_url} · model={api_model!r} · "
         f"jobs={len(jobs)} · concurrency={args.jobs} · "
         f"stall_seconds={args.stall_seconds} · job_timeout={args.job_timeout}s"
     )
@@ -293,6 +304,7 @@ async def main_async(args) -> int:
         return await _run_job(
             sem, label=label, goal=goal, cmd=cmd, out_path=out_path, env=child_env,
             job_timeout=args.job_timeout,
+            log_path=out_root / f"{label}.log",
         )
 
     tasks = [asyncio.create_task(_one(label, goal)) for label, goal in jobs]
@@ -308,7 +320,7 @@ async def main_async(args) -> int:
         _write_summary(
             summary_path=summary_path,
             server_url=server_url,
-            model=info.model,
+            model=api_model,
             jobs_total=len(jobs),
             results=results,
             wall_s=time.monotonic() - t0,
@@ -320,7 +332,7 @@ async def main_async(args) -> int:
     _write_summary(
         summary_path=summary_path,
         server_url=server_url,
-        model=info.model,
+        model=api_model,
         jobs_total=len(jobs),
         results=results,
         wall_s=total_s,
