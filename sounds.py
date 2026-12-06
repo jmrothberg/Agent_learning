@@ -106,6 +106,7 @@ def _default_model_search_dirs() -> list[str]:
         # Linux workstation: weights live on /data or external data mount,
         # not under ~/. Only prepended on Linux — macOS order unchanged.
         for _linux_dm in (
+            "/run/media/jm-rothberg/data/Diffusion_Models",
             "/run/media/jonathan/data/Diffusion_Models",
             "/data/Diffusion_Models",
         ):

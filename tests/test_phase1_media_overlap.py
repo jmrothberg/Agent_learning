@@ -2,7 +2,7 @@
 from __future__ import annotations
 import inspect, sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent if False else "/Users/jonathanrothberg/Agent_learning"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agent_assets
 from sounds import render_sound_paths_block
 from videos import render_video_paths_block
@@ -27,7 +27,7 @@ def test_pending_video_block_includes_missing_files(tmp_path):
     assert "intro" in block
 
 def test_phase_a_overlap_wiring_in_agent_source():
-    src = Path("/Users/jonathanrothberg/Agent_learning/agent.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "agent.py").read_text()
     assert 'media_kinds={"assets"}' in src
     assert 'media_kinds={"sounds", "videos"}' in src
     assert "media_overlapped_seconds" in src

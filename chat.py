@@ -1049,6 +1049,8 @@ class CodingBoxApp(App):
         self._activity_label: str = ""        # what's happening right now
         self._activity_role: str = "coder"    # coder | critic | architect
         self._activity_started_at: float = 0.0  # monotonic; for "Ns" age
+        self._server_usage: dict[int | None, tuple[float, float, int, int]] = {}
+        self._previous_server_usage = {}
         self._stream_tokens: int = 0          # tokens this stream
         self._stream_think_tokens: int = 0    # hidden CoT chunks this stream
         self._stream_started_at: float = 0.0  # monotonic; for tok/s
@@ -1184,6 +1186,7 @@ class CodingBoxApp(App):
         self._ollama_placement_status: str = ""
         # /iters lets the user change the max-iters cap before starting a
         # session or extending. Default matches GameAgent's default.
+        self._iters_set_by_user = False
         self._max_iters: int = 6
         # /ctx sets Ollama num_ctx (KV reservation). Sticky across /new.
         self._num_ctx: int = default_num_ctx()
@@ -1550,6 +1553,22 @@ class CodingBoxApp(App):
             return 1
         return max(1, round(n / 3.5))
 
+    def _record_server_usage(self, slot, piece, now):
+        count = getattr(piece, "completion_tokens", None)
+        if count is not None:
+            previous = self._server_usage.get(slot)
+            self._server_usage[slot] = (
+                previous[0] if previous else now, now, previous[2] if previous else count, count,
+            )
+
+    @staticmethod
+    def _server_usage_text(usage):
+        first, last, initial_count, count = usage
+        detail = f"{count:,} generated tokens"
+        if last > first:
+            detail += f", {(count - initial_count) / (last - first):.1f} tok/s"
+        return detail
+
     def _emit_token(self, piece: str) -> None:
         # Called from inside the agent's async loop (same event loop as the
         # TUI), so this is safe without explicit thread-marshaling.
@@ -1560,6 +1579,7 @@ class CodingBoxApp(App):
         ) or "coder"
         slot = self._role_slot_for_stream(role)
         tok_inc = self._estimate_chunk_tokens(piece)
+        self._record_server_usage(slot, piece, now)
         # Decode clock starts at first token so tok/s excludes prefill wait.
         # Streaming-start already stamped *_started_at for the waiting line;
         # capture TTFT once right before resetting the decode clock.
@@ -1640,6 +1660,7 @@ class CodingBoxApp(App):
         ) or "coder"
         slot = self._role_slot_for_stream(role)
         tok_inc = self._estimate_chunk_tokens(piece)
+        self._record_server_usage(slot, piece, now)
         if slot == 2:
             if self._model2_stream_tokens == 0 and self._model2_stream_think_tokens == 0:
                 if getattr(self, "_model2_stream_ttft_s", None) is None and self._model2_stream_started_at:
@@ -1951,7 +1972,20 @@ class CodingBoxApp(App):
                 body = f"{_esc(idle_tag)}{suffix}"
         else:
             body = "[dim]idle[/dim]"
-        if not streaming and (summary := getattr(self, "_completed_stream_timing", {}).get(slot)):
+        usage = getattr(self, "_server_usage", {}).get(slot)
+        if usage:
+            detail = self._server_usage_text(usage)
+            if streaming:
+                channel = "thinking" if think_tokens and not tokens else "streaming"
+                age = time.monotonic() - usage[1]
+                body = f"{label} — {channel} · {detail} · last {age:.1f}s ago"
+                if age > 30:
+                    body += " [red]STALLED[/red]"
+            else:
+                body += f" · last reply: {detail}"
+        elif streaming and (previous := getattr(self, "_previous_server_usage", {}).get(slot)):
+            body += f" · last reply: {self._server_usage_text(previous)}"
+        elif not streaming and (summary := getattr(self, "_completed_stream_timing", {}).get(slot)):
             body = f"{body} [dim]· {summary}[/dim]"
         model_tag = f" · {_esc(model_name)}" if model_name else ""
         return f"{hdr}{model_tag} {body}\n"
@@ -2157,7 +2191,7 @@ class CodingBoxApp(App):
         is now strictly opt-in via /model2 /model3 /modelall.
         """
         primary_backend = (self._next_backend or "auto").lower()
-        if primary_backend in ("mlx", "openai", "anthropic", "claude"):
+        if primary_backend in ("mlx", "vllm", "openai", "anthropic", "claude"):
             return False
         for backend_name, model_name in (
             (self._next_backend2, self._next_model2),
@@ -3607,6 +3641,8 @@ class CodingBoxApp(App):
                 self._cmd_unload(arg)
             elif cmd == "new":
                 await self._cmd_new(arg)
+            elif cmd == "batch":
+                self._cmd_batch(arg)
             elif cmd in ("games", "game", "library", "prompts"):
                 self._cmd_games(arg)
             elif cmd in ("goodgame", "good"):
@@ -3800,6 +3836,7 @@ class CodingBoxApp(App):
             "  [b]/new[/b]                       reset to a clean slate — type your game idea next",
             "  [b]/new <goal>[/b]                start a fresh game with the /model already picked (and /lora if staged)",
             "                                  [dim]bare /new clears the game and waits. It does not change /model, /lora, or /640png[/dim]",
+            "  [b]/batch 4 9 21[/b]               build three P800 games in parallel · /batch status",
             "  [b]/games [N][/b]                 list curated prompts · /games N loads #N into the input box",
             "                                  [dim]aliases /library /prompts · ship first if a session is running[/dim]",
             "  [b]/goodgame[/b]                  copy the game folder (HTML + sprites/sounds) → goodgame/ [dim](not gitignored)[/dim]",
@@ -3824,7 +3861,7 @@ class CodingBoxApp(App):
             "  [b]/model3 <N|name> [--role critic|architect][/b]   stage sidecar slot 3",
             "                                  [dim]omit N to inherit model 1: /model3 --role architect or /model3 --architect[/dim]",
             "  [b]/modelall <N|name>[/b]         stage SAME model on all 3 slots (coder + critic + architect) [dim](alias /loadall)[/dim]",
-            "  [b]/backend <auto|ollama|mlx|openai|anthropic>[/b]  default backend when no specific model is staged",
+            "  [b]/backend <auto|ollama|mlx|vllm|openai|anthropic>[/b]  default backend when no specific model is staged",
             "                                  [dim]cloud backends require OPENAI_API_KEY / ANTHROPIC_API_KEY in shell env[/dim]",
             "  [b]/server [on|off][/b]           run MLX on oMLX (parallel) instead of inside this process [dim](alias /omlx)[/dim]",
             "                                  [dim]The setting carries across games. /help server[/dim]",
@@ -3951,6 +3988,7 @@ class CodingBoxApp(App):
         anthropic_models, _ = backend_mod.list_anthropic_inventory()
         for name in anthropic_models:
             listing.append(("anthropic", name))
+        listing.extend(("vllm", info.model) for info in backend_mod.list_vllm_inventory())
         self._last_listing = listing
         return listing
 
@@ -3976,7 +4014,7 @@ class CodingBoxApp(App):
         except Exception:
             omlx_loaded = []
         self._log(
-            "[dim]  [O]llama / [M]LX / open[X]AI / [C]laude  ·  "
+            "[dim]  [O]llama / [M]LX / [V]LLM / open[X]AI / [C]laude  ·  "
             "* = loaded now (Ollama / oMLX / in-process MLX)  ·  ← active = bound to this session  ·  "
             "← staged = next /new  ·  "
             "[magenta]VLM[/magenta] = can read screenshots (vision-language) · "
@@ -4002,6 +4040,8 @@ class CodingBoxApp(App):
                     )
                     else " "
                 )
+            elif b == "vllm":
+                tag, loaded = "V", "*"
             elif b == "openai":
                 tag = "X"
                 loaded = " "
@@ -4175,6 +4215,9 @@ class CodingBoxApp(App):
             )
             self._print_mlx_kill_hint()
             return
+        if backend_name == "vllm":
+            self._log_info("Stop the vLLM server to release this model's GPU memory.")
+            return
         if backend_name in ("openai", "anthropic"):
             self._log_info(
                 f"[dim]{_esc(model_name)} is a cloud model "
@@ -4327,7 +4370,7 @@ class CodingBoxApp(App):
             )
 
     def _cmd_set_backend(self, arg: str) -> None:
-        """/backend [auto|ollama|mlx|openai|anthropic] — pick the LLM
+        """/backend [auto|ollama|mlx|vllm|openai|anthropic] — pick the LLM
         host for the next /new.
 
         Sticky across /new, like /model. Bare /backend prints the current
@@ -4363,6 +4406,10 @@ class CodingBoxApp(App):
         if norm in ("ollama", "ol", "o"):
             self._next_backend = "ollama"
             self._log_info("backend → [b]ollama[/b] (sticky)")
+            return
+        if norm == "vllm":
+            self._next_backend = "vllm"
+            self._log_info("backend → [b]vLLM[/b] (sticky)")
             return
         if norm in ("mlx", "m"):
             self._next_backend = "mlx"
@@ -4404,7 +4451,7 @@ class CodingBoxApp(App):
             return
         self._log_error(
             f"unknown backend {arg!r} — pick one of: "
-            "auto, ollama, mlx, openai, anthropic"
+            "auto, ollama, mlx, vllm, openai, anthropic"
         )
 
     @staticmethod
@@ -4612,6 +4659,8 @@ class CodingBoxApp(App):
                 desired_endpoint = self._mlx_endpoint_for_chosen(chosen_name)
             except RuntimeError:
                 return False
+        elif chosen_backend == "vllm":
+            desired_endpoint = backend_mod.vllm_endpoint_url(slot)
         elif chosen_backend == "openai":
             desired_endpoint = backend_mod.openai_endpoint_url()
         elif chosen_backend == "anthropic":
@@ -4636,7 +4685,7 @@ class CodingBoxApp(App):
             b_inst = getattr(self, inst_attr, None)
             if b_info is not None and b_inst is not None:
                 same_endpoint = (
-                    chosen_backend != "ollama"
+                    chosen_backend not in ("ollama", "vllm")
                     or (b_info.endpoint or "").rstrip("/") == desired_endpoint.rstrip("/")
                 )
                 if (
@@ -4694,6 +4743,8 @@ class CodingBoxApp(App):
         try:
             if chosen_backend == "mlx":
                 endpoint = self._mlx_endpoint_for_chosen(chosen_name)
+            elif chosen_backend == "vllm":
+                endpoint = backend_mod.vllm_endpoint_url()
             elif chosen_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif chosen_backend == "anthropic":
@@ -4838,6 +4889,14 @@ class CodingBoxApp(App):
             "(slot 1: coder · slot 2: critic · slot 3: architect)"
         )
 
+    async def _prepare_selected_ada_model(self) -> None:
+        try:
+            await asyncio.to_thread(backend_mod.prepare_ada_model)
+        except Exception as exc:
+            self._log_error(f"Qwen4 startup failed: {_esc(str(exc))}")
+        else:
+            self._log_info("Qwen4 is ready.")
+
     def _cmd_set_model_slot(self, arg: str, slot: int) -> None:
         slot_str = "" if slot == 1 else str(slot)
         next_model_attr = f"_next_model{slot_str}"
@@ -4966,6 +5025,11 @@ class CodingBoxApp(App):
         setattr(self, next_backend_attr, chosen_backend)
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
+
+        if chosen_backend == "vllm" and backend_mod.managed_ada_model(
+            chosen_name, backend_mod.vllm_endpoint_url(slot)
+        ):
+            self.run_worker(self._prepare_selected_ada_model(), group="ada-model-start", exclusive=True)
 
         if chosen_backend == "mlx" and backend_mod.mlx_cluster_endpoint(chosen_name):
             self.run_worker(self._start_selected_mlx_cluster(chosen_name, allow_switch=slot == 1))
@@ -5121,6 +5185,22 @@ class CodingBoxApp(App):
             return
         await self._new_session(arg)
 
+    def _cmd_batch(self, arg: str) -> None:
+        if not getattr(self, "_p800_mode", False):
+            self._log_info("Enter /png800 first, then /batch.")
+            return
+        from eval.p800_batch_chat import batch_command
+        info = self._session_backend_info
+        endpoint = info.endpoint if info and info.name == "vllm" else backend_mod.vllm_endpoint_url()
+        try:
+            message, folder = batch_command(arg, (Path(__file__).resolve().parent / GAMES_DIR).resolve(), endpoint,
+                                            getattr(self, "_p800_batch_folder", None))
+        except (OSError, ValueError) as error:
+            self._log_error(_esc(str(error)))
+            return
+        self._p800_batch_folder = folder
+        self._log_info(_esc(message))
+
     def _cmd_games(self, arg: str) -> None:
         """/games — list curated prompts; /games <N> loads prompt #N into input.
 
@@ -5207,6 +5287,7 @@ class CodingBoxApp(App):
         try:
             inp = self.query_one("#user-input", Input)
             inp.value = goal_text
+            self._p800_catalog_choice = (match["name"], goal_text)
             variant = (
                 "640png"
                 if getattr(self, "_jmr_png_mode", False)
@@ -5242,7 +5323,7 @@ class CodingBoxApp(App):
         target = self._out_path
         if getattr(self, "_p800_mode", False):
             from p800 import preview_path
-            target = preview_path(target)
+            target = getattr(getattr(self, "agent", None), "_p800_published_preview", None) or preview_path(target)
             if not target.is_file():
                 self._log_error("P800 preview will be available after the game compiles and starts.")
                 return
@@ -5543,6 +5624,7 @@ class CodingBoxApp(App):
         if not arg.isdigit() or int(arg) <= 0:
             self._log_info(f"usage: /iters <positive int>  (current: {self._max_iters})")
             return
+        self._iters_set_by_user = True
         self._max_iters = int(arg)
         self._log_info(
             f"max iterations set to [b]{self._max_iters}[/b] for next session/extension"
@@ -5988,7 +6070,7 @@ class CodingBoxApp(App):
         Same sticky tiers as `_start_session`, extracted so `/ask` can talk
         to the model before a game session exists.
         """
-        if self._next_backend in ("ollama", "mlx", "openai", "anthropic") and self._next_model:
+        if self._next_backend in ("ollama", "mlx", "vllm", "openai", "anthropic") and self._next_model:
             if self._next_backend == "mlx":
                 # Sticky /model may still hold absolute path from before basename fix.
                 self._next_model = self._normalize_mlx_model_name(self._next_model)
@@ -5996,6 +6078,8 @@ class CodingBoxApp(App):
                     endpoint = self._mlx_endpoint_for_chosen(self._next_model)
                 except RuntimeError:
                     return None
+            elif self._next_backend == "vllm":
+                endpoint = backend_mod.vllm_endpoint_url()
             elif self._next_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif self._next_backend == "anthropic":
@@ -6435,6 +6519,7 @@ class CodingBoxApp(App):
         self._staged_ref_image_bytes = None
         self._staged_ref_image_name = None
         self._staged_asset_paths = []
+        self._iters_set_by_user = False
         self._max_iters = 6
         self._num_ctx = default_num_ctx()
         self._ctx_max = self._num_ctx
@@ -7332,7 +7417,7 @@ class CodingBoxApp(App):
         #   3. /backend <auto|ollama|mlx> → run detect_backend with the
         #      preference applied.
         # Clear with the bare /model and /backend commands.
-        if self._next_backend in ("ollama", "mlx", "openai", "anthropic") and self._next_model:
+        if self._next_backend in ("ollama", "mlx", "vllm", "openai", "anthropic") and self._next_model:
             if self._next_backend == "mlx":
                 # Sticky /model may still hold absolute path from before basename fix.
                 self._next_model = self._normalize_mlx_model_name(self._next_model)
@@ -7341,6 +7426,8 @@ class CodingBoxApp(App):
                 except RuntimeError:
                     self._session_done = True
                     return
+            elif self._next_backend == "vllm":
+                endpoint = backend_mod.vllm_endpoint_url()
             elif self._next_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif self._next_backend == "anthropic":
@@ -7477,16 +7564,16 @@ class CodingBoxApp(App):
         self._session_model2 = None
         self._session_role2 = self._next_role2
         if self._next_backend2 and self._next_model2:
-            endpoint2 = (
-                backend_mod.ollama_endpoint_url(2)
-                if self._next_backend2 == "ollama"
-                else None
-            )
+            endpoint2 = None
+            if self._next_backend2 == "ollama":
+                endpoint2 = backend_mod.ollama_endpoint_url(2)
+            elif self._next_backend2 == "vllm":
+                endpoint2 = backend_mod.vllm_endpoint_url(2)
             can_reuse_slot2 = (
                 self._next_backend2 == info.name
                 and self._next_model2 == info.model
                 and (
-                    self._next_backend2 != "ollama"
+                    self._next_backend2 not in ("ollama", "vllm")
                     or (endpoint2 or "").rstrip("/") == (info.endpoint or "").rstrip("/")
                 )
             )
@@ -7500,6 +7587,8 @@ class CodingBoxApp(App):
                         endpoint = self._mlx_endpoint_for_chosen(self._next_model2)
                     except RuntimeError:
                         endpoint = None
+                elif self._next_backend2 == "vllm":
+                    endpoint = backend_mod.vllm_endpoint_url(2)
                 elif self._next_backend2 == "openai":
                     endpoint = backend_mod.openai_endpoint_url()
                 elif self._next_backend2 == "anthropic":
@@ -7526,16 +7615,16 @@ class CodingBoxApp(App):
         self._session_model3 = None
         self._session_role3 = self._next_role3
         if self._next_backend3 and self._next_model3:
-            endpoint3 = (
-                backend_mod.ollama_endpoint_url(3)
-                if self._next_backend3 == "ollama"
-                else None
-            )
+            endpoint3 = None
+            if self._next_backend3 == "ollama":
+                endpoint3 = backend_mod.ollama_endpoint_url(3)
+            elif self._next_backend3 == "vllm":
+                endpoint3 = backend_mod.vllm_endpoint_url(3)
             can_reuse_primary_for_slot3 = (
                 self._next_backend3 == info.name
                 and self._next_model3 == info.model
                 and (
-                    self._next_backend3 != "ollama"
+                    self._next_backend3 not in ("ollama", "vllm")
                     or (endpoint3 or "").rstrip("/") == (info.endpoint or "").rstrip("/")
                 )
             )
@@ -7544,7 +7633,7 @@ class CodingBoxApp(App):
                 and self._next_backend3 == self._session_backend_info2.name
                 and self._next_model3 == self._session_backend_info2.model
                 and (
-                    self._next_backend3 != "ollama"
+                    self._next_backend3 not in ("ollama", "vllm")
                     or (endpoint3 or "").rstrip("/") == (
                         self._session_backend_info2.endpoint or ""
                     ).rstrip("/")
@@ -7564,6 +7653,8 @@ class CodingBoxApp(App):
                         endpoint = self._mlx_endpoint_for_chosen(self._next_model3)
                     except RuntimeError:
                         endpoint = None
+                elif self._next_backend3 == "vllm":
+                    endpoint = backend_mod.vllm_endpoint_url(3)
                 elif self._next_backend3 == "openai":
                     endpoint = backend_mod.openai_endpoint_url()
                 elif self._next_backend3 == "anthropic":
@@ -7656,8 +7747,27 @@ class CodingBoxApp(App):
         # games/<basename>.html. The seed's HTML content is still
         # what gets written into out_path; only the BASENAME is taken
         # from the canonical path so _session_id is right.
-        GAMES_DIR.mkdir(parents=True, exist_ok=True)
-        if seed is not None:
+        games_dir = ((Path(__file__).resolve().parent / GAMES_DIR).resolve()
+                     if getattr(self, "_p800_mode", False) else GAMES_DIR)
+        games_dir.mkdir(parents=True, exist_ok=True)
+        public_folder = seed_assets = None
+        if getattr(self, "_p800_mode", False):
+            from p800_library import new_game, source_record
+
+            choice = getattr(self, "_p800_catalog_choice", None)
+            self._p800_catalog_choice = None
+            title = choice[0] if choice and goal.startswith(choice[1].split(".")[0]) else None
+            if seed is not None:
+                seed_folder = Path(seed).resolve().parent
+                if seed_folder.parent == games_dir and source_record(seed_folder).is_file():
+                    title = seed_folder.name
+                    seed_assets = source_record(seed_folder).resolve()
+            self._out_path, public_folder = new_game(games_dir, goal, title)
+            if seed is not None:
+                self._out_path = self._out_path.with_name(Path(seed).stem + ".html")
+            self._best_path = self._out_path.with_suffix(".best.html")
+            self._log_info(f"FPGA files will go in [b]{_esc(str(public_folder))}[/b]")
+        elif seed is not None:
             self._out_path = _resolve_seed_target(Path(seed))
             self._best_path = self._out_path.with_suffix(".best.html")
             if self._out_path.resolve() != Path(seed).resolve():
@@ -7777,6 +7887,11 @@ class CodingBoxApp(App):
         self.agent.set_simulator_mode(self._simulator_mode)
         self.agent.set_jmr_png_mode(getattr(self, "_jmr_png_mode", False))
         self.agent._p800_mode = getattr(self, "_p800_mode", False)
+        if public_folder is not None:
+            self.agent._p800_public_folder = public_folder
+        if seed_assets is not None:
+            self.agent._p800_seed_assets = seed_assets
+        self.agent._p800_user_iter_limit = getattr(self, "_iters_set_by_user", False)
         # The wait preference survives backend changes and fresh game staging.
         self.agent.set_step_mode(self._wait_mode_requested)
         self.agent.set_auto_step_on_failure(self._wait_mode_requested)
@@ -7838,6 +7953,8 @@ class CodingBoxApp(App):
 
     def _reset_status_state(self) -> None:
         """Clear rolling status fields between sessions."""
+        self._server_usage = {}
+        self._previous_server_usage = {}
         self._activity_label = ""
         self._activity_role = "coder"
         self._activity_started_at = 0.0
@@ -7937,6 +8054,9 @@ class CodingBoxApp(App):
         else:
             think_bit = f" · {think_n:,} thinking" if think_n else ""
             count_bit = f"{self._stream_tokens:,} tokens{think_bit} · ~{tps:.0f} tok/s"
+        usage = self._server_usage.get(None)
+        if usage:
+            count_bit = self._server_usage_text(usage)
         self._log_info(
             f"[dim][stream alive] {count_bit} · "
             f"no printable output for {silent_label} — "
@@ -8059,10 +8179,13 @@ class CodingBoxApp(App):
     async def _consume_events(self, goal: str, *, continuation: bool = False) -> None:
         """Drain the AgentEvent stream and update widgets accordingly."""
         assert self.agent is not None
+        terminal_error = ""
         try:
             async for ev in self.agent.run_with_restarts(goal, continuation=continuation):
                 self._handle_event(ev)
+                terminal_error = ev.text if ev.kind == "error" else ""
         except Exception as e:
+            terminal_error = str(e) or type(e).__name__
             # Include the FULL traceback so the .log file has enough info to
             # debug the crash without re-running. Plain string only - the
             # markup-stripping mirror handles either way.
@@ -8079,7 +8202,10 @@ class CodingBoxApp(App):
             self._log(f"[dim red]{_esc(tb)}[/dim red]")
         finally:
             self._flush_stream()
-            self._phase_label = "finished"
+            self._phase_label = "failed" if terminal_error else "finished"
+            if terminal_error:
+                self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
+                self._activity_label = "failed · " + terminal_error.splitlines()[0]
             self._session_done = True
             # Reset input mode in case the session ended mid-question; if we
             # left it on "answer", post-done text would be routed to a defunct
@@ -8092,8 +8218,9 @@ class CodingBoxApp(App):
             # Always end with a clear footer pointing at the log files so the
             # user can paste them to an AI for debugging.
             await self.action_show_log_paths()
+            outcome = "[bold red]Failed.[/bold red]" if terminal_error else "[bold yellow]Done.[/bold yellow]"
             self._log(
-                "[bold yellow]Done.[/bold yellow] Type more feedback to "
+                f"{outcome} Type more feedback to "
                 "[b]extend this game[/b] (auto-continuation), [b]/new <goal>[/b] "
                 "for a fresh session, [b]/help[/b] for all commands."
             )
@@ -8476,6 +8603,9 @@ class CodingBoxApp(App):
                         self._sounds_in_flight_total = req
                 if state == "streaming":
                     self._completed_stream_timing.pop(slot, None)
+                    previous_usage = self._server_usage.pop(slot, None)
+                    if previous_usage:
+                        self._previous_server_usage[slot] = previous_usage
                     if slot == 2:
                         self._model2_is_streaming = True
                         self._model2_stream_tokens = 0

@@ -15,7 +15,15 @@ def test_p800_picker_uses_native_prompts():
 
     for row in load_prompt_library(_SHIPPED):
         prompt = effective_prompt(row, p800_mode=True)
-        assert prompt == row.get("prompt_800", row["prompt"]).strip()
+        if "p800_art_reference" not in row:
+            assert prompt.startswith(row["prompt"].strip())
+        else:
+            assert prompt.startswith(row["prompt_800"] + " ")
+            assert f"Art reference: {row['p800_art_reference']}." in prompt
+            assert "Visual details:" in row["prompt_800"]
+        game_class = row["expect"]["outline"].removeprefix("outline-")
+        assert prompt.endswith(f"Game class: {game_class}.")
+        assert "Game class:" not in effective_prompt(row)
         assert "<done/>" not in prompt
         if row["name"] == "asteroids":
             assert "Math.random()" in prompt

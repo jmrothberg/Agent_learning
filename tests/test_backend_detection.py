@@ -83,7 +83,7 @@ def _fake_local_mlx(paths: list[str]):
 def clear_env(monkeypatch):
     """Strip env vars that would otherwise short-circuit detection."""
     for key in ("OLLAMA_MODEL", "CHAT_OLLAMA_MODEL", "MLX_MODEL", "LLM_BACKEND",
-                "OLLAMA_HOST", "MLX_SERVER_URL", "MLX_HOST", "OMLX_SERVER_URL"):
+                "OLLAMA_HOST", "MLX_SERVER_URL", "MLX_HOST", "OMLX_SERVER_URL", "VLLM_SERVER_URL", "VLLM_SERVER_URL2", "VLLM_SERVER_URL3"):
         monkeypatch.delenv(key, raising=False)
     # A relocated oMLX port must not leak into the next test.
     monkeypatch.setattr(backend, "_OMLX_ENDPOINT_OVERRIDE", None)
@@ -1718,3 +1718,27 @@ def test_cluster_switch_waits_for_existing_request(monkeypatch):
 
     with pytest.raises(backend.MLXClusterBusy, match="active GLM"):
         backend._stop_idle_mlx_cluster("MLX_CLUSTER", allow_switch=True)
+
+
+
+
+def test_vllm_is_opt_in_and_discovers_server_context(monkeypatch):
+    monkeypatch.delenv("VLLM_SERVER_URL", raising=False)
+    assert backend.list_vllm_inventory() == []
+    monkeypatch.setenv("VLLM_SERVER_URL", "http://127.0.0.1:8014/")
+
+    def models(url, timeout):
+        assert url == "http://127.0.0.1:8014/v1/models"
+        return {"data": [{"id": "Qwen4-35B-A3B-FP8", "max_model_len": 32768}]}
+
+    monkeypatch.setattr(backend, "_http_get_json", models)
+    assert backend.vllm_endpoint_url(2) == backend.vllm_endpoint_url()
+    monkeypatch.setenv("VLLM_SERVER_URL2", "http://127.0.0.1:8015")
+    assert backend.vllm_endpoint_url(2) == "http://127.0.0.1:8015"
+    info = backend.detect_backend("vllm")
+    assert info.context_length == 32768
+    assert info.name == "vllm"
+    assert isinstance(backend.make_backend(info), backend.MLXServerBackend)
+    assert backend.classify_model_modality(info.model) == "vlm"
+    assert backend.map_think_level_for_model(info.model, "medium") == "high"
+    assert backend.map_think_level_for_model(info.model, "max") == "xhigh"

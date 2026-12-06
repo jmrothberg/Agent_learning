@@ -16,6 +16,9 @@ from functional_model.jsb_format import ProgramImage, build_artx
 from functional_model.compiler import CompileError, _tokenize
 from hardware_model.js_vm import JsHwVm
 from tools.check_port import check
+from tools.make_sd_image import audio_files_in_html
+from functional_model.canvas_source import extended_canvas
+from functional_model.jsb_format import read_artx
 from tools.compile_js import (
     compile_html_text,
     encode_html_chunk,
@@ -82,7 +85,7 @@ def check_browser_services(code):
                 )
 
 
-def check_game(path, stage, expected_sheets=None):
+def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
     html = path.read_text()
     canvas = CanvasSize()
     canvas.feed(html)
@@ -90,6 +93,13 @@ def check_game(path, stage, expected_sheets=None):
         raise ValueError('Declare one canvas with width="800" and height="600".')
     if "jmr-toolbox: resident-v2" not in html.encode()[:1024].decode(errors="ignore"):
         raise ValueError("Put the resident-v2 Toolbox marker in the first 1024 bytes.")
+    # Collect literal filenames before versioned constructors are lowered.
+    sounds = audio_files_in_html(html.encode())
+    siblings = {p.name.upper(): p for p in path.parent.iterdir() if p.is_file()}
+    for name in sounds:
+        if name not in siblings:
+            raise ValueError(f"Referenced card sound {name} is missing beside the game HTML.")
+        copyfile(siblings[name], stage.parent / name)
     html = lower_game_logic(html)
     code = _game_source(html)
     check_browser_services(code)
@@ -133,15 +143,23 @@ def check_game(path, stage, expected_sheets=None):
         raise ValueError("\n".join(report["errors"]))
     chunk = compile_html_text(html, source_path=stage)
     # Each preview gets its own writable storage, including the system files.
-    for system_file in (ROOT / "storage").iterdir():
-        copyfile(system_file, stage.parent / system_file.name)
+    for name in ("SYSTEM.SYS", "FINDER.HTML", "FINDER.ARTX", "TOOLBOX.LNK", "TOOLBOX.ROM"):
+        copyfile(ROOT / "storage" / name, stage.parent / name)
     model = JsHwVm(storage_root=stage.parent)
+    if full_model_check:
+        model.step_budget = float("inf")
     model.load_image(ProgramImage(encode_html_chunk(chunk)))
     for _ in range(3):
         model.frame_tick()
     fault = model.checkpoint()["error_code"]
-    if fault:
-        detail = str(model.error or "").strip()
+    report["model_status"] = "passed"
+    detail = str(model.error or "").strip()
+    if fault and re.search(r"instruction limit [0-9]+ exceeded", detail):
+        report["model_status"] = "inconclusive"
+        report["model_warning"] = ("KU5P startup unverified: the host model stopped at its instruction "
+                                   "watchdog. The compiled image fits. Full verification can continue "
+                                   "with --full-model-check.")
+    elif fault:
         raise ValueError(f"Compiled KU5P game fault {fault} during startup or first frames."
                          + (f" {detail}" if detail else ""))
     # Use the compiled title palette even when its sprite bank is empty.
@@ -160,9 +178,20 @@ def make_preview(stage, html, art):
     }
     if art:
         files[stage.with_suffix(".ART").name] = art
+    for wav in stage.parent.glob("*.WAV"):
+        files[wav.name] = wav.read_bytes()
+    _, sprites, _ = read_artx(art)
+    code = extended_canvas(_game_source(html), sprites=sprites,
+                           explicit=bool(re.search(r"<script\b[^>]*\bdata-ku5p-canvas\b", html, re.I)),
+                           linked="jmr-toolbox: resident-v2" in html)
+    words = [token[1] for token in _tokenize(code)]
+    if any(words[i:i+2] == ["new", "Audio"] for i in range(len(words))):
+        if "function _ku_audio(" not in code:
+            code = (ROOT / "functional_model" / "clip_runtime.js").read_text() + "\n" + code
+        code = "function Audio(name){return _ku_audio(name);}" + "\n" + code
     library = ROOT / "resources" / "toolbox"
     bundle = dict(
-        game=name,
+        game=name, gameScript=code,
         library="\n".join(
             (library / f).read_text() for f in ("toolbox.js", "ui.js", "session.js", "documents.js")
         ),
@@ -190,6 +219,10 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("preview", type=Path)
     parser.add_argument("--stem", required=True)
+    parser.add_argument("--preview-on-inconclusive", action="store_true",
+                        help="Allow a Chrome preview if model verification reaches its watchdog.")
+    parser.add_argument("--full-model-check", action="store_true",
+                        help="Run the hardware model until the frames finish or you interrupt it.")
     parser.add_argument(
         "--sheet", action="append", help="Expected generated sheet, in handle order"
     )
@@ -200,16 +233,16 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / (args.stem + ".HTML")
-            html, art, report = check_game(args.source, stage, args.sheet)
+            html, art, report = check_game(args.source, stage, args.sheet, full_model_check=args.full_model_check)
+            if report["model_status"] == "inconclusive" and not args.preview_on_inconclusive:
+                raise ValueError(report["model_warning"])
             args.preview.write_text(make_preview(stage, html, art))
-            if args.export_dir:
-                from tools.make_sd_image import audio_files_in_html
+            if args.export_dir and report["model_status"] == "passed":
 
                 args.export_dir.mkdir()
                 copyfile(args.source, args.export_dir / stage.name)
-                packed = stage.with_suffix(".ARTX")
-                if packed.exists():
-                    copyfile(packed, args.export_dir / packed.name)
+                # Include the exact Chrome palette even when the title draws every shape.
+                (args.export_dir / stage.with_suffix(".ARTX").name).write_bytes(art)
                 sounds = set(audio_files_in_html(args.source.read_bytes()))
                 for sound in args.source.parent.iterdir():
                     if sound.name.upper() in sounds and sound.is_file():

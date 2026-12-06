@@ -65,10 +65,19 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         'var initialTime=Date.now(); var atlas=new Image(); atlas.src="jmr:spr:0";\nfunction frame() {\nctx.drawImage(atlas,0,0,4,4,799,100,-4,4);',
     )
 
-    def generate(specs, directory):
+    art_calls = []
+
+    def generate(specs, directory, **kwargs):
+        art_calls.append([spec["name"] for spec in specs])
+        if len(art_calls) == 1:
+            kwargs["errors"][specs[0]["name"]] = "fixture diffuser interrupted"
+            return {}
+        assert "Match the requested paddle art" in specs[0]["prompt"]
         directory.mkdir()
         pose = directory / "ship_idle.png"
-        Image.new("RGB", (4, 4), "red").save(pose)
+        sprite = Image.new("RGBA", (4, 4), "red")
+        sprite.putpixel((0, 0), (0, 0, 0, 0))
+        sprite.save(pose)
         return {specs[0]["name"]: pose}
 
     monkeypatch.setattr("p800.generate_assets", generate)
@@ -76,6 +85,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         {"name": "input", "expr": "p800.moveRight"},
         {"name": "tile", "expr": "tile() === 7"},
         {"name": "clock", "expr": "initialTime === 0 && Date.now() > initialTime"},
+        {"name": "turn then reverse", "controls": ["ArrowLeft", 2, "ArrowRight", 2],
+         "expr": "state.left === 0 && state.right === 1"},
         {"name": "holding left", "expr": "state.left === 1"},
         {"name": "resident", "expr": "typeof tbSessionCommand==='function' && strByte('A',0)===65"},
         {
@@ -116,19 +127,30 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
             model="fixture", backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=2
         )
         agent._p800_mode = True
-        return [ev async for ev in agent.run_with_restarts("Paddle game")]
+        return [ev async for ev in agent.run_with_restarts("Paddle game. Art reference: the requested paddle art. Game class: paddle-ball.")]
 
     events = asyncio.run(run())
     checks = [ev for ev in events if ev.kind == "test"]
     assert [e.data["ok"] for e in checks] == [False, True], [e.text for e in events]
+    assert len(art_calls) == 2 and art_calls[0] == art_calls[1]
+    assert any(e.kind == "info" and "Retrying missing sprite" in e.text for e in events)
     assert "createRadialGradient" in calls[2][1]["content"]
     assert "PADDLE-0.png" in calls[1][1]["content"]
+    import json
+    memory = Path(__file__).resolve().parents[1] / "memory" / "implementation_outlines.jsonl"
+    recipe = next(row["p800"] for line in memory.read_text().splitlines()
+                  if (row := json.loads(line))["id"] == "outline-paddle-ball")
+    assert recipe["playtest"] in calls[0][1]["content"]
+    assert all("function paddleOffset(" in messages[0]["content"] for messages in calls[1:])
+    assert all("function localCell(" not in messages[0]["content"] for messages in calls)
     assert len(calls) == 3
+    assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
     assert "<!DOCTYPE html>" in calls[1][0]["content"]
     assert "<!DOCTYPE html>" not in calls[2][0]["content"]
     assert "<<<<<<< SEARCH" in calls[2][1]["content"]
+    assert all("49,152" in call[0]["content"] and "Web Audio" in call[0]["content"] for call in calls[1:])
     for messages in calls:
         assert "Math.cos" in messages[0]["content"]
         assert "## Maintainer handoff" not in messages[0]["content"]
@@ -155,7 +177,7 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(p800, "validate", validate)
     replies = iter([
-        "<plan>Play with arrows</plan><probes>[]</probes>",
+        '<plan>Play with arrows</plan><probes>[{"name":"right","expr":"p800.moveRight"}]</probes>',
         "<html_file>" + prefix,
         "<continuation>var state = " + rest + "</html_file></continuation>",
         "<html_file>" + game + "</html_file>",
@@ -194,6 +216,163 @@ def test_p800_pose_and_control_requests_preserve_the_plan():
     from assets import parse_assets_block
     poses = [{"name": f"frog_hop{i}", "prompt": f"frog hop at angle {i}"} for i in range(70)]
     assert len(parse_assets_block("<assets>" + json.dumps(poses) + "</assets>", max_assets="all")) == 70
-    action = {"name":"tile", "click":[220,215], "before":"state.buildings.length",
+    action = {"name":"tile", "click":[220,215], "wait_until":"state.ready", "before":"state.buildings.length",
               "expr":"state.buildings.length > before"}
-    assert plan_probes(GameAgent, "<probes>" + json.dumps([action]) + "</probes>") == [action]
+    typing = {"name":"word", "type_from":"state.target", "expr":"state.score > 0"}
+    compact = {"name":"keys", "controls":["X", "Y", 3], "expr":"state.ready"}
+    assert plan_probes(GameAgent, "<probes>" + json.dumps([action, typing, compact]) + "</probes>") == [
+        action, typing, {**compact, "controls":["X", 3, "Y", 3]}]
+
+def test_catalog_p800_class_examples_compile_on_target():
+    import json
+    import subprocess
+    from prompt_library import load_prompt_library
+
+    memory = Path(__file__).resolve().parents[1] / "memory" / "implementation_outlines.jsonl"
+    recipes = {row["id"]: row["p800"] for line in memory.read_text().splitlines()
+               if "p800" in (row := json.loads(line))}
+    selected = {row["expect"]["outline"] for row in load_prompt_library()}
+    assert selected <= recipes.keys()
+    source = "\n".join(recipes[key]["example"] for key in sorted(selected))
+    subprocess.run([sys.executable, "-c",
+                    "from functional_model.compiler import compile_source; import sys; compile_source(sys.stdin.read())"],
+                   input=source, text=True, cwd=machine_root(), check=True)
+
+def test_continuation_can_echo_verified_function_without_duplicating_it():
+    from p800 import join_continuation
+    saved = "<html>\nfunction score(x) {\n  return x + "
+    repeated = "function score(x) {\n  return x + 7;\n}\n</html>"
+    assert join_continuation(saved, "<continuation>" + repeated + "</continuation>") == "<html>\n" + repeated
+    with pytest.raises(ValueError):
+        join_continuation(saved, repeated.replace("return x", "return y"))
+
+
+def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
+    from prompt_library import get_prompt, effective_prompt
+    current = []
+    responses = iter(["", "<plan>Maze and controls.</plan><assets>[]</assets>",
+                      '<assets>[{"name":"hero","size":"32x32","prompt":"yellow hero"}]</assets>',
+                      '<probes>[{"name":"move", "controls":["ArrowLeft", 4], "expr":"true"}]</probes>'])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+        async def stream_chat(self, messages, **kwargs):
+            current.append(messages)
+            return SimpleNamespace(text=next(responses))
+
+    async def play():
+        import p800
+        agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "MAZE.html")
+        agent._p800_mode = True
+        return [e async for e in p800.run_game(agent, effective_prompt(get_prompt(4), p800_mode=True),
+                                               plan_only=True)]
+
+    events = asyncio.run(play())
+    plan = next(e.text for e in events if e.kind == "plan")
+    assert "Maze and controls" in plan and "yellow hero" in plan
+    assert "ArrowLeft" in plan and "missing a playable control check" in current[3][1]["content"]
+    assert "original Pac-Man arcade artwork" in current[2][1]["content"]
+
+
+def test_p800_partial_model_edits_can_be_reanchored_as_one_transaction():
+    from p800 import candidate, UnmatchedModelEdits
+    original = "<html>\nbase\nrepeat\nnext\nrepeat\n</html>"
+    first = "<patch>\n<<<<<<< SEARCH\nbase\n=======\nchanged\n>>>>>>> REPLACE\n</patch>"
+    ambiguous = "<patch>\n<<<<<<< SEARCH\nrepeat\n=======\nselected\n>>>>>>> REPLACE\n</patch>"
+    with pytest.raises(UnmatchedModelEdits) as pending:
+        candidate(first + ambiguous, original)
+    assert "changed" in pending.value.draft and "selected" not in pending.value.draft
+    fixed = ambiguous.replace("SEARCH\nrepeat", "SEARCH\nnext\nrepeat").replace("=======\nselected", "=======\nnext\nselected")
+    assert "changed\nrepeat\nnext\nselected" in candidate(fixed, pending.value.draft)
+
+
+def test_original_native_array_location_excludes_versioned_storage():
+    from p800 import named_array_locations
+    html = ('<script data-ku5p-logic>"use ku5p 1"; var packed = [1,2,3];</script>\n'
+            '<script>\nvar mapCells = [1,2,3];\n</script>')
+    assert named_array_locations(html, 3) == ["mapCells at HTML line 3"]
+
+
+def test_linked_math_helper_can_be_declared_after_a_caller():
+    import subprocess
+    source = """
+from functional_model.compiler import compile_source
+from functional_model.bytecode import Op
+chunk = compile_source('function render(x){return Math.sin(x);} function _ku_mathSin(x){return x;} var y=render(3);')
+assert any(ins[0] == Op.CALL_USER and ins[1] == chunk.functions['_ku_mathSin'][0] for ins in chunk.code)
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_foreground_transparency_keeps_white_detail_and_cache(tmp_path):
+    import os
+    from PIL import ImageDraw
+    from p800_sprites import prepare_pose
+
+    path = tmp_path / "pose.png"
+    image = Image.new("RGBA", (48, 48))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((3, 3, 44, 44), fill="white")
+    draw.rectangle((13, 12, 34, 37), fill="red")
+    draw.rectangle((17, 20, 20, 23), fill="white")
+    image.save(path)
+    cache = tmp_path / "cache.png"
+    os.link(path, cache)
+    prepare_pose(path)
+    with Image.open(path) as result:
+        assert result.size == image.size
+        assert result.getpixel((5, 5))[3] == 0
+        assert result.getpixel((18, 21)) == (255, 255, 255, 255)
+    with Image.open(cache) as original:
+        assert original.getpixel((5, 5))[3] == 255
+    opaque = tmp_path / "opaque.png"
+    Image.new("RGB", (16, 16), "blue").save(opaque)
+    with pytest.raises(ValueError, match="opaque backdrop"):
+        prepare_pose(opaque)
+    prepare_pose(opaque, background=True)
+
+
+def test_public_folder_matches_top_level_preview_across_rebuilds(tmp_path):
+    from p800_library import new_game, publish
+
+    source, folder = new_game(tmp_path / "games", "Build a Moon Race!")
+    assert folder.name == "moon-race"
+    source.write_text("source")
+    preview_path(source).write_text("preview one")
+    packed = source.parent / "board"
+    packed.mkdir()
+    board = packed / (source.stem + ".HTML")
+    board.write_bytes(source.read_bytes())
+    (packed / "SFX.WAV").write_bytes(b"sound")
+    sheet = source.with_name(source.stem + "-0.png")
+    Image.new("RGBA", (4, 4), "blue").save(sheet)
+    publish(packed, folder, source)
+    assert folder.with_suffix(".p800.html").read_text() == "preview one"
+    assert (folder / sheet.name).read_bytes() == sheet.read_bytes()
+    (packed / "SFX.WAV").unlink()
+    preview_path(source).write_text("preview two")
+    publish(packed, folder, source)
+    assert folder.with_suffix(".p800.html").read_text() == "preview two"
+    assert not (folder / "SFX.WAV").exists()
+    assert next((tmp_path / "build-history").glob("previous-*/*/SFX.WAV")).is_file()
+
+
+def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatch):
+    from eval import p800_batch_chat as batch
+
+    calls = []
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda command, **opts: calls.append(command))
+    games = tmp_path / "games"
+    msg, folder = batch.batch_command("4 9 21 --parallel 8", games, "http://localhost:5555")
+    assert folder.parent == tmp_path / "build-history"
+    assert "Started 3 games" in msg
+    command, = calls
+    assert command[-3:] == ["4", "9", "21"]
+    assert command[command.index("--parallel") + 1] == "8"
+    assert command[command.index("--endpoint") + 1] == "http://localhost:5555"
+    assert "--auto-finish" in command
+    review = folder / "04-pac-man"
+    review.mkdir()
+    (review / "review.json").write_text("{}")
+    batch.batch_command("feedback 4 The ghosts stop after I lose a life.", games, "", folder)
+    assert (review / "reply.txt").read_text() == "The ghosts stop after I lose a life."

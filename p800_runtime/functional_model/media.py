@@ -66,6 +66,10 @@ class Media:
         u,v,du,dv,base,stride,height,step,opacity=self.registers
         wrote = False
         clip = m.canvas.scissor
+        # Adjacent equal blended colors share a palette index for this span.
+        # The next command reads the current palette afresh.
+        previous_color = None
+        previous_index = 0
         for dx in range(b):
             if clip is not None and not (clip[0] <= x+dx < clip[2] and clip[1] <= y < clip[3]):
                 continue
@@ -92,7 +96,10 @@ class Media:
             else: rgb=((ink>>16)&255,(ink>>8)&255,ink&255)
             dst=pal[m.canvas.back[out]]
             target=tuple((p*alpha+q*(255-alpha)+127)//255 for p,q in zip(rgb,dst))
-            m.canvas.back[out]=min(range(256),key=lambda i:sum(abs(n-v) for n,v in zip(pal[i],target)))
+            if target != previous_color:
+                previous_index = min(range(256), key=lambda i: sum(abs(n-v) for n,v in zip(pal[i],target)))
+                previous_color = target
+            m.canvas.back[out] = previous_index
             wrote = True
         if wrote:
             m.canvas.dirty = True

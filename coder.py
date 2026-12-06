@@ -376,7 +376,7 @@ def main() -> int:
     p.add_argument("goal", help="What game to build, in plain English.")
     p.add_argument(
         "--backend",
-        choices=["auto", "ollama", "mlx", "mlx-server"],
+        choices=["auto", "ollama", "mlx", "mlx-server", "vllm"],
         default=os.environ.get("LLM_BACKEND")
         or ("mlx" if sys.platform == "darwin" else "auto"),
         help="LLM daemon. Default: LLM_BACKEND env if set, else mlx on macOS "

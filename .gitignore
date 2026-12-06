@@ -14,8 +14,13 @@ env/
 .venv-video/
 
 # Generated session output. Curated keepers live in goodgame/, not here.
-games/
+/games/*
+!/games/README.md
+!/games/.hidden
+/build-history/*
+!/build-history/README.md
 memory/*
+!memory/README.md
 !memory/playbook.jsonl
 !memory/visual_playtests.jsonl
 !memory/prompt_library.jsonl

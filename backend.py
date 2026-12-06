@@ -136,6 +136,7 @@ _VLM_NAME_SUBSTRINGS: tuple[str, ...] = (
     # (mlx-community/Qwen3.8-27B-mxfp8 is image-text-to-text via
     # mlx-vlm). Dense sizes only — do not add bare "qwen3.8" because
     # Qwen3.8-2.4T-A95B is text-only MoE.
+    "qwen4-35b-a3b",
     "qwen3.8-vl",
     "qwen3.8-27b", "qwen3.8-8b", "qwen3.8-7b", "qwen3.8-6b", "qwen3.8-5b",
     "qwen3.8:27b", "qwen3.8:8b", "qwen3.8:7b", "qwen3.8:6b", "qwen3.8:5b",
@@ -218,6 +219,15 @@ def _delta_thinking_text(delta: Any) -> str:
     return ""
 
 
+class _CountedPiece(str):
+    """Text delivered to existing callbacks, with cumulative vLLM usage attached."""
+
+    def __new__(cls, text: str, completion_tokens: int):
+        piece = super().__new__(cls, text)
+        piece.completion_tokens = completion_tokens
+        return piece
+
+
 def _notify_thinking(on_token: Callable[[str], None] | None, piece: str) -> None:
     """Forward hidden-CoT chunks to `on_token.on_thinking` if the TUI bound one."""
     if not piece or on_token is None:
@@ -289,6 +299,8 @@ def _thinking_family(model: str | None) -> str | None:
     if not model:
         return None
     low = model.lower()
+    if "qwen4-35b-a3b" in low:
+        return "qwen4"
     if "qwen3.8" in low:
         return "qwen38"
     # GLM-5.3 only — not GLM-5.2 (text, no this template).
@@ -333,6 +345,8 @@ def map_think_level_for_model(model: str | None, level: str | None = None) -> st
     lvl = _USER_THINK_ALIASES.get(lvl, lvl)
     if lvl not in _USER_THINK_LEVELS:
         lvl = "medium"
+    if family == "qwen4":
+        return {"medium": "high", "max": "xhigh"}.get(lvl, lvl)
     if family == "qwen38":
         if lvl == "off":
             return "off"
@@ -404,6 +418,8 @@ def chat_template_thinking_kwargs(
         or enable_raw in ("0", "false", "no", "off")
         or level == "off"
     )
+    if family == "qwen4":
+        return {"reasoning_effort": "off" if off else map_think_level_for_model(model, level)}
     if family == "qwen38":
         if off:
             return {"enable_thinking": False}
@@ -511,7 +527,7 @@ def append_assistant_prefill(prompt: str, prefill_content: str) -> str:
 class BackendInfo:
     """Resolved backend identity. What the TUI prints, what the agent uses."""
 
-    name: Literal["ollama", "mlx", "openai", "anthropic"]
+    name: Literal["ollama", "mlx", "vllm", "openai", "anthropic"]
     model: str
     source: str               # human-readable provenance ("loaded in ollama (/api/ps): 'qwen3.6:27b'")
     endpoint: str             # base URL — "http://127.0.0.1:11434" or "http://127.0.0.1:8080"
@@ -2184,13 +2200,15 @@ class MLXServerBackend(Backend):
         on_progress: Callable[[str, int, int], None] | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> StreamResult:
+        if self.info.name == "vllm" and managed_ada_model(self.info.model, self.info.endpoint):
+            await asyncio.to_thread(prepare_ada_model)
         cluster = mlx_cluster_endpoint(self.info.model)
         last: StreamResult | None = None
         # GLM-5.3 6-bit (~289GB) cannot share Metal with Qwen Flash-Next (~198GB).
         # Pinned models are not LRU-evicted; oMLX returns 507 instead
         # (BATTLEZO 20260904_091702). Drop every other resident oMLX model first.
-        if requires_omlx_server(self.info.model) or endpoint_is_omlx(
-            self.info.endpoint
+        if self.info.name == "mlx" and (
+            requires_omlx_server(self.info.model) or endpoint_is_omlx(self.info.endpoint)
         ):
             try:
                 omlx_unload_loaded_for_inprocess(
@@ -2264,25 +2282,27 @@ class MLXServerBackend(Backend):
         # raw `images` key. Hardcoded is_vlm=False + strip meant /list
         # showed [VLM] (name classifier) while /ref warned text-only and
         # screenshots never left the client (bomberman 20260901 oMLX Flash-Next).
+        is_vllm = self.info.name == "vllm"
         wire_messages = _strip_ollama_only_fields(_openai_messages_with_images(messages))
         cluster = bool(mlx_cluster_endpoint(self.info.model))
-        if not cluster:
+        if not cluster and not is_vllm:
             wire_messages = omlx_messages_close_think_prefill(wire_messages, self.info.model)
         body: dict[str, Any] = {
-            "model": mlx_server_api_model_id(self.info.model, self.info.endpoint),
+            "model": self.info.model if is_vllm else mlx_server_api_model_id(self.info.model, self.info.endpoint),
             "messages": wire_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if is_vllm:
+            body["stream_options"]["continuous_usage_stats"] = True
         for key in _MLX_OPTION_KEYS:
             if key in opts:
                 body[key] = opts[key]
-        env_cap = (os.environ.get("MLX_MAX_TOKENS") or "").strip()
-        # Same default as in-process MLXBackend (131072). 16384 truncated
-        # first-builds (classic-doom 20260512) and the Flash-Next oMLX HTML
-        # turn (20260829_165958: finish_reason=length at exactly 16384).
-        default_max = int(env_cap) if env_cap.isdigit() and int(env_cap) > 0 else 131072
-        body.setdefault("max_tokens", default_max)
+        # Let vLLM budget generated tokens against the actual prompt length.
+        if not is_vllm:
+            env_cap = (os.environ.get("MLX_MAX_TOKENS") or "").strip()
+            default_max = int(env_cap) if env_cap.isdigit() and int(env_cap) > 0 else 131072
+            body.setdefault("max_tokens", default_max)
         # Keep Qwen3.8 thinking ON (medium). oMLX already defaults thinking on;
         # pass kwargs so effort is medium, not native xhigh. `_stage` (harness
         # turn stage, never sent on the wire) drops fix turns to low.
@@ -2297,9 +2317,23 @@ class MLXServerBackend(Backend):
             thinking_closed_prefill=bool(opts.get("_thinking_closed_prefill")),
             disable_thinking=bool(opts.get("_disable_thinking")),
         )
+        # P800 already has a separate reasoning turn for the plan. In catalog
+        # runs a second reasoning pass sometimes used the entire server window
+        # before writing any HTML. Preserve the operator's reasoning override.
+        p800_write = opts.get("_p800_mode") and opts.get("_stage") in {
+            "first_build", "fix", "p800_build", "p800_direct_retry",
+        }
+        if is_vllm and p800_write and _thinking_family(self.info.model) == "qwen4":
+            if not any(os.environ.get(k) for k in (
+                "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
+            )):
+                think_kw = {"reasoning_effort": "off"}
+            if think_kw.get("reasoning_effort") == "off":
+                body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
+                            presence_penalty=1.5, repetition_penalty=1.0)
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
-            if "reasoning_effort" in think_kw:
+            if not is_vllm and "reasoning_effort" in think_kw:
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
             if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
                 body["enable_thinking"] = think_kw["enable_thinking"]
@@ -2342,6 +2376,7 @@ class MLXServerBackend(Backend):
         # after a "not loaded" answer so a cold load is re-checked later).
         first_token_watchdog_next = started + first_token_watchdog_s
 
+        pending_read = None
         try:
             async with httpx.AsyncClient(
                 base_url=self.info.endpoint, timeout=httpx.Timeout(None, connect=5.0),
@@ -2425,9 +2460,18 @@ class MLXServerBackend(Backend):
                             )
                             break
                         try:
-                            line = await asyncio.wait_for(
-                                ait.__anext__(), timeout=_line_poll_s,
-                            )
+                            if opts.get("_p800_mode"):
+                                # A queued request may send no SSE lines for a poll interval.
+                                # Cancelling __anext__ on timeout closes httpx's async generator.
+                                if pending_read is None:
+                                    pending_read = asyncio.ensure_future(ait.__anext__())
+                                done, _ = await asyncio.wait((pending_read,), timeout=_line_poll_s)
+                                if not done:
+                                    raise asyncio.TimeoutError
+                                completed, pending_read = pending_read, None
+                                line = completed.result()
+                            else:
+                                line = await asyncio.wait_for(ait.__anext__(), timeout=_line_poll_s)
                         except StopAsyncIteration:
                             break
                         except asyncio.TimeoutError:
@@ -2518,6 +2562,8 @@ class MLXServerBackend(Backend):
                         if think_piece:
                             last_activity_at = time.monotonic()
                             n_think += 1
+                            if is_vllm and completion_tokens is not None:
+                                think_piece = _CountedPiece(think_piece, completion_tokens)
                             _notify_thinking(on_token, think_piece)
                         piece = delta.get("content") or ""
                         if not piece:
@@ -2527,6 +2573,8 @@ class MLXServerBackend(Backend):
                         last_activity_at = time.monotonic()
                         if on_token is not None:
                             try:
+                                if is_vllm and completion_tokens is not None:
+                                    piece = _CountedPiece(piece, completion_tokens)
                                 on_token(piece)
                             except Exception:
                                 pass
@@ -2548,6 +2596,10 @@ class MLXServerBackend(Backend):
                 error_message = f"{type(e).__name__}: {e}"
             if stall_at is None:
                 stall_at = n_tokens
+        finally:
+            if pending_read is not None:
+                pending_read.cancel()
+                await asyncio.gather(pending_read, return_exceptions=True)
 
         if (
             stalled
@@ -3125,6 +3177,79 @@ class AnthropicBackend(Backend):
 # -----------------------------------------------------------------------------
 
 
+def vllm_endpoint_url(slot: int = 1) -> str:
+    primary = os.environ.get("VLLM_SERVER_URL", "").strip().rstrip("/")
+    if slot == 1:
+        return primary
+    return os.environ.get(f"VLLM_SERVER_URL{slot}", "").strip().rstrip("/") or primary
+
+
+_ADA_MODEL = "Qwen4-35B-A3B-FP8"
+_ADA_ENDPOINT = "http://127.0.0.1:8014"
+
+
+def managed_ada_model(model: str, endpoint: str) -> bool:
+    return (
+        sys.platform.startswith("linux")
+        and os.environ.get("AGENT_MANAGE_ADA_QWEN4") == "1"
+        and model == _ADA_MODEL
+        and endpoint.rstrip("/") == _ADA_ENDPOINT
+    )
+
+
+def prepare_ada_model() -> None:
+    """Start the local service on demand and reuse its current serving profile."""
+    import fcntl
+    import hashlib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    launcher = root / "scripts" / "serve_qwen4_ada.sh"
+    profile = hashlib.sha256(launcher.read_bytes()).hexdigest()
+    service = "agent-learning-qwen4.service"
+    ctl = ["systemctl", "--user"]
+    with (root / ".venv" / ".qwen4-start.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pid = subprocess.check_output(
+            [*ctl, "show", service, "-p", "MainPID", "--value"], text=True
+        ).strip()
+        try:
+            environment = Path(f"/proc/{int(pid)}/environ").read_bytes().split(b"\0")
+        except (OSError, ValueError):
+            environment = []
+        expected = f"AGENT_QWEN4_PROFILE_HASH={profile}".encode()
+        if expected not in environment:
+            subprocess.run([*ctl, "restart" if environment else "start", service], check=True)
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            reply = _http_get_json(_ADA_ENDPOINT + "/v1/models", timeout=1)
+            if isinstance(reply, dict) and _ADA_MODEL in _ids_from_models_payload(reply):
+                return
+            state = subprocess.check_output(
+                [*ctl, "show", service, "-p", "ActiveState", "--value"], text=True
+            ).strip()
+            if state in ("failed", "inactive"):
+                raise RuntimeError("The local Qwen4 server stopped during startup.")
+            time.sleep(1)
+        raise RuntimeError("The local Qwen4 server did not finish starting.")
+
+
+def list_vllm_inventory() -> list[BackendInfo]:
+    endpoint = vllm_endpoint_url()
+    if not endpoint:
+        return []
+    result = _http_get_json(f"{endpoint}/v1/models", timeout=1.0)
+    rows = result.get("data", []) if isinstance(result, dict) else []
+    available = [
+        BackendInfo("vllm", row["id"], "local vLLM server", endpoint, row.get("max_model_len"))
+        for row in rows if isinstance(row, dict) and row.get("id")
+    ]
+    if managed_ada_model(_ADA_MODEL, endpoint) and not any(row.model == _ADA_MODEL for row in available):
+        available.append(BackendInfo("vllm", _ADA_MODEL, "installed on Ada", endpoint, 32768))
+    return available
+
+
+
 def detect_backend(prefer: str | None = None) -> BackendInfo:
     """Resolve which LLM daemon to use.
 
@@ -3132,7 +3257,8 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
     else platform default (``mlx`` on macOS, ``auto`` on other platforms).
 
     Effective preference string:
-      "auto"        — probe both; MLX wins ties; Ollama fallback if neither loaded.
+      "auto"        — prefer a configured vLLM server, then MLX, then Ollama.
+      "vllm"        — use the configured vLLM server.
       "ollama"      — force Ollama; raise if unreachable.
       "mlx"         — force MLX; raise if unreachable.
 
@@ -3141,6 +3267,13 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
     """
     default_pref = "mlx" if sys.platform == "darwin" else "auto"
     prefer = (prefer or os.environ.get("LLM_BACKEND") or default_pref).strip().lower()
+
+    if prefer in ("auto", "vllm"):
+        available = list_vllm_inventory()
+        if available:
+            return available[0]
+        if prefer == "vllm":
+            raise RuntimeError("No vLLM model available at VLLM_SERVER_URL.")
 
     if prefer == "ollama":
         info = _try_ollama_with_loaded() or _ollama_full_fallback()
@@ -3224,6 +3357,8 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
 
 
 def make_backend(info: BackendInfo) -> Backend:
+    if info.name == "vllm":
+        return MLXServerBackend(info)
     if info.name == "ollama":
         return OllamaBackend(info)
     if info.name == "mlx":
@@ -3777,7 +3912,7 @@ def ensure_ollama_slot_daemons_for_chat(
         return OllamaAutopinResult("manual", "manual OLLAMA_HOST2/HOST3 in use")
 
     pref = (prefer or os.environ.get("LLM_BACKEND") or "").strip().lower()
-    if pref in ("mlx", "openai", "oai", "anthropic", "claude"):
+    if pref in ("mlx", "vllm", "openai", "oai", "anthropic", "claude"):
         return OllamaAutopinResult("off", f"backend {pref!r} is not Ollama")
     if pref in ("", "auto"):
         try:

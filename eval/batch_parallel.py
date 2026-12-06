@@ -101,7 +101,7 @@ def _build_cmd(
             py, str(EVAL_SEED),
             "--names", label,
             "--max-iters", str(args.max_iters),
-            "--backend", "mlx-server",
+            "--backend", args.backend,
         ]
         if args.patch_only:
             cmd.append("--patch-only")
@@ -113,7 +113,7 @@ def _build_cmd(
     cmd = [
         py, str(CODER),
         goal,
-        "--backend", "mlx-server",
+        "--backend", args.backend,
         "--out", str(out_path),
         "--max-iters", str(args.max_iters),
         "--best-of-n", str(args.best_of_n),
@@ -224,19 +224,25 @@ async def main_async(args) -> int:
         print("no goals/scenarios selected", file=sys.stderr)
         return 2
 
-    server_url = (args.server or os.environ.get("MLX_SERVER_URL") or "").strip()
-    if not server_url:
-        server_url = backend_mod._mlx_server_endpoint_url()
-    os.environ["MLX_SERVER_URL"] = server_url
-    os.environ["LLM_BACKEND"] = "mlx-server"
+    # The Ada checkout has its own serving profile. The Mac uses MLX.
+    if sys.platform.startswith("linux"):
+        from dotenv import load_dotenv
+        load_dotenv(REPO_ROOT / ".env", override=False)
+    if args.backend is None:
+        ada = backend_mod.managed_ada_model("Qwen4-35B-A3B-FP8", backend_mod.vllm_endpoint_url())
+        args.backend = "vllm" if ada else "mlx-server"
+    endpoint_var = "VLLM_SERVER_URL" if args.backend == "vllm" else "MLX_SERVER_URL"
+    default_url = (backend_mod.vllm_endpoint_url() if args.backend == "vllm"
+                   else backend_mod._mlx_server_endpoint_url())
+    server_url = (args.server or default_url).rstrip("/")
+    os.environ[endpoint_var] = server_url
+    os.environ["LLM_BACKEND"] = args.backend
 
     out_root = Path(args.out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     summary_path = out_root / "batch_summary.json"
 
     child_env = os.environ.copy()
-    child_env["MLX_SERVER_URL"] = server_url
-    child_env["LLM_BACKEND"] = "mlx-server"
     child_env["PYTHONUNBUFFERED"] = "1"
     # Cursor/IDE sandboxes set PLAYWRIGHT_BROWSERS_PATH to a temp dir without
     # Chromium — subprocesses must use the project venv install (see setup.sh).
@@ -251,14 +257,11 @@ async def main_async(args) -> int:
         return 0
 
     try:
-        info = backend_mod.detect_backend("mlx-server")
-    except Exception as e:  # noqa: BLE001
-        print(f"mlx server not reachable at {server_url!r}: {e}", file=sys.stderr)
-        print(
-            "Start the server first, e.g.:\n"
-            "  .venv/bin/mlx_lm.server --model ~/MLX_Models/Qwen3.6-27B-mxfp8 --port 8080",
-            file=sys.stderr,
-        )
+        info = backend_mod.detect_backend(args.backend)
+        if args.backend == "vllm" and backend_mod.managed_ada_model(info.model, server_url):
+            await asyncio.to_thread(backend_mod.prepare_ada_model)
+    except Exception as e:
+        print(f"{args.backend} unavailable at {server_url!r}: {e}", file=sys.stderr)
         return 2
 
     if not args.skip_preflight:
@@ -267,9 +270,7 @@ async def main_async(args) -> int:
             print(f"preflight OK · model={info.model!r}")
         except Exception as e:  # noqa: BLE001
             print(
-                f"mlx server preflight failed at {server_url!r}: {e}\n"
-                "Restart mlx_lm.server before batching (wedged server caused "
-                "tune_round1_r2 planning hang).",
+                f"{args.backend} preflight failed at {server_url!r}: {e}",
                 file=sys.stderr,
             )
             return 2
@@ -332,7 +333,8 @@ async def main_async(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--server", default=None, help="MLX server base URL (sets MLX_SERVER_URL)")
+    ap.add_argument("--backend", choices=("mlx-server", "vllm"), default=None)
+    ap.add_argument("--server", default=None, help="Model server base URL")
     ap.add_argument(
         "--jobs", type=int, default=1,
         help="Max concurrent subprocesses (default 1 for art-heavy full builds)",

@@ -418,3 +418,67 @@ def test_inprocess_prompt_cache_reuses_prefix_across_turns(monkeypatch):
     assert r3.cached_prompt_tokens is None
     assert calls[2]["prompt_cache"] is None
     assert calls[2]["n_prompt"] == r3.prompt_tokens
+
+
+def test_p800_queued_reply_survives_a_silent_poll(monkeypatch):
+    import asyncio
+    import httpx
+    import backend
+    finished = asyncio.Event()
+    real_wait = asyncio.wait
+
+    async def lines(self):
+        await finished.wait()
+        yield 'data: {"choices":[{"delta":{"content":"visible reply"}}]}'
+        yield 'data: [DONE]'
+
+    async def silent_then_resume(tasks, **kwargs):
+        if not finished.is_set():
+            finished.set()
+            return set(), set(tasks)
+        return await real_wait(tasks, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr(_FakeKeepaliveResponse, "aiter_lines", lines)
+    monkeypatch.setattr(asyncio, "wait", silent_then_resume)
+    be = backend.MLXServerBackend(backend.BackendInfo(
+        name="vllm", model="fixture", source="test", endpoint="http://fixture"))
+    result = asyncio.run(be._stream_once([], on_token=None, options={"_p800_mode": True},
+                                         stall_seconds=600, overall_seconds=1800))
+    assert result.text == "visible reply"
+    assert not result.stalled
+
+
+def test_p800_qwen_uses_plan_reasoning_and_visible_writing_by_default(monkeypatch):
+    import asyncio
+    import httpx
+    import backend
+
+    sent = []
+
+    class Client(_FakeAsyncClient):
+        def stream(self, *args, **kwargs):
+            sent.append(kwargs["json"])
+            return super().stream(*args, **kwargs)
+
+    async def done(self):
+        yield "data: [DONE]"
+
+    for key in ("REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setattr(_FakeKeepaliveResponse, "aiter_lines", done)
+    service = backend.MLXServerBackend(backend.BackendInfo(
+        name="vllm", model="Qwen4-35B-A3B-FP8", source="test", endpoint="http://fixture"))
+
+    def effort(mode, stage):
+        asyncio.run(service._stream_once([], on_token=None, options={"_p800_mode": mode, "_stage": stage},
+                                          stall_seconds=600, overall_seconds=1800))
+        return sent[-1].get("chat_template_kwargs", {}).get("reasoning_effort")
+
+    assert effort(True, "p800_plan") != "off"
+    assert effort(True, "first_build") == "off"
+    assert effort(True, "fix") == "off"
+    assert effort(False, "first_build") != "off"
+    monkeypatch.setenv("REASONING_EFFORT", "high")
+    assert effort(True, "first_build") == "high"

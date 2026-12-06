@@ -358,8 +358,8 @@ def test_extension_fallback_accepts_mlx() -> None:
     src = __import__("inspect").getsource(
         agent_mod.GameAgent._try_extension_backend_fallback
     )
-    # The new loop accepts mlx OR ollama, not ollama-only.
-    assert 'resolved.name in ("mlx", "ollama")' in src
+    # The local fallback accepts all three local transports.
+    assert 'resolved.name in ("mlx", "ollama", "vllm")' in src
     # Old failure mode string is gone (so trace mining can grep for the
     # new "no local MLX or Ollama" phrasing instead).
     assert "no local Ollama backend could" not in src

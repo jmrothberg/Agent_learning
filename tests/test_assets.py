@@ -1283,3 +1283,21 @@ def test_strip_idle_pose_preserves_character_and_style():
     assert _strip_idle_orientation_locks(idle) == (
         "illustrated duelist in a jade gi, facing screen right, clean outline"
     )
+
+
+
+
+def test_explicit_art_reference_renders_distinct_requests_and_reuses_exact_cache(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    import asset_library
+    gen = StubGenerator()
+    library = MagicMock()
+    monkeypatch.setattr(assets, "try_load_image_generator", lambda *args: gen)
+    monkeypatch.setattr(asset_library, "AssetLibrary", lambda: library)
+    specs = [dict(name=color, prompt=color + " ghost", size=(48, 48), art_reference="arcade artwork")
+             for color in ("red", "blue")]
+    paths = generate_assets(specs, tmp_path / "poses")
+    assert paths["red"].read_bytes() != paths["blue"].read_bytes()
+    generate_assets(specs, tmp_path / "poses")
+    assert len(gen.calls) == 2
+    library.retrieve.assert_not_called()

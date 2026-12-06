@@ -512,6 +512,8 @@ class Lowerer:
                     args = (args + ["undefined"] * arity)[:arity]
                     return "_ku_" + meth + "(" + ",".join([recv] + args) + ")"
                 self.fail(n, "Method unavailable in KU5P language version 1: " + meth)
+        if t == "NewExpression" and n.callee.type == "Identifier":
+            self.fail(n, "Unsupported constructor in versioned game logic: new " + n.callee.name)
         self.fail(n, "Unsupported KU5P language construct: " + t)
 
     def member(self, n, out):

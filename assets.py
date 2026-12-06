@@ -149,6 +149,7 @@ def _default_model_search_dirs() -> list[str]:
         # Linux workstation: weights live on /data or external data mount,
         # not under ~/. Only prepended on Linux — macOS order unchanged.
         for _linux_dm in (
+            "/run/media/jm-rothberg/data/Diffusion_Models",
             "/run/media/jonathan/data/Diffusion_Models",
             "/data/Diffusion_Models",
         ):
@@ -2024,6 +2025,7 @@ def generate_assets(
     image_generator: Any = None,
     img2img_generator: Any = _UNSET,
     model_id: str = "Z-Image-Turbo",
+    errors: dict[str, str] | None = None,
 ) -> dict[str, Path]:
     """Generate one PNG per spec and return {name: absolute_path}.
 
@@ -2062,6 +2064,8 @@ def generate_assets(
     if image_generator is None:
         image_generator = try_load_image_generator(model_id)
     if image_generator is None:
+        if errors is not None:
+            errors.update({spec["name"]: "The local image generator could not load." for spec in specs})
         return {}
 
     # B2: order so img2img children are generated AFTER their parents.
@@ -2152,16 +2156,19 @@ def generate_assets(
         # in code. The pipeline stays genre/art-policy free.
         # B2: include parent file's mtime in the cache key for img2img so
         # regenerating a parent invalidates downstream frames.
+        # A legacy semantic hit could have cached the wrong pose or color under
+        # an exact key. Explicit art briefs use a separate, exact-render cache.
+        cache_model = model_id + "|exact-art-v1" if spec.get("art_reference") else model_id
         if from_image and from_image in out:
             parent_path = out[from_image]
             try:
                 parent_sig = f"{parent_path.stat().st_size}:{int(parent_path.stat().st_mtime)}"
             except OSError:
                 parent_sig = "missing"
-            cache_basis = f"{model_id}|img2img|{from_image}|{parent_sig}|{strength}|{parent_identity}|{prompt}|{size}"
+            cache_basis = f"{cache_model}|img2img|{from_image}|{parent_sig}|{strength}|{parent_identity}|{prompt}|{size}"
             key = hashlib.sha256(cache_basis.encode("utf-8")).hexdigest()[:32]
         else:
-            key = _cache_key(model_id, gen_prompt if repeating_surface else prompt, size)
+            key = _cache_key(cache_model, gen_prompt if repeating_surface else prompt, size)
         # Cache filename: human-readable `<name>__<hash6>.png`. The
         # 6-char hash slice keeps the cache deterministic (same prompt
         # + size = same file = cache hit) while letting you scan
@@ -2220,7 +2227,7 @@ def generate_assets(
         # Cross-session library lookup — only for root assets (img2img
         # children depend on session-local parents). Returns the path
         # of a semantically-similar prior-session asset, or None.
-        if library is not None and not from_image and not repeating_surface:
+        if library is not None and not from_image and not repeating_surface and not spec.get("art_reference"):
             try:
                 hit = library.retrieve(
                     prompt=prompt,
@@ -2479,6 +2486,8 @@ def generate_assets(
         image_generator.last_stats = asset_stats  # type: ignore[attr-defined]
     except Exception:
         pass
+    if errors is not None:
+        errors.update({record["name"]: record["error"] for record in asset_stats if record.get("error")})
     return out
 
 

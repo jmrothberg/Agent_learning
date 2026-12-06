@@ -702,7 +702,7 @@ class GameAgent(
         model: str | None = None,
         out_path: Path | None = None,
         browser: LiveBrowser | None = None,
-        max_iters: int = 6,
+        max_iters: int | None = None,
         *,
         # Resolved LLM backend (Ollama or MLX). Drivers (chat.py, coder.py)
         # build it via `make_backend(detect_backend(...))`. When omitted,
@@ -861,7 +861,8 @@ class GameAgent(
         self._last_stream_role: str = "coder"
         self.out_path = Path(out_path)
         self.browser = browser
-        self.max_iters = max_iters
+        self._p800_user_iter_limit = max_iters is not None
+        self.max_iters = 6 if max_iters is None else max_iters
         self.best_of_n = max(1, best_of_n)
         self.num_ctx = num_ctx if num_ctx is not None else default_num_ctx()
         self.stall_seconds = stall_seconds
@@ -2298,8 +2299,8 @@ class GameAgent(
     })
 
     def _is_local_backend(self) -> bool:
-        """True for local backends (MLX/Ollama)."""
-        return self._backend.info.name in {"mlx", "ollama"}
+        """True for locally served or in-process models."""
+        return self._backend.info.name in {"mlx", "ollama", "vllm"}
 
     def _lean_prompt_active(self) -> bool:
         """Whether to render the compact `small` system-prompt schema.
@@ -3650,7 +3651,7 @@ class GameAgent(
         if type(bk).__name__ == "MLXBackend":
             return False
         info = getattr(bk, "info", None)
-        if getattr(info, "name", None) == "mlx-server":
+        if getattr(info, "name", None) in ("mlx-server", "vllm"):
             return True
         return cls._endpoint_supports_concurrency(getattr(info, "endpoint", "") or "")
 
@@ -4456,7 +4457,7 @@ class GameAgent(
             except Exception as e:
                 errs.append(f"{prefer}: {e}")
                 continue
-            if resolved.name in ("mlx", "ollama"):
+            if resolved.name in ("mlx", "ollama", "vllm"):
                 candidate = resolved
                 break
             errs.append(
@@ -5799,7 +5800,8 @@ class GameAgent(
                                 trigger="phase_a_deferred",
                                 media_kinds={"sounds", "videos"},
                             ):
-                                events.append(ev)
+                                if ev.kind != "activity":
+                                    events.append(ev)
                             return events, _time.monotonic() - _t0
 
                         self._pending_media_task = asyncio.create_task(
@@ -7892,9 +7894,7 @@ class GameAgent(
                             prior_stream_deliberated=self._last_stream_deliberated,
                             prior_loop_kind=self._last_stream_loop_kind,
                             prior_loop_line=self._last_stream_loop_line,
-                            is_local_backend=(
-                                self._backend.info.name in {"mlx", "ollama"}
-                            ),
+                            is_local_backend=self._is_local_backend(),
                             materialize_reject_reason=materialize_msg or "",
                             identical_repeat=identical_repeat,
                             # Phase 0D-2: art is pending when an asset reprompt is

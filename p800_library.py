@@ -1,0 +1,123 @@
+"""Public KU5P game folders and private working files for the P800 writer."""
+import fcntl
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from assets import jmr_title_stem
+
+
+def history_dir(games):
+    return games.parent / "build-history"
+
+
+def new_run(games, label):
+    history = history_dir(games)
+    history.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{label}-{datetime.now():%Y-%m-%d-%H%M%S}-", dir=history))
+
+
+def new_game(games, goal, catalog_name=None):
+    """Reserve independent custom games and reuse the named catalog shelf."""
+    games.mkdir(exist_ok=True, parents=True)
+    if catalog_name:
+        folder = games / catalog_name
+        folder.mkdir(exist_ok=True)
+    else:
+        title = re.sub(r"^(?:(?:please|build|make|create|write|a|an|the)\s+)+", "", goal.strip(), flags=re.I)
+        words = re.findall(r"[a-z0-9]+", re.split(r"[.!?\n]", title, maxsplit=1)[0].lower())
+        name = "-".join(words[:8]) or "game"
+        folder = games / name
+        suffix = 1
+        while True:
+            try:
+                folder.mkdir()
+                break
+            except FileExistsError:
+                suffix += 1
+                folder = games / f"{name}-{suffix}"
+    work = new_run(games, folder.name)
+    work_readme(work, folder)
+    return work / (jmr_title_stem(folder.name) + ".html"), folder
+
+
+def source_record(folder):
+    return history_dir(folder.parent) / ".sources" / folder.name
+
+
+def work_readme(work, folder):
+    link = os.path.relpath(folder, work)
+    (work / "README.md").write_text(
+        f"# {folder.name.replace('-', ' ').title()} build files\n\n"
+        f"[Open the game folder]({link}/) for the KU5P files. "
+        f"[Open the Chrome version]({link}.p800.html) after it has been built.\n\n"
+        "This directory holds the generator’s source HTML, PNG sheets and working files. "
+        "In batch runs, request.txt contains the brief and events.jsonl records what happened.\n"
+    )
+
+
+def game_readme(folder, title):
+    board = sorted(f.name for f in folder.iterdir() if f.suffix in (".HTML", ".WAV", ".ARTX"))
+    (folder / "README.md").write_text(
+        f"# {title.replace('-', ' ').title()}\n\n"
+        f"[Play this version in Chrome](../{title}.p800.html).\n\n"
+        "For KU5P storage, copy " + ", ".join(f"`{name}`" for name in board)
+        + " together. The numbered PNG sheets and atlas description, when present, are the source artwork.\n"
+    )
+
+
+def publish(export, folder, source, *, sheets=None):
+    """Install a complete card package as ordinary files. Preserve the previous package."""
+    if not export.is_dir() or not any(export.glob("*.HTML")):
+        raise ValueError(f"Missing compiled game export in {export}")
+    record = source_record(folder)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=record.parent) as scratch:
+        stage = Path(scratch) / "package"
+        shutil.copytree(export, stage)
+        preview = source.with_suffix(".p800.html")
+        top_preview = folder.with_suffix(".p800.html")
+        staged_preview = Path(scratch) / "preview"
+        if preview.is_file():
+            shutil.copyfile(preview, staged_preview)
+        manifest = source.with_suffix(".p800-atlas.json")
+        if sheets is None:
+            sheets = sorted(source.parent.glob(source.stem.upper() + "-[0-9]*.png"))
+        for sheet in sheets:
+            filename = Path(sheet).name
+            shutil.copyfile(source.parent / filename, stage / filename)
+        if manifest.is_file():
+            shutil.copyfile(manifest, stage / manifest.name)
+        game_readme(stage, folder.name)
+        link = Path(scratch) / "source"
+        link.symlink_to(os.path.relpath(source.resolve(), record.parent.resolve()))
+        with (record.parent / ".publish-lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            old = None
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                raise ValueError(f"Game destination is already in use: {folder}")
+            if folder.exists() and any(folder.iterdir()):
+                if not record.is_symlink():
+                    raise ValueError(f"Existing folder contains other files: {folder}")
+                old = new_run(folder.parent, "previous-" + folder.name) / folder.name
+                if top_preview.is_file():
+                    shutil.copy2(top_preview, old.with_suffix(".p800.html"))
+                folder.rename(old)
+            try:
+                stage.replace(folder)
+                if staged_preview.is_file():
+                    staged_preview.replace(top_preview)
+                link.replace(record)
+            except OSError:
+                if not stage.exists():
+                    folder.rename(stage)
+                if old is not None:
+                    old.rename(folder)
+                    old_preview = old.with_suffix(".p800.html")
+                    if old_preview.is_file():
+                        old_preview.replace(top_preview)
+                raise

@@ -123,7 +123,8 @@ def test_diffuser_has_dedicated_gpu_returns_true_on_workstation():
     assert _gs.diffuser_has_dedicated_gpu(snap) is True
 
 
-def test_diffuser_has_dedicated_gpu_returns_false_on_no_snapshot():
+def test_diffuser_has_dedicated_gpu_returns_false_on_no_snapshot(monkeypatch):
+    monkeypatch.setattr(_gs, "snapshot_gpus", lambda: None)
     # Conservative fallback — when GPU info is unavailable, treat as
     # single-GPU shared (skip pre-warm).
     assert _gs.diffuser_has_dedicated_gpu(None) is False

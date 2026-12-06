@@ -7,8 +7,8 @@ The Mac and Linux versions of `/800png` use this folder for the KU5P compiler, h
 From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On an existing install, run `.venv/bin/python -m pip install -r requirements.txt` to pick up the JavaScript parser. Then start `.venv/bin/python chat.py`.
 
 1. Enter `/800png` (alias `/png800`), then `/new <game description>`.
-2. The agent compiles the game, runs its first frames on the hardware model and opens the playable `.p800.html` preview. Gameplay probes use Google Chrome when installed or the Chromium browser installed by setup. Use `/open` to reopen the preview.
-3. To transfer a game, copy the contents of its `for_storage/` folder into the FPGA project's top-level `storage/`. The export includes the editable game HTML, packed sprite art when used, and referenced WAV files supplied beside the source.
+2. The agent compiles the game, runs its first frames on the hardware model and opens the playable `.p800.html` preview. Gameplay probes use Google Chrome when installed or the Chromium browser installed by setup. Use `/open` or double-click `games/<title>.p800.html` to reopen the preview.
+3. To transfer a game, copy the uppercase HTML, ARTX and referenced WAV files from `games/<title>/` into the FPGA project's top-level `storage/`. The export includes the editable game HTML, packed sprite art when used, and referenced WAV files supplied beside the source.
 
 Select `/media on`, `/640` or `/640png` before the next `/new` to leave P800 mode.
 

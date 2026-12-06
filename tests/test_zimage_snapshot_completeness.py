@@ -14,6 +14,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import assets  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolate_snapshot_cache(monkeypatch):
+    # A real workstation model takes precedence over the temporary HF cache.
+    monkeypatch.delenv("DIFFUSION_MODELS_DIR", raising=False)
+    monkeypatch.setattr(assets, "_MODEL_SEARCH_DIRS", [])
+
+
 def _snap_dir(fake_home: Path) -> Path:
     return (
         fake_home

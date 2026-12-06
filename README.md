@@ -4,6 +4,18 @@
 
 Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
 
+## Open your games
+
+Open the local `games/` folder. **Double-click a `.p800.html` file to play in Chrome.** Each preview contains its own player and art. The matching folder holds the KU5P files and original numbered PNG sheets. For example, open `games/doom.p800.html` for Chrome or `games/doom/` for the board.
+
+To copy a game to the FPGA project, drag its uppercase `.HTML`, `.ARTX` (when present), and referenced `.WAV` files together into `storage/`. To send it to the microSD using the host GUI, press **F8**, choose **KU5P microSD over FT2232 JTAG → Host file**, and select the uppercase `.HTML` from the game folder. An empty game folder means the generator has yet to produce a board package.
+
+## Build several games in one chat
+
+Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the same local vLLM server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
+
+Add `--wait` to review each game yourself. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.
+
 ## Run it
 
 ```sh
@@ -46,7 +58,7 @@ Agent_learning includes the KU5P compiler, hardware model, resident Toolbox and 
 
 1. From the repository root, run `./scripts/setup.sh` on a fresh install. If Agent_learning is already set up, update the dependencies with `.venv/bin/python -m pip install -r requirements.txt`.
 2. Start `.venv/bin/python chat.py`, enter `/800png` (or `/png800`), then enter `/new <game description>`.
-3. The playable `.p800.html` preview opens after the game compiles and starts. Use `/open` to reopen it. For the physical board, copy the contents of the game’s `for_storage/` folder into the FPGA project’s top-level `storage/`.
+3. The playable `.p800.html` preview opens after the game compiles and starts. Use `/open` to reopen it. Find the corresponding board files under `games/<title>/`.
 
 For the test command and game-writing guide, see the [P800 runtime README](p800_runtime/README.md).
 

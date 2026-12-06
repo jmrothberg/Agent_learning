@@ -609,18 +609,35 @@ class ProbeHandlingMixin:
                         "expr": str(item["expr"]),
                     })
                     if include_controls:
+                        out[-1]["expr"] = str(item["expr"])
                         if isinstance(item.get("before"), str):
                             out[-1]["before"] = item["before"]
-                        click = item.get("click")
-                        if (isinstance(click, list) and len(click) == 2 and
-                                all(isinstance(n, (int, float)) for n in click) and
-                                0 <= click[0] < 800 and 0 <= click[1] < 600):
-                            out[-1]["click"] = click
+                        def screen_point(point):
+                            return (isinstance(point, list) and len(point) == 2
+                                    and all(type(n) in (int, float) for n in point)
+                                    and 0 <= point[0] < 800 and 0 <= point[1] < 600)
+                        if screen_point(item.get("click")):
+                            out[-1]["click"] = item["click"]
+                        drag = item.get("drag")
+                        if isinstance(drag, list) and len(drag) == 2 and all(map(screen_point, drag)):
+                            out[-1]["drag"] = drag
+                        if isinstance(item.get("wait_until"), str) and item["wait_until"].strip():
+                            out[-1]["wait_until"] = item["wait_until"]
+                        if type(item.get("wait_frames")) is int and item["wait_frames"] >= 0:
+                            out[-1]["wait_frames"] = item["wait_frames"]
+                        if isinstance(item.get("type_from"), str) and item["type_from"].strip():
+                            out[-1]["type_from"] = item["type_from"]
                         controls = item.get("controls")
-                        if (isinstance(controls, list) and len(controls) == 2
-                                and isinstance(controls[0], str) and 0 < len(controls[0]) <= 32
-                                and type(controls[1]) is int and controls[1] >= 1):
+                        if (isinstance(controls, list) and len(controls) > 2 and type(controls[-1]) is int
+                                and all(isinstance(k, str) and k for k in controls[:-1])):
+                            controls = [part for key in controls[:-1] for part in (key, controls[-1])]
+                        if (isinstance(controls, list) and controls and len(controls) % 2 == 0
+                                and all(isinstance(k, str) and k for k in controls[::2])
+                                and all(type(n) is int and n >= 1 for n in controls[1::2])):
                             out[-1]["controls"] = controls
+                        malformed = [k for k in ("click", "drag", "controls") if k in item and k not in out[-1]]
+                        if malformed:
+                            out[-1]["input_error"] = "Invalid " + ", ".join(malformed) + " in the planned player action."
                 elif isinstance(item, str):
                     out.append({"name": f"probe_{i}", "expr": item})
         return out if include_controls else out[:8]

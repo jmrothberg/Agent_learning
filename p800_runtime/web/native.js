@@ -68,6 +68,7 @@ const M = {
 };
 
 function setPalette(rgbList, grow, used) {
+  if (kuMedia) kuMedia.colors.clear();
   M.palette = rgbList.map(c => c.slice());
   while (M.palette.length < 256) M.palette.push([0, 0, 0]);
   M.palGrow = grow; M.palUsed = used; M.css.clear();
@@ -345,10 +346,110 @@ function screenPut(addr, v) {
   const x = addr % W, y = (addr / W) | 0, k = M.clip;
   if (x >= k[0] && x < k[2] && y >= k[1] && y < k[3]) M.fb[addr] = v;
 }
+// KU5P media registers used by the board's Canvas and WAV libraries.
+class Ku5pMedia {
+  constructor() {
+    this.registers = new Uint32Array(9);
+    this.ramp = new Uint32Array(256);
+    this.samples = new Int8Array(65536);
+    this.voices = Array.from({ length: 4 }, () => ({ step: 65536, left: 0, fraction: 0, source: null }));
+    this.colors = new Map();
+    this.phase = 0;
+  }
+
+  tick() {
+    this.phase += 1000000000;
+    const divisor = 82 * 256 * 60;
+    const samples = Math.floor(this.phase / divisor);
+    this.phase %= divisor;
+    for (const v of this.voices) {
+      const ticks = v.fraction + samples * v.step;
+      v.left = Math.max(0, v.left - Math.floor(ticks / 65536));
+      v.fraction = ticks % 65536;
+    }
+  }
+
+  startVoice(i, offset, count) {
+    const v = this.voices[i];
+    if (v.source) { v.source.stop(); v.source = null; }
+    v.left = count;
+    v.fraction = 0;
+    if (!count || !audio || audio.state !== 'running') return;
+    const data = audio.createBuffer(1, count, audio.sampleRate);
+    const out = data.getChannelData(0);
+    for (let n = 0; n < count; n++) out[n] = this.samples[offset + n] / 512;
+    v.source = audio.createBufferSource();
+    v.source.buffer = data;
+    v.source.playbackRate.value = (1e9 / (82 * 256)) * v.step / (65536 * audio.sampleRate);
+    v.source.connect(audio.destination);
+    v.source.start();
+  }
+
+  nearest(r, g, b) {
+    const rgb = (r << 16) | (g << 8) | b;
+    if (this.colors.has(rgb)) return this.colors.get(rgb);
+    let index = 0, distance = Infinity;
+    for (let i = 0; i < 256; i++) {
+      const p = M.palette[i];
+      const d = Math.abs(r - p[0]) + Math.abs(g - p[1]) + Math.abs(b - p[2]);
+      if (d < distance) { distance = d; index = i; if (!d) break; }
+    }
+    this.colors.set(rgb, index);
+    return index;
+  }
+
+  execute(op, a, b, c) {
+    a >>>= 0; b >>>= 0; c >>>= 0;
+    if (op === 16) return 0x4d454431;
+    if (op === 17 && a < 65536) { this.samples[a] = b; return 1; }
+    if (op === 18 && a < 4 && b > 0 && b < 262144) { this.voices[a].step = b; return 1; }
+    if (op === 19 && a < 4 && b < 65536 && c <= 65536 - b) { this.startVoice(a, b, c); return 1; }
+    if (op === 20 && a < 9) { this.registers[a] = b; return 1; }
+    if (op === 22 && a < 256) { const [r,g,blue] = M.palette[a]; return (r << 16) | (g << 8) | blue; }
+    if (op === 25) return this.voices.reduce((mask, v, i) => mask | (v.left ? 1 << i : 0), 0);
+    if (op === 26 && a < 256) { this.ramp[a] = b; return 1; }
+    if (![21, 23, 24, 27].includes(op)) return -1;
+    const x = a & 65535, y = a >>> 16, clip = M.clip;
+    if (y >= H || x >= W || b > W - x) return -1;
+    if (y < clip[1] || y >= clip[3]) return b;
+    const [u,v,du,dv,base,stride,height,step,opacity] = this.registers;
+    const end = Math.min(b, clip[2] - x);
+    for (let dx = Math.max(0, clip[0] - x); dx < end; dx++) {
+      const addr = y * W + x + dx;
+      const ink = op === 27 ? this.ramp[Math.max(0, Math.min(255, (c + Math.imul(step, dx)) >> 16))] : c;
+      let alpha = ink >>> 24;
+      if (op === 27) alpha = Math.floor((alpha * (opacity & 255) + 127) / 255);
+      if (!alpha) continue;
+      let r, g, blue;
+      if (op === 23 || op === 24) {
+        let index = c & 255;
+        if (op === 23) {
+          const sx = (u + Math.imul(du, dx)) >> 16, sy = (v + Math.imul(dv, dx)) >> 16;
+          const offset = base + sy * stride + sx;
+          if (sx < 0 || sy < 0 || sx >= stride || sy >= height || offset < 768 || offset >= M.artBytes.length) continue;
+          index = M.artBytes[offset];
+          if (!index) continue;
+        }
+        if (alpha === 255) { M.fb[addr] = index; continue; }
+        [r, g, blue] = M.palette[index];
+      } else { r = (ink >> 16) & 255; g = (ink >> 8) & 255; blue = ink & 255; }
+      if (alpha !== 255) {
+        const dest = M.palette[M.fb[addr]];
+        const mix = (src, bg) => Math.floor((src * alpha + bg * (255 - alpha) + 127) / 255);
+        r = mix(r, dest[0]); g = mix(g, dest[1]); blue = mix(blue, dest[2]);
+      }
+      M.fb[addr] = this.nearest(r, g, blue);
+    }
+    return b;
+  }
+}
+const kuMedia = bundle ? new Ku5pMedia() : null;
+
 function toolbox(op, a, b, c) {
   op = I(op); a = I(a); b = I(b); c = I(c);
   const A = M.arena;
   const valid = (p, n) => p >= 0 && p <= CSTG && n >= 0 && n <= CSTG - p;
+  if (kuMedia && op >= 16 && op <= 27) return kuMedia.execute(op, a, b, c);
   if (op === 0) return managedWords ? 0x00017fff : TB_VERSION;
   if (managedWords && op >= 13 && op <= 15) {
     if (a < 0 || a >= managedWords.length || b < 0 || b > 65535) return -1;
@@ -782,6 +883,7 @@ class Program {
     if (bundle) {
       this.frameNumber = 0;
       const now = () => this.frameNumber * (1000 / 60);
+      Object.defineProperty(win.performance, "now", { value: now });
       win.Date.now = now;
       win.Date.prototype.getTime = now;
     }
@@ -832,6 +934,10 @@ class Program {
 // tools/compile_js.py: every <script> except data-host="chrome", joined
 // with ';'. A resident-v2 client gets the Toolbox library in front.
 function programCode(text, name) {
+  if (bundle?.gameScript && name.toUpperCase() === bundle.game.toUpperCase()) {
+    return text.slice(0, 1024 + MARKER.length).includes(MARKER)
+      ? M.library + ";\n" + bundle.gameScript : bundle.gameScript;
+  }
   if (/\.JS$/i.test(name)) return text;
   const bodies = [];
   for (const m of text.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)) {
@@ -913,7 +1019,7 @@ async function programArt(stem) {
   for (let i = 0; i < n; i++, o += 8) descs.push([dv.getUint16(o, true), dv.getUint16(o + 2, true), dv.getUint32(o + 4, true)]);
   const plen = dv.getUint32(o, true), payload = data.subarray(o + 4, o + 4 + plen);
   const palette = Array.from({ length: 256 }, (_, i) => [payload[i * 3], payload[i * 3 + 1], payload[i * 3 + 2]]);
-  return { palette, sprites: descs.map(([w, h, s]) => ({ w, h, pix: payload.subarray(s, s + w * h) })) };
+  return { palette, payload, sprites: descs.map(([w, h, s]) => ({ w, h, pix: payload.subarray(s, s + w * h) })) };
 }
 
 async function runProgram(name) {
@@ -922,6 +1028,10 @@ async function runProgram(name) {
   const art = await programArt(name.replace(/\.[^.]*$/, ''));
   M.clip = [0, 0, W, H]; M.role = 0; M.windowDirty = 0;
   M.sprites = art ? art.sprites : [];
+  if (kuMedia) {
+    M.artBytes = art ? art.payload : new Uint8Array();
+    for (let i = 0; i < 4; i++) kuMedia.startVoice(i, 0, 0);
+  }
   if (art) setPalette(art.palette, false, 256); else setPalette(PAL8, true, 8);
   const prog = new Program(name, programCode(text, name));
   M.prog = prog;
@@ -1220,6 +1330,7 @@ function loop(t) {
   if (p && !p.halted) {
     const q = p.raf;
     p.raf = [];
+    if (kuMedia) kuMedia.tick();
     const stamp = bundle ? ++p.frameNumber * (1000 / 60) : t;
     for (const r of q) p.call(r.fn, [stamp]);
   }

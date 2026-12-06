@@ -940,8 +940,9 @@ class StreamMaterializeMixin:
             is_anthropic = (
                 getattr(getattr(active_backend, "info", None), "name", "") == "anthropic"
             )
-            if is_anthropic or cluster:
-                prefill_target = "cluster" if cluster else "anthropic"
+            backend_name = getattr(getattr(active_backend, "info", None), "name", "")
+            if is_anthropic or cluster or backend_name == "vllm":
+                prefill_target = "cluster" if cluster else backend_name
                 # Fold: append a hint to the last user message (in place).
                 # If there is no trailing user message we cannot fold —
                 # fall back to skipping prefill on Anthropic entirely

@@ -32,6 +32,8 @@ def _app_stub() -> CodingBoxApp:
     app = CodingBoxApp.__new__(CodingBoxApp)
     app.agent = None  # _emit_token resolves role "coder" without an agent
     app._stream_buf = ""
+    app._server_usage = {}
+    app._previous_server_usage = {}
     app._stream_tokens = 0
     app._stream_think_tokens = 0
     app._stream_started_at = 0.0

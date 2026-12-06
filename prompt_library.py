@@ -152,7 +152,14 @@ def effective_prompt(
     Media mode: always `prompt`.
     """
     if p800_mode:
-        return (rec.get("prompt_800") or rec["prompt"]).strip()
+        goal = (rec.get("prompt_800") or rec["prompt"]).strip()
+        if method := rec.get("p800_art_mode"):
+            goal += f" Artwork method: {method}."
+        if reference := rec.get("p800_art_reference"):
+            goal += f" Art reference: {reference}."
+        if outline := rec.get("expect", {}).get("outline"):
+            goal += " Game class: " + outline.removeprefix("outline-") + "."
+        return goal
     if jmr_png_mode:
         alt = rec.get("prompt_640")
         if isinstance(alt, str) and alt.strip():

@@ -436,6 +436,7 @@ class Compiler:
     def _compile_pass(self) -> Chunk:
         concat_start = len(self.code)
         self._concat_sites = []
+        self._deferred_math_calls = []
         self._needs_concat_runtime = False
         # Hoist function + class declarations first (JS-style)
         saved_i = self.i
@@ -453,6 +454,8 @@ class Compiler:
                 self._skip_class_decl()
                 continue
             self._statement()
+        for site, helper, argc in self._deferred_math_calls:
+            self._patch(site, Op.CALL_USER, self.functions[helper][0], argc)
         # Retro-patch provable globals to a1=1 (skip the env walk).
         # Safe iff no lexically-enclosing function scope declares the name:
         # the runtime walk could then never hit an env slot and always fell
@@ -2526,7 +2529,7 @@ class Compiler:
                 native = f"{text}.{meth}"
                 if text == "Math" and meth in GAME_MATH and self._peek_text() == "(":
                     helper = GAME_MATH[meth]
-                    if helper not in self.functions:
+                    if helper not in self.functions and helper not in self._hoisted_fn_names:
                         raise CompileError("Math runtime needs source preparation", line)
                     self._expect("(")
                     argc = self._arg_list()
@@ -2534,7 +2537,13 @@ class Compiler:
                     if meth == "hypot":
                         self._emit(Op.MAKE_ARRAY, argc)
                         argc = 1
-                    self._emit(Op.CALL_USER, self.functions[helper][0], argc)
+                    if helper in self.functions:
+                        self._emit(Op.CALL_USER, self.functions[helper][0], argc)
+                    else:
+                        # Versioned logic can supply a helper after the canvas
+                        # wrapper that calls it. Bind its entry once it is compiled.
+                        site = self._emit(Op.CALL_USER, 0, argc)
+                        self._deferred_math_calls.append((site, helper, argc))
                     return
                 if native == "performance.now" and self._peek_text() == "(" and not any(text in scope for scope in self._scope_sets):
                     self._expect("(")

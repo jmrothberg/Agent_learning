@@ -141,6 +141,11 @@ PY
 
 # Print candidate DIFFUSION_MODELS_DIR roots (shared search bases).
 _diffusion_search_bases() {
+    # Linux only. Each path is used only if that directory exists, so a
+    # missing mount does not change Mac or another Linux box.
+    if [ "$PLATFORM" = "linux" ] && [ -d "/run/media/jm-rothberg/data/Diffusion_Models" ]; then
+        printf '%s\n' "/run/media/jm-rothberg/data/Diffusion_Models"
+    fi
     if [ "$PLATFORM" = "linux" ] && [ -d "/data/Diffusion_Models" ]; then
         printf '%s\n' "/data/Diffusion_Models"
     fi
