@@ -2,7 +2,7 @@
 // only during synchronous clip loading. Loaded samples live in dedicated RAM.
 var _ku_pcmUsed=0,_ku_pcmCache,_ku_pcmOwners=[],_ku_pcmNext=0;
 function _ku_audio(name) {
-    var sound={src:name || "",currentTime:0,channel:-1,error:0};
+    var sound={src:name || "",currentTime:0,channel:-1,error:0,loop:false,_clip:null};
     sound.play=function(){return _ku_playClip(sound);};
     sound.pause=function(){return _ku_stopClip(sound);};
     return sound;
@@ -56,6 +56,7 @@ function _ku_loadClip(name) {
     return 0;
 }
 function _ku_playClip(sound) {
+    if(sound.loop && toolbox(25,0,2,0)!==1296385074){sound.error=2;return false;}
     var clip=_ku_loadClip(sound.src);
     if(!clip){sound.error=1;return false;}
     var mask=toolbox(25,0,0,0),lane=sound.channel,i;
@@ -65,12 +66,31 @@ function _ku_playClip(sound) {
     }
     var skip=Math.min(clip.length,Math.max(0,Math.floor((sound.currentTime || 0)*clip.rate)));
     if(skip===clip.length){_ku_stopClip(sound);return false;}
-    if(toolbox(18,lane,Math.round(clip.rate*1.375731712),0)!==1 ||
+    if(toolbox(18,lane,Math.round(clip.rate*1.375731712),sound.loop?clip.length:0)!==1 ||
        toolbox(19,lane,clip.start+skip,clip.length-skip)!==1){sound.error=1;return false;}
+    var old=_ku_pcmOwners[lane];
+    if(old && old!==sound)old.channel=-1;
+    sound._clip=clip;
     _ku_pcmOwners[lane]=sound;_ku_pcmNext=(lane+1)&3;sound.channel=lane;sound.error=0;return true;
 }
 function _ku_stopClip(sound) {
     var lane=sound.channel;
-    if(lane>=0 && _ku_pcmOwners[lane]===sound){toolbox(19,lane,0,0);_ku_pcmOwners[lane]=undefined;}
+    if(lane>=0 && _ku_pcmOwners[lane]===sound){sound.currentTime=_ku_position(sound);toolbox(19,lane,0,0);_ku_pcmOwners[lane]=undefined;}
     sound.channel=-1;
+}
+
+function _ku_position(sound) {
+    var lane=sound.channel, clip=sound._clip;
+    if(!clip || lane<0 || _ku_pcmOwners[lane]!==sound)return sound.currentTime;
+    return (clip.length-toolbox(25,lane,1,0))/clip.rate;
+}
+function _ku_audioSet(sound,key,value) {
+    var lane=sound.channel;
+    var running=lane>=0 && _ku_pcmOwners[lane]===sound && (toolbox(25,0,0,0)&(1<<lane));
+    if(key==="loop"){
+        if(running)sound.currentTime=_ku_position(sound);
+        sound.loop=value;
+    } else sound.currentTime=value;
+    if(running)_ku_playClip(sound);
+    return value;
 }

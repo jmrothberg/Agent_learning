@@ -2,7 +2,7 @@
 // horizontal spans into the indexed back buffer under the existing scissor.
 function _ku_canvas(c) {
     if(c._kuState===undefined){
-        c._kuState={m:[1,0,0,1,0,0],stack:null,path:null,last:null,sub:null,opacity:1};
+        c._kuState={m:[1,0,0,1,0,0],stack:null,path:null,last:null,sub:null,opacity:1,composite:"source-over"};
     }
     return c._kuState;
 }
@@ -26,15 +26,24 @@ function _ku_translate(c,x,y){_ku_transform(c,1,0,0,1,x,y);}
 function _ku_resetMatrix(c){_ku_matrix(c,1,0,0,1,0,0);}
 function _ku_save(c){
     var s=_ku_canvas(c);
-    s.stack={next:s.stack,m:s.m,opacity:s.opacity,fill:c.fillStyle,stroke:c.strokeStyle,
+    s.stack={next:s.stack,m:s.m,opacity:s.opacity,composite:s.composite,fill:c.fillStyle,stroke:c.strokeStyle,
         width:c.lineWidth,font:c.font,align:c.textAlign,baseline:c.textBaseline};
 }
 function _ku_restore(c){
     var s=_ku_canvas(c),p=s.stack;
     if(!p)return;
     s.stack=p.next;s.m=p.m;s.opacity=p.opacity;
+    if(s.composite!==p.composite)_ku_composite(c,p.composite);
     c.fillStyle=p.fill;c.strokeStyle=p.stroke;c.lineWidth=p.width;
     c.font=p.font;c.textAlign=p.align;c.textBaseline=p.baseline;
+}
+function _ku_composite(c,value){
+    var mode=value==="source-over"?0:value==="lighter"?1:value==="destination-out"?2:-1;
+    if(mode>=0){
+        if(toolbox(20,9,mode,0)!==1)runtimeFault(5);
+        _ku_canvas(c).composite=value;
+    }
+    return value;
 }
 function _ku_alpha(c,value){
     if(value>=0 && value<=1)_ku_canvas(c).opacity=Number(value);
@@ -126,6 +135,55 @@ function _ku_gradient(c,x0,y0,x1,y1){
     };
     return g;
 }
+// Map device pixels back to the coordinate system of the two circles.
+function _ku_radial(c,x0,y0,r0,x1,y1,r1){
+    if(r0<0 || r1<0){runtimeFault(4);return;}
+    var g=_ku_gradient(c,x0,y0,x1,y1),m=_ku_canvas(c).m,view=_ku_view();
+    var det=m[0]*m[3]-m[1]*m[2];
+    g.radial=true;g.valid=det!==0 && (r0!==r1 || x0!==x1 || y0!==y1);
+    g.dx=0;g.dy=0;
+    g.ux=m[3]/(det*view[0]);g.uy=-m[2]/(det*view[1]);
+    g.vx=-m[1]/(det*view[0]);g.vy=m[0]/(det*view[1]);
+    g.cx=x1-x0;g.cy=y1-y0;g.radius=r0;g.dr=r1-r0;
+    g.a=g.cx*g.cx+g.cy*g.cy-g.dr*g.dr;
+    return g;
+}
+function _ku_radialSpan(g,y,x,end){
+    var px=x+0.5-g.x,py=y+0.5-g.y;
+    var u=px*g.ux+py*g.uy,v=px*g.vx+py*g.vy;
+    // Most game glows share a center. Advance the squared radius by
+    // differences and send each constant-color run as one clipped span.
+    if(g.cx===0 && g.cy===0){
+        var r2=u*u+v*v,step=g.ux*g.ux+g.vx*g.vx;
+        var delta=2*(u*g.ux+v*g.vx)+step,lo=x,last=-1;
+        while(x<end){
+            var t0=(Math.sqrt(Math.max(0,r2))-g.radius)/g.dr;
+            var ink=Math.floor(Math.round(Math.max(0,Math.min(1,t0))*16711680)/65536);
+            if(ink!==last){
+                if(last>=0)toolbox(27,y*65536+lo,x-lo,last*65536);
+                last=ink;lo=x;
+            }
+            r2+=delta;delta+=2*step;x++;
+        }
+        if(last>=0)toolbox(27,y*65536+lo,x-lo,last*65536);
+        return;
+    }
+    while(x<end){
+        var b=u*g.cx+v*g.cy+g.radius*g.dr,c=u*u+v*v-g.radius*g.radius;
+        var disc=b*b-g.a*c,t,other;
+        if(disc>=0){
+            if(g.a===0)t=b===0?-1:c/(2*b);
+            else {
+                var root=Math.sqrt(disc);
+                t=(b+root)/g.a;other=(b-root)/g.a;
+                if(g.radius+t*g.dr<0 || (other>t && g.radius+other*g.dr>=0))t=other;
+            }
+            if((g.a!==0 || b!==0) && g.radius+t*g.dr>=0)
+                toolbox(27,y*65536+x,1,Math.round(Math.max(0,Math.min(1,t))*16711680));
+        }
+        u+=g.ux;v+=g.vx;x++;
+    }
+}
 function _ku_lerpByte(a,b,t,shift){
     var lo=(a>>>shift)&255,hi=(b>>>shift)&255;
     return Math.round(lo+(hi-lo)*t);
@@ -164,6 +222,7 @@ function _ku_span(p,y,l,r){
     var x=Math.max(0,Math.ceil(l-0.5)),end=Math.min(800,Math.ceil(r-0.5));
     if(y<_ku_minY() || x>=end || !p.active)return;
     var v=p.value;
+    if(p.mode===27 && p.g.radial){_ku_radialSpan(p.g,y,x,end);return;}
     if(p.mode===27)v=Math.round(((x+0.5-p.g.x)*p.g.dx+(y+0.5-p.g.y)*p.g.dy)*16711680);
     if(p.mode===23){
         toolbox(20,0,Math.round((p.u+(x+0.5)*p.ux+(y+0.5)*p.uy)*65536),0);
@@ -201,6 +260,16 @@ function _ku_scan(path,paint,even){
     }
 }
 function _ku_polygon(a,b,c,d,p){
+    // Axis-aligned quads need just two bounds. Skip per-row edge lists
+    // for gradients, translucent rectangles and unrotated atlas crops.
+    if(!p.active)return;
+    if(a[1]===b[1] && b[0]===c[0] && c[1]===d[1] && d[0]===a[0]){
+        var top=Math.max(_ku_minY(),Math.ceil(Math.min(a[1],c[1])-0.5));
+        var bottom=Math.min(600,Math.ceil(Math.max(a[1],c[1])-0.5));
+        var left=Math.min(a[0],c[0]),right=Math.max(a[0],c[0]);
+        for(var y=top;y<bottom;y++)_ku_span(p,y,left,right);
+        return;
+    }
     var d1={x:d[0],y:d[1],next:null},c1={x:c[0],y:c[1],next:d1};
     var b1={x:b[0],y:b[1],next:c1},a1={x:a[0],y:a[1],next:b1};
     _ku_scan({head:a1,tail:d1,next:null},p,false);
@@ -212,7 +281,7 @@ function _ku_rectPaint(c,x,y,w,h,p){
 function _ku_fillRect(_ku_native,x,y,w,h,ink){
     var state=_ku_canvas(_ku_native),m=state.m,style=ink===undefined?_ku_native.fillStyle:ink;
     // Keep opaque axis-aligned rectangles on the original rectangle engine.
-    if(state.opacity===1 && !m[1] && !m[2] && (typeof style==="number" ||
+    if(state.composite==="source-over" && state.opacity===1 && !m[1] && !m[2] && (typeof style==="number" ||
         typeof style==="string" && (_ku_rgba(style)>>>24)===255 || style===undefined)){
         var a=_ku_coord(_ku_native,x,y),b=_ku_coord(_ku_native,x+w,y+h);
         var l=Math.ceil(Math.min(a[0],b[0])-0.5),r=Math.ceil(Math.max(a[0],b[0])-0.5);
@@ -225,7 +294,12 @@ function _ku_fillRect(_ku_native,x,y,w,h,ink){
         }
     } else _ku_rectPaint(_ku_native,x,y,w,h,_ku_paint(_ku_native,style));
 }
-function _ku_clearRect(c,x,y,w,h){_ku_rectPaint(c,x,y,w,h,{mode:24,value:4278190080,active:1});}
+function _ku_clearRect(c,x,y,w,h){
+    var mode=_ku_canvas(c).composite;
+    if(mode!=="source-over")_ku_composite(c,"source-over");
+    _ku_rectPaint(c,x,y,w,h,{mode:24,value:4278190080,active:1});
+    if(mode!=="source-over")_ku_composite(c,mode);
+}
 function _ku_outline(c,a,b,p,width){
     var dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
     if(!len)return;
@@ -263,7 +337,7 @@ function _ku_image(_ku_native,img,sx,sy,sw,sh,dx,dy,dw,dh){
     var opacity=_ku_canvas(_ku_native).opacity;
     if(!opacity)return;
     // Integer, upright sprites use the existing scaled atlas blitter.
-    if(opacity===1 && !ey && !fx && ex>0 && fy>0 && a[1]>=_ku_minY() &&
+    if(_ku_canvas(_ku_native).composite==="source-over" && opacity===1 && !ey && !fx && ex>0 && fy>0 && a[1]>=_ku_minY() &&
        sx>=0 && sy>=0 && sx+sw<=width && sy+sh<=height &&
        a[0]===Math.floor(a[0]) && a[1]===Math.floor(a[1]) &&
        ex===Math.floor(ex) && fy===Math.floor(fy)){

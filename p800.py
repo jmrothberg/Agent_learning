@@ -358,6 +358,17 @@ def named_array_locations(html, length):
     return matches
 
 
+def capacity_feedback(diagnostic):
+    """Send precise resource failures back through the local agent's repair loop."""
+    names = re.search(r"name count (\d+) > NAME_CAP (\d+)", diagnostic)
+    if names:
+        used, limit = map(int, names.groups())
+        return (f"\nThe compiled game uses {used} names, {used-limit} over the {limit} limit. "
+                "Share repeated labels and colors, remove unused helpers and keep room for changing HUD text. "
+                "Shortening each identifier alone does not reduce the count.")
+    return ""
+
+
 async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, public_folder=None):
     """Open the portable game on startup. Run gameplay probes in a separate browser."""
     from tools import native_canvas_runtime_error
@@ -392,6 +403,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 await proc.wait()
         if proc.returncode:
             diagnostic = (err or out).decode(errors="replace").strip()
+            diagnostic += capacity_feedback(diagnostic)
             if "16-slot call scope" in diagnostic:
                 diagnostic += ("\nSplit the named function into smaller drawing or update helpers. "
                                "Move the declarations they use into those helpers. Renaming one variable "
@@ -411,7 +423,8 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
         certification = json.loads(out.decode())
         if observe is not None:
             observe({"kind": "p800_board_check", "model_status": certification["model_status"],
-                     "usage": certification.get("usage", {})})
+                     "usage": certification.get("usage", {}),
+                     "program_sha256": certification.get("program_sha256")})
         published = False
 
         async def publish():
@@ -478,6 +491,31 @@ def seed_sheets(seed, output, stem):
     return sheets
 
 
+def game_reference(guide, request):
+    """Select only the applicable rows of the bundled board reference."""
+    topics = {
+        "Paint": r"gradient|glow|composit|alpha|lighting|ellipse|translucen",
+        "Canvas": r"rotate|rotation|scale|transform|perspective|3[dD]\b",
+        "WAV clips": r"\bwav\b|\.wav|new Audio|currentTime|audio clip",
+        "Versioned arrays and sets": r"data-ku5p-logic|\bSet\b|\.(?:splice|slice|shift|flatMap)\(",
+        "Versioned records": r"data-ku5p-logic|destructur|object spread",
+        "Versioned bindings": r"data-ku5p-logic|destructur|object spread|\bSet\b",
+        "Ordinary text and storage": r"localStorage|persist|save game|high score",
+    }
+    rows = []
+    for line in guide.splitlines():
+        if not line.startswith("| "):
+            continue
+        fields = line.split("|", 2)
+        label = fields[1].strip()
+        if label in topics and re.search(topics[label], request, re.I):
+            rows.append(fields[2].rstrip(" |"))
+    if re.search(r"pointer|drag|dblclick|double.click|mouse", request, re.I):
+        rows.append("Use tbSessionListen for pointerdown, pointermove, pointerup and dblclick. "
+                    "Use clientX/Y in screen pixels and setPointerCapture on the canvas during drags.")
+    return "\n".join(rows)
+
+
 async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_only=False):
     from agent import AgentEvent
     from backend import managed_ada_model
@@ -494,8 +532,6 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     board_rules += f'\nUse tbSessionProgram("{stem}.HTM") for this game.'
     starter_match = re.search(r"```html\s*\n(.*?)\n```", examples, re.S)
     starter = starter_match[1].replace('tbSessionProgram("PADDLE.HTM")', f'tbSessionProgram("{stem}.HTM")') if starter_match else ""
-    if starter_match:
-        board_rules += "\n" + examples[starter_match.end():].strip()
     backend = agent.get_backend("coder")
     info = backend.info
     ada_qwen = info.name == "vllm" and managed_ada_model(info.model, info.endpoint)
@@ -755,6 +791,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         attempt += 1
         yield AgentEvent("phase", f"P800 build {attempt}/{attempts_available}")
         instructions = board_rules
+        hints = game_reference(guide, "\n".join((game_request, plan, draft or source or "", source_diagnostic)))
+        if hints:
+            instructions += "\n" + hints
         prompt = task
         if draft is not None:
             prompt += "\nUnpublished draft including the matched edits from your reply:\n" + draft
@@ -795,7 +834,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                           "through </html>. End with </continuation>.")
                 if reply_diagnostic:
                     resume += "\n" + reply_diagnostic
-                more = await ask(resume, board_rules, stream=True, stage="p800_continue")
+                more = await ask(resume, instructions, stream=True, stage="p800_continue")
                 reply = join_continuation(partial, more)
                 partial = unfinished_document(reply)
 

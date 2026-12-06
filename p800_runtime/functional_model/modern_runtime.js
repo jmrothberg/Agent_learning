@@ -4,6 +4,7 @@ var _ku_tdz = {};
 var _ku_pending = false;
 var _ku_error;
 var _ku_byteTop = 0;
+var _ku_receiver;
 
 function _ku_fail(name) {
     _ku_error = {
@@ -104,11 +105,8 @@ function _ku_get(o, k) {
     }
     if (typeof o !== "object") return o[k];
     if (o.kind === 4) {
-        if (k === "length") return o.length;
-        i = _ku_index(k);
-        if (i < 0) return o.props === undefined ? undefined : _ku_get(o.props,k);
-    if (i >= o.length) return undefined;
-        return (toolbox(13, o.base + (i >>> 1), 0, 0) >>> ((i & 1) * 8)) & 255;
+        if (k === "length" || k === "byteLength" || k === "BYTES_PER_ELEMENT") return o[k];
+        return _ku_packedRead(o, k);
     }
     if (o.kind === 2) {
         p = _ku_entry(o, _ku_text(k), false);
@@ -131,12 +129,7 @@ function _ku_get(o, k) {
 function _ku_set(o, k, v) {
     var i, p;
     if (o === undefined || o === null) return _ku_fail("TypeError");
-    if (o.kind === 4) {
-        i = _ku_index(k);
-        if (i >= 0 && i < o.length) toolbox(14, o.base + (i >>> 1),
-            (Number(v) & 255) << ((i & 1) * 8), 1 << (i & 1));
-        return v;
-    }
+    if (o.kind === 4) return _ku_packedWrite(o, k, v);
     if (o.kind === 2) {
         p = _ku_entry(o, _ku_text(k), true);
         p.value = v;
@@ -317,19 +310,83 @@ function _ku_flat(a) {
 }
 // Addresses are words relative to the upper 32 MiB HyperRAM partition.
 
-function _ku_bytes(size) {
-    var n = Math.trunc(Number(size)),
-        start = _ku_byteTop;
+function _ku_packedRead(o, key) {
+    var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
+    if (i < 0 || i >= o.length) return undefined;
+    if (o.width === 1) return (toolbox(13,o.base+(i>>>1),0,0) >>> ((i&1)*8)) & 255;
+    var value = toolbox(13,o.base+i,0,0);
+    return o.signed && value >= 32768 ? value-65536 : value;
+}
+
+function _ku_packedWrite(o, key, value) {
+    var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
+    if (i >= 0 && i < o.length) {
+        if (o.width === 1) toolbox(14,o.base+(i>>>1),(Number(value)&255)<<((i&1)*8),1<<(i&1));
+        else toolbox(14,o.base+i,Number(value)&65535,3);
+    }
+    return value;
+}
+
+function _ku_packed(size, width, signed) {
+    var n = Math.trunc(Number(size)), start = _ku_byteTop;
     if (n !== n) n = 0;
-    var words = Math.ceil(n / 2);
-    if (n < 0 || words > 16777216 - start) return _ku_fail("RangeError");
-    if (words && toolbox(15, start, 0, words) !== words) return _ku_fail("RangeError");
-    _ku_byteTop = start + words;
-    return {
-        kind: 4,
-        base: start,
-        length: n
-    };
+    var words = Math.ceil(n*width/2);
+    if (n < 0 || words > 16777216-start) return _ku_fail("RangeError");
+    if (words && toolbox(15,start,0,words) !== words) return _ku_fail("RangeError");
+    _ku_byteTop = start+words;
+    return {kind:4, base:start, length:n, width:width, signed:signed,
+            byteLength:n*width, BYTES_PER_ELEMENT:width};
+}
+
+function _ku_spread(a, values) {
+    var seq = _ku_sequence(values);
+    if (_ku_pending) return;
+    for (var i=0; i<seq.length; i++) _ku_push(a,_ku_get(seq,i));
+}
+
+function _ku_slice(a, start, end) {
+    var first=_ku_bound(start,a.length), last=end===undefined?a.length:_ku_bound(end,a.length);
+    if (_ku_isText(a)) return _ku_flat(a).slice(first,last);
+    var result=_ku_array();
+    for (var i=first;i<last;i++) {
+        if (_ku_present(a,i)) _ku_set(result,i-first,_ku_get(a,i));
+    }
+    result.length=Math.max(0,last-first);
+    return result;
+}
+
+function _ku_moveSlot(a, from, to) {
+    if (_ku_present(a,from)) _ku_set(a,to,_ku_get(a,from));
+    else {
+        var page=_ku_page(a,to,false);
+        if (page!==undefined) {
+            page.mask=page.mask & ~(1<<(to%32));
+            page.data[to%32]=undefined;
+        }
+    }
+}
+
+function _ku_splice(a, argc, start, count, items) {
+    var n=a.length, first=_ku_bound(start,n), i;
+    var amount=argc===0?0:argc===1?n-first:Math.trunc(_ku_number(count));
+    if (amount!==amount) amount=0;
+    amount=Math.max(0,Math.min(n-first,amount));
+    var removed=_ku_slice(a,first,first+amount), delta=items.length-amount;
+    if (delta>0) {
+        for (i=n-1;i>=first+amount;i--) _ku_moveSlot(a,i,i+delta);
+    } else if (delta<0) {
+        for (i=first+amount;i<n;i++) _ku_moveSlot(a,i,i+delta);
+    }
+    for(i=0;i<items.length;i++) _ku_set(a,first+i,items[i]);
+    _ku_set(a,"length",n+delta);
+    return removed;
+}
+
+function _ku_shift(a) {
+    if (!a.length) return undefined;
+    var first=_ku_get(a,0);
+    _ku_splice(a,2,0,1,[]);
+    return first;
 }
 
 function _ku_iter(a, fn, mode) {
@@ -475,9 +532,25 @@ function _ku_bound(value, length) {
     return i < 0 ? Math.max(0, length + i) : Math.min(i, length);
 }
 
-function _ku_fill(a, value, start, end) {
+// Clear a map or queue with the memory engine. Only the two unaligned
+// boundary bytes need masked writes, so adjacent cells are preserved.
+function _ku_packedFill(a,value,i,stop) {
+    if(!(i<stop))return a;
+    var v=Number(value)&65535;
+    if(a.width===1){
+        v=(v&255)*257;
+        if(i&1){_ku_packedWrite(a,i,v);i++;}
+        if(i<stop && (stop&1)){stop--;_ku_packedWrite(a,stop,v);}
+        i=i>>>1;stop=stop>>>1;
+    }
+    if(i<stop && toolbox(15,a.base+i,v,stop-i)!==stop-i)runtimeFault(5);
+    return a;
+}
+
+function _ku_arrayFill(a, value, start, end) {
     var n = a.length, i = _ku_bound(start, n);
     var stop = end === undefined ? n : _ku_bound(end, n);
+    if(a.kind===4)return _ku_packedFill(a,value,i,stop);
     for (; i < stop; i++) _ku_set(a, i, value);
     return a;
 }
@@ -636,4 +709,93 @@ function _ku_recordInsertion(object, entry) {
     if (object.last !== undefined) object.last.after = entry;
     else object.first = entry;
     object.last = entry;
+}
+
+function _ku_buffer(size,width,signed) {
+    var copy=size!==null && typeof size==="object";
+    var a=_ku_packed(copy?size.length:size,width,signed);
+    if(!a) {runtimeFault(5);return undefined;}
+    if(copy)for(var i=0;i<a.length;i++)_ku_packedWrite(a,i,_ku_fetch(size,i));
+    return a;
+}
+
+function _ku_fetch(a,k) {
+    if(a && a.kind===4 && a.BYTES_PER_ELEMENT) {
+        if(k==="length" || k==="byteLength" || k==="BYTES_PER_ELEMENT")return a[k];
+        return _ku_packedRead(a,k);
+    }
+    return a[k];
+}
+
+function _ku_put(a,k,v) {
+    if(a && a.kind===4 && a.BYTES_PER_ELEMENT)return _ku_packedWrite(a,k,v);
+    a[k]=v;
+    return v;
+}
+
+function _ku_slot(a,k) {return {a:a,k:k,old:_ku_fetch(a,k)};}
+
+function _ku_change(slot,op,v,post) {
+    var x=slot.old,n;
+    if(op==="+")n=x+v;
+    else if(op==="-")n=x-v;
+    else if(op==="*")n=x*v;
+    else if(op==="/")n=x/v;
+    else if(op==="%")n=x%v;
+    else if(op==="&")n=x&v;
+    else if(op==="|")n=x|v;
+    else if(op==="^")n=x^v;
+    else if(op===">>")n=x>>v;
+    else if(op===">>>")n=x>>>v;
+    else n=x<<v;
+    _ku_put(slot.a,slot.k,n);
+    return post?x:n;
+}
+
+function _ku_bufferFill(a,value,start,end) {
+    var n=a.length,i=Math.trunc(start||0),stop=end===undefined?n:Math.trunc(end);
+    if(i<0)i=Math.max(0,n+i);
+    if(stop<0)stop=n+stop;
+    if(a.kind===4 && a.BYTES_PER_ELEMENT)return _ku_packedFill(a,value,i,Math.min(n,stop));
+    for(;i<stop && i<n;i++)a[i]=value;
+    return a;
+}
+
+// Build one final string in the same scratch window as _ku_flat.
+// Digits are kept least significant first to carry across the decimal point.
+function _ku_decimal(value,digits,group) {
+    var n=Math.abs(value), places=Math.trunc(Number(digits)||0), d=[], whole=Math.floor(n);
+    if(places<0 || places>100)return _ku_fail("RangeError");
+    if(!isFinite(n) || n>=1e21)return String(value);
+    // Keep binary fractions exact while extracting decimal digits (e.g. 2.55).
+    var f=n-whole,i,carry,j=0,parts=[],p,v;
+    while(f>0){
+        f=f*16777216;
+        parts.push(Math.floor(f));
+        f=f-Math.floor(f);
+    }
+    for(i=places-1;i>=0;i--){
+        carry=0;
+        for(p=parts.length-1;p>=0;p--){
+            v=parts[p]*10+carry;
+            carry=Math.floor(v/16777216);
+            parts[p]=v-carry*16777216;
+        }
+        d[i]=carry;
+    }
+    do {d.push(whole%10);whole=Math.floor(whole/10);}while(whole>0);
+    carry=parts.length>0 && parts[0]>=8388608;
+    for(i=0;carry && i<d.length;i++){
+        d[i]=d[i]+1;
+        if(d[i]===10)d[i]=0;
+        else carry=false;
+    }
+    if(carry)d.push(1);
+    if(value<0){stgWrite(360448+j,45);j++;}
+    for(i=d.length-1;i>=0;i--){
+        stgWrite(360448+j,48+d[i]);j++;
+        if(i===places && places){stgWrite(360448+j,46);j++;}
+        if(group && i>places && (i-places)%3===0){stgWrite(360448+j,44);j++;}
+    }
+    return stringFromBytes(360448,j,1);
 }

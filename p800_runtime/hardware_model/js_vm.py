@@ -4354,9 +4354,12 @@ class JsHwVm:
             return None
         names = self.program_image.names if self.program_image else ()
         undefined = value_pack_tagged(VALUE_KIND_UNDEFINED)
+        right = key in ("ShiftRight", "ControlRight", "AltRight", "MetaRight")
+        if right:
+            key = key.removesuffix("Right")
         if 'charCode' in names:
-            obj[names.index('charCode')] = value_pack_number(
-                ord(key) if event_type=="keydown" and len(key)==1 and 32<=ord(key)<127 else 0)
+            char = ord(key) if event_type=="keydown" and len(key)==1 and 32<=ord(key)<127 else 0
+            obj[names.index('charCode')] = value_pack_number(1 if right else char)
 
 
         def optional_string(text: str) -> int:

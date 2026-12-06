@@ -60,7 +60,7 @@ CANVAS_CALLS = {
     "beginPath": "begin", "moveTo": "move", "lineTo": "line", "closePath": "close",
     "rect": "pathRect", "arc": "arc", "ellipse": "ellipse", "quadraticCurveTo": "quad",
     "bezierCurveTo": "bezier", "stroke": "stroke", "fill": "fill", "drawImage": "image",
-    "fillText": "textPaint", "createLinearGradient": "gradient",
+    "fillText": "textPaint", "createLinearGradient": "gradient", "createRadialGradient": "radial",
 }
 
 
@@ -72,7 +72,9 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     from .font8 import glyph
     from .modern_source import helper_declarations, reachable_helpers
 
-    triggers = ("rotate", "scale", "ellipse", "createLinearGradient", "transform", "resetTransform")
+    from .game_source import game_input
+    source = game_input(source, linked)
+    triggers = ("rotate", "scale", "ellipse", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
     if not explicit and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
         return source
     tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]
@@ -91,7 +93,7 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
             ctx = words[i]
             if ctx not in contexts or words[i+1] != ".":
                 continue
-            if not linked and words[i+2] == "globalAlpha":
+            if words[i+2] == "globalCompositeOperation" or not linked and words[i+2] == "globalAlpha":
                 break
             if words[i+3] != "(":
                 continue
@@ -128,7 +130,8 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
         if method in CANVAS_CALLS and words[i+3:i+4]==["("]:
             comma = "" if words[i+4:i+5]==[")"] else ","
             edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{CANVAS_CALLS[method]}({name}{comma}"))
-        elif method == "globalAlpha":
+        elif method in ("globalAlpha","globalCompositeOperation"):
+            setter,field = ("alpha","opacity") if method=="globalAlpha" else ("composite","composite")
             if words[i+3:i+4]==["="]:
                 end=i+4; depth=0
                 while end<len(words):
@@ -138,10 +141,10 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                     if w in ("(","[","{"): depth+=1
                     if w in (")","]","}"): depth-=1
                     end+=1
-                edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_alpha({name},"))
+                edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{setter}({name},"))
                 edits.append((tokens[end-1].end(), tokens[end-1].end(), ")"))
             else:
-                edits.append((tokens[i].start(),tokens[i+2].end(),f"_ku_canvas({name}).opacity"))
+                edits.append((tokens[i].start(),tokens[i+2].end(),f"_ku_canvas({name}).{field}"))
     for start,end,value in sorted(edits,reverse=True):
         source=source[:start]+value+source[end:]
     _, library=helper_declarations(Path(__file__).with_name("media_canvas.js").read_text())
@@ -166,5 +169,8 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
         chunks=[json.dumps(''.join(glyphs[i:i+8])) for i in range(0,len(glyphs),8)]
         library["_ku_glyph"]=("function _ku_glyph(c,r){if(c<32 || c>126)return 255;var data=["+
             ",".join(chunks)+"];c-=32;var s=data[c>>3],i=(c%8)*16+r*2;return 16*_ku_hex(s,i)+_ku_hex(s,i+1);}\n")
+    if "_ku_radial(" not in source:
+        library["_ku_span"] = library["_ku_span"].replace(
+            "    if(p.mode===27 && p.g.radial){_ku_radialSpan(p.g,y,x,end);return;}\n", "")
     reached=reachable_helpers(source, library)
     return "".join(v for k,v in library.items() if k in reached)+source

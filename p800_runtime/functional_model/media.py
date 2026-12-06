@@ -3,32 +3,40 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Media:
-    registers: list = field(default_factory=lambda: [0]*9)
+    registers: list = field(default_factory=lambda: [0]*10)
     ramp: list = field(default_factory=lambda: [0]*256)
     samples: bytearray = field(default_factory=lambda: bytearray(65536))
     voices: list = field(default_factory=lambda: [[0,0,65536,0] for _ in range(4)])
 
     audio_phase: int = 0
+    loops: list = field(default_factory=lambda: [0]*4)
+
+    def advance(self, lane, frames):
+        voice = self.voices[lane]
+        if not voice[1]:
+            return
+        count, voice[3] = divmod(voice[3] + frames*voice[2], 65536)
+        end = voice[0] + voice[1]
+        left = voice[1] - count
+        if left <= 0 and self.loops[lane]:
+            left = self.loops[lane] - (-left % self.loops[lane])
+        voice[1] = max(0, left)
+        voice[0] = (end-voice[1]) & 65535
 
     def video_frame(self):
         # The reference VM advances one sixtieth of a second per frame.
         frames, self.audio_phase = divmod(self.audio_phase + 1_000_000_000, 82*256*60)
-        for voice in self.voices:
-            if voice[1]:
-                advance, voice[3] = divmod(voice[3] + frames*voice[2], 65536)
-                voice[0] = (voice[0] + min(voice[1], advance)) & 65535
-                voice[1] = max(0, voice[1] - advance)
+        for lane in range(4):
+            self.advance(lane, frames)
 
     def audio_frame(self):
         mixed = 0
-        for ch in self.voices:
+        for lane,ch in enumerate(self.voices):
             pos, length, step, fraction = ch
             if length:
                 sample = self.samples[pos]
                 mixed += sample if sample < 128 else sample-256
-                skip, ch[3] = divmod(fraction+step, 65536)
-                ch[0] = (pos+skip)&65535
-                ch[1] = max(0,length-skip)
+                self.advance(lane, 1)
         return mixed
 
     def execute(self, m, op, a, b, c):
@@ -38,13 +46,14 @@ class Media:
         if op==17 and a<65536:
             self.samples[a]=b&255
             return 1
-        if op==18 and a<4 and 0<b<262144:
+        if op==18 and a<4 and 0<b<262144 and c<=65536:
+            self.loops[a]=c
             self.voices[a][2]=b
             return 1
         if op==19 and a<4 and b<65536 and c<=65536-b:
             self.voices[a]=[b,c,self.voices[a][2],0]
             return 1
-        if op==20 and a<9:
+        if op==20 and (a<9 or a==9 and b<3):
             self.registers[a]=b
             return 1
         pal=m.canvas.palette
@@ -52,6 +61,10 @@ class Media:
             r,g,blue=pal[a]
             return (r<<16)|(g<<8)|blue
         if op==25:
+            if b==1 and a<4:
+                return self.voices[a][1]
+            if b==2:
+                return 0x4d454432
             return sum(1<<i for i,v in enumerate(self.voices) if v[1])
         if op==26 and a<256:
             self.ramp[a]=b
@@ -63,7 +76,7 @@ class Media:
             return -1
         def signed(v):
             return ((v+0x80000000)&0xffffffff)-0x80000000
-        u,v,du,dv,base,stride,height,step,opacity=self.registers
+        u,v,du,dv,base,stride,height,step,opacity,mode=self.registers
         wrote = False
         clip = m.canvas.scissor
         # Adjacent equal blended colors share a palette index for this span.
@@ -88,14 +101,16 @@ class Media:
                     if not (0<=sx<stride and 0<=sy<height and 768<=addr<6860800):continue
                     index=m.sram.mem[addr]
                     if not index:continue
-                if alpha==255:
+                if alpha==255 and not mode:
                     m.canvas.back[out]=index
                     wrote = True
                     continue
                 rgb=pal[index]
             else: rgb=((ink>>16)&255,(ink>>8)&255,ink&255)
             dst=pal[m.canvas.back[out]]
-            target=tuple((p*alpha+q*(255-alpha)+127)//255 for p,q in zip(rgb,dst))
+            src_weight = 0 if mode==2 else alpha
+            dst_weight = 255 if mode==1 else 255-alpha
+            target=tuple(min(255,(p*src_weight+q*dst_weight+127)//255) for p,q in zip(rgb,dst))
             if target != previous_color:
                 previous_index = min(range(256), key=lambda i: sum(abs(n-v) for n,v in zip(pal[i],target)))
                 previous_color = target

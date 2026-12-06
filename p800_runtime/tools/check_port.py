@@ -24,15 +24,18 @@ from functional_model.jsb_format import (
 from tools.compile_js import compile_html_text, encode_html_chunk
 
 
-def check(path: Path) -> dict:
+def check(path: Path, *, compiled=None) -> dict:
     report = {'file': str(path.resolve()), 'errors': [], 'warnings': []}
     raw = path.read_bytes()
     if len(raw) > SOURCE_MAX:
         report['warnings'].append(
             f'Source is {len(raw):,} bytes; the on-machine editor/compiler window is '
             f'{SOURCE_MAX:,}. Host minting can still fit if the compiled image fits.')
-    chunk = compile_html_text(raw.decode('utf-8'), source_path=path)
-    image = ProgramImage(encode_html_chunk(chunk))
+    if compiled is None:
+        chunk = compile_html_text(raw.decode('utf-8'), source_path=path)
+        image = ProgramImage(encode_html_chunk(chunk))
+    else:
+        chunk, image = compiled
     report['usage'] = {
         'source_bytes': len(raw), 'code_bytes_including_trailers': image.code_end,
         'instructions': image.n_ops, 'constants': image.n_consts,

@@ -135,10 +135,10 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
             calls.append(messages)
             replies = [
                 plan,
-                "<html_file>" + html.replace("ctx.fillRect(0, 22, 800, 578)", "ctx.createRadialGradient(0,0,0,0,0,8)") + "</html_file>",
+                "<html_file>" + html.replace("ctx.fillRect(0, 22, 800, 578)", "ctx.createPattern(0,0,0,0,0,8)") + "</html_file>",
                 "<patch>\n<<<<<<< SEARCH\n"
                 + next(line for line in html.splitlines() if "ctx.fillRect(0, 22" in line).replace(
-                    "ctx.fillRect(0, 22, 800, 578)", "ctx.createRadialGradient(0,0,0,0,0,8)"
+                    "ctx.fillRect(0, 22, 800, 578)", "ctx.createPattern(0,0,0,0,0,8)"
                 )
                 + "\n=======\n"
                 + next(line for line in html.splitlines() if "ctx.fillRect(0, 22" in line)
@@ -158,7 +158,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert [e.data["ok"] for e in checks] == [False, True], [e.text for e in events]
     assert len(art_calls) == 2 and art_calls[0] == art_calls[1]
     assert any(e.kind == "info" and "Retrying missing sprite" in e.text for e in events)
-    assert "createRadialGradient" in calls[2][1]["content"]
+    assert "createPattern" in calls[2][1]["content"]
     assert "PADDLE-0.png" in calls[1][1]["content"]
     import json
     memory = Path(__file__).resolve().parents[1] / "memory" / "implementation_outlines.jsonl"
@@ -512,12 +512,32 @@ def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
     assert html.endswith(final)
 
 
-def test_p800_rejects_ordinary_typed_array_before_it_becomes_a_record(tmp_path):
+def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     from p800 import validate
 
     root = machine_root()
     starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
-    source = tmp_path / "TEST.html"
-    source.write_text(starter.replace("var ctx", "var tiles = new Uint8Array(400);\nvar ctx", 1))
-    with pytest.raises(ValueError, match="Uint8Array needs data-ku5p-logic"):
-        asyncio.run(validate(source, "TEST", [], root))
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("var ctx", "var tiles = new Uint8Array(400); tiles[399]=7;\nvar ctx", 1))
+    warnings = asyncio.run(validate(source, "PADDLE", [{"name":"map", "expr":"tiles[399]===7 && tiles[32]===0"}], root))
+    assert not any("Failed game probe map" in str(note) for note in warnings), warnings
+    assert preview_path(source).is_file()
+
+
+def test_game_reference_only_selects_requested_features():
+    from p800 import game_reference
+
+    guide = (machine_root() / "P800.md").read_text()
+    assert not game_reference(guide, "Jump over the platforms")
+    glow = game_reference(guide, "Drag the glowing pieces")
+    assert "setPointerCapture" in glow and "lighter" in glow
+    assert "WAV" not in glow and "localStorage" not in glow
+    assert "currentTime" in game_reference(guide, "Use a local WAV clip")
+
+
+def test_capacity_feedback_only_on_name_overflow():
+    from p800 import capacity_feedback
+
+    feedback = capacity_feedback("name count 1059 > NAME_CAP 1024")
+    assert "35 over" in feedback and "1024" in feedback
+    assert not capacity_feedback("Compilation succeeded")

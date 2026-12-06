@@ -1328,6 +1328,11 @@ def _encode_v2(
             mi=_intern_name(names,name_index,mname)
             meth_rows.append((mi|0x4000,int(entry)&0xffff))
         class_rows.append((ni & 0xFFFF, ctor_ip, meth_rows))
+    # The loader cannot represent a larger table. Catch this before F8
+    # or the card builder writes an unusable program.
+    if len(names) > PROGRAM_MAX_NAMES:
+        raise ValueError(f"name count {len(names)} > NAME_CAP {PROGRAM_MAX_NAMES}. "
+                         "Reuse fixed strings and remove unused names.")
     trailer = struct.pack("<H", len(names))
     # u16 hashes first so RTL intern does not walk UTF-8 (that FSM hung HTML RUN)
     for n in names:

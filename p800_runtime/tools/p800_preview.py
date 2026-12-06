@@ -1,6 +1,7 @@
 """Check a game with the KU5P tools and build a portable native-Chrome preview."""
 
 import argparse
+import hashlib
 import base64
 import json
 import re
@@ -62,16 +63,9 @@ def check_browser_services(code):
                 break
             end += 1
     unsupported = {
-        "createRadialGradient",
         "createPattern",
     }
     for i, (_, _, line) in enumerate(tokens):
-        if words[i:i + 3] == ["new", "Uint8Array", "("]:
-            raise ValueError(
-                f"Game script line {line}: Uint8Array needs data-ku5p-logic and "
-                'the "use ku5p 1" directive. For ordinary scripts, use numeric '
-                "array rows of up to 128 entries."
-            )
         if (
             words[i] in contexts
             and words[i + 1 : i + 2] == ["."]
@@ -92,7 +86,8 @@ def check_browser_services(code):
 
 
 def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
-    html = path.read_text()
+    original = path.read_bytes()
+    html = original.decode("utf-8")
     canvas = CanvasSize()
     canvas.feed(html)
     if canvas.sizes != (("800", "600"),):
@@ -120,11 +115,20 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
         raise ValueError('Bind each sprite using a quoted literal such as "jmr:spr:0".')
     if len(names) > 16 or any(not re.fullmatch(r"[\w-]+\.png", n, re.ASCII | re.I) for n in names):
         raise ValueError("Use up to 16 local numbered PNG sheet filenames.")
-    for n in literal_handles:
-        if int(n) >= len(names):
-            raise ValueError(f"Sheet handle {n} has no entry in window.JMR_SPR.")
+    # A previously exported game may have only its packed art beside the HTML.
+    # Fresh builds always use the sheets explicitly supplied by the harness.
+    packed = path.with_suffix(".ARTX")
     art = None
-    if names:
+    available = len(names)
+    if not expected_sheets and packed.is_file() and not any((path.parent / n).is_file() for n in names):
+        art = packed.read_bytes()
+        _, sprites, _ = read_artx(art)
+        available = len(sprites)
+        stage.with_suffix(".ARTX").write_bytes(art)
+    for n in literal_handles:
+        if int(n) >= available:
+            raise ValueError(f"Sheet handle {n} has no entry in window.JMR_SPR.")
+    if names and art is None:
         from PIL import Image
         from functional_model.jsb_format import ASET_PAL_BYTES, CART_MAX_BYTES
 
@@ -143,18 +147,22 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
         palette = _build_title_palette(images, _harvest_source_colors(code))
         art = build_artx(palette, _quantize_sprites(images, palette))
         stage.with_suffix(".ARTX").write_bytes(art)
-    stage.write_text(html)
-    report = check(stage)
+    # Mint once from the original file and its card artwork. The model and
+    # preflight must see the same program as the disk builder.
+    stage.write_bytes(original)
+    chunk = compile_html_text(original.decode("utf-8"), source_path=stage, artx=art)
+    image = ProgramImage(encode_html_chunk(chunk))
+    report = check(stage, compiled=(chunk, image))
+    report["program_sha256"] = hashlib.sha256(image.data).hexdigest()
     if report["errors"]:
         raise ValueError("\n".join(report["errors"]))
-    chunk = compile_html_text(html, source_path=stage)
     # Each preview gets its own writable storage, including the system files.
     for name in ("SYSTEM.SYS", "FINDER.HTML", "FINDER.ARTX", "TOOLBOX.LNK", "TOOLBOX.ROM"):
         copyfile(ROOT / "storage" / name, stage.parent / name)
     model = JsHwVm(storage_root=stage.parent)
     if full_model_check:
         model.step_budget = float("inf")
-    model.load_image(ProgramImage(encode_html_chunk(chunk)))
+    model.load_image(image)
     for _ in range(3):
         model.frame_tick()
     fault = model.checkpoint()["error_code"]
@@ -192,6 +200,8 @@ def make_preview(stage, html, art):
                            linked="jmr-toolbox: resident-v2" in html)
     words = [token[1] for token in _tokenize(code)]
     if any(words[i:i+2] == ["new", "Audio"] for i in range(len(words))):
+        from functional_model.game_source import lower_game_source
+        code = lower_game_source(code)
         if "function _ku_audio(" not in code:
             code = (ROOT / "functional_model" / "clip_runtime.js").read_text() + "\n" + code
         code = "function Audio(name){return _ku_audio(name);}" + "\n" + code

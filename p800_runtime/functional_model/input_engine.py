@@ -195,10 +195,11 @@ class InputEngine:
     # --- NEW: key-state engine --------------------------------------------
 
     def _set_key(self, key_code: int, key: str, pressed: bool) -> None:
-        was = bool(self._down.get(key_code))
+        slot = key_code + 256 if key in ("ShiftRight", "ControlRight", "AltRight", "MetaRight") else key_code
+        was = bool(self._down.get(slot))
         if pressed == was:
             return
-        self._down[key_code] = pressed
+        self._down[slot] = pressed
         self._events.append(("keydown" if pressed else "keyup", key_code, key))
 
     def _sync_play_bits_to_keys(self) -> None:

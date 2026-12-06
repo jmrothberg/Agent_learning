@@ -210,6 +210,8 @@ class Lowerer:
             params, values = zip(*args)
             out.append(f"{factory}=function({','.join(params)}){{return {fn};}};")
             return f"{factory}({','.join(values)})"
+        if t == "ThisExpression":
+            return "_ku_receiver"
         if t == "Literal":
             if hasattr(n, "regex") and n.regex:
                 self.fail(n, "Regular expression literals require the legacy frontend")
@@ -244,18 +246,22 @@ class Lowerer:
                 f"if(!_ku_pending){{{name}={'_ku_array()' if is_array else '_ku_object()'};}}"
             )
             if is_array:
-                for i, item in enumerate(n.elements):
-                    if item is not None:
+                for item in n.elements:
+                    if item is None:
+                        out.append(f"if(!_ku_pending){name}.length++;")
+                    elif item.type == "SpreadElement":
+                        val = self.capture(item.argument, out)
+                        out.append(f"if(!_ku_pending)_ku_spread({name},{val});")
+                    else:
                         val = self.capture(item, out)
-                        out.append(f"if(!_ku_pending)_ku_set({name},{i},{val});")
-                out.append(f"if(!_ku_pending){name}.length={len(n.elements)};")
+                        out.append(f"if(!_ku_pending)_ku_push({name},{val});")
             else:
                 for prop in n.properties:
                     if prop.type == "SpreadElement":
                         source = self.capture(prop.argument, out)
                         out.append(f"if(!_ku_pending)_ku_copy({name},{source});")
                         continue
-                    if prop.kind != "init" or prop.method:
+                    if prop.kind != "init":
                         self.fail(
                             prop, "Only ordinary object initializers are supported"
                         )
@@ -423,11 +429,13 @@ class Lowerer:
         if (
             t == "NewExpression"
             and n.callee.type == "Identifier"
-            and n.callee.name == "Uint8Array"
-            and len(n.arguments) == 1
+            and n.callee.name in ("Uint8Array", "Int16Array", "Uint16Array")
+            and len(n.arguments) <= 1
         ):
-            length = self.capture(n.arguments[0], out)
-            return f"_ku_bytes({length})"
+            length = self.capture(n.arguments[0], out) if n.arguments else "0"
+            width = 1 if n.callee.name == "Uint8Array" else 2
+            signed = "true" if n.callee.name == "Int16Array" else "false"
+            return f"_ku_packed({length},{width},{signed})"
         if (t == "NewExpression" and n.callee.type == "Identifier" and n.callee.name == "Audio"
                 and self.binding("Audio")[1] == "unknown"):
             args = [self.capture(a, out) for a in n.arguments]
@@ -444,9 +452,8 @@ class Lowerer:
                 args += ["undefined"] * max(0, self.arities.get(target, 0) - len(args))
                 return target + "(" + ",".join(args) + ")"
             if callee.type == "MemberExpression" and callee.computed:
-                target = self.capture(callee, out)
-                args = [self.capture(a, out) for a in n.arguments]
-                return target + "(" + ",".join(args) + ")"
+                recv, key = self.member(callee, out)
+                return self.call_member(recv, key, n.arguments, out)
             if callee.type == "MemberExpression" and not callee.computed:
                 meth = callee.property.name
                 owner = callee.object.name if callee.object.type == "Identifier" else None
@@ -485,6 +492,10 @@ class Lowerer:
                     args = [self.capture(a, out) for a in n.arguments]
                     return callee.object.name + "." + meth + "(" + ",".join(args) + ")"
                 recv = self.capture(callee.object, out)
+                if meth not in ("map", "filter", "some", "every", "findIndex", "find", "flatMap",
+                                "sort", "fill", "has", "add", "play", "pause", "join", "push",
+                                "at", "includes", "pop", "slice", "splice", "shift", "toFixed", "toLocaleString"):
+                    return self.call_member(recv, json.dumps(meth), n.arguments, out)
                 args = [self.capture(a, out) for a in n.arguments]
                 if (
                     meth in ("map", "filter", "some", "every", "findIndex")
@@ -493,11 +504,25 @@ class Lowerer:
                     mode = ("map", "filter", "some", "every", "findIndex").index(meth)
                     return f"_ku_iter({recv},{args[0]},{mode})"
                 methods = {"find": ("find", 1), "flatMap": ("flatMap", 1),
-                           "sort": ("sort", 1), "fill": ("fill", 3),
+                           "sort": ("sort", 1), "fill": ("arrayFill", 3),
                            "has": ("setHas", 1), "add": ("setAdd", 1)}
                 if meth in methods:
                     helper, arity = methods[meth]
                     return "_ku_" + helper + "(" + ",".join([recv] + (args + ["undefined"] * arity)[:arity]) + ")"
+                if meth == "toFixed":
+                    return f"_ku_decimal({recv},{args[0] if args else '0'},false)"
+                if meth == "toLocaleString":
+                    if len(args)>1 or args and args[0] != '"en-US"':
+                        self.fail(n, "Use toLocaleString('en-US') for grouped scores")
+                    return f"_ku_decimal({recv},0,true)"
+                if meth == "splice":
+                    start, count = (args + ["undefined", "undefined"])[:2]
+                    return f"_ku_splice({recv},{len(args)},{start},{count},[{','.join(args[2:])}])"
+                if meth == "slice":
+                    start, end = (args + ["undefined", "undefined"])[:2]
+                    return f"_ku_slice({recv},{start},{end})"
+                if meth == "shift":
+                    return f"_ku_shift({recv})"
                 if meth in ("play", "pause"):
                     return recv + "." + meth + "()"
                 if meth == "join":
@@ -515,6 +540,16 @@ class Lowerer:
         if t == "NewExpression" and n.callee.type == "Identifier":
             self.fail(n, "Unsupported constructor in versioned game logic: new " + n.callee.name)
         self.fail(n, "Unsupported KU5P language construct: " + t)
+
+    def call_member(self, receiver, key, arguments, out):
+        # Resolve the callable before evaluating arguments, including nested calls.
+        target, saved, result = self.temp(), self.temp(), self.temp()
+        out.append(f"if(!_ku_pending){target}=_ku_get({receiver},{key});")
+        args = [self.capture(arg, out) for arg in arguments]
+        out.append(f'if(!_ku_pending){{if(typeof {target}!=="function")_ku_fail("TypeError");'
+                   f'else{{{saved}=_ku_receiver;_ku_receiver={receiver};'
+                   f'{result}={target}({",".join(args)});_ku_receiver={saved};}}}}')
+        return result
 
     def member(self, n, out):
         obj = self.capture(n.object, out)
@@ -767,13 +802,20 @@ class Lowerer:
             audio_globals, audio = helper_declarations(Path(__file__).with_name("clip_runtime.js").read_text())
             shared += audio_globals
             declarations.update(audio)
+            for helper, op in (("_ku_get", 'if (k === "currentTime") return _ku_position(o);'),
+                               ("_ku_set", 'if (k === "loop" || k === "currentTime") return _ku_audioSet(o,k,v);')):
+                marker = 'if (o.kind === 4)'
+                declarations[helper] = declarations[helper].replace(
+                    marker, 'if (o._clip !== undefined) { ' + op + ' }\n    ' + marker, 1)
         reached = reachable_helpers(application, declarations)
+        if "_ku_audio(" in application:
+            reached.update(audio)
         # Games that never enumerate objects keep their original insertion path.
         if "_ku_keys" not in reached:
             declarations["_ku_entry"] = declarations["_ku_entry"].replace("        _ku_recordInsertion(o, e);\n", "")
             reached.discard("_ku_recordInsertion")
         shared += "\n"
-        if "_ku_set" in reached or "_ku_bytes" in reached:
+        if "_ku_set" in reached or "_ku_packed" in reached:
             shared += "if((toolbox(0,0,0,0)&28672)!==28672)runtimeFault(5);\n"
 
         return (
@@ -786,7 +828,8 @@ class Lowerer:
 
 def lower_source(source):
     if not DIRECTIVE.match(source):
-        return source
+        from .game_source import lower_game_source
+        return lower_game_source(source)
     import esprima
 
     tree = esprima.parseScript(source, loc=True)

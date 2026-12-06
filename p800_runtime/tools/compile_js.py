@@ -360,7 +360,7 @@ def compile_html_text(html: str, *, sound: bool = True, source_path=None, artx=N
         harvested = _harvest_source_colors(color_source)
         # Reserve intermediate colors for new gradient/alpha titles before image
         # quantization. A supplied ARTX keeps the artist's complete palette.
-        if "data-ku5p-canvas" in html or "createLinearGradient" in src:
+        if "data-ku5p-canvas" in html or "createLinearGradient" in src or "createRadialGradient" in src or "globalCompositeOperation" in src:
             stops = _harvest_source_colors(src)
             seen=set(harvested)
             for left,right in zip(stops,stops[1:]):
