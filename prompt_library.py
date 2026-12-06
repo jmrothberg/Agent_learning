@@ -161,7 +161,7 @@ def effective_prompt(
             goal += f" Artwork method: {method}."
         if reference := rec.get("p800_art_reference"):
             goal += f" Art reference: {reference}."
-        if outline := rec.get("expect", {}).get("outline"):
+        if outline := rec.get("p800_outline") or rec.get("expect", {}).get("outline"):
             goal += " Game class: " + outline.removeprefix("outline-") + "."
         return goal
     if rec.get("browser_only") and (simulator_mode or jmr_png_mode):

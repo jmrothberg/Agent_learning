@@ -25,7 +25,7 @@ def test_p800_picker_uses_native_prompts():
             if reference := row.get("p800_art_reference"):
                 assert f"Art reference: {reference}." in prompt
             assert "Visual details:" in row["prompt_800"]
-        game_class = row["expect"]["outline"].removeprefix("outline-")
+        game_class = (row.get("p800_outline") or row["expect"]["outline"]).removeprefix("outline-")
         assert prompt.endswith(f"Game class: {game_class}.")
         assert "Game class:" not in effective_prompt(row)
         assert "<done/>" not in prompt
