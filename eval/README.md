@@ -4,6 +4,8 @@ Batch runners, comparison tools, and scenarios for evaluating game builds. See [
 
 From the repo root, run `.venv/bin/python eval/eval_arcade_contracts.py barrels path/to/game.html` to follow the same barrel through a fall and landing in Chromium. Use `maze` to check the board and the four ghosts' starting tiles, or `first-person` to check movement, strafing, and turning with real keyboard input. These checks run independently of the probes the model wrote.
 
+For P800 batches, see the [chat commands](../README.md#build-several-games-in-one-chat). The entry points are `p800_batch_chat.py` and `p800_catalog.py`.
+
 ## Two-Mac GLM correction benchmark
 
 From the repo on the primary Mac:

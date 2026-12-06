@@ -24,6 +24,30 @@ def test_runtime_follows_agent_learning(platform, tmp_path, monkeypatch):
     assert (expected / "tools/p800_preview.py").is_file()
 
 
+@pytest.mark.parametrize("p800_mode", [True, False])
+def test_stream_passes_p800_mode_to_backend(tmp_path, p800_mode):
+    from ollama_io import StreamResult
+
+    requests = []
+
+    class Backend:
+        info = SimpleNamespace(name="vllm", model="fixture", endpoint="http://fixture")
+
+        async def is_vlm(self):
+            return False
+
+        async def stream_chat(self, messages, *, options, **kwargs):
+            requests.append(options)
+            return StreamResult("reply", 1, 0.1, False)
+
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "test.html")
+    agent._p800_mode = p800_mode
+    agent._messages = [{"role": "user", "content": "Start the game"}]
+    asyncio.run(agent._stream(None, stage="first_build"))
+    assert requests[0]["_stage"] == "first_build"
+    assert requests[0].get("_p800_mode", False) is p800_mode
+
+
 def test_plan_accepts_expanded_canvas_size_and_preserves_input_check():
     plan = """<probes>[
       {"name":"size","expr":"p800.canvas.width === 800 && p800.canvas.height === 600"},

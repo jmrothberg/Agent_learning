@@ -4,6 +4,10 @@
 
 Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
 
+## Update a Mac or Linux checkout
+
+Run `git pull --ff-only origin main` from the existing Agent_learning folder on each computer. Both systems use the same source and bundled P800 runtime. Generated games and build history stay on the computer that created them. After a dependency change, run `.venv/bin/python -m pip install -r requirements.txt`.
+
 ## Open your games
 
 Open the local `games/` folder. **Double-click a `.p800.html` file to play in Chrome.** Each preview contains its own player and art. The matching folder holds the KU5P files and original numbered PNG sheets. For example, open `games/doom.p800.html` for Chrome or `games/doom/` for the board.

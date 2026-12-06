@@ -1305,6 +1305,8 @@ class StreamMaterializeMixin:
         result = None
         try:
             opts: dict[str, Any] = {"temperature": temp, "num_ctx": self.num_ctx}
+            if getattr(self, "_p800_mode", False):
+                opts["_p800_mode"] = True
             if self._restart_attempt_seed is not None:
                 opts["seed"] = int(self._restart_attempt_seed)
             # Plan-stage hard cap (BATTLE10 20260904_215158: plan streamed

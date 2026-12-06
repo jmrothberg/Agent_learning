@@ -2,6 +2,10 @@
 
 Map for maintainers and LLMs: **edit source, read artifacts for triage, prefer never committing generated session trees under `games/`.**
 
+## Keeping Macs and Linux in sync
+
+Use the existing Agent_learning checkout and its `main` branch. For a GitHub update, integrate the latest `origin/main` here, reconcile local source changes, and push directly to `main`. Verify that local HEAD and GitHub main match and check for unpublished source files. Keep generated games, build history, local environments and credentials on their own machine.
+
 ## Mandatory rule for local-agent game work
 
 **Only the local coding agent may author or change game code.** Codex works on the harness. Never write, edit, patch, repair, or inject code into a generated game, including a copy made for delivery. Prompts and player feedback use plain language about the desired behavior and what was visible during play. Keep code out of prompts and feedback. Reusable examples may live in the shared JSON libraries when they apply to a class of games or a common need. Keep game-specific fixes out of the harness and those libraries. Read generated source when diagnosing the harness or improving briefs and reusable guidance for a class of games. Ground follow-up feedback to the coding model in what a player can see, do, and reproduce. Keep source inspection and implementation suggestions out of that feedback.

@@ -8,7 +8,7 @@ From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On
 
 1. Enter `/800png` (alias `/png800`), then `/new <game description>`.
 2. The agent compiles the game, runs its first frames on the hardware model and opens the playable `.p800.html` preview. Gameplay probes use Google Chrome when installed or the Chromium browser installed by setup. Use `/open` or double-click `games/<title>.p800.html` to reopen the preview.
-3. To transfer a game, copy the uppercase HTML, ARTX and referenced WAV files from `games/<title>/` into the FPGA project's top-level `storage/`. The export includes the editable game HTML, packed sprite art when used, and referenced WAV files supplied beside the source.
+3. To transfer a game, copy the uppercase HTML, ARTX and referenced WAV files from `games/<title>/` into the FPGA project's top-level `storage/`. For a direct microSD update with the card in the board, follow the [F8 Host file instructions](../README.md#open-your-games).
 
 Select `/media on`, `/640` or `/640png` before the next `/new` to leave P800 mode.
 

@@ -25,10 +25,19 @@ good at these) and **FPGA `/640` `/640png`** (640×480, packed `STEM-N.png`, `jm
 collapse one into the other.
 
 - `chat.py` — Textual TUI (default; visible Chromium). `/wait` **ON** (`local_manual`) so each iter pauses for inspection. `/help` for slash commands.
-- `coder.py` — headless CLI (`--backend {auto,ollama,mlx,mlx-server}`)
+- `coder.py` — headless CLI (`--backend {auto,ollama,mlx,mlx-server,vllm}`)
 - `memory/playbook.jsonl` — hand-curated rules retrieved at runtime (`memory.py`)
 
 ---
+
+## Qwen4 on the four-card Ada workstation
+
+The Linux workstation runs `Qwen4-35B-A3B-FP8` through [the vLLM launcher](scripts/serve_qwen4_ada.sh). The launcher uses the Python 3.12 environment in `.venv/qwen4-server` and reads the checkpoint from the data drive’s `Models_Transformer` folder. Set `QWEN4_MODEL_DIR` to override that path.
+
+- Set `VLLM_SERVER_URL=http://127.0.0.1:8014` in the workstation’s private `.env`. With the user service installed, `AGENT_MANAGE_ADA_QWEN4=1` lets chat start it and apply launcher changes when you select the model.
+- Select `/model Qwen4-35B-A3B-FP8` in chat, use `/modelall Qwen4-35B-A3B-FP8` for all roles, or pass `--backend vllm` to the CLI. Chat and batch jobs share the worker and its prefix cache.
+- Control the service manually with `systemctl --user start agent-learning-qwen4` or `systemctl --user stop agent-learning-qwen4`.
+- The launcher defaults to GPU 1 with the n-gram table in host memory. To use all four GPUs, set `Environment=CUDA_VISIBLE_DEVICES=0,1,2,3` in the user service’s `[Service]` override. The launcher derives tensor parallelism from that list.
 
 ## Common commands
 
@@ -54,7 +63,7 @@ MLX upgrades: MiniMax-M3 (`minimax_m3.py` copy after mlx-lm upgrade), GLM-5.2
 ---
 
 **Env vars that matter:**
-- `LLM_BACKEND` — unset defaults to **`mlx` on macOS**, else **`auto`**. Values: `auto` | `ollama` | `mlx` | `mlx-server` | `openai` | `anthropic`
+- `LLM_BACKEND` — unset defaults to **`mlx` on macOS**, else **`auto`**. Values: `auto` | `ollama` | `mlx` | `mlx-server` | `vllm` | `openai` | `anthropic`
 - `OLLAMA_MODEL` / `CHAT_OLLAMA_MODEL` — explicit Ollama model override
 - `OLLAMA_HOST` — non-default Ollama daemon address
 - `OLLAMA_KEEP_ALIVE` — default `-1` (keep loaded for chat process lifetime)
