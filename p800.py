@@ -497,19 +497,24 @@ def game_reference(guide, request):
         "Paint": r"gradient|glow|composit|alpha|lighting|ellipse|translucen",
         "Canvas": r"rotate|rotation|scale|transform|perspective|3[dD]\b",
         "WAV clips": r"\bwav\b|\.wav|new Audio|currentTime|audio clip",
-        "Versioned arrays and sets": r"data-ku5p-logic|\bSet\b|\.(?:splice|slice|shift|flatMap)\(",
-        "Versioned records": r"data-ku5p-logic|destructur|object spread",
-        "Versioned bindings": r"data-ku5p-logic|destructur|object spread|\bSet\b",
+        "Versioned arrays and sets": r"\bnew\s+Set\s*\(|\bArray\.(?:from|isArray)\s*\(|\.(?:splice|slice|shift|flatMap)\s*\(|array spread",
+        "Versioned records": r"object spread|object methods|\bObject\.(?:keys|entries)\s*\(",
+        "Versioned bindings": r"data-ku5p-logic|destructur",
         "Ordinary text and storage": r"localStorage|persist|save game|high score",
     }
+    selected = {label for label, pattern in topics.items() if re.search(pattern, request, re.I)}
+    if selected.intersection({"Versioned arrays and sets", "Versioned records"}):
+        selected.add("Versioned bindings")
     rows = []
     for line in guide.splitlines():
         if not line.startswith("| "):
             continue
         fields = line.split("|", 2)
         label = fields[1].strip()
-        if label in topics and re.search(topics[label], request, re.I):
+        if label in selected:
             rows.append(fields[2].rstrip(" |"))
+    if "Versioned bindings" in selected:
+        rows.append("Keep managed records in the logic block. Share numbers and booleans with the drawing script.")
     if re.search(r"pointer|drag|dblclick|double.click|mouse", request, re.I):
         rows.append("Use tbSessionListen for pointerdown, pointermove, pointerup and dblclick. "
                     "Use clientX/Y in screen pixels and setPointerCapture on the canvas during drags.")
@@ -527,8 +532,10 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if stem == "FINDER":
         stem = "FINDGAME"
     guide = (root / "P800.md").read_text().split("\n## Maintainer handoff", 1)[0]
-    planning, _, examples = guide.partition("\n## A working starter")
-    board_rules = planning.partition("\n## Plan the game")[0].strip()
+    intro, _, examples = guide.partition("\n## A working starter")
+    board_rules, _, plan_rules = intro.partition("\n## Plan the game")
+    planning = board_rules.partition("\n## Build the game")[0] + plan_rules
+    board_rules = board_rules.strip()
     board_rules += f'\nUse tbSessionProgram("{stem}.HTM") for this game.'
     starter_match = re.search(r"```html\s*\n(.*?)\n```", examples, re.S)
     starter = starter_match[1].replace('tbSessionProgram("PADDLE.HTM")', f'tbSessionProgram("{stem}.HTM")') if starter_match else ""
@@ -620,11 +627,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     recipe = outlines.get(declared[1]) if declared else None
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", brief)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
-    planning += ("\nKeep the game name, characters, mechanics, controls and requested visual treatment. "
-                 "For a named original, match its on-screen art. For a custom theme, use that theme. "
-                 "Describe each subject, pose, facing and palette in its individual image request. "
-                 "Give every foreground sprite true transparent space around its silhouette. Reserve bg_ names for full-bleed scenery and textures. "
-                 "Keep vector originals drawn with strokes. Return <art_reference>the requested visual style</art_reference>.")
+    planning += ("\nReturn <art_reference>the requested visual style</art_reference>. "
+                 "Keep vector art as strokes. Describe each sprite’s pose, facing and palette. "
+                 "Isolate foreground poses with transparent padding. Reserve bg_ for full-bleed scenery and textures.")
     plan_request = game_request
     if recipe:
         plan_request += "\nGame-class planning advice: " + recipe["mechanic"] + "\nPlaytest idea: " + recipe["playtest"]

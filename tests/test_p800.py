@@ -175,8 +175,10 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<!DOCTYPE html>" not in calls[2][0]["content"]
     assert "<<<<<<< SEARCH" in calls[2][1]["content"]
     assert all("49,152" in call[0]["content"] and "Web Audio" in call[0]["content"] for call in calls[1:])
+    assert "rows 22–599" in calls[0][0]["content"]
+    assert "tbSessionFrame" not in calls[0][0]["content"]
+    assert all("Math.cos" in m[0]["content"] and "<probes>" not in m[0]["content"] for m in calls[1:])
     for messages in calls:
-        assert "Math.cos" in messages[0]["content"]
         assert "## Maintainer handoff" not in messages[0]["content"]
     assert events[-1].kind == "done"
     assert preview_path(tmp_path / "PADDLE.HTML").is_file()
@@ -529,6 +531,12 @@ def test_game_reference_only_selects_requested_features():
 
     guide = (machine_root() / "P800.md").read_text()
     assert not game_reference(guide, "Jump over the platforms")
+    assert not game_reference(guide, "Set a timer and collect a set of tiles")
+    for request in ("new Set(items)", "queue.shift()", "array spread"):
+        hints = game_reference(guide, request)
+        assert "data-ku5p-logic" in hints and "splice" in hints and "Object.entries" not in hints
+    records = game_reference(guide, "Object.keys(record)")
+    assert "data-ku5p-logic" in records and "Object.entries" in records and "flatMap" not in records
     glow = game_reference(guide, "Drag the glowing pieces")
     assert "setPointerCapture" in glow and "lighter" in glow
     assert "WAV" not in glow and "localStorage" not in glow
