@@ -103,6 +103,13 @@ function _ku_curve(c,p,q,r,cubic){
 function _ku_quad(c,x,y,ex,ey){var p=_ku_coord(c,x,y);_ku_curve(c,p,p,_ku_coord(c,ex,ey),false);}
 function _ku_bezier(c,x,y,qx,qy,ex,ey){_ku_curve(c,_ku_coord(c,x,y),_ku_coord(c,qx,qy),_ku_coord(c,ex,ey),true);}
 function _ku_hex(s,i){var b=strByte(s,i);return b>=48&&b<=57?b-48:(b|32)-87;}
+function _ku_rgbByte(v){return Math.max(0,Math.min(255,Math.round(v)));}
+function _ku_rgb(r,g,b){
+    return {rgba:4278190080+_ku_rgbByte(r)*65536+_ku_rgbByte(g)*256+_ku_rgbByte(b)};
+}
+function _ku_solidColor(style){
+    return style && typeof style==="object" && style.rgba!==undefined ? style.rgba : _ku_rgba(style);
+}
 function _ku_rgba(value){
     if(typeof value==="number")return (toolbox(22,value&255,0,0)&16777215)+4278190080;
     if(typeof value!=="string")return 4278190080;

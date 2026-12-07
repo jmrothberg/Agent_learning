@@ -64,6 +64,34 @@ CANVAS_CALLS = {
 }
 
 
+def _rgb_assignment(expression):
+    """Lower direct rgb() concatenation without interning partial CSS strings."""
+    import esprima
+    import re
+    try:
+        node = esprima.parseScript(expression, range=True).body[0].expression
+    except (esprima.Error, RecursionError):
+        return None
+    parts = []
+    while node.type == "BinaryExpression" and node.operator == "+":
+        parts.append(node.right)
+        node = node.left
+    if not parts or node.type != "Literal" or not isinstance(node.value, str):
+        return None
+    pattern, values = node.value, []
+    for part in reversed(parts):
+        if part.type == "Literal" and isinstance(part.value, str):
+            pattern += part.value
+        else:
+            pattern += "@"
+            values.append("(" + expression[part.range[0]:part.range[1]] + ")")
+    match = re.fullmatch(r"rgb\(\s*(@|[0-9]+)\s*,\s*(@|[0-9]+)\s*,\s*(@|[0-9]+)\s*\)", pattern)
+    if not match or not values or pattern.count("@") != len(values):
+        return None
+    args = [values.pop(0) if v == "@" else str(int(v)) for v in match.groups()]
+    return "_ku_rgb(" + ",".join(args) + ")"
+
+
 def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     """Select the extended renderer only for clients that request its operations."""
     from pathlib import Path
@@ -122,6 +150,11 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                     break
         else:
             return source
+    # Keep CSS strings observable when the script reads a style back.
+    styles = {"fillStyle", "strokeStyle"}
+    readable = {v.strip("'\"") for i, v in enumerate(words)
+                if v.strip("'\"") in styles and words[i+1:i+2] != ["="]}
+    rgb = False
     edits = []
     for i, name in enumerate(words):
         if name not in contexts or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
@@ -130,6 +163,15 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
         if method in CANVAS_CALLS and words[i+3:i+4]==["("]:
             comma = "" if words[i+4:i+5]==[")"] else ","
             edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{CANVAS_CALLS[method]}({name}{comma}"))
+        elif (method in styles and method not in readable and i+4 < len(words) and words[i+3:i+4] == ["="]
+              and words[i+4][1:5] == "rgb(" and (not i or words[i-1] in (";", "{", "}"))):
+            end = next((j for j in range(i+5, len(words)) if words[j] == ";"), None)
+            if end is not None and not any(w in contexts for w in words[i+4:end]):
+                start, stop = tokens[i+4].start(), tokens[end].start()
+                packed = _rgb_assignment(source[start:stop])
+                if packed:
+                    edits.append((start, stop, packed))
+                    rgb = True
         elif method in ("globalAlpha","globalCompositeOperation"):
             setter,field = ("alpha","opacity") if method=="globalAlpha" else ("composite","composite")
             if words[i+3:i+4]==["="]:
@@ -169,6 +211,8 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
         chunks=[json.dumps(''.join(glyphs[i:i+8])) for i in range(0,len(glyphs),8)]
         library["_ku_glyph"]=("function _ku_glyph(c,r){if(c<32 || c>126)return 255;var data=["+
             ",".join(chunks)+"];c-=32;var s=data[c>>3],i=(c%8)*16+r*2;return 16*_ku_hex(s,i)+_ku_hex(s,i+1);}\n")
+    if rgb:
+        library["_ku_paint"] = library["_ku_paint"].replace("_ku_rgba(style)", "_ku_solidColor(style)")
     if "_ku_radial(" not in source:
         library["_ku_span"] = library["_ku_span"].replace(
             "    if(p.mode===27 && p.g.radial){_ku_radialSpan(p.g,y,x,end);return;}\n", "")
