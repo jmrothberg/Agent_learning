@@ -172,8 +172,9 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                 if packed:
                     edits.append((start, stop, packed))
                     rgb = True
-        elif method in ("globalAlpha","globalCompositeOperation"):
-            setter,field = ("alpha","opacity") if method=="globalAlpha" else ("composite","composite")
+        elif method in ("globalAlpha","globalCompositeOperation","font"):
+            setter,field = {"globalAlpha": ("alpha","opacity"), "font": ("font","fontSpec"),
+                            "globalCompositeOperation": ("composite","composite")}[method]
             if words[i+3:i+4]==["="]:
                 end=i+4; depth=0
                 while end<len(words):
@@ -207,10 +208,26 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
         offset+=w*h
     library["_ku_sheet"]="function _ku_sheet(i){"+''.join(rows)+"return null;}\n"
     if "_ku_textPaint(" in source:
-        glyphs=[''.join(f'{v:02x}' for v in glyph(chr(code))) for code in range(32,127)]
-        chunks=[json.dumps(''.join(glyphs[i:i+8])) for i in range(0,len(glyphs),8)]
-        library["_ku_glyph"]=("function _ku_glyph(c,r){if(c<32 || c>126)return 255;var data=["+
-            ",".join(chunks)+"];c-=32;var s=data[c>>3],i=(c%8)*16+r*2;return 16*_ku_hex(s,i)+_ku_hex(s,i+1);}\n")
+        # Four glyphs per string. Five offsets index printable (position,
+        # width) pairs. Decode once at compile time, never per frame.
+        chunks = []
+        for base in range(32, 128, 4):
+            offsets, runs = [0], []
+            for code in range(base, base + 4):
+                for row, bits in enumerate(glyph(chr(code)) if code < 127 else [255]*8):
+                    col = 0
+                    while col < 8:
+                        if not bits & (128 >> col):
+                            col += 1
+                            continue
+                        start = col
+                        while col < 8 and bits & (128 >> col):
+                            col += 1
+                        runs.extend((row*8+start, col-start))
+                offsets.append(len(runs)//2)
+            assert max(offsets) <= 78
+            chunks.append(json.dumps("".join(chr(48+n) for n in offsets+runs)))
+        library["_ku_fontRuns"] = "function _ku_fontRuns(){return [" + ",".join(chunks) + "];}\n"
     if rgb:
         library["_ku_paint"] = library["_ku_paint"].replace("_ku_rgba(style)", "_ku_solidColor(style)")
     if "_ku_radial(" not in source:

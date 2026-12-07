@@ -24,10 +24,15 @@ function _ku_scale(c,x,y){_ku_transform(c,x,0,0,y,0,0);}
 function _ku_rotate(c,t){var a=Math.cos(t),b=Math.sin(t);_ku_transform(c,a,b,-b,a,0,0);}
 function _ku_translate(c,x,y){_ku_transform(c,1,0,0,1,x,y);}
 function _ku_resetMatrix(c){_ku_matrix(c,1,0,0,1,0,0);}
+// The native font setter updates the hardware glyph scaler, but the FPGA
+// does not store that string in the Canvas object. Keep it for reads and saves.
+function _ku_font(c,value){
+    _ku_canvas(c).fontSpec=value;c.font=value;return value;
+}
 function _ku_save(c){
     var s=_ku_canvas(c);
     s.stack={next:s.stack,m:s.m,opacity:s.opacity,composite:s.composite,fill:c.fillStyle,stroke:c.strokeStyle,
-        width:c.lineWidth,font:c.font,align:c.textAlign,baseline:c.textBaseline};
+        width:c.lineWidth,fontSpec:s.fontSpec,align:c.textAlign,baseline:c.textBaseline};
 }
 function _ku_restore(c){
     var s=_ku_canvas(c),p=s.stack;
@@ -35,7 +40,7 @@ function _ku_restore(c){
     s.stack=p.next;s.m=p.m;s.opacity=p.opacity;
     if(s.composite!==p.composite)_ku_composite(c,p.composite);
     c.fillStyle=p.fill;c.strokeStyle=p.stroke;c.lineWidth=p.width;
-    c.font=p.font;c.textAlign=p.align;c.textBaseline=p.baseline;
+    s.fontSpec=p.fontSpec;c.font=p.fontSpec===undefined?"8px monospace":p.fontSpec;c.textAlign=p.align;c.textBaseline=p.baseline;
 }
 function _ku_composite(c,value){
     var mode=value==="source-over"?0:value==="lighter"?1:value==="destination-out"?2:-1;
@@ -53,8 +58,22 @@ function _ku_coord(c,x,y) {
     var m=_ku_canvas(c).m,view=_ku_view();
     return [(m[0]*x+m[2]*y+m[4])*view[0]+view[2],(m[1]*x+m[3]*y+m[5])*view[1]+view[3]];
 }
-function _ku_begin(c){var s=_ku_canvas(c);s.path=null;s.last=null;s.sub=null;}
+function _ku_begin(c){var s=_ku_canvas(c);s.path=null;s.last=null;s.sub=null;s.oval=null;}
+function _ku_expandOval(s){
+    var o=s.oval;
+    if(!o)return;
+    s.oval=null;
+    var n=o[6],cs=Math.cos(o[5]/n),sn=Math.sin(o[5]/n),a=Math.cos(o[4]),b=Math.sin(o[4]);
+    for(var i=0;i<=n;i++){
+        _ku_append(s,[o[0]+o[2]*a,o[1]+o[3]*b],false);
+        var next=a*cs-b*sn;b=a*sn+b*cs;a=next;
+    }
+}
 function _ku_pushPoint(s,p,move){
+    if(s.oval)_ku_expandOval(s);
+    _ku_append(s,p,move);
+}
+function _ku_append(s,p,move){
     if(move || !s.sub){
         var part={head:null,tail:null,next:null};
         if(s.last)s.last.next=part;else s.path=part;
@@ -67,7 +86,9 @@ function _ku_pushPoint(s,p,move){
 function _ku_move(c,x,y){_ku_pushPoint(_ku_canvas(c),_ku_coord(c,x,y),true);}
 function _ku_line(c,x,y){_ku_pushPoint(_ku_canvas(c),_ku_coord(c,x,y),false);}
 function _ku_close(c){
-    var s=_ku_canvas(c),part=s.sub;
+    var s=_ku_canvas(c);
+    if(s.oval)_ku_expandOval(s);
+    var part=s.sub;
     if(part && part.head!==part.tail)_ku_pushPoint(s,[part.head.x,part.head.y],false);
 }
 function _ku_pathRect(c,x,y,w,h){
@@ -81,6 +102,14 @@ function _ku_ellipse(c,x,y,rx,ry,rotation,start,end,ccw){
     else{span=span>=turn?turn:span%turn;if(span<0)span+=turn;}
     var m=_ku_canvas(c).m,extent=Math.max(rx,ry)*Math.max(Math.abs(m[0])+Math.abs(m[2]),Math.abs(m[1])+Math.abs(m[3]));
     var n=Math.max(1,Math.min(512,Math.ceil(Math.abs(span)*Math.sqrt(Math.max(1,extent)))));
+    // Keep a complete ellipse in device space. Only a stroke or compound
+    // path needs to allocate individual vertices.
+    var s=_ku_canvas(c);
+    if(!s.path && !s.oval && !rotation && !m[1] && !m[2] && Math.abs(span)===turn){
+        var v=_ku_view(),center=_ku_coord(c,x,y);
+        s.oval=[center[0],center[1],rx*m[0]*v[0],ry*m[3]*v[1],start,span,n];
+        return;
+    }
     var cr=Math.cos(rotation),sr=Math.sin(rotation),cs=Math.cos(span/n),sn=Math.sin(span/n);
     var a=Math.cos(start),b=Math.sin(start),i,next;
     for(i=0;i<=n;i++){
@@ -91,6 +120,7 @@ function _ku_ellipse(c,x,y,rx,ry,rotation,start,end,ccw){
 function _ku_arc(c,x,y,r,start,end,ccw){_ku_ellipse(c,x,y,r,r,0,start,end,ccw);}
 function _ku_curve(c,p,q,r,cubic){
     var s=_ku_canvas(c);
+    if(s.oval)_ku_expandOval(s);
     if(!s.sub)_ku_pushPoint(s,p,true);
     var a=s.sub.tail,n=Math.max(4,Math.min(96,Math.ceil(Math.sqrt(Math.abs(r[0]-a.x)+Math.abs(r[1]-a.y)+Math.abs(p[0]-q[0])+Math.abs(p[1]-q[1]))*2)));
     for(var i=1;i<=n;i++){
@@ -281,7 +311,17 @@ function _ku_polygon(a,b,c,d,p){
     var b1={x:b[0],y:b[1],next:c1},a1={x:a[0],y:a[1],next:b1};
     _ku_scan({head:a1,tail:d1,next:null},p,false);
 }
-function _ku_fill(c,rule){var s=_ku_canvas(c);_ku_scan(s.path,_ku_paint(c,c.fillStyle),rule==="evenodd");}
+function _ku_fill(c,rule){
+    var s=_ku_canvas(c),p=_ku_paint(c,c.fillStyle),o=s.oval;
+    if(!o){_ku_scan(s.path,p,rule==="evenodd");return;}
+    var x=o[0],y=o[1],rx=Math.abs(o[2]),ry=Math.abs(o[3]);
+    if(!p.active || !rx || !ry)return;
+    var top=Math.max(_ku_minY(),Math.ceil(y-ry-0.5)),bottom=Math.min(600,Math.ceil(y+ry-0.5));
+    for(var row=top;row<bottom;row++){
+        var d=(row+0.5-y)/ry,w=rx*Math.sqrt(Math.max(0,1-d*d));
+        _ku_span(p,row,x-w,x+w);
+    }
+}
 function _ku_rectPaint(c,x,y,w,h,p){
     if(w && h)_ku_polygon(_ku_coord(c,x,y),_ku_coord(c,x+w,y),_ku_coord(c,x+w,y+h),_ku_coord(c,x,y+h),p);
 }
@@ -315,6 +355,7 @@ function _ku_outline(c,a,b,p,width){
 }
 function _ku_stroke(c){
     var s=_ku_canvas(c),p=_ku_paint(c,c.strokeStyle),m=s.m,width=(c.lineWidth || 1)*Math.sqrt(Math.abs(m[0]*m[3]-m[1]*m[2]));
+    if(s.oval)_ku_expandOval(s);
     for(var part=s.path;part;part=part.next)for(var a=part.head;a && a.next;a=a.next)_ku_outline(c,a,a.next,p,width);
 }
 function _ku_strokeBox(c,x,y,w,h){
@@ -328,6 +369,27 @@ function _ku_strokeBox(c,x,y,w,h){
     _ku_rectPaint(c,x-half,y+h-half,w+thickness,thickness,p);
     _ku_rectPaint(c,x-half,y+half,thickness,h-thickness,p);
     _ku_rectPaint(c,x+w-half,y+half,thickness,h-thickness,p);
+}
+function _ku_blit(_ku_native,img,sx,sy,sw,sh,a,b,d,width,height){
+    // Quantize the two edges together. Preserve the atlas crop and skip
+    // offscreen quads before setting up either drawing engine.
+    var left=Math.ceil(a[0]-0.5),top=Math.ceil(a[1]-0.5);
+    var right=Math.ceil(b[0]-0.5),bottom=Math.ceil(d[1]-0.5);
+
+    if(right<=0 || left>=800 || bottom<=_ku_minY() || top>=600 || right<=left || bottom<=top)return true;
+    if(_ku_canvas(_ku_native).composite==="source-over" &&
+       sx>=0 && sy>=0 && sx+sw<=width && sy+sh<=height &&
+       sx===Math.floor(sx) && sy===Math.floor(sy) && sw===Math.floor(sw) && sh===Math.floor(sh) &&
+       left>=-2048 && right-left<=2047 && bottom-top<=2047){
+        // At 1:1 a full-screen background can be cropped exactly at Finder.
+        var cut=Math.max(0,_ku_minY()-top);
+        if(!cut || bottom-top===sh){
+            _ku_native.save();_ku_native.setTransform(1,0,0,1,0,0);
+            _ku_native.drawImage(img,sx,sy+cut,sw,sh-cut,left,top+cut,right-left,bottom-top-cut);
+            _ku_native.restore();return true;
+        }
+    }
+    return false;
 }
 function _ku_image(_ku_native,img,sx,sy,sw,sh,dx,dy,dw,dh){
     var ref=img.src;
@@ -343,15 +405,8 @@ function _ku_image(_ku_native,img,sx,sy,sw,sh,dx,dy,dw,dh){
     if(!det)return;
     var opacity=_ku_canvas(_ku_native).opacity;
     if(!opacity)return;
-    // Integer, upright sprites use the existing scaled atlas blitter.
-    if(_ku_canvas(_ku_native).composite==="source-over" && opacity===1 && !ey && !fx && ex>0 && fy>0 && a[1]>=_ku_minY() &&
-       sx>=0 && sy>=0 && sx+sw<=width && sy+sh<=height &&
-       a[0]===Math.floor(a[0]) && a[1]===Math.floor(a[1]) &&
-       ex===Math.floor(ex) && fy===Math.floor(fy)){
-        _ku_native.save();_ku_native.setTransform(1,0,0,1,0,0);
-        _ku_native.drawImage(img,sx,sy,sw,sh,a[0],a[1],ex,fy);
-        _ku_native.restore();return;
-    }
+    if(!ey && !fx && ex>0 && fy>0 && opacity===1 &&
+       _ku_blit(_ku_native,img,sx,sy,sw,sh,a,b,d,width,height))return;
     var ux=sw*fy/det,uy=-sw*fx/det,vx=-sh*ey/det,vy=sh*ex/det;
     var p={mode:23,active:1,value:Math.round(255*opacity)*16777216,
         ux:ux,uy:uy,vx:vx,vy:vy,u:sx-ux*a[0]-uy*a[1],v:sy-vx*a[0]-vy*a[1]};
@@ -360,24 +415,47 @@ function _ku_image(_ku_native,img,sx,sy,sw,sh,dx,dy,dw,dh){
     _ku_polygon(a,b,[b[0]+fx,b[1]+fy],d,p);
 }
 function _ku_textPaint(c,text,x,y,maxWidth){
-    var str=String(text),font=c.font,px=parseInt(font,10);
+    var str=String(text),font=_ku_canvas(c).fontSpec,px=parseInt(font,10);
     if(!(px>0))px=8;
     var sy=px/8,sx=sy;
     if(maxWidth>0 && str.length*px>maxWidth)sx=maxWidth/(str.length*8);
+    var state=_ku_canvas(c),m=state.m,view=_ku_view(),style=c.fillStyle;
+    var direct=state.opacity===1 && state.composite==="source-over" && m[0]===1 && m[3]===1 && !m[1] && !m[2] &&
+        view[0]===1 && view[1]===1 && (typeof style==="number" ||
+        (typeof style==="string" && strByte(style,0)===35 && (style.length===7 || style.length===4)));
+    if(direct && sx===sy && px%8===0 && px<=120 && str.length<=64 && !maxWidth &&
+       y+m[5]+view[3]-px>=_ku_minY() && y+m[5]+view[3]<600 && x+m[4]+view[2]>=-2048 &&
+       x+m[4]+view[2]<800 && c.textBaseline!=="hanging"){
+        c.save();c.setTransform(1,0,0,1,0,0);
+        c.fillText(str,Math.ceil(x+m[4]+view[2]-0.5),Math.ceil(y+m[5]+view[3]-0.5));
+        c.restore();return;
+    }
     if(c.textAlign==="center")x-=str.length*4*sx;
     if(c.textAlign==="right" || c.textAlign==="end")x-=str.length*8*sx;
     if(c.textBaseline==="middle")y-=4*sy;
     else if(c.textBaseline!=="top" && c.textBaseline!=="hanging")y-=8*sy;
-    var p=_ku_paint(c,c.fillStyle);
+    if(direct){
+        x+=m[4]+view[2];y+=m[5]+view[3];
+        c.save();c.setTransform(1,0,0,1,0,0);
+    }
+    var p=direct?null:_ku_paint(c,style);
+    var data=_ku_fontRuns();
     for(var i=0;i<str.length;i++){
-        for(var row=0;row<8;row++){
-            var bits=_ku_glyph(strByte(str,i),row),col=0;
-            while(col<8){
-                if(!(bits&(128>>col))){col++;continue;}
-                var start=col;
-                while(col<8 && (bits&(128>>col)))col++;
-                _ku_rectPaint(c,x+(8*i+start)*sx,y+row*sy,(col-start)*sx,sy,p);
-            }
+        var code=strByte(str,i)-32;
+        if(code<0 || code>=95)code=95;
+        var runs=data[code>>2],idx=code&3;
+        var start=strByte(runs,idx)-48,end=strByte(runs,idx+1)-48;
+        var pen=x+i*8*sx;
+        if(direct && (pen>=800 || pen+8*sx<=0))continue;
+        for(var j=start;j<end;j++){
+            var pos=strByte(runs,5+j*2)-48,len=strByte(runs,6+j*2)-48;
+            var l=pen+(pos&7)*sx,t=y+(pos>>3)*sy;
+            if(direct){
+                var a=Math.ceil(l-0.5),b=Math.max(_ku_minY(),Math.ceil(t-0.5));
+                var w=Math.ceil(l+len*sx-0.5)-a,h=Math.ceil(t+sy-0.5)-b;
+                if(w>0 && h>0 && b<600)c.fillRect(a,b,w,h);
+            }else _ku_rectPaint(c,l,t,len*sx,sy,p);
         }
     }
+    if(direct)c.restore();
 }
