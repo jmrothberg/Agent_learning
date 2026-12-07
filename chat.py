@@ -8269,6 +8269,48 @@ class CodingBoxApp(App):
             return ("runtime", warns[0][:80])
         return ("format", "non-actionable output shape")
 
+    def _show_p800_review(self, report: dict) -> None:
+        review = report["p800_review"]
+        failure = review.get("failure")
+        lines = []
+        if failure and failure != "board":
+            lines.append({
+                "reply": "The model's reply could not be applied. This attempt stopped before game checks.",
+                "browser": "The Chrome startup check stopped before play.",
+                "gameplay": "The game started in Chrome, then stopped during a control check.",
+            }[failure])
+        lines.append({
+            "ready": "Chrome preview ready. Use /open to play.",
+            "draft": "Chrome draft saved. Use /open to inspect it.",
+            "previous": "Use /open to play the previous preview.",
+            "unavailable": "This attempt produced no Chrome preview.",
+        }[review["preview"]])
+        board = {
+            "passed": "KU5P model startup passed.",
+            "inconclusive": "KU5P startup remains unverified. The software model hit its instruction limit.",
+            "rejected": "The KU5P compiler or startup check rejected this build.",
+            "not_checked": "KU5P was not checked in this attempt.",
+        }[review["board"]]
+        export = "Board files saved." if review["exported"] else "No new board files were saved."
+        lines.append(f"{board} {export}")
+        passed, unconfirmed, unusable = (review[key] for key in ("passed", "unconfirmed", "unusable"))
+        self._probes_passed, self._probes_total = passed, passed + unconfirmed + unusable
+        if self._probes_total:
+            lines.append(f"Gameplay checks — {passed} passed, {unconfirmed} unconfirmed, {unusable} unusable.")
+        if frames := review.get("frames"):
+            lines.append(f"Visual review — {len(frames)} screenshots saved in {Path(frames[0]['path']).parent}. "
+                         "Check for trails and overlapping labels.")
+        for warning in report.get("soft_warnings", []):
+            if not warning.startswith("KU5P startup unverified:"):
+                lines.append(warning)
+        if failure and failure != "reply":
+            lines.extend(error.splitlines()[0] for error in report.get("errors", []))
+        summary = "\n".join(_esc(line) for line in lines)
+        self._log(f"[b]P800 review · build {report['iteration']}[/b]\n{summary}")
+        self._update_status(extra=summary)
+        if failure in ("browser", "gameplay"):
+            self._maybe_trigger_profile_review(report, failure)
+
     async def _run_profile_review_hook(self, model: str) -> None:
         """Auto-run /check for local_plus_review when AUTO mode is active."""
         try:
@@ -8415,6 +8457,9 @@ class CodingBoxApp(App):
                     _entry["status"] = "applied"
                     _entry["iter"] = self._iteration_label
                     _entry["ok"] = ok
+            if "p800_review" in ev.data:
+                self._show_p800_review(ev.data)
+                return
             tag = "[green]TEST OK[/green]" if ok else "[red]TEST FAILED[/red]"
             playable_with_warnings = ok and getattr(self, "_p800_mode", False) and ev.data.get("soft_warnings")
             if playable_with_warnings:

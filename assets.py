@@ -2092,8 +2092,9 @@ def generate_assets(
     # frame's pose clause (keyed by both raw and filesafe name).
     prompt_by_name: dict[str, str] = {}
     for s in specs:
-        prompt_by_name[s["name"]] = s["prompt"]
-        prompt_by_name[_safe_filename(s["name"])] = s["prompt"]
+        subject = s.get("_p800_subject", s["prompt"])
+        prompt_by_name[s["name"]] = subject
+        prompt_by_name[_safe_filename(s["name"])] = subject
 
     out: dict[str, Path] = {}
     # 2.2: per-asset stats accumulated as a side channel. Caller can
@@ -2127,7 +2128,8 @@ def generate_assets(
         size = spec.get("size") or _parse_size(_default_size_for_prompt(prompt))
         from_image = spec.get("from_image")
         strength = spec.get("strength")
-        repeating_surface = is_repeating_surface(spec)
+        p800_art = spec.get("_p800_art")
+        repeating_surface = p800_art == "tile" if p800_art else is_repeating_surface(spec)
         parent_prompt = (
             prompt_by_name.get(from_image)
             or prompt_by_name.get(_safe_filename(from_image))
@@ -2138,7 +2140,10 @@ def generate_assets(
         # FLUX2 klein: solid white (not "transparent" — it draws checkerboard).
         # Z-Image: transparent hint + chroma-key safety net below.
         gen_prompt = prompt
-        if repeating_surface:
+        if p800_art:
+            from p800_sprites import drawing_prompt
+            gen_prompt = drawing_prompt(spec, parent_identity, white=_needs_keyed_white_bg(image_generator))
+        elif repeating_surface:
             gen_prompt = (
                 f"{prompt}, opaque texture fills the entire image, "
                 "no margin, no border or backdrop"
@@ -2154,7 +2159,10 @@ def generate_assets(
         # A legacy semantic hit could have cached the wrong pose or color under
         # an exact key. Explicit art briefs use a separate, exact-render cache.
         cache_model = model_id + "|exact-art-v1" if spec.get("art_reference") else model_id
-        if from_image and from_image in out:
+        if p800_art:
+            # Cache the actual renderer input, including the pose, matte and backend.
+            key = _cache_key(f"{model_id}|{type(image_generator).__name__}|p800-{p800_art}-v2", gen_prompt, size)
+        elif from_image and from_image in out:
             parent_path = out[from_image]
             try:
                 parent_sig = f"{parent_path.stat().st_size}:{int(parent_path.stat().st_mtime)}"
@@ -2174,7 +2182,7 @@ def generate_assets(
         target_path = session_dir / f"{name}.png"
         stat: dict[str, Any] = {
             "name": name,
-            "prompt": prompt[:140],
+            "prompt": (gen_prompt if p800_art else prompt)[:140],
             "target_size": list(size),
             "cache_hit": False,
             "gen_seconds": 0.0,
@@ -2187,7 +2195,7 @@ def generate_assets(
             # Re-chroma cached sprites so older white/checkerboard caches
             # become RGBA transparent (pipeline upgrade must not require
             # manual cache wipes).
-            if not repeating_surface and not _is_full_bleed_asset_name(name):
+            if not p800_art and not repeating_surface and not _is_full_bleed_asset_name(name):
                 try:
                     from PIL import Image
                     with Image.open(cache_path) as src_img:
@@ -2222,7 +2230,7 @@ def generate_assets(
         # Cross-session library lookup — only for root assets (img2img
         # children depend on session-local parents). Returns the path
         # of a semantically-similar prior-session asset, or None.
-        if library is not None and not from_image and not repeating_surface and not spec.get("art_reference"):
+        if library is not None and not p800_art and not from_image and not repeating_surface and not spec.get("art_reference"):
             try:
                 hit = library.retrieve(
                     prompt=prompt,
@@ -2267,7 +2275,9 @@ def generate_assets(
             # the NEW pose, keep parent as character/style trailing context.
             # Also strip idle orientation phrases from the parent so they
             # cannot cancel bank/tilt/roll wording in the pose clause.
-            if parent_identity:
+            if p800_art:
+                merged = gen_prompt
+            elif parent_identity:
                 merged = f"{prompt}, {parent_identity}" if prompt else parent_identity
             else:
                 merged = prompt
@@ -2275,7 +2285,7 @@ def generate_assets(
                 stat["parent_missing"] = from_image
             stat["pose_txt2img"] = True
             stat["merged_prompt"] = merged[:240]
-            if not _is_full_bleed_asset_name(name):
+            if not p800_art and not _is_full_bleed_asset_name(name):
                 merged = _ensure_sprite_bg_prompt(merged, image_generator)
             gen_path = _safe_generate(image_generator, merged)
         else:
@@ -2319,10 +2329,10 @@ def generate_assets(
             with Image.open(gen_path) as src_img:
                 src_img.load()
                 stat["native_size"] = [src_img.width, src_img.height]
-                if repeating_surface:
+                if repeating_surface or p800_art == "scene":
                     src_img.convert("RGB").resize(size, Image.LANCZOS).save(cache_path, format="PNG")
                 else:
-                    keyed, ck_stats = _resize_and_chroma_sprite(src_img, size)
+                    keyed, ck_stats = _resize_and_chroma_sprite(src_img, size, edge_only=bool(p800_art))
                     stat["bg_color"] = (
                         list(ck_stats["bg_color"])
                         if ck_stats["bg_color"] is not None else None
@@ -2342,7 +2352,7 @@ def generate_assets(
             # (from_image) and looks near-identical to it, the requested pose
             # change probably didn't render. Record the delta; the caller
             # turns a small value into a model-facing warning.
-            if from_image and from_image in out:
+            if from_image and from_image in out and p800_art not in ("scene", "tile"):
                 pdelta = _derived_frame_delta(target_path, out[from_image])
                 if pdelta is not None:
                     stat["parent_delta"] = round(pdelta, 4)
@@ -2359,7 +2369,9 @@ def generate_assets(
                             "EXTREME visible pose asymmetry, clear "
                             "silhouette change from idle: " + merged
                         )
-                        if not _is_full_bleed_asset_name(name):
+                        if p800_art:
+                            amplified = "Exaggerate the new pose. " + merged
+                        elif not _is_full_bleed_asset_name(name):
                             amplified = _ensure_sprite_bg_prompt(
                                 amplified, image_generator
                             )
@@ -2372,7 +2384,7 @@ def generate_assets(
                                     retry_img.load()
                                     retry_keyed, retry_ck = (
                                         _resize_and_chroma_sprite(
-                                            retry_img, size
+                                            retry_img, size, edge_only=bool(p800_art)
                                         )
                                     )
                                     # Write to a side file so we can compare
@@ -2449,7 +2461,7 @@ def generate_assets(
             # Admit root-prompt sprites to the cross-session library.
             # We skip img2img children because their value is tied to a
             # session-specific parent that isn't admitted.
-            if library is not None and not from_image and not repeating_surface:
+            if library is not None and not p800_art and not from_image and not repeating_surface:
                 try:
                     library.admit(
                         prompt=prompt,
@@ -2654,9 +2666,21 @@ def _is_full_bleed_asset_name(name: str) -> bool:
     return n.startswith("bg_") or n.endswith("_background") or n == "background"
 
 
-def _resize_and_chroma_sprite(pil_img, size: tuple[int, int]) -> tuple[Any, dict]:
-    """Resize to target game size, then chroma-key to RGBA transparent PNG."""
+def _resize_and_chroma_sprite(pil_img, size: tuple[int, int], *, edge_only=False) -> tuple[Any, dict]:
+    """Remove P800 mattes before resizing to keep white out of sprite edges."""
     from PIL import Image as _Image
+    if edge_only:
+        from p800_sprites import remove_outer_matte
+        rgba = pil_img.convert("RGBA")
+        stats = {"bg_color": None}
+        if rgba.getchannel("A").getextrema()[0] >= 16:
+            keyed, stats = _chroma_key_to_rgba(rgba.copy())
+            if stats["bg_color"] is not None:
+                rgba = remove_outer_matte(rgba, keyed)
+        resized = rgba.resize(size, _Image.LANCZOS)
+        clear = sum(resized.getchannel("A").histogram()[:16])
+        stats["alpha_pixel_ratio"] = round(clear / (size[0] * size[1]), 3)
+        return resized, stats
     if size != (pil_img.width, pil_img.height):
         resized = pil_img.resize(size, _Image.LANCZOS)
     else:

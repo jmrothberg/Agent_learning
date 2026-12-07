@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 from p800_library import history_dir, new_run
-from prompt_library import load_prompt_library
+from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
 USAGE = ("Use /games for game numbers. Try /batch 4 9 21, /batch missing, or /batch all. "
@@ -80,7 +80,7 @@ def batch_command(arg, games, endpoint, folder=None):
         parallel = int(words[index + 1])
         del words[index:index + 2]
     catalog = {row["n"]: row for row in load_prompt_library()}
-    rows = [row for row in catalog.values() if not row.get("browser_only")]
+    rows = [row for row in catalog.values() if effective_prompt(row, p800_mode=True)]
     if words == ["all"]:
         ids = [row["n"] for row in rows]
     elif words == ["missing"]:
@@ -91,7 +91,7 @@ def batch_command(arg, games, endpoint, folder=None):
         ids = list(dict.fromkeys(map(int, words)))
         if set(ids) - catalog.keys():
             raise ValueError("Unknown game number. Use /games to see the list.")
-        if unsupported := [catalog[n]["title"] for n in ids if catalog[n].get("browser_only")]:
+        if unsupported := [catalog[n]["title"] for n in ids if not effective_prompt(catalog[n], p800_mode=True)]:
             raise ValueError(f"Browser-only games: {', '.join(unsupported)}")
     else:
         raise ValueError(USAGE)

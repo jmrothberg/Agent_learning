@@ -2335,20 +2335,24 @@ class MLXServerBackend(Backend):
             if think_kw.get("reasoning_effort") == "off":
                 body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
                             presence_penalty=1.5, repetition_penalty=1.0)
+        if (
+            cluster_prefix == "MLX_DEEPSEEK_CLUSTER"
+            and opts.get("_p800_mode")
+            and stage in ("p800_build", "p800_continue")
+            and not opts.get("_p800_retry")
+            and not any(os.environ.get(key) is not None for key in (
+                "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
+            ))
+        ):
+            # The plan already used reasoning. Use DeepSeek's direct mode to
+            # draft it, then use normal effort if the harness asks for a repair.
+            think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
             if not is_vllm and "reasoning_effort" in think_kw:
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
             if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
                 body["enable_thinking"] = think_kw["enable_thinking"]
-                if (
-                    stage in ("plan", "p800_plan", "p800_plan_retry", "p800_build", "p800_continue")
-                    and body["enable_thinking"]
-                    and requested_think_level() in ("low", "medium")
-                ):
-                    # Leave room for the structured plan or native source.
-                    # P800 has already planned separately before its build.
-                    body["reasoning_budget_tokens"] = 1536
 
         started = time.monotonic()
         parts: list[str] = []

@@ -112,6 +112,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         {"name": "turn then reverse", "controls": ["ArrowLeft", 2, "ArrowRight", 2],
          "expr": "state.left === 0 && state.right === 1"},
         {"name": "holding left", "expr": "state.left === 1"},
+        {"name": "position readout", "expr": "state.player.x"},
         {"name": "resident", "expr": "typeof tbSessionCommand==='function' && strByte('A',0)===65"},
         {
             "name": "sprite",
@@ -127,12 +128,14 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     )
     plan += '<assets>[{"name":"ship_idle","size":"32x32","prompt":"red ship"}]</assets>'
     calls = []
+    request_options = []
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
 
         async def stream_chat(self, messages, **kwargs):
             calls.append(messages)
+            request_options.append(kwargs["options"])
             replies = [
                 plan,
                 "<html_file>" + html.replace("ctx.fillRect(0, 22, 800, 578)", "ctx.createPattern(0,0,0,0,0,8)") + "</html_file>",
@@ -156,6 +159,16 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     events = asyncio.run(run())
     checks = [ev for ev in events if ev.kind == "test"]
     assert [e.data["ok"] for e in checks] == [False, True], [e.text for e in events]
+    assert checks[0].data["p800_review"]["failure"] == "board"
+    review = checks[-1].data["p800_review"]
+    assert (review["preview"], review["board"], review["exported"]) == ("ready", "passed", True)
+    assert (review["passed"], review["unconfirmed"], review["unusable"]) == (6, 1, 1)
+    assert [f["label"] for f in review["frames"]] == ["Opening", "input", "turn then reverse"]
+    for frame in review["frames"]:
+        with Image.open(frame["path"]) as image:
+            assert image.size == (800, 600)
+            assert image.convert("RGB").getbbox()
+    assert "returned a value instead of true or false" in checks[-1].text
     assert len(art_calls) == 2 and art_calls[0] == art_calls[1]
     assert any(e.kind == "info" and "Retrying missing sprite" in e.text for e in events)
     assert "createPattern" in calls[2][1]["content"]
@@ -169,6 +182,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "function paddleOffset(" not in calls[2][0]["content"]
     assert all("function localCell(" not in messages[0]["content"] for messages in calls)
     assert len(calls) == 3
+    assert all("Paddle game. Art reference: the requested paddle art." in call[1]["content"] for call in calls)
+    assert [options.get("_p800_retry", False) for options in request_options] == [False, False, True]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
@@ -300,6 +315,7 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     assert "Maze and controls" in plan and "yellow hero" in plan
     assert "ArrowLeft" in plan and "missing a playable control check" in current[3][1]["content"]
     assert get_prompt(4)["p800_art_reference"] in current[2][1]["content"]
+    assert all(get_prompt(4)["prompt"] in call[1]["content"] for call in current)
 
 
 def test_p800_reports_a_disconnected_planner_without_crashing(tmp_path):
@@ -418,6 +434,9 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     assert command[command.index("--parallel") + 1] == "8"
     assert command[command.index("--endpoint") + 1] == "http://localhost:5555"
     assert "--auto-finish" in command
+    for selection in ("66", "all", "missing"):
+        batch.batch_command(selection, games, "http://localhost:5555")
+        assert calls[-1][-1] == "66"
     review = folder / "04-pac-man"
     review.mkdir()
     (review / "review.json").write_text("{}")
@@ -516,6 +535,16 @@ def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
     assert html.endswith(final)
 
 
+def test_p800_candidate_reads_complete_edits_inside_a_non_document_wrapper():
+    from p800 import candidate
+
+    source = "<html>\n<body>\n<p>Before</p>\n</body>\n</html>"
+    reply = ('<html_file>\n<svg width="0" height="0"></svg>\n<patch>\n'
+             '<<<<<<< SEARCH\n<p>Before</p>\n=======\n<p>After</p>\n>>>>>>> REPLACE\n'
+             '</patch>\n</html_file>')
+    assert candidate(reply, source).endswith(source.replace("Before", "After"))
+
+
 def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     from p800 import validate
 
@@ -524,7 +553,7 @@ def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     source = tmp_path / "PADDLE.HTML"
     source.write_text(starter.replace("var ctx", "var tiles = new Uint8Array(400); tiles[399]=7;\nvar ctx", 1))
     warnings = asyncio.run(validate(source, "PADDLE", [{"name":"map", "expr":"tiles[399]===7 && tiles[32]===0"}], root))
-    assert not any("Failed game probe map" in str(note) for note in warnings), warnings
+    assert not warnings, warnings
     assert preview_path(source).is_file()
 
 
@@ -562,8 +591,12 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
     warnings = []
     probes = [{"name": "move", "before": "state.player.x", "controls": ["ArrowLeft", 8],
                "expr": "state.player.x < before"}]
-    asyncio.run(playtest(preview, probes, "PADDLE", ready, warnings))
-    assert warnings == []
+    probes.append({"name": "label gap", "expr": "MISSING_POSITION > 4"})
+    evidence = []
+    asyncio.run(playtest(preview, probes, "PADDLE", ready, warnings, evidence.append))
+    assert evidence[0]["passed"]
+    assert "ReferenceError" in evidence[1]["error"]
+    assert warnings == ["Could not verify label gap. The check looked for MISSING_POSITION, which the game does not expose."]
 
 
 def test_game_reference_only_selects_requested_features():
@@ -635,3 +668,202 @@ def test_pointer_action_in_controls_keeps_the_original_coordinates():
     plan = '<probes>[{"name":"tile","controls":["click",160,288],"expr":"state.selected"}]</probes>'
     assert plan_probes(GameAgent, plan) == [{"name": "tile", "click": [160, 288], "expr": "state.selected"}]
     assert "input_error" in plan_probes(GameAgent, plan.replace("160", "800"))[0]
+    nested = plan.replace("160,288", "[160,288]")
+    assert plan_probes(GameAgent, nested) == plan_probes(GameAgent, plan)
+    assert "input_error" in plan_probes(GameAgent, nested.replace("288", "600"))[0]
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_secondary_canvas_copy_is_rejected_but_inspectable(tmp_path, quote):
+    from p800 import P800ValidationError, validate, failed_preview_path
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("function frame() {",
+        f"var surface = document.createElement({quote}canvas{quote});\n"
+        "function frame() { ctx.drawImage(surface, 0, 22);"))
+    with pytest.raises(P800ValidationError, match="cannot copy the canvas surface") as rejected:
+        asyncio.run(validate(source, "PADDLE", [], root))
+    assert rejected.value.stage == "board"
+    assert rejected.value.preview == failed_preview_path(source)
+    assert rejected.value.preview.is_file()
+    assert not (tmp_path / "for_storage").exists()
+
+
+def test_p800_camera_guidance_is_selective():
+    from p800 import game_reference
+    guide = (machine_root() / "P800.md").read_text()
+    for request in ("first-person corridor", "scrolling hills", "3D race", "camera turns"):
+        assert "framebuffer persists" in game_reference(guide, request)
+    assert "framebuffer persists" not in game_reference(guide, "match the cards")
+
+
+def test_repeated_scenery_panels_warn_without_changing_the_atlas(tmp_path):
+    from p800_sprites import backdrop_warnings
+
+    path = tmp_path / "POSE-0.png"
+    layout = [{"names": ["pilot_idle", "pilot_run"], "file": path.name, "cell_w": 64, "cell_h": 64}]
+    atlas = Image.new("RGBA", (128, 64))
+    for x in (0, 64):
+        atlas.paste("red", (x + 24, 28, x + 40, 60))
+        for i in range(48):
+            atlas.paste((i * 5, 10, 40, 255), (x + 8 + i, 4, x + 9 + i, 33))
+        atlas.save(path)
+        saved = path.read_bytes()
+        warnings = list(backdrop_warnings(layout, tmp_path))
+        assert path.read_bytes() == saved
+        assert bool(warnings) is (x == 64)
+    assert "pilot_idle, pilot_run" in warnings[0]
+    layout[0]["names"] = ["bg_road", "bg_hills"]
+    assert not list(backdrop_warnings(layout, tmp_path))
+
+
+def test_p800_assets_keep_the_scene_out_of_repeating_materials_and_cutouts():
+    from p800 import describe_asset
+    tile = {"name": "brick", "prompt": "seamless red brick tile"}
+    figure = {"name": "pilot", "prompt": "pilot facing left in blue"}
+    scene = "A coastal road at sunset with a bright red sky, distant sailboats, palms and a row of cars along the shoreline."
+    describe_asset(tile, scene, surface=True)
+    describe_asset(figure, scene, surface=False)
+    from p800_sprites import drawing_prompt
+    assert drawing_prompt(tile, white=True) == "seamless red brick tile, opaque edge to edge"
+    assert drawing_prompt(figure, white=True) == "pilot facing left in blue, isolated, solid pure white background"
+    for spec in (figure, tile):
+        assert "sailboats" not in spec["prompt"]
+        assert spec["art_reference"] == scene
+
+
+def test_guarded_canvas_probe_keeps_other_conditions():
+    import json
+    def plan(expr):
+        return plan_probes(GameAgent, "<probes>" + json.dumps([{"name": "screen", "expr": expr}]) + "</probes>")[0]["expr"]
+
+    size = 'typeof p800 !== "undefined" && !!p800.canvas && p800.canvas.width === 800 && p800.canvas.height === 600'
+    assert plan(size) == "p800.canvas"
+    assert plan("!!p800.canvas") == "p800.canvas"
+    assert "state.ready" in plan(size + " && state.ready")
+    assert "640" in plan(size.replace("800 &&", "640 &&"))
+
+
+def test_start_action_precedes_its_own_outcome_and_preserves_later_prerequisites():
+    from p800 import check_probe
+
+    plan = """<probes>[
+      {"name":"screen","expr":"p800.canvas"},
+      {"name":"start","controls":["Enter",4],"before":"state.phase",
+       "wait_until":"state.phase === 'race'","expr":"state.phase === 'race'"},
+      {"name":"accelerate","controls":["ArrowUp",10],"before":"state.speed",
+       "wait_until":"state.phase === 'race'","expr":"state.speed > before"}
+    ]</probes>"""
+    _, start, accelerate = plan_probes(GameAgent, plan)
+    assert start["wait_after_input"] == start["expr"] and "wait_until" not in start
+    assert accelerate["wait_until"] == start["expr"]
+    events = []
+
+    class Keys:
+        async def down(self, key):
+            events.append("press")
+
+        async def up(self, key):
+            events.append("release")
+
+    class Realm:
+        async def evaluate(self, expr, *args):
+            if expr == "state.phase":
+                return "title"
+            if expr.startswith("before =>"):
+                assert args == ("title",)
+                events.append("verify")
+                return True
+
+        async def wait_for_function(self, expr):
+            assert expr == start["expr"]
+            events.append("wait")
+
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), start))
+    assert events == ["press", "release", "wait", "verify"]
+    independent = plan.replace("state.phase === 'race'", "state.phase === 'ready'", 1)
+    assert "wait_until" in plan_probes(GameAgent, independent)[1]
+
+
+def test_p800_render_prompt_and_alpha_survive_cache_and_packing(tmp_path):
+    from assets import generate_assets, materialize_jmr_png_sheets
+    from p800 import describe_asset
+    from p800_sprites import check_poses
+
+    calls = []
+
+    class Flux2KleinMfluxGenerator:
+        def generate(self, prompt):
+            calls.append(prompt)
+            image = Image.new("RGB", (64, 64), "white")
+            image.paste("blue" if "running" in prompt else "red", (8, 8, 56, 56))
+            image.paste("white", (25, 25, 39, 39))
+            path = tmp_path / "render.png"
+            image.save(path)
+            return str(path)
+
+    specs = [
+        dict(name="pilot_idle", prompt="gold pilot, standing idle, transparent background"),
+        dict(name="pilot_run", prompt="running left, white background", from_image="pilot_idle"),
+        dict(name="bg_sky", prompt="cloudy sky"),
+        dict(name="floor", prompt="seamless sand texture"),
+    ]
+    for spec in specs:
+        spec["size"] = (32, 32)
+        describe_asset(spec, "pixel art", surface=spec["name"] == "floor")
+    for n in range(2):
+        folder = tmp_path / str(n)
+        poses = generate_assets(specs, folder, image_generator=Flux2KleinMfluxGenerator(),
+                                cache_dir=tmp_path / "cache")
+        assert len(poses) == 4
+        assert check_poses(poses, {}, opaque_surfaces={"floor"}) == poses
+        packed = materialize_jmr_png_sheets(poses, folder, "CHECK")
+        with Image.open(packed["pilot_idle"]) as atlas:
+            assert atlas.size == (64, 32)
+            for x in (0, 32):
+                assert atlas.getpixel((x, 0))[3] == 0
+                assert atlas.getpixel((x+16, 16)) == (255, 255, 255, 255)
+        for name in ("bg_sky", "floor"):
+            with Image.open(packed[name]) as surface:
+                assert surface.convert("RGBA").getchannel("A").getextrema() == (255, 255)
+    assert len(calls) == 4
+    for call in calls:
+        if "pilot" in call:
+            assert call.count("background") == call.count("pixel art") == 1
+            assert "transparent" not in call
+        else:
+            assert "background" not in call
+    run = next(call for call in calls if "running" in call)
+    assert "gold pilot" in run and "idle" not in run
+
+
+def test_p800_keeps_native_alpha_and_replaces_the_matte_on_retry():
+    from assets import _resize_and_chroma_sprite
+    from p800_sprites import drawing_prompt
+
+    image = Image.new("RGBA", (32, 32), (255, 255, 255, 0))
+    image.paste((255, 255, 255, 255), (8, 8, 24, 24))
+    clean, _ = _resize_and_chroma_sprite(image, image.size, edge_only=True)
+    assert clean.tobytes() == image.tobytes()
+    spec = {"prompt": "pilot with transparent visor, transparent background", "_p800_art": "sprite"}
+    for white in (True, False):
+        initial = drawing_prompt(spec, white=white)
+        retry = drawing_prompt(dict(spec, _p800_retry_art=True), white=white)
+        assert initial != retry
+        for prompt in (initial, retry):
+            assert prompt.count("background") == 1 and "transparent visor" in prompt
+            assert ("transparent background" in prompt) is not white
+
+
+def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
+    from p800_sprites import check_poses
+    path = tmp_path / "pose.png"
+    image = Image.new("RGBA", (48, 48), "blue")
+    image.putpixel((0, 0), (0, 0, 0, 0))
+    image.save(path)
+    errors = {}
+    assert not check_poses({"pilot": path}, errors)
+    assert "opaque backdrop" in errors["pilot"]
+    assert check_poses({"bg_sky": path}, {}) == {"bg_sky": path}

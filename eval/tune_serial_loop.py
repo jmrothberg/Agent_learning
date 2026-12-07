@@ -64,6 +64,11 @@ def _load_goals(args) -> list[tuple[str, str]]:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
+            # Catalog briefs can contain a multiline board, including rows starting with #.
+            if line.startswith("@json "):
+                line = json.loads(line.removeprefix("@json "))
+                if not isinstance(line, str):
+                    raise ValueError("Expected a quoted game brief after @json")
             goals.append(line)
     if not goals:
         return []

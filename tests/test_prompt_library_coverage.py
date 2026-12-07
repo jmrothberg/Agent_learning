@@ -20,7 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from memory import GameMemory, Playbook, _RECIPE_TO_OUTLINE  # noqa: E402
-from prompt_library import load_prompt_library  # noqa: E402
+from prompt_library import effective_prompt, load_prompt_library  # noqa: E402
 
 _REPO = Path(__file__).parent.parent
 _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
@@ -59,7 +59,7 @@ def test_every_prompt_has_expect_block(games):
 def test_visual_recipe_routes_to_expected_genre(games, mem):
     misses = []
     for g in games:
-        rec, _ = mem.find_visual_playtest_for(goal=g["prompt"], plan_text="", asset_names=[])
+        rec, _ = mem.find_visual_playtest_for(goal=effective_prompt(g), plan_text="", asset_names=[])
         got = rec.id if rec else "(none)"
         if got != g["expect"]["visual_recipe"]:
             misses.append(f"{g['name']}: expected {g['expect']['visual_recipe']}, got {got}")
@@ -69,7 +69,7 @@ def test_visual_recipe_routes_to_expected_genre(games, mem):
 def test_no_prompt_falls_to_generic_visual_recipe(games, mem):
     generic = []
     for g in games:
-        rec, _ = mem.find_visual_playtest_for(goal=g["prompt"], plan_text="", asset_names=[])
+        rec, _ = mem.find_visual_playtest_for(goal=effective_prompt(g), plan_text="", asset_names=[])
         if rec is None or rec.id in _GENERIC_VISUAL:
             generic.append(g["name"])
     assert not generic, f"these prompts fall to the generic visual recipe: {generic}"
@@ -78,7 +78,7 @@ def test_no_prompt_falls_to_generic_visual_recipe(games, mem):
 def test_implementation_outline_routes_to_expected(games, mem):
     misses = []
     for g in games:
-        hit = mem.retrieve_implementation_outline(g["prompt"])
+        hit = mem.retrieve_implementation_outline(effective_prompt(g))
         got = hit.item.id if hit else "(none)"
         if got != g["expect"]["outline"]:
             misses.append(f"{g['name']}: expected {g['expect']['outline']}, got {got}")
@@ -90,7 +90,7 @@ def test_visual_outline_map_consistency(games, mem):
     misses = []
     for g in games:
         rec, _ = mem.find_visual_playtest_for(
-            goal=g["prompt"], plan_text="", asset_names=[],
+            goal=effective_prompt(g), plan_text="", asset_names=[],
         )
         if rec is None:
             misses.append(f"{g['name']}: no visual recipe")
@@ -106,23 +106,23 @@ def test_visual_outline_map_consistency(games, mem):
 
 def test_skeleton_retrieval_engages_for_every_prompt(games, mem):
     for g in games:
-        sk = mem.retrieve_skeleton(g["prompt"])
+        sk = mem.retrieve_skeleton(effective_prompt(g))
         assert sk is not None and sk.name, f"{g['name']}: no skeleton returned"
         assert sk.html and "<" in sk.html, f"{g['name']}: skeleton has no html"
 
 
 def test_playbook_engages_at_plan_stage(games, playbook):
     for g in games:
-        hits = playbook.retrieve(g["prompt"], stage="plan", k=8)
+        hits = playbook.retrieve(effective_prompt(g), stage="plan", k=8)
         assert hits, f"{g['name']}: playbook returned no bullets at plan stage"
 
 
 def test_opening_book_recipes_are_callable(games, mem):
     # playtests / asset-audits / animation-audits must at least retrieve cleanly.
     for g in games:
-        assert isinstance(mem.retrieve_playtests(g["prompt"]), list)
-        assert isinstance(mem.retrieve_asset_audits(g["prompt"]), list)
-        assert isinstance(mem.retrieve_animation_audits(g["prompt"]), list)
+        assert isinstance(mem.retrieve_playtests(effective_prompt(g)), list)
+        assert isinstance(mem.retrieve_asset_audits(effective_prompt(g)), list)
+        assert isinstance(mem.retrieve_animation_audits(effective_prompt(g)), list)
 
 
 def test_mistakes_mechanism_works_with_synthetic_signature(mem):

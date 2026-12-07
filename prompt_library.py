@@ -5,7 +5,8 @@
     {"n": 1, "name": "street-fighter", "title": "Street Fighter",
      "tags": [...], "prompt": "Build a …", "prompt_640": "Build a … TARGET=/640 …"}
 
-`prompt` = full media pipeline (sprites/sounds/video when the goal asks).
+`prompt` = complete shared gameplay, controls, progression and visual brief.
+`browser_delivery` and `p800_delivery` = optional platform instructions only.
 `prompt_640` = JMR native single-file /640 path (pixel maps, no sidecars).
 `/640png` = same JMR walls as `/640` (no three.js/CDN/WebGL) but art is
 generated STEM-N.png sheets via `jmr:spr:N` — derived from `prompt_640`.
@@ -140,6 +141,12 @@ def _prompt_640_to_640png(text: str) -> str:
     return (body + " " + _TARGET_640PNG).strip()
 
 
+def _with_delivery(rec: dict, key: str) -> str:
+    brief = rec["prompt"].strip()
+    delivery = str(rec.get(key) or "").strip()
+    return brief + "\n" + delivery if delivery else brief
+
+
 def effective_prompt(
     rec: dict, *, simulator_mode: bool = False, jmr_png_mode: bool = False, p800_mode: bool = False,
 ) -> str:
@@ -149,14 +156,13 @@ def effective_prompt(
     goals replace video/CDN/asset-pipeline wording.
     `/640png`: same `prompt_640` base (no three.js / CDN / WebGL) with the
     TARGET/art lines rewritten for STEM-N.png + jmr:spr:N sheets.
-    Media mode: always `prompt`.
-    Browser-only entries can opt into /800png with an explicit prompt_800.
+    Browser and P800 start with the same complete brief. Only delivery differs.
+    Browser-only entries must explicitly opt into P800.
     """
     if p800_mode:
-        native_goal = str(rec.get("prompt_800") or "").strip()
-        if rec.get("browser_only") and not native_goal:
+        if rec.get("browser_only") and not rec.get("p800_enabled"):
             return ""
-        goal = native_goal or rec["prompt"].strip()
+        goal = _with_delivery(rec, "p800_delivery")
         if method := rec.get("p800_art_mode"):
             goal += f" Artwork method: {method}."
         if reference := rec.get("p800_art_reference"):
@@ -177,4 +183,4 @@ def effective_prompt(
         alt = rec.get("prompt_640")
         if isinstance(alt, str) and alt.strip():
             return alt.strip()
-    return str(rec.get("prompt") or "").strip()
+    return _with_delivery(rec, "browser_delivery")

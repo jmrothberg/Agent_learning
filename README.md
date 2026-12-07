@@ -43,6 +43,8 @@ Add `--wait` to review each game yourself. Use `/batch feedback 4 The ghosts sto
 
 Run setup once to install the Python environment and Chromium. In chat, use `/list` and `/model` to select a model, then describe a game or pick a saved brief with `/games`. Use `/wait on` to review each pass or `/wait off` to keep the session moving automatically.
 
+Regular browser builds and `/800png` share one [gameplay brief per catalog entry](memory/prompt_library.jsonl). Edit the controls, rules, level layout and visual cues once in `prompt`. The harness adds the [platform instructions](memory/README.md) for the selected target.
+
 ## How a build gets accepted
 
 1. The model plans the game, requests any art or sound it needs, and writes the HTML. Shared libraries supply reusable patterns for controls, mechanics, art, and playtests.

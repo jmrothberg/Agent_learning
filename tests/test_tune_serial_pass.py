@@ -186,3 +186,22 @@ def test_child_env_for_goal_arms_jmr_png_only_when_target_says_so():
     assert sim.get("AGENT_SIMULATOR") == "1"
     assert "AGENT_JMR_PNG" not in sim
 
+
+
+def test_overnight_catalog_round_trip_preserves_multiline_boards(tmp_path):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+    from prompt_library import effective_prompt, load_prompt_library
+
+    # Exercise the actual goal writer without starting a batch or loading a model.
+    script = (REPO / "eval" / "overnight.sh").read_text()
+    writer = script.split('JOBS="$(', 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    rows = load_prompt_library()
+    path = tmp_path / "goals.txt"
+    env = dict(os.environ, OVERNIGHT_PROMPTS=",".join(str(r["n"]) for r in rows),
+               OVERNIGHT_GOALS=str(path), OVERNIGHT_RUN_ID="test", OVERNIGHT_MODEL_PATH="stub",
+               OVERNIGHT_VLM="no")
+    subprocess.run([sys.executable, "-c", writer], cwd=REPO, env=env, check=True, capture_output=True)
+    goals = loop._load_goals(SimpleNamespace(goal=[], goals_file=path))
+    assert [goal for _, goal in goals] == [effective_prompt(row) for row in rows]

@@ -38,7 +38,8 @@ def _jsonl_record(path: str, key: str, value: str) -> dict:
 
 def test_dragons_lair_prompt_requires_generated_media_wiring():
     rec = _jsonl_record("memory/prompt_library.jsonl", "name", "dragons-lair")
-    prompt = rec["prompt"]
+    from prompt_library import effective_prompt
+    prompt = effective_prompt(rec)
     assert rec["expect"]["visual_recipe"] == "canvas-cutscene-qte"
     assert rec["expect"]["outline"] == "outline-cutscene-qte"
     for term in (

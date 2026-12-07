@@ -234,7 +234,7 @@ class _FakeAsyncClient:
         return _FakeStreamCtx(_FakeKeepaliveResponse())
 
 
-def test_deepseek_cluster_limits_only_default_planning_reasoning(monkeypatch):
+def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatch):
     import asyncio
     import httpx
     import backend
@@ -254,16 +254,32 @@ def test_deepseek_cluster_limits_only_default_planning_reasoning(monkeypatch):
     endpoint = "http://127.0.0.1:8082"
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", model)
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
-    monkeypatch.setenv("QWEN_ENABLE_THINKING", "1")
+    for key in ("REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(httpx, "AsyncClient", CaptureClient)
     be = backend.MLXServerBackend(backend.BackendInfo("mlx", model, "test", endpoint))
-    for stage, effort in (("plan", "medium"), ("first_build", "medium"), ("plan", "max")):
-        monkeypatch.setenv("REASONING_EFFORT", effort)
+
+    def settings(stage, *, p800=True, retry=False):
         asyncio.run(be._stream_once(
             [{"role": "user", "content": "Build a game"}], on_token=None,
-            options={"_stage": stage}, stall_seconds=2, overall_seconds=2,
+            options={"_stage": stage, "_p800_mode": p800, "_p800_retry": retry},
+            stall_seconds=2, overall_seconds=2,
         ))
-    assert [r.get("reasoning_budget_tokens") for r in requests] == [1536, None, None]
+        request = requests[-1]
+        return request["enable_thinking"], request.get("reasoning_effort")
+
+    assert settings("p800_plan") == (True, "low")
+    assert settings("p800_plan_retry") == (True, "low")
+    assert settings("p800_build") == (False, None)
+    assert settings("p800_continue") == (False, None)
+    assert settings("p800_build", retry=True) == (True, "low")
+    assert settings("p800_continue", retry=True) == (True, "low")
+    assert settings("first_build", p800=False) == (True, "low")
+    monkeypatch.setenv("REASONING_EFFORT", "max")
+    assert settings("p800_build") == (True, "max")
+    monkeypatch.setenv("REASONING_EFFORT", "off")
+    assert settings("p800_build", retry=True) == (False, None)
+    assert all("reasoning_budget_tokens" not in request for request in requests)
 
 
 def _run_server_stream(monkeypatch, *, loaded: bool, overall: float):

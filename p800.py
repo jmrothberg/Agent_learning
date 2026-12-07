@@ -1,6 +1,7 @@
 """Agent_learning target for the single KU5P and its native Chrome player."""
 
 import asyncio
+import base64
 from html import escape, unescape
 from html.parser import HTMLParser
 import json
@@ -19,7 +20,7 @@ from assets import (
     materialize_jmr_png_sheets,
     parse_assets_block,
 )
-from p800_sprites import check_poses
+from p800_sprites import backdrop_warnings, check_poses
 from patches import apply_patches, extract_patches
 
 
@@ -37,10 +38,13 @@ def failed_preview_path(source):
 
 class P800ValidationError(ValueError):
     preview = None
+    stage = "browser"
 
 
 class GameplayFault(P800ValidationError):
     """The running program itself stopped during a player action."""
+
+    stage = "gameplay"
 
 
 class P800ModelStreamError(RuntimeError):
@@ -94,18 +98,20 @@ def candidate(reply, source):
     from agent_stream import StreamMaterializeMixin
 
     edits = extract_patches(reply)
-    if edits and source and "<html_file>" not in reply:
+    html = None
+    if not edits or not source or "<html_file>" in reply:
+        html = StreamMaterializeMixin._extract_html(reply)
+    if html:
+        # A restarted stream can leave partial document prefixes before the
+        # coder's final complete document. Keep that document as emitted.
+        html = recover_restarted_document(html)
+    elif edits and source:
         result = apply_patches(source, edits)
         if result.failed:
             raise UnmatchedModelEdits(result)
         html = result.text
     else:
-        html = StreamMaterializeMixin._extract_html(reply)
-        if not html:
-            raise ValueError("Return a complete HTML document inside <html_file>.")
-        # A restarted stream can leave partial document prefixes before the
-        # coder's final complete document. Keep that document as emitted.
-        html = recover_restarted_document(html)
+        raise ValueError("Return a complete HTML document inside <html_file>.")
     if "jmr-toolbox: resident-v2" not in html:
         html = "<!-- jmr-toolbox: resident-v2 -->\n" + html
     if "jmr-clean-ui:" not in html:
@@ -160,11 +166,21 @@ def plan_probes(agent, reply):
                     break
     # Accept the planner's expanded spelling of the native canvas-size check.
     for probe in probes:
-        if re.fullmatch(
-            r"\s*p800\.canvas\.width\s*===?\s*800\s*&&\s*"
+        if probe["expr"].strip() == "!!p800.canvas" or re.fullmatch(
+            r"""\s*(?:typeof\s+p800\s*!==?\s*(['"])undefined\1\s*&&\s*)?"""
+            r"(?:(?:!!)?p800\.canvas\s*&&\s*)?p800\.canvas\.width\s*===?\s*800\s*&&\s*"
             r"p800\.canvas\.height\s*===?\s*600\s*;?\s*", probe["expr"]
         ):
             probe["expr"] = "p800.canvas"
+    # A planner can put the start button's own outcome in its prerequisites.
+    # Only reorder the first input's exact state comparison. Preserve independent
+    # prerequisites (for example, waiting for a countdown before accelerating).
+    first = next((check for check in probes if player_action(check)), None)
+    if (first and first.get("controls") and first.get("wait_until") == first["expr"]
+            and re.fullmatch(r"state(?:\.\w+)+", first.get("before", ""))
+            and re.fullmatch(re.escape(first["before"]) + r"""\s*===?\s*(?:['"][\w -]+['"]|\d+|true|false)""",
+                             first["expr"])):
+        first["wait_after_input"] = first.pop("wait_until")
     return probes
 
 
@@ -253,10 +269,17 @@ async def check_probe(page, game, probe, evidence=None):
             await game.evaluate("""async n => {
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", frames)
-        if probe.get("wait_frames"):
+        if probe.get("wait_frames") or probe.get("wait_after_input"):
             if held is not None:
                 await page.keyboard.up(held)
                 held = None
+        if probe.get("wait_after_input"):
+            if evidence is not None:
+                evidence["waiting_after_input"] = expr
+            await game.wait_for_function(expr)
+            if evidence is not None:
+                evidence.pop("waiting_after_input", None)
+        if probe.get("wait_frames"):
             await game.evaluate("""async n => {
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", probe["wait_frames"])
@@ -268,7 +291,12 @@ async def check_probe(page, game, probe, evidence=None):
             await page.keyboard.up(held)
 
 
-async def playtest(preview, probes, stem, on_ready, warnings, observe=None):
+def player_action(check):
+    return (any(key in check for key in ("click", "drag", "controls", "type_from"))
+            or check["expr"] == "p800.moveRight" or "dispatchEvent" in check["expr"])
+
+
+async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None):
     """Run probes in the game realm, where the resident Toolbox is linked."""
     from playwright.async_api import async_playwright, Error as BrowserError
 
@@ -315,6 +343,33 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None):
             if registered != stem + ".HTM":
                 raise ValueError(f"Game → Restart opens {registered or 'no title'}. "
                                  f"The exported game is {stem}.HTM. Register that exact filename.")
+            # Read the visible player surface, not the game's emulated canvas.
+            # Keep evidence local to this build, even when the preview is replaced.
+            frames_dir = None
+            frame_count = 0
+
+            async def capture(label):
+                nonlocal frames_dir, frame_count
+                if capture_root is None or frame_count >= 9:
+                    return
+                try:
+                    png = await page.evaluate("document.querySelector('#screen').toDataURL('image/png')")
+                    if frames_dir is None:
+                        frames_dir = Path(tempfile.mkdtemp(prefix="play-", dir=capture_root))
+                    tag = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:48]
+                    path = frames_dir / f"{frame_count:02d}-{tag}.png"
+                    path.write_bytes(base64.b64decode(png.split(",", 1)[1]))
+                except (BrowserError, OSError, ValueError, IndexError) as exc:
+                    warnings.append(f"Could not save the play frames: {exc}")
+                    frame_count = 9
+                    return
+                frame_count += 1
+                if observe is not None:
+                    observe({"kind": "p800_frame", "label": label, "path": str(path)})
+
+            if capture_root is not None:
+                await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            await capture("Opening")
             await on_ready()
             for probe in probes:
                 evidence = {"kind": "p800_player_check", "probe": probe, "passed": False}
@@ -322,18 +377,32 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None):
                     frames = sum(probe.get("controls", [])[1::2]) + probe.get("wait_frames", 0)
                     passed = await asyncio.wait_for(check_probe(page, game, probe, evidence), 12 + frames / 30)
                     evidence["passed"] = passed is True
-                    if passed is not True:
-                        warnings.append(f"Failed game probe {probe['name']}: {probe['expr']}")
+                    if passed is False:
+                        warnings.append(f"Gameplay check did not confirm {probe['name']}.")
+                    elif passed is not True:
+                        evidence["error"] = "The check returned a value instead of true or false."
+                        warnings.append(f"Unusable gameplay check {probe['name']}: {evidence['error']}")
                 except Exception as exc:
                     if not str(exc) and "waiting_for" in evidence:
                         evidence["error"] = f"Timed out before input waiting for {evidence['waiting_for']}."
+                    elif not str(exc) and "waiting_after_input" in evidence:
+                        evidence["error"] = f"Timed out after input waiting for {evidence['waiting_after_input']}."
                     else:
                         evidence["error"] = str(exc) or "Timed out waiting for game frames."
-                    warnings.append(f"Game probe {probe['name']}: {evidence['error']}")
+                    # Keep the complete browser stack in the trace. The player
+                    # needs to know whether the test or the game stopped.
+                    detail = evidence["error"].splitlines()[0]
+                    if missing := re.search(r"ReferenceError: ([\w$]+) is not defined", detail):
+                        warnings.append(f"Could not verify {probe['name']}. The check looked for "
+                                        f"{missing[1]}, which the game does not expose.")
+                    else:
+                        warnings.append(f"Could not run gameplay check {probe['name']}: {detail}")
                 if observe is not None:
                     observe(evidence)
                 if await status.evaluate("el => el.classList.contains('error')"):
                     raise GameplayFault(f"After {probe['name']}: {await status.inner_text()}")
+                if player_action(probe) and "waiting_for" not in evidence:
+                    await capture(probe["name"])
             sound_button = page.locator("#sound")
             await sound_button.click()
             await page.wait_for_function(
@@ -400,7 +469,9 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
 
     runtime_error = native_canvas_runtime_error(source.read_text(encoding="utf-8"))
     if runtime_error:
-        raise ValueError(runtime_error)
+        error = P800ValidationError(runtime_error)
+        error.stage = "board"
+        raise error
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         preview = Path(tmp) / "preview.html"
         export = Path(tmp) / "for_storage"
@@ -451,6 +522,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 if matches:
                     diagnostic += "\nMatching native array literals: " + ", ".join(matches)
             error = P800ValidationError("KU5P compile/model: " + diagnostic)
+            error.stage = "board"
             save_failed_preview(error, preview)
             raise error
         certification = json.loads(out.decode())
@@ -465,12 +537,15 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             target = preview_path(source)
             preview.replace(target)
             published = True
+            if observe is not None:
+                observe({"kind": "p800_browser_ready"})
             if browser is not None:
                 await browser.open_url(target.resolve().as_uri())
 
         warnings = [certification["model_warning"]] if "model_warning" in certification else []
         try:
-            await playtest(preview, probes, stem, publish, warnings, observe)
+            await playtest(preview, probes, stem, publish, warnings, observe,
+                           capture_root=source.parent if observe is not None else None)
         except GameplayFault as exc:
             candidate = preview_path(source) if published else preview
             save_failed_preview(exc, candidate)
@@ -500,6 +575,8 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 (destination / (stem + ".ARTX")).unlink(missing_ok=True)
             for item in export.iterdir():
                 item.replace(destination / item.name)
+        if observe is not None and export.is_dir():
+            observe({"kind": "p800_board_export"})
         return warnings
 
 
@@ -536,6 +613,7 @@ def game_reference(guide, request):
         "Packed buffers": r"tile ?map|grid|pathfind|voxel|large array|flood fill|raycast|Uint(?:8|16)Array|Int16Array",
         "Paint": r"gradient|glow|composit|alpha|lighting|ellipse|translucen",
         "Canvas": r"rotate|rotation|scale|transform|perspective|3[dD]\b",
+        "Redraw": r"ray.?cast|first.person|scroll|camera|perspective|3d\b|ghosting|trails?\b|redraw|offscreen|drawImage",
         "WAV clips": r"\bwav\b|\.wav|new Audio|currentTime|audio clip",
         "Versioned arrays and sets": r"\bnew\s+Set\s*\(|\bArray\.(?:from|isArray)\s*\(|\.(?:splice|slice|shift|flatMap)\s*\(|array spread",
         "Versioned records": r"object spread|object methods|\bObject\.(?:keys|entries)\s*\(",
@@ -559,6 +637,18 @@ def game_reference(guide, request):
         rows.append("Use tbSessionListen for pointerdown, pointermove, pointerup and dblclick. "
                     "Use clientX/Y in screen pixels and setPointerCapture on the canvas during drags.")
     return "\n".join(rows)
+
+
+def describe_asset(spec, art_reference, *, surface):
+    """Keep a whole scene description out of individual tiles and poses."""
+    spec["_p800_art"] = "tile" if surface else "scene" if spec["name"].startswith("bg_") else "sprite"
+    if art_reference:
+        spec["art_reference"] = art_reference
+    # Children inherit the subject, without the parent's rendering directions.
+    spec["_p800_subject"] = spec["prompt"]
+    if (not surface and art_reference and len(art_reference.split()) <= 20
+            and art_reference.casefold() not in spec["prompt"].casefold()):
+        spec["prompt"] += ". Match " + art_reference + "."
 
 
 async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_only=False):
@@ -589,7 +679,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     token_callback = agent._role_token_cb("coder")
     token_callback.on_thinking = agent._thinking_cb_wrapper
 
-    async def ask(task, instructions, *, stream=False, stage="p800_probe"):
+    async def ask(task, instructions, *, stream=False, stage="p800_probe", retry=False):
         nonlocal retry_empty_build
         if stop.is_set():
             raise asyncio.CancelledError
@@ -613,6 +703,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                     raise ValueError("The model returned no visible code.")
             return text
         options = {"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}
+        if retry:
+            options["_p800_retry"] = True
         if stage in ("p800_plan", "p800_plan_retry") and (limit := agent._plan_stage_max_tokens()):
             options["max_tokens"] = limit
         response = await backend.stream_chat(
@@ -667,9 +759,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     recipe = outlines.get(declared[1]) if declared else None
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", brief)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
-    planning += ("\nReturn <art_reference>the requested visual style</art_reference>. "
-                 "Keep vector art as strokes. Describe each sprite’s pose, facing and palette. "
-                 "Isolate foreground poses with transparent padding. Reserve bg_ for full-bleed scenery and textures.")
+    planning += ("\nReturn <art_reference>medium and palette only</art_reference>. "
+                 "Keep vectors as strokes.")
     plan_request = game_request
     if recipe:
         plan_request += "\nGame-class planning advice: " + recipe["mechanic"] + "\nPlaytest idea: " + recipe["playtest"]
@@ -678,7 +769,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                          + ", ".join(outlines))
 
     if source:
-        plan_request += "\nCurrent game source for designing the probes:\n" + source
+        plan_request += ("\nTest the existing controls and state fields. Preserve the actual opening. "
+                         "Only dismiss an intro if the current game has one.\nCurrent game source for designing the probes:\n" + source)
     if sheets:
         plan_request += ("\nExisting packed sheets: " + json.dumps(jmr_atlas_layout(sheets, stem))
                          + "\nRequest only new art needed for the player's change. Preserve the existing handles.")
@@ -707,21 +799,16 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         recipe = outlines.get(selected[1]) if selected else None
     if recipe:
         board_rules += "\n" + recipe["mechanic"]
-    if continuation or not art_reference:
-        selected = re.search(r"<art_reference>([^<>]+)</art_reference>", plan)
-        if selected:
-            art_reference = selected[1].strip()
+    style = re.search(r"<art_reference>([^<>]+)</art_reference>", plan)
+    if style:
+        art_reference = style[1].strip()
     probes = plan_probes(agent, plan)
-    def plays_game(check):
-        return (any(key in check for key in ("click", "drag", "controls", "type_from"))
-                or check["expr"] == "p800.moveRight" or "dispatchEvent" in check["expr"])
-
-    if not any(plays_game(probe) for probe in probes):
+    if not any(player_action(probe) for probe in probes):
         request = (plan_request + "\nThe plan is missing a playable control check. Return only "
                    "<probes> with a JSON array. Give a real player input and an observable "
                    "result, including any start-screen input or wait. Keep the other planning decisions.")
         extra = await ask(request, planning, stream=True, stage="p800_plan_retry")
-        actions = [probe for probe in plan_probes(agent, extra) if plays_game(probe)]
+        actions = [probe for probe in plan_probes(agent, extra) if player_action(probe)]
         if actions:
             probes.extend(actions)
             plan = re.sub(r"<probes>.*?</probes>", "", plan, flags=re.I | re.S)
@@ -731,7 +818,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         note = "No usable gameplay probes in the plan. Manual play is available after startup."
         plan_warnings.append(note)
         yield AgentEvent("info", note)
-    elif not any(plays_game(probe) for probe in probes):
+    elif not any(player_action(probe) for probe in probes):
         plan_warnings.append("The plan did not exercise player input. Try the controls in the preview.")
     yield AgentEvent("plan", plan)
     if plan_only:
@@ -740,12 +827,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     specs = [spec for spec in specs if spec["name"] not in sheets]
     opaque_surfaces = {spec["name"] for spec in specs if is_repeating_surface(spec)}
     for spec in specs:
-        if not spec["name"].startswith("bg_") and spec["name"] not in opaque_surfaces:
-            spec["prompt"] += ". Isolated cutout sprite with clear padding around the silhouette, no frame, panel, grid, or shadow on the background."
-        if art_reference:
-            spec["art_reference"] = art_reference
-        if art_reference and art_reference.casefold() not in spec["prompt"].casefold():
-            spec["prompt"] += ". Match " + art_reference + "."
+        describe_asset(spec, art_reference, surface=spec["name"] in opaque_surfaces)
     if specs:
         yield AgentEvent("activity", "generating_assets", {
             "role": "coder", "label": f"Generating {len(specs)} P800 sprite poses",
@@ -763,7 +845,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             # Derived frames need the original parent descriptions. Successful
             # poses are exact cache hits when resubmitting that dependency list.
             retry_specs = specs if any(spec.get("from_image") for spec in missing_poses) else missing_poses
-            retry_specs = [dict(spec, prompt=spec["prompt"] + " Redraw the silhouette against a single flat contrasting matte with open space on every side.")
+            retry_specs = [dict(spec, _p800_retry_art=True)
                            if spec["name"] in rejected else spec for spec in retry_specs]
             recovered = await asyncio.to_thread(generate_assets, retry_specs, path.parent / "p800_poses",
                                                 errors=render_errors)
@@ -794,20 +876,23 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if layout or path.with_suffix(".p800-atlas.json").exists():
         path.with_suffix(".p800-atlas.json").write_text(json.dumps(layout, indent=2))
     sheet_names = [item["file"] for item in layout]
+    plan_warnings.extend(backdrop_warnings(layout, path.parent))
     # The edited request is authoritative. Replaying planner prose here also
     # replayed invented method names and prompted the coder to plan again.
     task = game_request + "\n"
     state_paths = sorted({field for probe in probes for expression in (probe["expr"], probe.get("before", ""), probe.get("wait_until", ""), probe.get("type_from", ""))
                           for field in re.findall(r"\bstate(?:\.\w+|\[\d+\])+", expression)})
-    if state_paths:
+    if source:
+        task += "Preserve the current controls, opening and game state unless the player requests a change.\n"
+    elif state_paths:
         task += "Keep these gameplay values observable: " + ", ".join(state_paths) + "\n"
     actions = [{k: value for k, value in probe.items() if k in ("name", "controls", "click", "drag", "type_from", "wait_frames", "wait_until")}
                for probe in probes if any(k in probe for k in ("controls", "click", "drag", "type_from"))]
-    if actions:
+    if actions and not source:
         task += ("Planned player actions, in order: " + json.dumps(actions, ensure_ascii=False)
                  + "\nUse the same controls, screen locations and initial scene in the game and its on-screen help. "
                  "The player's requested game rules and controls take precedence.\n")
-    if any(probe["expr"] == "p800.moveRight" for probe in probes):
+    if not source and any(probe["expr"] == "p800.moveRight" for probe in probes):
         task += "The movement check reads state.player.x.\n"
     if layout:
         task += (
@@ -863,9 +948,28 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         warnings = plan_warnings.copy()
         wrote_source = False
         failure_preview = None
+        last_preview = getattr(agent, "_p800_published_preview", None) or preview_path(path)
+        review = {"preview": "previous" if last_preview.is_file() else "unavailable",
+                  "board": "not_checked", "exported": False,
+                  "passed": 0, "unconfirmed": 0, "unusable": 0}
+
+        def record_check(event):
+            agent._trace(event)
+            kind = event["kind"]
+            if kind == "p800_board_check":
+                review["board"] = event["model_status"]
+            elif kind == "p800_browser_ready":
+                review["preview"] = "ready"
+            elif kind == "p800_board_export":
+                review["exported"] = True
+            elif kind == "p800_frame":
+                review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
+            elif kind == "p800_player_check":
+                outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"
+                review[outcome] += 1
         try:
             if not partial:
-                reply = await ask(prompt, instructions, stream=True, stage="p800_build")
+                reply = await ask(prompt, instructions, stream=True, stage="p800_build", retry=attempt > 1)
                 partial = unfinished_document(reply) if not extract_patches(reply) else ""
             while partial:
                 yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
@@ -880,7 +984,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                           "through </html>. End with </continuation>.")
                 if reply_diagnostic:
                     resume += "\n" + reply_diagnostic
-                more = await ask(resume, instructions, stream=True, stage="p800_continue")
+                more = await ask(resume, instructions, stream=True, stage="p800_continue", retry=attempt > 1)
                 reply = join_continuation(partial, more)
                 partial = unfinished_document(reply)
 
@@ -899,20 +1003,25 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             agent._save_snapshot(source)
             yield AgentEvent("code", str(path), {"size": len(source.encode())})
             yield AgentEvent("activity", "testing", {"role": "coder", "label": "Checking P800 build and controls"})
-            warnings.extend(await validate(path, stem, probes, root, sheet_names, browser=agent.browser, observe=agent._trace,
+            warnings.extend(await validate(path, stem, probes, root, sheet_names, browser=agent.browser, observe=record_check,
                                            public_folder=getattr(agent, "_p800_public_folder", None)))
             errors = []
         except (ValueError, TimeoutError) as exc:
             diagnostic = f"P800 check: {str(exc) or 'timed out'}"
             failure_preview = getattr(exc, "preview", None)
+            review["failure"] = getattr(exc, "stage", "browser") if wrote_source else "reply"
+            if review["failure"] == "board":
+                review["board"] = "rejected"
             if wrote_source:
                 source_diagnostic = diagnostic
             else:
                 reply_diagnostic = diagnostic
             errors = [msg for msg in (source_diagnostic, reply_diagnostic) if msg]
         yield agent._activity_idle_event()
-        report = {"ok": not errors, "errors": errors, "soft_warnings": warnings, "iteration": attempt}
+        report = {"ok": not errors, "errors": errors, "soft_warnings": warnings,
+                  "iteration": attempt, "p800_review": review}
         if failure_preview:
+            review["preview"] = "draft"
             report["failed_preview"] = str(failure_preview)
             agent._p800_published_preview = failure_preview
         agent._last_test_report = report

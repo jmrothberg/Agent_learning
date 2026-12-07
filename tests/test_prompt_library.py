@@ -10,21 +10,25 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from prompt_library import load_prompt_library, get_prompt  # noqa: E402
 
 
-def test_p800_picker_uses_native_prompts():
+def test_both_targets_keep_the_complete_shared_brief():
     from prompt_library import effective_prompt
 
     for row in load_prompt_library(_SHIPPED):
+        assert "prompt_800" not in row
+        brief = row["prompt"].strip()
+        browser = effective_prompt(row)
         prompt = effective_prompt(row, p800_mode=True)
-        if row.get("browser_only") and not row.get("prompt_800"):
-            assert not prompt
-            continue
-        if "prompt_800" not in row:
-            assert prompt.startswith(row["prompt"].strip())
-        else:
-            assert prompt.startswith(row["prompt_800"] + " ")
-            if reference := row.get("p800_art_reference"):
-                assert f"Art reference: {reference}." in prompt
-            assert "Visual details:" in row["prompt_800"]
+        assert browser == brief + ("\n" + row["browser_delivery"] if row.get("browser_delivery") else "")
+        assert prompt.startswith(brief), row["name"]
+        assert prompt.count(brief) == browser.count(brief) == 1
+        assert not any(term in prompt.lower() for term in (
+            "three.js", "phaser", "pixijs", "webgl", "pointer-lock", "video", "cdn", "<sounds>",
+        )), row["name"]
+        if delivery := row.get("p800_delivery"):
+            assert prompt.startswith(brief + "\n" + delivery)
+            assert delivery not in browser
+        if reference := row.get("p800_art_reference"):
+            assert f"Art reference: {reference}." in prompt
         game_class = (row.get("p800_outline") or row["expect"]["outline"]).removeprefix("outline-")
         assert prompt.endswith(f"Game class: {game_class}.")
         assert "Game class:" not in effective_prompt(row)
@@ -123,7 +127,7 @@ def test_every_entry_has_prompt_640_for_simulator():
         # Media prompt kept intact for non-/640 runs.
         assert g["prompt"].startswith(("Build a ", "Build an "))
         assert effective_prompt(g, simulator_mode=True) == p640.strip()
-        assert effective_prompt(g, simulator_mode=False) == g["prompt"].strip()
+        assert effective_prompt(g, simulator_mode=False).startswith(g["prompt"].strip())
 
 
 def test_640png_uses_jmr_prompt_not_media_threejs():
@@ -132,7 +136,7 @@ def test_640png_uses_jmr_prompt_not_media_threejs():
 
     by_name = {g["name"]: g for g in load_prompt_library(_SHIPPED)}
     doom = by_name["doom"]
-    media = doom["prompt"].lower()
+    media = effective_prompt(doom).lower()
     assert "three.js" in media
     png = effective_prompt(doom, jmr_png_mode=True).lower()
     assert "three.js" in png  # only as forbidden ("no three.js")
@@ -216,7 +220,7 @@ def test_prompts_use_direct_openers_no_style_hedging():
     """The menu sends a direct build request for each target."""
     hedging_tokens = ("should", "try to", "strongly prefer")
     for g in load_prompt_library(_SHIPPED):
-        for key in ("prompt", "prompt_640", "prompt_800"):
+        for key in ("prompt", "prompt_640", "p800_delivery", "browser_delivery"):
             text = g.get(key, "").lower()
             assert "inspired" not in text and "-style" not in text, (g["name"], key)
         prompt = g["prompt"]
@@ -257,11 +261,11 @@ def test_maze_prompt_has_reachable_pickups_and_one_home_door():
 
     record = get_prompt(4)
     boards = []
-    for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}):
+    for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}, {"p800_mode": True}):
         goal = effective_prompt(record, **mode)
         boards.append([line for line in goal.splitlines() if line.startswith("#")])
     board = boards[0]
-    assert boards[1:] == [board, board]
+    assert boards[1:] == [board] * 3
     assert len(board) == 15 and all(len(row) == 19 for row in board)
 
     tiles = {(x, y): tile for y, row in enumerate(board) for x, tile in enumerate(row)}
@@ -293,14 +297,14 @@ def test_quake_uses_explicit_p800_prompt_without_browser_dependencies():
     quake = get_prompt(66, _SHIPPED)
     assert quake["title"] == "Quake"
     goal = effective_prompt(quake, p800_mode=True)
-    assert goal.startswith(quake["prompt_800"])
+    assert goal.startswith(quake["prompt"])
     assert "Artwork method: generated PNGs." in goal
     assert "Game class: 3d-first-person." in goal
     assert "800×600 canvas" in goal
     assert "local Three.js helper" not in goal
     assert not effective_prompt(quake, jmr_png_mode=True)
     assert not effective_prompt(quake, simulator_mode=True)
-    assert effective_prompt(quake) == quake["prompt"]
+    assert "local Three.js helper" in effective_prompt(quake)
 
 
 def test_heading_game_prompts_use_arrow_turn_and_forward_backward():
@@ -321,3 +325,50 @@ def test_heading_game_prompts_use_arrow_turn_and_forward_backward():
     for number in (22, 56):
         row = get_prompt(number, _SHIPPED)
         assert "wasd" not in effective_prompt(row, jmr_png_mode=True).lower(), number
+
+
+def test_gameplay_cannot_disappear_from_both_targets_together():
+    from prompt_library import effective_prompt
+    from prompts_v1 import build_system_prompt
+
+    # Independent checks for rules that previously appeared in just one version.
+    requirements = {
+        2: ("five-floor", "every 2–3 seconds", "one floor index", "scores once"),
+        3: ("two live chains", "one fewer segment", "mushroom at the hit tile"),
+        4: ("staggered timers", "return through D", "leave through D again", "tile center"),
+        6: ("65 and 100 percent", "momentum", "saucer fires back"),
+        23: ("time runs out", "scenery slows you down", "speed, time, and distance"),
+        27: ("eight playable peril scenes", "elapsed time", "retry and deduct one life"),
+        34: ("alternating colors", "empty column", "auto-flip"),
+        42: ("R is a normal letter", "clickable restart", "results screen"),
+        43: ("Space launches", "operate independently", "last ball drains"),
+        47: ("Invalid swaps revert", "one move per valid swap", "all cascades"),
+        48: ("mandatory jumps", "multi-jump chains", "king promotion"),
+        49: ("128 cells", "upgrade or sell", "leaks cost lives"),
+        52: ("both health bars and the timer reset",),
+        56: ("inside my character", "reload", "ask before clearing"),
+        57: ("checkpoints in order", "three-lap finish", "clean score and lap count"),
+        58: ("moving lift that carries me", "six shards", "last checkpoint"),
+        63: ("patch of road", "grow naturally", "steering poses"),
+        65: ("L-shaped", "stop at a wall", "each drone once"),
+        66: ("keycard", "E interacts", "defeat", "entering the next"),
+    }
+    for row in load_prompt_library(_SHIPPED):
+        for clause in requirements.get(row["n"], ()):
+            assert clause in row["prompt"], (row["n"], clause)
+        for size in ("small", "mid", "large"):
+            system = build_system_prompt(effective_prompt(row), model_class=size)
+            assert row["prompt"] in system, (row["n"], size)
+
+
+def test_shared_brief_edits_reach_both_targets_without_overrides():
+    from prompt_library import effective_prompt
+
+    row = {"prompt": "Carry two lanterns across the bridge.\nRing the bell to finish.",
+           "browser_delivery": "Use web rendering.", "p800_delivery": "Use native drawing."}
+    for ending in ("Restart at the bridge.", "Restart at the last lit lantern."):
+        row["prompt"] = row["prompt"].split(" Restart")[0] + " " + ending
+        for native in (False, True):
+            assert effective_prompt(row, p800_mode=native).startswith(row["prompt"] + "\n")
+    row["browser_only"] = True
+    assert not effective_prompt(row, p800_mode=True)

@@ -629,9 +629,12 @@ class ProbeHandlingMixin:
                             out[-1]["type_from"] = item["type_from"]
                         controls = item.get("controls")
                         # Local planners also put pointer coordinates in the action list.
-                        if (isinstance(controls, list) and controls[:1] == ["click"]
-                                and screen_point(controls[1:]) and "click" not in item and "drag" not in item):
-                            out[-1]["click"] = controls[1:]
+                        if isinstance(controls, list) and controls[:1] == ["click"]:
+                            point = controls[1] if len(controls) == 2 else controls[1:]
+                        else:
+                            point = None
+                        if screen_point(point) and "click" not in item and "drag" not in item:
+                            out[-1]["click"] = point
                             item = {k: v for k, v in item.items() if k != "controls"}
                             controls = None
                         if (isinstance(controls, list) and len(controls) > 2 and type(controls[-1]) is int

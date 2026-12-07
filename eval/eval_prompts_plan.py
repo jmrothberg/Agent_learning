@@ -36,7 +36,7 @@ import backend as backend_mod  # noqa: E402
 from agent import GameAgent  # noqa: E402
 from assets import parse_assets_block_with_meta  # noqa: E402
 from memory import GameMemory, Playbook  # noqa: E402
-from prompt_library import load_prompt_library  # noqa: E402
+from prompt_library import effective_prompt, load_prompt_library  # noqa: E402
 
 try:
     from sounds import parse_sounds_block
@@ -133,7 +133,7 @@ def _coverage(prompts) -> int:
     print("-" * len(hdr))
     weak = []
     for g in prompts:
-        goal = g["prompt"]
+        goal = effective_prompt(g)
         rec, _ = mem.find_visual_playtest_for(goal=goal, plan_text="", asset_names=[])
         vid = rec.id if rec else "(none)"
         oh = mem.retrieve_implementation_outline(goal)
@@ -212,9 +212,9 @@ async def main() -> int:
     for g in prompts:
         t0 = time.time()
         plan_reply, err, trace_path = await _plan_once(
-            backend_inst, g["prompt"], root, g["name"])
+            backend_inst, effective_prompt(g), root, g["name"])
         dt = round(time.time() - t0, 1)
-        memcov = _memory_engagement(mem, pb, g["prompt"])
+        memcov = _memory_engagement(mem, pb, effective_prompt(g))
         tp = str(trace_path) if trace_path else None
         if err or not plan_reply:
             print(f"{g['n']:>2} {g['name']:<16} ERROR  {err or 'no plan reply'}")

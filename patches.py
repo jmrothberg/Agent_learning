@@ -474,6 +474,14 @@ def repair_reply(reply: str) -> str:
     reply = re.sub(r"^[ \t]*={7,}[ \t]*$", "=======", reply, flags=re.MULTILINE)
     reply = re.sub(r"^[ \t]*>{7,}[ \t]*REPLACE[ \t]*$", ">>>>>>> REPLACE", reply, flags=re.MULTILINE | re.IGNORECASE)
 
+    # DeepSeek sometimes opens a complete patch with a tool-call tag and
+    # closes it with </patch>. Recover the envelope, keeping the edit verbatim.
+    reply = re.sub(
+        r'''^[ \t]*<｜DSML｜[ \t]*invoke[ \t]+name=(["'])patch\1>[ \t]*'''
+        r"(?=\n<<<<<<< SEARCH\n(?:(?!\n[ \t]*<｜DSML｜).)*?\n>>>>>>> REPLACE\s*</patch>)",
+        "<patch>", reply, flags=re.MULTILINE | re.DOTALL,
+    )
+
     # 2. Collapse consecutive duplicate/empty ======= divider lines
     # This matches multiple ======= lines separated only by whitespace or newlines.
     reply = re.sub(r"\n=======(?:\s*=======)+", "\n=======", reply)

@@ -145,6 +145,23 @@ def test_test_event_records_failing_checks_after_write():
     assert app._feedback_ledger[0]["ok"] is False
 
 
+def test_p800_reply_rejection_explains_which_checks_ran():
+    app = _app_with_ledger()
+    app._flush_stream = MagicMock()
+    app._update_status = MagicMock()
+    app._log = MagicMock()
+    app._handle_event(AgentEvent("test", "P800 check: Return a complete HTML document", {
+        "ok": False, "iteration": 2, "errors": ["Return a complete HTML document"],
+        "p800_review": {"failure": "reply", "preview": "previous", "board": "not_checked",
+                        "exported": False, "passed": 0, "unconfirmed": 0, "unusable": 0},
+    }))
+    message = app._log.call_args.args[0]
+    assert "model's reply could not be applied" in message
+    assert "previous preview" in message
+    assert "KU5P was not checked" in message
+    assert "runtime" not in message
+
+
 def test_reset_status_state_clears_ledger():
     app = _app_with_ledger()
     app._feedback_ledger = [

@@ -106,6 +106,19 @@ def test_extract_grouped_patches_applies_both_edits_and_rejects_extra_marker():
     assert result.text == source
 
 
+def test_deepseek_tool_wrapper_preserves_complete_edits():
+    reply = (
+        'The edits are below.\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="patch">\n'
+        '<<<<<<< SEARCH\nconst x = 0;\n=======\nconst x = 1;\n>>>>>>> REPLACE\n</patch>\n'
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="patch">\n'
+        '<<<<<<< SEARCH\nconst y = 0;\n=======\nconst y = 2;\n>>>>>>> REPLACE\n</patch>'
+    )
+    edits = extract_patches(reply)
+    result = apply_patches("const x = 0;\nconst y = 0;", edits)
+    assert result.applied == 2
+    assert result.text == "const x = 1;\nconst y = 2;"
+
+
 def test_extract_patches_strips_internal_fence():
     """Model wrapped its SEARCH/REPLACE body in ```html fences — repair
     layer should strip them so the literal match works."""

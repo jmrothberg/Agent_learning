@@ -239,10 +239,11 @@ export OVERNIGHT_MODEL_PATH="$MODEL_PATH"
 export OVERNIGHT_VLM="$VLM"
 
 JOBS="$("$REPO_ROOT/.venv/bin/python" - <<'PY'
+import json
 import os
 import sys
 from pathlib import Path
-from prompt_library import load_prompt_library, get_prompt
+from prompt_library import effective_prompt, load_prompt_library, get_prompt
 
 sel = [s.strip() for s in os.environ["OVERNIGHT_PROMPTS"].split(",") if s.strip()]
 if not sel:
@@ -261,7 +262,9 @@ for tok in sel:
     if rec is None:
         print(f"error: unknown prompt: {tok!r}", file=sys.stderr)
         sys.exit(2)
-    goals.append(" ".join(str(rec["prompt"]).split()))
+    goal = effective_prompt(rec)
+    # One entry per line, retaining exact board rows and paragraph boundaries.
+    goals.append("@json " + json.dumps(goal, ensure_ascii=False) if "\n" in goal else goal)
     meta.append(f"# {rec['n']} {rec.get('name','')} — {rec.get('title','')}")
 out = Path(os.environ["OVERNIGHT_GOALS"])
 header = [

@@ -1,9 +1,48 @@
 """Check the actual pixels of each P800 sprite before it enters a shared sheet."""
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageChops, ImageDraw
+
+
+def drawing_prompt(spec, parent="", *, white):
+    """Give the renderer one subject and one background instruction."""
+    kind = spec["_p800_art"]
+    prompt = spec["prompt"].strip(" ,.")
+    if kind == "scene":
+        return prompt
+    if kind == "tile":
+        return f"{prompt}, opaque edge to edge"
+
+    # Remove only explicit backdrop directions. A transparent visor, for
+    # example, is part of the subject and should survive.
+    parts = []
+    seen = {"no background", "no grid", "no checkerboard", "isolated"}
+    for text in (prompt, parent):
+        text = re.sub(r"\b(?:(?:on|with) (?:a )?)?(?:(?:solid|pure|plain) )*(?:white|transparent) (?:background|backdrop)\b",
+                      "", text, flags=re.I)
+        for clause in text.split(","):
+            clause = clause.strip(" ,.")
+            if clause and clause.casefold() not in seen:
+                parts.append(clause)
+                seen.add(clause.casefold())
+    matte = "solid pure white background" if white else "transparent background"
+    framing = "alone, wide margins" if spec.get("_p800_retry_art") else "isolated"
+    return ", ".join([*parts, framing, matte])
+
+
+def remove_outer_matte(original, keyed):
+    """Keep enclosed details that happen to match the background color."""
+    # A padded border connects every edge, including either side of a sprite
+    # touching the frame. Only the outside component gets zero alpha.
+    outside = Image.new("L", (original.width + 2, original.height + 2), 0)
+    outside.paste(keyed.getchannel("A").point(lambda x: 255 if x else 0), (1, 1))
+    ImageDraw.floodfill(outside, (0, 0), 128)
+    mask = outside.crop((1, 1, original.width + 1, original.height + 1))
+    original.putalpha(ImageChops.multiply(original.getchannel("A"), mask.point(lambda x: 0 if x == 128 else 255)))
+    return original
 
 
 def cutout(image):
@@ -71,7 +110,9 @@ def prepare_pose(path, *, background=False):
         raise ValueError("The sprite is entirely transparent.")
     w, h = clean.size
     borders = [(0, 0, w, 1), (0, h-1, w, h), (0, 0, 1, h), (w-1, 0, w, h)]
-    if all(alpha.crop(box).getextrema()[0] >= 16 for box in borders):
+    # A single clear corner pixel is not a cutout. Require some margin
+    # of clear edge on at least one side, allowing poses cropped at the feet.
+    if max(sum(alpha.crop(box).histogram()[:16]) for box in borders) < max(1, min(w, h) // 4):
         raise ValueError("The sprite has an opaque backdrop. Leave clear space around the silhouette.")
     if original.getchannel("A").tobytes() != alpha.tobytes():
         with NamedTemporaryFile(dir=path.parent, suffix=".png", delete=False) as tmp:
@@ -88,3 +129,44 @@ def check_poses(poses, errors, *, opaque_surfaces=()):
         except (OSError, ValueError) as error:
             errors[name] = str(error)
     return valid
+
+
+def _possible_backdrop(cell):
+    """Look for parallel sides on a detailed block above a narrower cutout."""
+    from collections import Counter
+
+    mask = cell.getchannel("A").point(lambda a: 255 if a >= 16 else 0)
+    bounds = mask.getbbox()
+    if not bounds:
+        return False
+    mask = mask.crop(bounds)
+    w, h = mask.size
+    if min(w, h) < 32 or mask.histogram()[255] > .95 * w * h:
+        return False
+    # Ignore simple geometric sprites. Inspect just the top half, where a
+    # scenery panel often remains even after the surrounding matte is removed.
+    top = cell.crop(bounds).crop((0, 0, w, h // 2))
+    if top.getcolors(32) is not None:
+        return False
+    edges = Counter()
+    for y in range(h // 2):
+        row = mask.crop((0, y, w, y + 1))
+        if row.histogram()[255] >= .70 * w:
+            edges[row.getbbox()[::2]] += 1
+    return max(edges.values(), default=0) >= .20 * h
+
+
+def backdrop_warnings(layout, directory):
+    """Flag repeated suspicious poses for visual review. Never rewrite art."""
+    for sheet in layout:
+        names = sheet["names"]
+        if len(names) < 2 or all(name.startswith("bg_") for name in names):
+            continue
+        w, h = sheet["cell_w"], sheet["cell_h"]
+        with Image.open(directory / sheet["file"]) as image:
+            rgba = image.convert("RGBA")
+            suspect = [name for i, name in enumerate(names) if not name.startswith("bg_")
+                       and _possible_backdrop(rgba.crop((i*w, 0, (i+1)*w, h)))]
+        if len(suspect) >= 2:
+            yield ("Visual check: look for a rectangle of scenery moving with these sprites: "
+                   + ", ".join(suspect) + ".")

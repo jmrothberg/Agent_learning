@@ -53,9 +53,15 @@ def check_browser_services(code):
     words = [token[1] for token in tokens]
     # Only flag Canvas methods on receivers created by a 2D getContext call.
     contexts = set()
+    # The P800 blitter reads sprite handles. A canvas passed as the source
+    # silently draws nothing, leaving the previous scene on the display.
+    canvases = set()
     for i in range(len(words) - 2):
         if words[i + 1] != "=":
             continue
+        if (words[i + 2:i + 6] == ["document", ".", "createElement", "("]
+                and words[i + 6:i + 7] in (['"canvas"'], ["'canvas'"])):
+            canvases.add(words[i])
         end = i + 2
         while end < len(words) and words[end] not in (";", "{", "}", "="):
             if words[end : end + 3] in (["getContext", "(", '"2d"'], ["getContext", "(", "'2d'"]):
@@ -66,6 +72,13 @@ def check_browser_services(code):
         "createPattern",
     }
     for i, (_, _, line) in enumerate(tokens):
+        if (words[i] in contexts and words[i + 1:i + 4] == [".", "drawImage", "("]
+                and i + 5 < len(words) and words[i + 4] in canvases and words[i + 5] == ","):
+            raise ValueError(
+                f"Game script line {line}: P800 cannot copy the canvas {words[i + 4]} with drawImage. "
+                "Old graphics will remain visible. Repaint the background directly on the game "
+                "screen before drawing the next view, or use a packed sprite sheet."
+            )
         if (
             words[i] in contexts
             and words[i + 1 : i + 2] == ["."]
