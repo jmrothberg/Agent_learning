@@ -301,3 +301,23 @@ def test_quake_uses_explicit_p800_prompt_without_browser_dependencies():
     assert not effective_prompt(quake, jmr_png_mode=True)
     assert not effective_prompt(quake, simulator_mode=True)
     assert effective_prompt(quake) == quake["prompt"]
+
+
+def test_heading_game_prompts_use_arrow_turn_and_forward_backward():
+    from prompt_library import effective_prompt
+
+    mapping = "left and right arrows to turn, up to move forward, and down to move backward"
+    for number in (21, 22, 28, 55, 56, 65, 66):
+        row = get_prompt(number, _SHIPPED)
+        native = effective_prompt(row, p800_mode=True).lower()
+        browser = effective_prompt(row).lower()
+        assert mapping in native, number
+        assert "wasd" not in native + browser, number
+        if number != 28:
+            assert mapping in browser, number
+    for number in (21, 28, 55, 65):
+        row = get_prompt(number, _SHIPPED)
+        assert mapping in effective_prompt(row, jmr_png_mode=True).lower(), number
+    for number in (22, 56):
+        row = get_prompt(number, _SHIPPED)
+        assert "wasd" not in effective_prompt(row, jmr_png_mode=True).lower(), number

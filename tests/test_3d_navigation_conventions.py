@@ -130,8 +130,10 @@ def test_pointer_lock_component_threejs_convention() -> None:
     )
     obj = json.loads(line)
     code = obj["recipe"]["code"]
-    assert "fx = -Math.sin(yaw)" in code
-    assert "rx = Math.cos(yaw), rz = -Math.sin(yaw)" in code
+    assert "p.x -= Math.sin(p.yaw) * distance" in code
+    assert "p.z -= Math.cos(p.yaw) * distance" in code
+    assert "Input.down('ArrowLeft')) - Number(Input.down('ArrowRight'))" in code
+    assert "Input.down('ArrowUp')) - Number(Input.down('ArrowDown'))" in code
     assert "yaw -= e.movementX" in code
     assert "fz = Math.cos(p.yaw)" not in code
 
@@ -160,7 +162,7 @@ def test_browser_3d_addons_follow_game_class(tmp_path, number, collision_tools, 
     assert ("Capsule" in block) == collision_tools
     assert ("GLTFLoader" in block) == model_loader
     if entry["expect"]["outline"] == "outline-3d-first-person":
-        assert "W moves along view heading" in block
+        assert "Left/Right turn, Up/Down move along/against the heading" in block
 
 
 @pytest.mark.parametrize("mode", ["_p800_mode", "_simulator_mode", "_jmr_png_mode"])
@@ -173,7 +175,7 @@ def test_hardware_prompt_skips_browser_3d_addons(tmp_path, mode):
     block, hits = agent._retrieve_opening_book_block(effective_prompt(get_prompt(65)), char_budget=3000)
 
     assert hits[0]["id"] == "outline-3d-first-person"
-    assert "W moves along view heading" in block
+    assert "Left/Right turn, Up/Down move along/against the heading" in block
     assert not any(tool in block for tool in ("Octree", "Capsule", "GLTFLoader"))
 
 
