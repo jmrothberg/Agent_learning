@@ -5361,10 +5361,12 @@ class CodingBoxApp(App):
         import webbrowser
         target = self._out_path
         if getattr(self, "_p800_mode", False):
-            from p800 import preview_path
+            from p800 import failed_preview_path, preview_path
             target = getattr(getattr(self, "agent", None), "_p800_published_preview", None) or preview_path(target)
             if not target.is_file():
-                self._log_error("P800 preview will be available after the game compiles and starts.")
+                target = failed_preview_path(self._out_path)
+            if not target.is_file():
+                self._log_error("This build has no P800 Chrome preview yet.")
                 return
         url = target.resolve().as_uri()
         try:

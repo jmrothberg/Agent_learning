@@ -78,6 +78,10 @@ Agent_learning includes the KU5P compiler, hardware model, resident Toolbox and 
 2. Start `.venv/bin/python chat.py`, enter `/800png` (or `/png800`), then enter `/new <game description>`.
 3. The playable `.p800.html` preview opens after the game compiles and starts. Use `/open` to reopen it. Find the corresponding board files under `games/<title>/`.
 
+If KU5P validation fails and the browser player can be packaged, the build log links a `*-failed.p800.html` file in build history. Open it with `/open` or double-click it in Chrome. The preview shows the failure, and the build stays failed for board export and publishing.
+
+The routed KU5P release has a 1,024-entry name table. On the FPGA build computer, use the [next bitstream checklist](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/NEXT_BITSTREAM.md#capacity-and-compatibility-review-before-routing) for the capacity increase and the `make verify-name-capacity` acceptance test.
+
 For the test command and game-writing guide, see the [P800 runtime README](p800_runtime/README.md).
 
 ## Two-Mac models

@@ -526,6 +526,44 @@ def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     assert preview_path(source).is_file()
 
 
+def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_release(tmp_path):
+    from p800 import P800ValidationError, failed_preview_path, playtest, validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    literals = "\n".join(f'var entry = "literal-{i:04d}";' for i in range(1056))
+    html = starter.replace("var ctx", literals + "\nvar ctx", 1)
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(html)
+    folder = tmp_path / "games" / "paddle"
+    folder.mkdir(parents=True)
+    board_game = folder / "PADDLE.HTML"
+    board_game.write_text("previous board game")
+    released_preview = folder.with_suffix(".p800.html")
+    released_preview.write_text("previous accepted preview")
+
+    with pytest.raises(P800ValidationError, match=r"name count \d+ > NAME_CAP 1024") as rejected:
+        asyncio.run(validate(source, "PADDLE", [], root, public_folder=folder))
+
+    preview = failed_preview_path(source)
+    assert rejected.value.preview == preview
+    assert "KU5P validation failed" in preview.read_text()
+    assert source.read_text() == html
+    assert not preview_path(source).exists()
+    assert not (tmp_path / "for_storage").exists()
+    assert board_game.read_text() == "previous board game"
+    assert released_preview.read_text() == "previous accepted preview"
+
+    async def ready():
+        pass
+
+    warnings = []
+    probes = [{"name": "move", "before": "state.player.x", "controls": ["ArrowLeft", 8],
+               "expr": "state.player.x < before"}]
+    asyncio.run(playtest(preview, probes, "PADDLE", ready, warnings))
+    assert warnings == []
+
+
 def test_game_reference_only_selects_requested_features():
     from p800 import game_reference
 

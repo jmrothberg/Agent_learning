@@ -85,15 +85,13 @@ def check_browser_services(code):
                 )
 
 
-def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
+def prepare_preview(path, stage, expected_sheets=None):
     original = path.read_bytes()
     html = original.decode("utf-8")
     canvas = CanvasSize()
     canvas.feed(html)
     if canvas.sizes != (("800", "600"),):
         raise ValueError('Declare one canvas with width="800" and height="600".')
-    if "jmr-toolbox: resident-v2" not in html.encode()[:1024].decode(errors="ignore"):
-        raise ValueError("Put the resident-v2 Toolbox marker in the first 1024 bytes.")
     # Collect literal filenames before versioned constructors are lowered.
     sounds = audio_files_in_html(html.encode())
     siblings = {p.name.upper(): p for p in path.parent.iterdir() if p.is_file()}
@@ -103,7 +101,6 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
         copyfile(siblings[name], stage.parent / name)
     html = lower_game_logic(html)
     code = _game_source(html)
-    check_browser_services(code)
     declared = read_jmr_spr(html)
     if declared is not None and expected_sheets and declared != expected_sheets:
         raise ValueError(f"The game's PNG list disagrees with the generated order: {json.dumps(expected_sheets)}.")
@@ -150,6 +147,14 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
     # Mint once from the original file and its card artwork. The model and
     # preflight must see the same program as the disk builder.
     stage.write_bytes(original)
+    return html, art
+
+
+def verify_game(stage, html, art, *, full_model_check=False):
+    original = stage.read_bytes()
+    if b"jmr-toolbox: resident-v2" not in original[:1024]:
+        raise ValueError("Put the resident-v2 Toolbox marker in the first 1024 bytes.")
+    check_browser_services(_game_source(html))
     chunk = compile_html_text(original.decode("utf-8"), source_path=stage, artx=art)
     image = ProgramImage(encode_html_chunk(chunk))
     report = check(stage, compiled=(chunk, image))
@@ -178,6 +183,11 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
                          + (f" {detail}" if detail else ""))
     # Use the compiled title palette even when its sprite bank is empty.
     return html, art or build_artx(chunk.palette, []), report
+
+
+def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
+    html, art = prepare_preview(path, stage, expected_sheets)
+    return verify_game(stage, html, art, full_model_check=full_model_check)
 
 
 def make_preview(stage, html, art):
@@ -237,6 +247,8 @@ def main():
     parser.add_argument("--stem", required=True)
     parser.add_argument("--preview-on-inconclusive", action="store_true",
                         help="Allow a Chrome preview if model verification reaches its watchdog.")
+    parser.add_argument("--preview-on-failure", action="store_true",
+                        help="Supply a Chrome preview to the caller when possible, keeping the failing exit code.")
     parser.add_argument("--full-model-check", action="store_true",
                         help="Run the hardware model until the frames finish or you interrupt it.")
     parser.add_argument(
@@ -249,7 +261,19 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / (args.stem + ".HTML")
-            html, art, report = check_game(args.source, stage, args.sheet, full_model_check=args.full_model_check)
+            html, art = prepare_preview(args.source, stage, args.sheet)
+            try:
+                html, art, report = verify_game(stage, html, art, full_model_check=args.full_model_check)
+            except (CompileError, ValueError):
+                if args.preview_on_failure:
+                    try:
+                        if art is None:
+                            colors = _harvest_source_colors(_game_source(html))
+                            art = build_artx(_build_title_palette([], colors), [])
+                        args.preview.write_text(make_preview(stage, html, art))
+                    except (CompileError, ValueError, OSError) as preview_error:
+                        print(f"Chrome preview unavailable: {preview_error}", file=sys.stderr)
+                raise
             if report["model_status"] == "inconclusive" and not args.preview_on_inconclusive:
                 raise ValueError(report["model_warning"])
             args.preview.write_text(make_preview(stage, html, art))

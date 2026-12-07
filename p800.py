@@ -1,7 +1,7 @@
 """Agent_learning target for the single KU5P and its native Chrome player."""
 
 import asyncio
-from html import unescape
+from html import escape, unescape
 from html.parser import HTMLParser
 import json
 import os
@@ -31,7 +31,15 @@ def preview_path(source):
     return source.with_suffix(".p800.html")
 
 
-class GameplayFault(ValueError):
+def failed_preview_path(source):
+    return source.with_name(source.stem + "-failed.p800.html")
+
+
+class P800ValidationError(ValueError):
+    preview = None
+
+
+class GameplayFault(P800ValidationError):
     """The running program itself stopped during a player action."""
 
 
@@ -379,6 +387,19 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         preview = Path(tmp) / "preview.html"
         export = Path(tmp) / "for_storage"
+
+        def save_failed_preview(error, candidate):
+            if not candidate.is_file():
+                return
+            banner = (
+                '<aside role="status" style="padding:6px 12px;background:#632b13;color:#fff">'
+                '<strong>Chrome only · KU5P validation failed</strong> · '
+                f'{escape(str(error).splitlines()[0])}</aside>'
+            )
+            marked = Path(tmp) / "failed.html"
+            marked.write_text(candidate.read_text().replace("<body>", "<body>\n" + banner, 1))
+            error.preview = marked.replace(failed_preview_path(source))
+
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             str(root / "tools/p800_preview.py"),
@@ -389,6 +410,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             "--export-dir",
             str(export.resolve()),
             "--preview-on-inconclusive",
+            "--preview-on-failure",
             *(arg for sheet in sheets for arg in ("--sheet", sheet)),
             cwd=root,
             env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
@@ -419,7 +441,9 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 matches = named_array_locations(source.read_text(), int(size[1]))
                 if matches:
                     diagnostic += "\nMatching native array literals: " + ", ".join(matches)
-            raise ValueError("KU5P compile/model: " + diagnostic)
+            error = P800ValidationError("KU5P compile/model: " + diagnostic)
+            save_failed_preview(error, preview)
+            raise error
         certification = json.loads(out.decode())
         if observe is not None:
             observe({"kind": "p800_board_check", "model_status": certification["model_status"],
@@ -438,11 +462,17 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
         warnings = [certification["model_warning"]] if "model_warning" in certification else []
         try:
             await playtest(preview, probes, stem, publish, warnings, observe)
-        except GameplayFault:
+        except GameplayFault as exc:
+            candidate = preview_path(source) if published else preview
+            save_failed_preview(exc, candidate)
+            if published and exc.preview:
+                candidate.unlink()
             raise
         except (ValueError, TimeoutError) as exc:
             if not published:
-                raise
+                error = P800ValidationError(str(exc) or "Chrome startup timed out.")
+                save_failed_preview(error, preview)
+                raise error from exc
             warnings.append(f"Gameplay checks incomplete: {exc or 'timed out'}")
         destination = source.parent / "for_storage"
         if export.is_dir() and public_folder is not None:
@@ -822,6 +852,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": f"P800 build {attempt}"})
         warnings = plan_warnings.copy()
         wrote_source = False
+        failure_preview = None
         try:
             if not partial:
                 reply = await ask(prompt, instructions, stream=True, stage="p800_build")
@@ -863,6 +894,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             errors = []
         except (ValueError, TimeoutError) as exc:
             diagnostic = f"P800 check: {str(exc) or 'timed out'}"
+            failure_preview = getattr(exc, "preview", None)
             if wrote_source:
                 source_diagnostic = diagnostic
             else:
@@ -870,6 +902,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             errors = [msg for msg in (source_diagnostic, reply_diagnostic) if msg]
         yield agent._activity_idle_event()
         report = {"ok": not errors, "errors": errors, "soft_warnings": warnings, "iteration": attempt}
+        if failure_preview:
+            report["failed_preview"] = str(failure_preview)
+            agent._p800_published_preview = failure_preview
         agent._last_test_report = report
         agent._trace({"kind": "p800_validation", **report})
         yield AgentEvent(
@@ -877,6 +912,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             "\n".join(errors or warnings) or "KU5P compile/model and native Chrome probes passed.",
             report,
         )
+        if failure_preview:
+            yield AgentEvent("info", f"Chrome-only preview of failed build: {failure_preview} (use /open).")
         if agent._step_mode:
             yield AgentEvent("await_user", "Try the game if it opened. Press Enter to continue, or describe what happened.", {"just_finished_iter": attempt, "materialized": wrote_source})
             while agent._step_mode and agent._step_pause_should_wait() and not stop.is_set():
@@ -906,7 +943,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             if directory is not None:
                 suffix = "-preview-only" if unverified and any(directory.glob("*.HTML")) else ""
                 preview = directory.parent / (directory.name + suffix + ".p800.html")
-                agent._p800_published_preview = preview
+            agent._p800_published_preview = preview
             message = f"{label}: {preview}"
             if unverified:
                 message += "\nChrome preview only for this build. KU5P startup still needs full verification."
