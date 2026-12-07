@@ -207,6 +207,12 @@ async def check_probe(page, game, probe, evidence=None):
         if evidence is not None:
             evidence.pop("waiting_for", None)
     before = await game.evaluate(_normalize_probe_expr(unescape(probe["before"]))) if "before" in probe else None
+    if "before" in probe and before is None:
+        # Playwright maps both JS null and undefined to None. A null
+        # selection is a valid initial state, an absent field is not.
+        field = _normalize_probe_expr(unescape(probe["before"]))
+        if await game.evaluate(f"typeof ({field}) === 'undefined'"):
+            raise ValueError(f"Missing starting value for {field} before input.")
     if evidence is not None and "before" in probe:
         evidence["before_value"] = before
     if "click" in probe or "drag" in probe:
@@ -248,6 +254,9 @@ async def check_probe(page, game, probe, evidence=None):
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", frames)
         if probe.get("wait_frames"):
+            if held is not None:
+                await page.keyboard.up(held)
+                held = None
             await game.evaluate("""async n => {
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", probe["wait_frames"])
@@ -368,12 +377,20 @@ def named_array_locations(html, length):
 
 def capacity_feedback(diagnostic):
     """Send precise resource failures back through the local agent's repair loop."""
-    names = re.search(r"name count (\d+) > NAME_CAP (\d+)", diagnostic)
-    if names:
-        used, limit = map(int, names.groups())
-        return (f"\nThe compiled game uses {used} names, {used-limit} over the {limit} limit. "
-                "Share repeated labels and colors, remove unused helpers and keep room for changing HUD text. "
-                "Shortening each identifier alone does not reduce the count.")
+    limits = (
+        (r"name count (\d+) > NAME_CAP (\d+)|string table overflow \((\d+) > (\d+)\)",
+         "names", "Reuse labels and colors. Draw changing scores directly with fillText."),
+        (r"name bytes (\d+) > NAME_BYTES (\d+)", "string bytes",
+         "Shorten long strings and avoid retaining changing text."),
+        (r"object slots (\d+) > (\d+)", "object fields",
+         "Group related fields into smaller records."),
+        (r"array length (\d+) > (\d+)", "array elements",
+         "Use a packed numeric buffer for large grids or split the collection."),
+    )
+    for pattern, unit, advice in limits:
+        if match := re.search(pattern, diagnostic):
+            used, limit = (int(v) for v in match.groups() if v is not None)
+            return f"\n{used} {unit}, {used-limit} over the {limit} limit. {advice}"
     return ""
 
 
@@ -427,15 +444,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             diagnostic = (err or out).decode(errors="replace").strip()
             diagnostic += capacity_feedback(diagnostic)
             if "16-slot call scope" in diagnostic:
-                diagnostic += ("\nSplit the named function into smaller drawing or update helpers. "
-                               "Move the declarations they use into those helpers. Renaming one variable "
-                               "leaves the same number of names in the frame.")
-            if "string table overflow" in diagnostic:
-                diagnostic += ("\nReuse a small fixed set of color values and vary canvas alpha numerically. "
-                               "Check startup and draw loops for strings built from coordinates or per-frame colors.")
-            if "object slots 33 > 32" in diagnostic:
-                diagnostic += ("\nKeep each runtime record to 32 properties. "
-                               "Split large records by purpose and use numeric arrays for indexed game data.")
+                diagnostic += "\nReduce the named function’s parameter count. Group related arguments."
             size = re.search(r"array length (\d+) > \d+", diagnostic)
             if size:
                 matches = named_array_locations(source.read_text(), int(size[1]))
@@ -524,6 +533,7 @@ def seed_sheets(seed, output, stem):
 def game_reference(guide, request):
     """Select only the applicable rows of the bundled board reference."""
     topics = {
+        "Packed buffers": r"tile ?map|grid|pathfind|voxel|large array|flood fill|raycast|Uint(?:8|16)Array|Int16Array",
         "Paint": r"gradient|glow|composit|alpha|lighting|ellipse|translucen",
         "Canvas": r"rotate|rotation|scale|transform|perspective|3[dD]\b",
         "WAV clips": r"\bwav\b|\.wav|new Audio|currentTime|audio clip",
@@ -545,7 +555,7 @@ def game_reference(guide, request):
             rows.append(fields[2].rstrip(" |"))
     if "Versioned bindings" in selected:
         rows.append("Keep managed records in the logic block. Share numbers and booleans with the drawing script.")
-    if re.search(r"pointer|drag|dblclick|double.click|mouse", request, re.I):
+    if re.search(r"\b(?:pointer\w*|drag(?:s|ged|ging)?|dblclick|double.click|click\w*|mouse\w*)\b", request, re.I):
         rows.append("Use tbSessionListen for pointerdown, pointermove, pointerup and dblclick. "
                     "Use clientX/Y in screen pixels and setPointerCapture on the canvas during drags.")
     return "\n".join(rows)
@@ -696,9 +706,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         selected = re.search(r"<game_class>\s*([a-z0-9-]+)\s*</game_class>", plan)
         recipe = outlines.get(selected[1]) if selected else None
     if recipe:
-        board_rules += ("\nClass guidance: " + recipe["mechanic"]
-                        + "\nReusable example to adapt: " + recipe["example"]
-                        + "\nPlayer check: " + recipe["playtest"])
+        board_rules += "\n" + recipe["mechanic"]
     if continuation or not art_reference:
         selected = re.search(r"<art_reference>([^<>]+)</art_reference>", plan)
         if selected:
@@ -835,6 +843,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         elif source:
             prompt += "\nCurrent HTML:\n" + source
         else:
+            if recipe:
+                instructions += "\nReusable example to adapt: " + recipe["example"]
             instructions += "\n\nStarter:\n" + starter
         if source_diagnostic:
             prompt += "\nCurrent file failed:\n" + source_diagnostic

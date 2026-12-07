@@ -628,6 +628,12 @@ class ProbeHandlingMixin:
                         if isinstance(item.get("type_from"), str) and item["type_from"].strip():
                             out[-1]["type_from"] = item["type_from"]
                         controls = item.get("controls")
+                        # Local planners also put pointer coordinates in the action list.
+                        if (isinstance(controls, list) and controls[:1] == ["click"]
+                                and screen_point(controls[1:]) and "click" not in item and "drag" not in item):
+                            out[-1]["click"] = controls[1:]
+                            item = {k: v for k, v in item.items() if k != "controls"}
+                            controls = None
                         if (isinstance(controls, list) and len(controls) > 2 and type(controls[-1]) is int
                                 and all(isinstance(k, str) and k for k in controls[:-1])):
                             controls = [part for key in controls[:-1] for part in (key, controls[-1])]

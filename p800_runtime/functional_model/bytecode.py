@@ -73,6 +73,8 @@ class Op(IntEnum):
     SHL = 161
     SHR = 162
     USHR = 163
+    TEXT_MARK = 164
+    TEXT_RELEASE = 165
     # First-class function value (arrows / .sort callbacks)
     MAKE_FN = 33  # arg0=entry_ip, arg1=param_count
     # Call Fn value on stack (IIFE / expr()) — PACMAN polyfill
@@ -1201,6 +1203,8 @@ class VM:
             elif op == Op.RETURN:
                 self.halted = True
                 return
+            elif op in (Op.TEXT_MARK, Op.TEXT_RELEASE):
+                pass  # Python owns the lifetime of these values.
             elif op == Op.POP:
                 if self.stack:
                     self.stack.pop()

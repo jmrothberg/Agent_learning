@@ -101,6 +101,7 @@ VALUE64_SUPPORTED_OPS = frozenset(
         Op.JUMP_IF_FALSE,
         Op.CALL_NATIVE,
         Op.RETURN,
+        Op.TEXT_MARK, Op.TEXT_RELEASE,
         Op.POP,
         Op.DUP,
         Op.NEG,
@@ -602,6 +603,7 @@ class JsHwVm:
         self._value_rng = 0x6D2B79F5
         self.console_log = []
         self._value_callback_result = None
+        self._text_mark = None
         self._value_strings = list(
             self.program_image.names if self.program_image else ()
         )
@@ -1584,6 +1586,11 @@ class JsHwVm:
                     f"{PROGRAM_MAX_NAMES}) at IP {ip}"
                 )
                 return None
+            used = sum(len(getattr(v, "_jmr_bytes", None) or v.encode("utf-8", "surrogatepass"))
+                       for v in self._value_strings) + len(text.encode("utf-8", "surrogatepass"))
+            if used > PROGRAM_NAME_BYTES:
+                self._value64_fault(f"name bytes {used} > NAME_BYTES {PROGRAM_NAME_BYTES} at IP {ip}")
+                return None
             index = len(self._value_strings)
             self._value_strings.append(text)
         return value_pack_tagged(VALUE_KIND_STRING, payload=index)
@@ -2081,13 +2088,14 @@ class JsHwVm:
                 match=next((i for i,v in enumerate(self._value_strings) if raw_bytes(v)==raw),None)
                 if arena_mode and match is not None:
                     return value_pack_tagged(VALUE_KIND_STRING,payload=match)
-                if sum(len(raw_bytes(v)) for v in self._value_strings)+len(raw)>PROGRAM_NAME_BYTES:
+                used = sum(len(raw_bytes(v)) for v in self._value_strings) + len(raw)
+                if used > PROGRAM_NAME_BYTES:
                     if checked:return value_pack_tagged(VALUE_KIND_UNDEFINED)
-                    self._value64_fault(f"native68 fault3 byte capacity at IP {ip}");return None
+                    self._value64_fault(f"name bytes {used} > NAME_BYTES {PROGRAM_NAME_BYTES} at IP {ip}");return None
                 if match is not None:return value_pack_tagged(VALUE_KIND_STRING,payload=match)
                 if len(self._value_strings)>=PROGRAM_MAX_NAMES:
                     if checked:return value_pack_tagged(VALUE_KIND_UNDEFINED)
-                    self._value64_fault(f"native68 fault3 name capacity at IP {ip}");return None
+                    self._value64_fault(f"name count {len(self._value_strings)+1} > NAME_CAP {PROGRAM_MAX_NAMES} at IP {ip}");return None
                 index=len(self._value_strings);self._value_strings.append(text)
                 return value_pack_tagged(VALUE_KIND_STRING,payload=index)
             elif native_id == 69:
@@ -3330,6 +3338,13 @@ class JsHwVm:
                     return
                 if not self._value64_truthy(condition):
                     ip = arg0
+            elif op == Op.TEXT_MARK:
+                if self._text_mark is None:
+                    self._text_mark = len(self._value_strings)
+            elif op == Op.TEXT_RELEASE:
+                if self._text_mark is not None:
+                    del self._value_strings[self._text_mark:]
+                    self._text_mark = None
             elif op == Op.POP:
                 if self._value64_pop(op_ip, op) is None:
                     return

@@ -29,7 +29,7 @@ PROGRAM_IMAGE_VERSION = 1
 PROGRAM_CODE_WORDS = 49152  # RTL CODE_WORDS
 PROGRAM_MAX_CONSTS = 1024
 PROGRAM_MAX_VARS = 1024
-PROGRAM_MAX_NAMES = 1024
+PROGRAM_MAX_NAMES = 2048
 PROGRAM_NAME_BYTES = 61440  # mirrors jmr_js_vm.sv NAME_CAP (Prince + move tables 19,585)
 PROGRAM_MAX_CLASSES = 16
 PROGRAM_MAX_METHODS = 16
@@ -1209,6 +1209,10 @@ def _encode_v2(
               if op in (Op.LOAD_VAR,Op.STORE_VAR,Op.LET_VAR)}
     variable_order=names if resident_globals is None else list(resident_globals)+[
         n for n in names if n in var_refs and n not in resident_globals]
+    # Preserve the legacy slot order for existing programs. Large literal
+    # tables must not consume a global variable for every color and string.
+    if resident_globals is None and len(names) > PROGRAM_MAX_VARS:
+        variable_order = [n for n in names if n in var_refs]
     for n in variable_order:
         if n in NATIVE_IDS or n in NATIVE_ALIASES:
             continue
@@ -1333,6 +1337,9 @@ def _encode_v2(
     if len(names) > PROGRAM_MAX_NAMES:
         raise ValueError(f"name count {len(names)} > NAME_CAP {PROGRAM_MAX_NAMES}. "
                          "Reuse fixed strings and remove unused names.")
+    name_bytes = sum(len(s.encode("utf-8")) for s in names)
+    if name_bytes > PROGRAM_NAME_BYTES:
+        raise ValueError(f"name bytes {name_bytes} > NAME_BYTES {PROGRAM_NAME_BYTES}")
     trailer = struct.pack("<H", len(names))
     # u16 hashes first so RTL intern does not walk UTF-8 (that FSM hung HTML RUN)
     for n in names:
@@ -1378,8 +1385,6 @@ def _encode_v2(
         fsty_rows = []
         if pal:
             for i, n in enumerate(names):
-                if i >= 1024:
-                    break  # RTL fill_lut is 1024 entries
                 s = str(n).strip().lower()
                 rgb = parse_css_color(s)
                 if rgb is None:

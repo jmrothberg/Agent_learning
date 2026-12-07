@@ -165,7 +165,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     recipe = next(row["p800"] for line in memory.read_text().splitlines()
                   if (row := json.loads(line))["id"] == "outline-paddle-ball")
     assert recipe["playtest"] in calls[0][1]["content"]
-    assert all("function paddleOffset(" in messages[0]["content"] for messages in calls[1:])
+    assert "function paddleOffset(" in calls[1][0]["content"]
+    assert "function paddleOffset(" not in calls[2][0]["content"]
     assert all("function localCell(" not in messages[0]["content"] for messages in calls)
     assert len(calls) == 3
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
@@ -174,10 +175,11 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<!DOCTYPE html>" in calls[1][0]["content"]
     assert "<!DOCTYPE html>" not in calls[2][0]["content"]
     assert "<<<<<<< SEARCH" in calls[2][1]["content"]
-    assert all("49,152" in call[0]["content"] and "Web Audio" in call[0]["content"] for call in calls[1:])
+    for messages in calls:
+        assert not any(limit in messages[0]["content"] for limit in ("49,152", "2,048", "128 items", "32 fields"))
     assert "rows 22–599" in calls[0][0]["content"]
     assert "tbSessionFrame" not in calls[0][0]["content"]
-    assert all("Math.cos" in m[0]["content"] and "<probes>" not in m[0]["content"] for m in calls[1:])
+    assert all("fillText" in m[0]["content"] and "<probes>" not in m[0]["content"] for m in calls[1:])
     for messages in calls:
         assert "## Maintainer handoff" not in messages[0]["content"]
     assert events[-1].kind == "done"
@@ -531,7 +533,7 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
 
     root = machine_root()
     starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
-    literals = "\n".join(f'var entry = "literal-{i:04d}";' for i in range(1056))
+    literals = "\n".join(f'var entry = "literal-{i:04d}";' for i in range(2080))
     html = starter.replace("var ctx", literals + "\nvar ctx", 1)
     source = tmp_path / "PADDLE.HTML"
     source.write_text(html)
@@ -542,7 +544,7 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
     released_preview = folder.with_suffix(".p800.html")
     released_preview.write_text("previous accepted preview")
 
-    with pytest.raises(P800ValidationError, match=r"name count \d+ > NAME_CAP 1024") as rejected:
+    with pytest.raises(P800ValidationError, match=r"name count \d+ > NAME_CAP 2048") as rejected:
         asyncio.run(validate(source, "PADDLE", [], root, public_folder=folder))
 
     preview = failed_preview_path(source)
@@ -569,6 +571,9 @@ def test_game_reference_only_selects_requested_features():
 
     guide = (machine_root() / "P800.md").read_text()
     assert not game_reference(guide, "Jump over the platforms")
+    assert not game_reference(guide, "A dragon jumps over a castle")
+    assert "Uint8Array" in game_reference(guide, "Find a route across a grid")
+    assert "pointerdown" in game_reference(guide, "Click a tile")
     assert not game_reference(guide, "Set a timer and collect a set of tiles")
     for request in ("new Set(items)", "queue.shift()", "array spread"):
         hints = game_reference(guide, request)
@@ -581,9 +586,52 @@ def test_game_reference_only_selects_requested_features():
     assert "currentTime" in game_reference(guide, "Use a local WAV clip")
 
 
-def test_capacity_feedback_only_on_name_overflow():
+def test_capacity_feedback_distinguishes_resources():
     from p800 import capacity_feedback
 
-    feedback = capacity_feedback("name count 1059 > NAME_CAP 1024")
-    assert "35 over" in feedback and "1024" in feedback
+    feedback = capacity_feedback("name count 2083 > NAME_CAP 2048")
+    assert "35 over" in feedback and "2048" in feedback
+    assert "string bytes" in capacity_feedback("name bytes 61441 > NAME_BYTES 61440")
+    assert "object fields" in capacity_feedback("object slots 33 > 32 writing key 'status'")
+    assert "array elements" in capacity_feedback("array length 136 > 128")
     assert not capacity_feedback("Compilation succeeded")
+
+
+def test_control_release_precedes_idle_frames():
+    from p800 import check_probe
+    events = []
+
+    class Keys:
+        async def down(self, key):
+            events.append(("down", key))
+
+        async def up(self, key):
+            events.append(("up", key))
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if args:
+                events.append(("frames", args[0]))
+            return True
+
+    probe = {"controls": ["ArrowLeft", 5], "wait_frames": 2, "expr": "true"}
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), probe))
+    assert events == [("down", "ArrowLeft"), ("frames", 5), ("up", "ArrowLeft"), ("frames", 2)]
+
+
+def test_missing_probe_field_is_reported_before_input():
+    from p800 import check_probe
+
+    class Realm:
+        async def evaluate(self, expression):
+            return True if expression.startswith("typeof") else None
+
+    with pytest.raises(ValueError, match="Missing starting value for state.selection"):
+        asyncio.run(check_probe(None, Realm(), {"before": "state.selection", "expr": "true",
+                                               "controls": ["ArrowLeft", 2]}))
+
+
+def test_pointer_action_in_controls_keeps_the_original_coordinates():
+    plan = '<probes>[{"name":"tile","controls":["click",160,288],"expr":"state.selected"}]</probes>'
+    assert plan_probes(GameAgent, plan) == [{"name": "tile", "click": [160, 288], "expr": "state.selected"}]
+    assert "input_error" in plan_probes(GameAgent, plan.replace("160", "800"))[0]

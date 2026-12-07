@@ -994,7 +994,14 @@ function fault(prog, e) {
   prog.halted = true;
   const m = /software fault (\d+)/.exec(String(e && e.message));
   console.error(`${prog.name}:`, e);
-  status(`${prog.name} stopped: ${e && e.message ? e.message : e}`, true);
+  // The generated player prepends the Toolbox. Function names survive that
+  // offset and point the local coder to the failing call without a stack dump.
+  const calls = String(e && e.stack || "").split("\n").slice(1)
+    .filter(line => line.includes("jmr/" + prog.name + ":"))
+    .map(line => /^\s*at ([\w.$]+) /.exec(line)?.[1])
+    .filter(name => name && !name.startsWith("_tb")).slice(0, 2);
+  const where = calls.length ? " in " + calls.join(" called by ") : "";
+  status(`${prog.name} stopped${where}: ${e && e.message ? e.message : e}`, true);
   const finder = M.role === 9;
   if (finder && M.finderRetry) return;
   M.finderRetry = finder;

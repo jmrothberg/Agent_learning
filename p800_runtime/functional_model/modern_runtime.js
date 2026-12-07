@@ -799,3 +799,16 @@ function _ku_decimal(value,digits,group) {
     }
     return stringFromBytes(360448,j,1);
 }
+
+function _ku_queuePush(q, value) {
+    var i=q.length, page=i>>5;
+    if((i&31)===0)q.pages.push([]);
+    q.pages[page].push(value);
+    q.length=i+1;
+    return q.length;
+}
+
+function _ku_queueRead(q, i) {
+    if(i<0 || i>=q.length)return undefined;
+    return q.pages[i>>5][i&31];
+}

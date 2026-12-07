@@ -80,7 +80,7 @@ Agent_learning includes the KU5P compiler, hardware model, resident Toolbox and 
 
 If KU5P validation fails and the browser player can be packaged, the build log links a `*-failed.p800.html` file in build history. Open it with `/open` or double-click it in Chrome. The preview shows the failure, and the build stays failed for board export and publishing.
 
-The routed KU5P release has a 1,024-entry name table. On the FPGA build computer, use the [next bitstream checklist](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/NEXT_BITSTREAM.md#capacity-and-compatibility-review-before-routing) for the capacity increase and the `make verify-name-capacity` acceptance test.
+Use the [matching KU5P bitstream and disk](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/tree/main/build) together. The bundled Mac and Linux runtime supports 2,048 names and reuses temporary text in direct score and timer draws. `/800png` provides a starter and a relevant example on the first build. Capacity advice appears only when a build hits a limit.
 
 For the test command and game-writing guide, see the [P800 runtime README](p800_runtime/README.md).
 

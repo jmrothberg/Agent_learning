@@ -1432,11 +1432,61 @@ class Compiler:
         if text == "{":
             self._block()
             return
-        # expression statement
+        # Only a synchronous draw may discard its temporary strings.
+        # Inspect emitted instructions too: assignments, getters, computed
+        # keys and arbitrary callbacks can retain a handle after the draw.
+        draw = self._temporary_draw_candidate(text)
+        if draw:
+            mark = self._emit(Op.TEXT_MARK)
         start = len(self.code)
         self._expression()
+        if draw:
+            draw = self._temporary_draw(start)
+            if not draw:
+                # Preserve branch targets and deferred call sites.
+                self._patch(mark, Op.JUMP, start)
         self._emit_discard(start)
+        if draw:
+            self._emit(Op.TEXT_RELEASE)
         self._match(";")
+
+    def _temporary_draw_candidate(self, text: str) -> bool:
+        # Leave the frozen Toolbox prefix and constant labels untouched.
+        if not self._require_concat_helper or self.classes or self._getter_call_names:
+            return False
+        if text != "_ku_textPaint" and [t[1] for t in self.tokens[self.i+1:self.i+4]] != [".", "fillText", "("]:
+            return False
+        depth = 0
+        for j in range(self.i + 4, len(self.tokens)):
+            kind, token, _ = self.tokens[j]
+            if token in ("+", "_ku_decimal") or kind == "TMPL":
+                return True
+            if depth == 0 and token in (",", ")", ";"):
+                break
+            depth += (token in ("(", "[")) - (token in (")", "]"))
+        return False
+
+    def _temporary_draw(self, start: int) -> bool:
+        if start >= len(self.code):
+            return False
+        call = self.code[-1]
+        def helper(ins, name):
+            return (ins[0] == Op.CALL_USER and name in self.functions and
+                    ins[1] == self.functions[name][0])
+        if not ((call[0] == Op.CALL_METHOD and self.names[call[1]] == "fillText")
+                or helper(call, "_ku_textPaint")):
+            return False
+        pure = {Op.LOAD_VAR, Op.LOAD_CONST, Op.GET_PROP, Op.ADD, Op.SUB,
+                Op.MUL, Op.DIV, Op.MOD, Op.NEG, Op.NOT, Op.EQ, Op.LT, Op.GT,
+                Op.BIT_AND, Op.BIT_OR, Op.BIT_XOR, Op.SHL, Op.SHR, Op.USHR,
+                Op.DUP, Op.POP, Op.JUMP, Op.JUMP_IF_FALSE}
+        for ins in self.code[start:-1]:
+            if ins[0] in pure or helper(ins, "_ku_decimal"):
+                continue
+            if ins[0] == Op.CALL_NATIVE and self.names[ins[1]].startswith("Math."):
+                continue
+            return False
+        return True
 
     def _var_decl(self, kw: str = "var") -> None:
         # Const { key } = e;  object destructure

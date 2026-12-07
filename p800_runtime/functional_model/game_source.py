@@ -8,12 +8,93 @@ PACKED = {"Uint8Array": (1, "false"), "Uint16Array": (2, "false"), "Int16Array":
 CONSTRUCTOR = re.compile(r"\bnew\s+(?:Uint8Array|Uint16Array|Int16Array)\b")
 
 
+def split_lookup_tables(source):
+    """Page large, non-escaping lookup tables without changing the input file.
+
+    Only top-level empty records populated by named assignments qualify.
+    A computed write, alias, method call or shadowed name keeps ordinary
+    semantics and the normal object capacity diagnostic.
+    """
+    from collections import Counter
+    candidates = Counter(re.findall(r"\b([a-zA-Z_$][\w$]*)\s*\.\s*[\w$]+\s*=(?!=)", source))
+    if not any(n > 32 for n in candidates.values()):
+        return source
+    import esprima
+    try:
+        body = esprima.parseScript(source, range=True).toDict()["body"]
+    except (esprima.Error, RecursionError):
+        return source
+
+    def walk(node, parent=None, grand=None):
+        if isinstance(node, list):
+            for child in node:
+                yield from walk(child, parent, grand)
+        elif isinstance(node, dict):
+            if node.get("type") == "Identifier":
+                yield node, parent, grand
+            for key, child in node.items():
+                if key not in ("range", "loc"):
+                    yield from walk(child, node, parent)
+
+    for statement in body:
+        if statement["type"] != "VariableDeclaration":
+            continue
+        for decl in statement["declarations"]:
+            name = decl["id"].get("name")
+            init = decl.get("init") or {}
+            if candidates[name] <= 32 or init.get("type") != "ObjectExpression" or init["properties"]:
+                continue
+            prefix = "_ku_table_" + name + "_"
+            if prefix in source:
+                continue
+            members = []
+            pages = {}
+            for ident, member, owner in walk(body):
+                if ident["name"] != name or ident is decl["id"]:
+                    continue
+                if member["type"] != "MemberExpression" or member["object"] is not ident:
+                    break
+                if owner.get("callee") is member or owner["type"] in ("UpdateExpression", "UnaryExpression"):
+                    break
+                if owner.get("left") is member:
+                    if member["computed"] or owner.get("operator") != "=":
+                        break
+                    key = member["property"]["name"]
+                    pages.setdefault(key, len(pages) // 32)
+                members.append(member)
+            else:
+                if len(pages) <= 32:
+                    continue
+                shards = [name] + [prefix + str(i) for i in range(1, max(pages.values()) + 1)]
+                lookup = prefix + "read"
+                edits = []
+                for member in members:
+                    start, end = member["range"]
+                    if member["computed"]:
+                        # Evaluate the key exactly once, even for a nested expression.
+                        a, b = member["property"]["range"]
+                        edits.extend([(start, a, lookup + "("), (b, end, ")")])
+                    else:
+                        key = member["property"]["name"]
+                        edits.append((start, member["object"]["range"][1], shards[pages.get(key, 0)]))
+                pos = decl["range"][1]
+                edits.append((pos, pos, "".join("," + shard + "={}" for shard in shards[1:])))
+                for a, b, replacement in sorted(edits, reverse=True):
+                    source = source[:a] + replacement + source[b:]
+                reads = "".join("v=" + shard + "[k];if(v!==undefined)return v;" for shard in shards[:-1])
+                helper = "function " + lookup + "(k){var v;" + reads + "return " + shards[-1] + "[k];}"
+                return split_lookup_tables(source + "\n" + helper)
+    return source
+
+
 def lower_game_source(source):
     """Preserve ordinary scopes and callbacks, including indices reached through aliases."""
+    source = split_lookup_tables(source)
     packed = CONSTRUCTOR.search(source)
     audio = re.search(r"\bnew\s+Audio\b", source)
     formatting = ".toFixed" in source or ".toLocaleString" in source
-    if not (packed or formatting or audio and (".currentTime" in source or ".loop" in source)):
+    queue = ".push" in source and re.search(r"\[\s*\w+\s*\+\+\s*\]", source)
+    if not (packed or formatting or queue or audio and (".currentTime" in source or ".loop" in source)):
         return source
     import esprima
     from .compiler import CompileError
@@ -23,9 +104,61 @@ def lower_game_source(source):
     except esprima.Error as error:
         raise CompileError(str(error), error.lineNumber) from error
 
+    # A local append-only queue may outgrow a single 128-element array.
+    # Prove all uses in its function before replacing the allocation. Never
+    # change the representation of an aliased array or a general collection.
+    queues = set()
+
+    def nodes(node, parent=None, owner=None):
+        yield node, parent, owner
+        for item in vars(node).values():
+            for child in item if isinstance(item, list) else [item]:
+                if isinstance(child, esprima.nodes.Node):
+                    yield from nodes(child, node, parent)
+
+    if queue:
+        for fn, _, _ in nodes(tree):
+            if fn.type not in ("FunctionDeclaration", "FunctionExpression"):
+                continue
+            for statement in fn.body.body:
+                if statement.type != "VariableDeclaration":
+                    continue
+                for decl in statement.declarations:
+                    if (decl.id.type != "Identifier" or not decl.init or
+                            decl.init.type != "ArrayExpression" or decl.init.elements):
+                        continue
+                    refs = []
+                    push = read = False
+                    for ref, member, outer in nodes(fn):
+                        if ref.type != "Identifier" or ref.name != decl.id.name or ref is decl.id:
+                            continue
+                        if member.type != "MemberExpression" or member.object is not ref:
+                            break
+                        if member.computed:
+                            if (member.property.type != "UpdateExpression" or
+                                    member.property.operator != "++" or member.property.prefix or
+                                    outer.type in ("AssignmentExpression", "UpdateExpression", "CallExpression")):
+                                break
+                            read = True
+                            refs.append(member)
+                        elif member.property.name == "push" and outer.type == "CallExpression" and outer.callee is member and len(outer.arguments) == 1:
+                            push = True
+                            refs.append(outer)
+                        elif member.property.name != "length" or outer.type in ("AssignmentExpression", "UpdateExpression"):
+                            break
+                    else:
+                        if push and read:
+                            queues.update([id(decl.init), *(id(item) for item in refs)])
+
     def render(node):
         kind = node.type
         start, end = node.range
+        if id(node) in queues:
+            if kind == "ArrayExpression":
+                return "{pages:[],length:0}"
+            if kind == "CallExpression":
+                return f"_ku_queuePush({render(node.callee.object)},{render(node.arguments[0])})"
+            return f"_ku_queueRead({render(node.object)},{render(node.property)})"
         if kind == "FunctionDeclaration" and node.id.name.startswith("_ku_"):
             return source[start:end]
         if kind == "NewExpression" and node.callee.type == "Identifier" and node.callee.name in PACKED:

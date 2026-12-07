@@ -116,6 +116,7 @@ def prove(compiler, sites, max_rounds=64):
       put(env,(0,name),v)
       for c,n in list(env):
        if n==name:put(env,(c,n),v)
+    elif op in (Op.TEXT_MARK, Op.TEXT_RELEASE):pass
     elif op==Op.DUP:st.append(st[-1] if st else N)
     elif op==Op.POP:pop()
     elif op==Op.ADD:
