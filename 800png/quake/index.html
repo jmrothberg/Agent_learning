@@ -427,10 +427,10 @@ function screenPut(addr, v) {
 // KU5P media registers used by the board's Canvas and WAV libraries.
 class Ku5pMedia {
   constructor() {
-    this.registers = new Uint32Array(9);
+    this.registers = new Uint32Array(10);
     this.ramp = new Uint32Array(256);
     this.samples = new Int8Array(65536);
-    this.voices = Array.from({ length: 4 }, () => ({ step: 65536, left: 0, fraction: 0, source: null }));
+    this.voices = Array.from({ length: 4 }, () => ({ step: 65536, loop: 0, left: 0, fraction: 0, source: null }));
     this.colors = new Map();
     this.phase = 0;
   }
@@ -441,8 +441,10 @@ class Ku5pMedia {
     const samples = Math.floor(this.phase / divisor);
     this.phase %= divisor;
     for (const v of this.voices) {
+      if (!v.left) continue;
       const ticks = v.fraction + samples * v.step;
-      v.left = Math.max(0, v.left - Math.floor(ticks / 65536));
+      v.left -= Math.floor(ticks / 65536);
+      if (v.left <= 0) v.left = v.loop ? v.loop - (-v.left % v.loop) : 0;
       v.fraction = ticks % 65536;
     }
   }
@@ -453,14 +455,16 @@ class Ku5pMedia {
     v.left = count;
     v.fraction = 0;
     if (!count || !audio || audio.state !== 'running') return;
-    const data = audio.createBuffer(1, count, audio.sampleRate);
+    const length = v.loop || count;
+    const data = audio.createBuffer(1, length, audio.sampleRate);
     const out = data.getChannelData(0);
-    for (let n = 0; n < count; n++) out[n] = this.samples[offset + n] / 512;
+    for (let n = 0; n < length; n++) out[n] = this.samples[offset + count - length + n] / 512;
     v.source = audio.createBufferSource();
     v.source.buffer = data;
     v.source.playbackRate.value = (1e9 / (82 * 256)) * v.step / (65536 * audio.sampleRate);
     v.source.connect(audio.destination);
-    v.source.start();
+    v.source.loop = !!v.loop;
+    v.source.start(0, (length - count) / audio.sampleRate);
   }
 
   nearest(r, g, b) {
@@ -480,17 +484,19 @@ class Ku5pMedia {
     a >>>= 0; b >>>= 0; c >>>= 0;
     if (op === 16) return 0x4d454431;
     if (op === 17 && a < 65536) { this.samples[a] = b; return 1; }
-    if (op === 18 && a < 4 && b > 0 && b < 262144) { this.voices[a].step = b; return 1; }
+    if (op === 18 && a < 4 && b > 0 && b < 262144 && c <= 65536) { this.voices[a].loop = c; this.voices[a].step = b; return 1; }
     if (op === 19 && a < 4 && b < 65536 && c <= 65536 - b) { this.startVoice(a, b, c); return 1; }
-    if (op === 20 && a < 9) { this.registers[a] = b; return 1; }
+    if (op === 20 && (a < 9 || (a === 9 && b < 3))) { this.registers[a] = b; return 1; }
     if (op === 22 && a < 256) { const [r,g,blue] = M.palette[a]; return (r << 16) | (g << 8) | blue; }
+    if (op === 25 && b === 1 && a < 4) return this.voices[a].left;
+    if (op === 25 && b === 2) return 0x4d454432;
     if (op === 25) return this.voices.reduce((mask, v, i) => mask | (v.left ? 1 << i : 0), 0);
     if (op === 26 && a < 256) { this.ramp[a] = b; return 1; }
     if (![21, 23, 24, 27].includes(op)) return -1;
     const x = a & 65535, y = a >>> 16, clip = M.clip;
     if (y >= H || x >= W || b > W - x) return -1;
     if (y < clip[1] || y >= clip[3]) return b;
-    const [u,v,du,dv,base,stride,height,step,opacity] = this.registers;
+    const [u,v,du,dv,base,stride,height,step,opacity,mode] = this.registers;
     const end = Math.min(b, clip[2] - x);
     for (let dx = Math.max(0, clip[0] - x); dx < end; dx++) {
       const addr = y * W + x + dx;
@@ -508,12 +514,12 @@ class Ku5pMedia {
           index = M.artBytes[offset];
           if (!index) continue;
         }
-        if (alpha === 255) { M.fb[addr] = index; continue; }
+        if (alpha === 255 && !mode) { M.fb[addr] = index; continue; }
         [r, g, blue] = M.palette[index];
       } else { r = (ink >> 16) & 255; g = (ink >> 8) & 255; blue = ink & 255; }
-      if (alpha !== 255) {
+      if (alpha !== 255 || mode) {
         const dest = M.palette[M.fb[addr]];
-        const mix = (src, bg) => Math.floor((src * alpha + bg * (255 - alpha) + 127) / 255);
+        const mix = (src, bg) => Math.min(255, Math.floor((src * (mode === 2 ? 0 : alpha) + bg * (mode === 1 ? 255 : 255 - alpha) + 127) / 255));
         r = mix(r, dest[0]); g = mix(g, dest[1]); blue = mix(blue, dest[2]);
       }
       M.fb[addr] = this.nearest(r, g, blue);
@@ -1066,7 +1072,14 @@ function fault(prog, e) {
   prog.halted = true;
   const m = /software fault (\d+)/.exec(String(e && e.message));
   console.error(`${prog.name}:`, e);
-  status(`${prog.name} stopped: ${e && e.message ? e.message : e}`, true);
+  // The generated player prepends the Toolbox. Function names survive that
+  // offset and point the local coder to the failing call without a stack dump.
+  const calls = String(e && e.stack || "").split("\n").slice(1)
+    .filter(line => line.includes("jmr/" + prog.name + ":"))
+    .map(line => /^\s*at ([\w.$]+) /.exec(line)?.[1])
+    .filter(name => name && !name.startsWith("_tb")).slice(0, 2);
+  const where = calls.length ? " in " + calls.join(" called by ") : "";
+  status(`${prog.name} stopped${where}: ${e && e.message ? e.message : e}`, true);
   const finder = M.role === 9;
   if (finder && M.finderRetry) return;
   M.finderRetry = finder;
@@ -1108,6 +1121,7 @@ async function runProgram(name) {
   M.sprites = art ? art.sprites : [];
   if (kuMedia) {
     M.artBytes = art ? art.payload : new Uint8Array();
+    kuMedia.registers[9] = 0;
     for (let i = 0; i < 4; i++) kuMedia.startVoice(i, 0, 0);
   }
   if (art) setPalette(art.palette, false, 256); else setPalette(PAL8, true, 8);
@@ -1187,18 +1201,18 @@ function codeFor(e) {
 }
 // input_engine.py JOY_* bits for joy(): arrows and space.
 const JOY = { 38: 1, 40: 2, 37: 4, 39: 8, 32: 16 };
-function sendKey(type, code, key) {
+function sendKey(type, code, key, location = 0) {
   const p = M.prog;
   if (JOY[code]) M.keyBits = type === 'keydown' ? M.keyBits | JOY[code] : M.keyBits & ~JOY[code];
   if (!p || p.halted) return;
   const charCode = type === 'keydown' && key.length === 1 && key.charCodeAt(0) >= 32 && key.charCodeAt(0) < 127 ? key.charCodeAt(0) : 0;
-  p.dispatch(type, { type, key, code: key, keyCode: code, which: code, charCode, preventDefault() {}, stopPropagation() {} });
+  p.dispatch(type, { type, key, location, code: key, keyCode: code, which: code, charCode, preventDefault() {}, stopPropagation() {} });
 }
 // A key going down, from the physical or the on-screen keyboard.
 // Esc is the machine's BREAK unless the program asked for it as a key.
-function keyPress(code, key) {
+function keyPress(code, key, location = 0) {
   if (code === 27 && !(M.windowDirty & 128) && M.prog && !M.prog.halted) { M.prog.halted = true; M.request = { name: '', how: 8 }; return; }
-  sendKey('keydown', code, key);
+  sendKey('keydown', code, key, location);
 }
 document.addEventListener('keydown', e => {
   const code = codeFor(e), role = M.role;
@@ -1210,13 +1224,13 @@ document.addEventListener('keydown', e => {
   }
   e.preventDefault();
   if (e.repeat) return;
-  keyPress(code, e.key);
+  keyPress(code, e.key, e.location);
 });
 document.addEventListener('keyup', e => {
   const code = codeFor(e);
   if (!code) return;
   e.preventDefault();
-  sendKey('keyup', code, e.key);
+  sendKey('keyup', code, e.key, e.location);
 });
 
 // On-screen keys for iPad and iPhone: the same arrows, Space/Enter and
