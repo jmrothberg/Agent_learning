@@ -5254,6 +5254,7 @@ class GameAgent(
                         "planning reply did not provide both criteria and "
                         "probes — retrying the plan once.",
                     ))
+                    plan_retry_message_index = len(self._messages)
                     self._messages.append({
                         "role": "user",
                         "content": (
@@ -5284,6 +5285,8 @@ class GameAgent(
                     _nc = self._extract_criteria(retry_reply) if retry_reply else None
                     _np = self._extract_probes(retry_reply) if retry_reply else None
                     if retry_reply and (_nc or _np):
+                        if (_nc or self._criteria) and (_np or probes):
+                            self._messages.pop(plan_retry_message_index)
                         # Replace the failed planning blob instead of stacking
                         # a second 50k-115k char essay in context (DK trace).
                         replaced = False

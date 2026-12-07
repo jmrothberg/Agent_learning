@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agent import GameAgent  # noqa: E402
+from ollama_io import StreamResult  # noqa: E402
 
 _COMPLETE = (
     "<plan>2D fighter</plan>\n"
@@ -36,10 +37,12 @@ def _agent(tmp_path):
     return a
 
 
-def _drive(agent, replies):
+def _drive(agent, replies, *, on_stream=None):
     seq = iter(replies)
 
     async def fake_stream(on_token, **kw):
+        if on_stream is not None:
+            on_stream(agent._messages[-1]["content"])
         return next(seq)
     agent._stream = fake_stream
     events = []
@@ -60,6 +63,20 @@ def test_incomplete_plan_triggers_one_retry_and_recovers(tmp_path):
     assert a._probes and len(a._probes) >= 3
     # Two plan events: the incomplete one, then the retry.
     assert [e.kind for e in events].count("plan") == 2
+    assert all("Your previous reply was cut off" not in m["content"]
+               for m in a._messages)
+
+
+def test_plan_token_cap_does_not_queue_html_retry_coaching(tmp_path, monkeypatch):
+    a = _agent(tmp_path)
+    backend = a.get_backend("coder")
+    monkeypatch.setattr(backend, "stream_chat", AsyncMock(return_value=StreamResult(
+        text="", tokens=0, duration_s=1, stalled=False,
+        completion_tokens=12000, max_tokens_hit=True,
+    )))
+    a._messages = [{"role": "user", "content": "Plan a game."}]
+    asyncio.run(a._stream(None, stage="plan"))
+    assert not a._pending_coaching
 
 
 def test_complete_plan_does_not_retry(tmp_path):
@@ -74,9 +91,9 @@ def test_inline_pixel_plan_retry_does_not_request_sidecar_assets(tmp_path):
     a = _agent(tmp_path)
     a.set_simulator_mode(True)
     a._animation_expected = lambda: True
-    _drive(a, [_INCOMPLETE, _COMPLETE])
-    retry = next(m["content"] for m in a._messages
-                 if m.get("role") == "user" and "previous reply was cut off" in m.get("content", ""))
+    prompts = []
+    _drive(a, [_INCOMPLETE, _COMPLETE], on_stream=prompts.append)
+    retry = next(prompt for prompt in prompts if "previous reply was cut off" in prompt)
     assert "<probes>" in retry
     assert "<assets>" not in retry
 

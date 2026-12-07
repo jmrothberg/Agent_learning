@@ -345,6 +345,8 @@ def test_autonomous_loop_increments_no_finding_streak_when_clean():
     asyncio.run(_drive())
     assert a._pending_feedback == []
     assert a._autonomous_no_findings_streak == 1
+    assert any(t["kind"] == "autonomous_playtest_summary" and t["ran"] == 0
+               for t in a._trace_events)
     # Second clean run trips the streak limit.
     asyncio.run(_drive())
     assert a._autonomous_no_findings_streak == 2

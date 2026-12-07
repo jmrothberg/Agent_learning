@@ -3562,6 +3562,7 @@ class CriticMixin:
 
 
         findings: list[dict] = []
+        recipes_ran = 0
 
         # Skip-decision cache (2026-06-12): the same recipes re-fail the
 
@@ -3650,6 +3651,7 @@ class CriticMixin:
                 sample_times_s=r.get("sample_times_s") or [0.0],
 
             )
+            recipes_ran += 1
 
             console_errors = timeline.get("console_errors") or []
             page_errors = timeline.get("page_errors") or []
@@ -3712,7 +3714,7 @@ class CriticMixin:
 
             "cycle": self._autonomous_playtest_cycle,
 
-            "ran": len(behavior_recipes),
+            "ran": recipes_ran,
 
             "findings": len(findings),
 
