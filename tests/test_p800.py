@@ -1400,6 +1400,8 @@ for declaration, diagnostic in (
     ('window.tbSessionProgram({filename:"STACKING.HTM"});', 'card filename STACKING.HTM as text'),
     ('window.tbSessionProperty(ctx, 1, 8);', 'role 8 in session property 0'),
     ('tbSessionProperty(ctx, 0, "Asteroids");', 'role 8 in session property 0'),
+    ('var audio = new (window.AudioContext || window.webkitAudioContext)();',
+     'window.AudioContext is a browser API'),
 ):
     try:
         check_browser_services(declaration, expected_card='STACKING.HTM')
@@ -2027,7 +2029,7 @@ var result=cells[299].y;
     label = "Move left and right. " * 7
     source = tmp_path / "PADDLE.HTML"
     source.write_text(starter.replace("function frame() {",body+"function frame() {")
-                      .replace("Touch the yellow pad. Enter restarts.",label))
+                      .replace("Paddle Run|Touch the yellow pad. Enter restarts.", "Paddle Run: " + label))
     probes=[{"name":"layout","expr":"answer===51 && actor.isJump && result===300"}]
     assert not asyncio.run(validate(source,"PADDLE",probes,root))
     exported = (tmp_path/"for_storage/PADDLE.HTML").read_text()

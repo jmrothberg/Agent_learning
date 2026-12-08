@@ -101,6 +101,11 @@ def about_text(text, line):
     def width(s):
         return sum(ord(_ADVANCES[ord(c)-32 if 32<=ord(c)<127 else 31])-64 for c in s)
     title,*parts=text.split('|')
+    if not parts and width(title) > 324:
+        heading, separator, body = title.partition(': ')
+        if heading and separator and body and width(heading) <= 324:
+            title, parts = heading, [body]
+            text = title + '|' + body
     if width(title)>324:
         raise ValueError(f'HTML line {line}: About title exceeds 324 pixels. Shorten the title.')
     if len(parts)<=5 and all(width(row)<=324 for row in parts) and len(text.encode())<=400:

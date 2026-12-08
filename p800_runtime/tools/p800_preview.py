@@ -85,6 +85,8 @@ def check_browser_services(code, *, expected_card=None):
     calls = [
         ("window", ".", "fetch", "("),
         ("new", "AudioContext", "("),
+        ("window", ".", "AudioContext"),
+        ("window", ".", "webkitAudioContext"),
         ("new", "WebSocket", "("),
         ("new", "Worker", "("),
         ("new", "Promise", "("),
@@ -140,7 +142,7 @@ def check_browser_services(code, *, expected_card=None):
         for call in calls:
             if words[i : i + len(call)] == list(call):
                 raise ValueError(
-                    f"Game script line {line}: {''.join(call[:-1])} is a browser API. "
+                    f"Game script line {line}: {''.join(call).removesuffix('(')} is a browser API. "
                     "Use game frames, card assets or a Chrome-only block."
                 )
 
