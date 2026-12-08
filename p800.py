@@ -611,7 +611,7 @@ def seed_sheets(seed, output, stem):
 def game_reference(guide, request):
     """Select only the applicable rows of the bundled board reference."""
     topics = {
-        "Packed buffers": r"tile ?map|grid|pathfind|voxel|large array|flood fill|raycast|Uint(?:8|16)Array|Int16Array",
+        "Packed buffers": r"tile ?map|grid|pathfind|voxel|large array|flood fill|raycast|Float32Array|particles|Uint(?:8|16)Array|Int16Array",
         "Paint": r"gradient|glow|composit|alpha|lighting|ellipse|translucen",
         "Canvas": r"rotate|rotation|scale|transform|perspective|3[dD]\b",
         "Redraw": r"ray.?cast|first.person|scroll|camera|perspective|3d\b|ghosting|trails?\b|redraw|offscreen|drawImage",
@@ -667,9 +667,10 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     board_rules, _, plan_rules = intro.partition("\n## Plan the game")
     planning = board_rules.partition("\n## Build the game")[0] + plan_rules
     board_rules = board_rules.strip()
-    board_rules += f'\nUse tbSessionProgram("{stem}.HTM") for this game.'
     starter_match = re.search(r"```html\s*\n(.*?)\n```", examples, re.S)
-    starter = starter_match[1].replace('tbSessionProgram("PADDLE.HTM")', f'tbSessionProgram("{stem}.HTM")') if starter_match else ""
+    starter = starter_match[1] if starter_match else ""
+    starter = "\n".join(line for line in starter.splitlines()
+                        if not line.startswith(("<!-- jmr-", "tbSessionProgram(", "tbSessionProperty(ctx, 0,", "tbSessionProperty(ctx, 1,")))
     backend = agent.get_backend("coder")
     info = backend.info
     ada_qwen = info.name == "vllm" and managed_ada_model(info.model, info.endpoint)
@@ -899,21 +900,16 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         task += "The movement check reads state.player.x.\n"
     if layout:
         sprite_sheets = []
-        for index, sheet in enumerate(layout):
+        for sheet in layout:
             width, height = sheet["cell_w"], sheet["cell_h"]
             sprite_sheets.append({
                 "file": sheet["file"],
-                "handle": f"jmr:spr:{index}",
                 "crops": {name: [frame * width, 0, width, height]
                           for frame, name in enumerate(sheet["names"])},
             })
         task += (
             f"Packed sprite sheets: {json.dumps(sprite_sheets)}\n"
-            "Each sheet needs its own Image with the listed literal handle. "
-            "Draw each named sprite using its sheet and the listed source rectangle "
-            "in x, y, width, height order. The packer already knows the filenames. "
-            "Draw using the supplied dimensions without checking browser image properties "
-            "such as complete or naturalWidth.\n"
+            "Set Image.src to the listed PNG filename. Draw each crop with drawImage using x,y,width,height.\n"
         )
     missing = [item["name"] for item in specs if item["name"] not in sheets]
     if missing:

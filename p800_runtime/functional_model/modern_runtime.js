@@ -310,9 +310,48 @@ function _ku_flat(a) {
 }
 // Addresses are words relative to the upper 32 MiB HyperRAM partition.
 
+// Binary32 stored as two little-endian Toolbox words. Scale by powers of
+// two so the only rounding is the final nearest-even mantissa conversion.
+function _ku_floatStore(p,x) {
+    var sign=x<0 || (x===0 && 1/x<0) ? 32768:0;
+    var a=Math.abs(x),e=127,m=0,t=0;
+    if(a!==a){e=255;m=4194304;}
+    else if(a===0)e=0;
+    else if(a>=3.402823669209385e38)e=255;
+    else {
+        while(a>=256){a=a/256;e=e+8;}
+        while(a>=2){a=a/2;e++;}
+        while(a<0.00390625 && e>8){a=a*256;e=e-8;}
+        while(a<1 && e>1){a=a*2;e--;}
+        if(a<1)e=0;
+        else a=a-1;
+        t=a*8388608;m=Math.floor(t);
+        if(t-m>0.5 || (t-m===0.5 && (m&1)))m++;
+        if(m===8388608){m=0;e++;}
+    }
+    toolbox(14,p,m&65535,3);
+    toolbox(14,p+1,sign+e*128+(m>>>16),3);
+}
+
+function _ku_floatLoad(p) {
+    var hi=toolbox(13,p+1,0,0),e=(hi>>>7)&255;
+    var m=(hi&127)*65536+toolbox(13,p,0,0);
+    var a=m/8388608;
+    if(e===255)return m?0/0:(hi&32768?-1:1)/0;
+    if(e)a=a+1;
+    else if(!m)return hi&32768?-0:0;
+    else e=1;
+    while(e>=135){a=a*256;e=e-8;}
+    while(e>127){a=a*2;e--;}
+    while(e<=119){a=a/256;e=e+8;}
+    while(e<127){a=a/2;e++;}
+    return hi&32768?-a:a;
+}
+
 function _ku_packedRead(o, key) {
     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
     if (i < 0 || i >= o.length) return undefined;
+    if (o.width === 4) return _ku_floatLoad(o.base+i*2);
     if (o.width === 1) return (toolbox(13,o.base+(i>>>1),0,0) >>> ((i&1)*8)) & 255;
     var value = toolbox(13,o.base+i,0,0);
     return o.signed && value >= 32768 ? value-65536 : value;
@@ -321,7 +360,8 @@ function _ku_packedRead(o, key) {
 function _ku_packedWrite(o, key, value) {
     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
     if (i >= 0 && i < o.length) {
-        if (o.width === 1) toolbox(14,o.base+(i>>>1),(Number(value)&255)<<((i&1)*8),1<<(i&1));
+        if (o.width === 4) _ku_floatStore(o.base+i*2,Number(value));
+        else if (o.width === 1) toolbox(14,o.base+(i>>>1),(Number(value)&255)<<((i&1)*8),1<<(i&1));
         else toolbox(14,o.base+i,Number(value)&65535,3);
     }
     return value;
@@ -536,6 +576,7 @@ function _ku_bound(value, length) {
 // boundary bytes need masked writes, so adjacent cells are preserved.
 function _ku_packedFill(a,value,i,stop) {
     if(!(i<stop))return a;
+    if(a.width===4){while(i<stop){_ku_floatStore(a.base+2*i,Number(value));i++;}return a;}
     var v=Number(value)&65535;
     if(a.width===1){
         v=(v&255)*257;
@@ -811,4 +852,28 @@ function _ku_queuePush(q, value) {
 function _ku_queueRead(q, i) {
     if(i<0 || i>=q.length)return undefined;
     return q.pages[i>>5][i&31];
+}
+
+function _ku_imageInfo(image,key) {
+    var own=image[key];
+    if(own!==undefined)return own;
+    if(image.src==="" || image.src===undefined)return key==="complete"?false:0;
+    if(key==="complete")return image.width>0 && image.height>0;
+    if(key==="naturalWidth")return image.width||0;
+    return image.height||0;
+}
+
+function _ku_stackPop(q) {
+    if(!q.length)return undefined;
+    var i=q.length-1,v=q.pages[i>>5].pop();
+    if((i&31)===0)q.pages.pop();
+    q.length=i;
+    return v;
+}
+
+function _ku_stackWrite(q,i,v) {
+    if(i<0 || i>=8160 || i!==(i>>>0))return runtimeFault(5);
+    while(q.length<=i)_ku_queuePush(q,undefined);
+    q.pages[i>>5][i&31]=v;
+    return v;
 }

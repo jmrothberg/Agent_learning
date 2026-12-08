@@ -1,11 +1,12 @@
 """Lower game conveniences before injecting the ordinary VM's runtime libraries."""
+import json
 from pathlib import Path
 import re
 
 from .modern_source import helper_declarations, reachable_helpers
 
-PACKED = {"Uint8Array": (1, "false"), "Uint16Array": (2, "false"), "Int16Array": (2, "true")}
-CONSTRUCTOR = re.compile(r"\bnew\s+(?:Uint8Array|Uint16Array|Int16Array)\b")
+PACKED = {"Float32Array": (4, "true"), "Uint8Array": (1, "false"), "Uint16Array": (2, "false"), "Int16Array": (2, "true")}
+CONSTRUCTOR = re.compile(r"\bnew\s+(?:Float32Array|Uint8Array|Uint16Array|Int16Array)\b")
 
 
 def split_lookup_tables(source):
@@ -94,7 +95,14 @@ def lower_game_source(source):
     audio = re.search(r"\bnew\s+Audio\b", source)
     formatting = ".toFixed" in source or ".toLocaleString" in source
     queue = ".push" in source and re.search(r"\[\s*\w+\s*\+\+\s*\]", source)
-    if not (packed or formatting or queue or audio and (".currentTime" in source or ".loop" in source)):
+    images = re.search(r"new\s+Image\b",source) and re.search(r"\.(naturalWidth|naturalHeight|complete)\b",source)
+    # Only enable stack paging for an explicit capacity guard, not unrelated
+    # constants such as a screen width or a palette value.
+    capacities = re.findall(r"\b(?:var|const|let)\s+(\w+)\s*=\s*(?:25[6-9]|2[6-9]\d|[3-9]\d{2}|\d{4,})\b", source)
+    large = ".push" in source and ".pop" in source and any(
+        re.search(rf"\b{limit}\s*-\s*[\w.]+\.length\b|\.length\s*<\s*{limit}\b", source)
+        for limit in capacities)
+    if not (large or images or packed or formatting or queue or audio and (".currentTime" in source or ".loop" in source)):
         return source
     import esprima
     from .compiler import CompileError
@@ -104,7 +112,7 @@ def lower_game_source(source):
     except esprima.Error as error:
         raise CompileError(str(error), error.lineNumber) from error
 
-    # A local append-only queue may outgrow a single 128-element array.
+    # A local append-only queue may outgrow a single native array.
     # Prove all uses in its function before replacing the allocation. Never
     # change the representation of an aliased array or a general collection.
     queues = set()
@@ -115,6 +123,71 @@ def lower_game_source(source):
             for child in item if isinstance(item, list) else [item]:
                 if isinstance(child, esprima.nodes.Node):
                     yield from nodes(child, node, parent)
+
+    # Large bounded stacks (including state fields with local aliases). Only
+    # page collections whose observable operations are covered by the helpers.
+    writes = {id(n.left if n.type == "AssignmentExpression" else n.argument)
+              for n, _, _ in nodes(tree) if n.type in ("AssignmentExpression","UpdateExpression")} if images else set()
+    stacks = {}
+    if large:
+        refs = list(nodes(tree))
+        candidates = {}
+        for stmt in tree.body:
+            if stmt.type != "VariableDeclaration":
+                continue
+            for d in stmt.declarations:
+                if not d.init or d.id.type != "Identifier":
+                    continue
+                if d.init.type == "ArrayExpression" and not d.init.elements:
+                    candidates[d.id.name] = d.init
+                if d.init.type == "ObjectExpression":
+                    for prop in d.init.properties:
+                        if (prop.type == "Property" and not prop.computed and prop.key.type == "Identifier"
+                                and prop.value.type == "ArrayExpression" and not prop.value.elements):
+                            candidates[d.id.name+"."+prop.key.name] = prop.value
+        def path(n):
+            if n.type == "Identifier":
+                return n.name
+            if n.type == "MemberExpression" and not n.computed and n.object.type == "Identifier":
+                return n.object.name+"."+n.property.name
+            return None
+        for key, init in candidates.items():
+            aliases = {key}
+            declarations = set()
+            for node, _, _ in refs:
+                if node.type == "VariableDeclarator" and node.init and node.id.type == "Identifier":
+                    if node.init is init or path(node.init) == key:
+                        aliases.add(node.id.name)
+                        declarations.update([id(node.id),id(node.init)])
+            uses = {}
+            for node, member, owner in refs:
+                if path(node) not in aliases or id(node) in declarations:
+                    continue
+                if member.type == "MemberExpression" and member.property is node and not member.computed:
+                    continue
+                if member.type != "MemberExpression" or member.object is not node:
+                    break
+                if member.computed:
+                    if owner.type == "AssignmentExpression" and owner.left is member:
+                        if owner.operator != "=":
+                            break
+                        uses[id(owner)] = "write"
+                    elif owner.type in ("UpdateExpression","UnaryExpression") or owner.callee is member:
+                        break
+                    else:
+                        uses[id(member)] = "read"
+                elif member.property.name == "length":
+                    if (owner.type == "AssignmentExpression" and owner.left is member) or owner.type == "UpdateExpression":
+                        break
+                elif (owner.type == "CallExpression" and owner.callee is member
+                      and (member.property.name,len(owner.arguments)) in (("push",1),("pop",0))):
+                    uses[id(owner)] = member.property.name
+                else:
+                    break
+            else:
+                if {"push","pop"} <= set(uses.values()):
+                    stacks[id(init)] = "init"
+                    stacks.update(uses)
 
     if queue:
         for fn, _, _ in nodes(tree):
@@ -153,6 +226,17 @@ def lower_game_source(source):
     def render(node):
         kind = node.type
         start, end = node.range
+        action = stacks.get(id(node))
+        if action == "init":
+            return "{pages:[],length:0}"
+        if action == "read":
+            return f"_ku_queueRead({render(node.object)},{render(node.property)})"
+        if action == "write":
+            return f"_ku_stackWrite({render(node.left.object)},{render(node.left.property)},{render(node.right)})"
+        if action == "push":
+            return f"_ku_queuePush({render(node.callee.object)},{render(node.arguments[0])})"
+        if action == "pop":
+            return f"_ku_stackPop({render(node.callee.object)})"
         if id(node) in queues:
             if kind == "ArrayExpression":
                 return "{pages:[],length:0}"
@@ -181,6 +265,10 @@ def lower_game_source(source):
                 return f"_ku_decimal({receiver},{args[0] if args else '0'},false)"
         target = node.left if kind == "AssignmentExpression" else node.argument if kind == "UpdateExpression" else node
         if target.type == "MemberExpression":
+            if images and kind == "MemberExpression" and id(target) not in writes and not target.computed:
+                name = target.property.name
+                if name in ("naturalWidth", "naturalHeight", "complete"):
+                    return f"_ku_imageInfo({render(target.object)},{json.dumps(name)})"
             if packed and target.computed:
                 base, key = render(target.object), render(target.property)
                 if kind == "AssignmentExpression":

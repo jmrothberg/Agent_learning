@@ -184,7 +184,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert len(calls) == 3
     assert all("Paddle game. Art reference: the requested paddle art." in call[1]["content"] for call in calls)
     assert [options.get("_p800_retry", False) for options in request_options] == [False, False, False]
-    assert '"handle": "jmr:spr:0"' in calls[1][1]["content"]
+    assert "jmr:spr:0" not in calls[1][1]["content"]
     assert '"ship_idle": [0, 0, 4, 4]' in calls[1][1]["content"]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
@@ -966,3 +966,36 @@ def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
     assert not check_poses({"pilot": path}, errors)
     assert "opaque backdrop" in errors["pilot"]
     assert check_poses({"bg_sky": path}, {}) == {"bg_sky": path}
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_export_binds_image_and_session(tmp_path, embedded):
+    import base64
+    from p800 import validate
+    root = machine_root()
+    sheet = tmp_path / "SHEET-0.png"
+    Image.new("RGBA", (7, 3), "red").save(sheet)
+    src = ("data:image/png;base64," + base64.b64encode(sheet.read_bytes()).decode()
+           if embedded else "./SHEET-0.png")
+    html = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    html = "\n".join(line for line in html.splitlines() if not line.startswith(
+        ("<!-- jmr-", "tbSessionProgram(", "tbSessionProperty(ctx, 0,", "tbSessionProperty(ctx, 1,")))
+    html = html.replace("function frame() {", f"""
+var atlas=new Image();atlas.src="{src}";
+var pixels=atlas.complete && atlas.naturalWidth===7 && atlas.naturalHeight===3;
+var positions=new Float32Array(300);positions[275]=-1.25;
+function frame() {{""")
+    source = tmp_path / "LOOK.HTML"
+    source.write_text(html)
+    checks = [{"name":"image", "expr":"pixels && atlas.width===7 && atlas.height===3 && positions[275]===-1.25"}]
+    assert not asyncio.run(validate(source,"LOOK",checks,root,[] if embedded else [sheet.name]))
+    exported = (tmp_path / "for_storage/LOOK.HTML").read_text()
+    assert 'tbSessionProgram("LOOK.HTM")' in exported
+    assert embedded or 'atlas.src="jmr:spr:0"' in exported
+    assert source.read_text() == html
+
+
+def test_unknown_sheet_reports_source_line():
+    from p800_runtime.tools.game_export import prepare_game
+    with pytest.raises(ValueError, match="line 3.*unknown sheet wrong.png"):
+        prepare_game('<script>\nvar a=new Image();\na.src="wrong.png";</script>',"LOOK",["SHEET-0.png"])

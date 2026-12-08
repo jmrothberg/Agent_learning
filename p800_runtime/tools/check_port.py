@@ -54,7 +54,7 @@ def check(path: Path, *, compiled=None) -> dict:
         'locals_per_function': 16,
         'live_objects': 960, 'properties_per_object': 32,
         'short_arrays': 1536, 'short_array_elements': 32,
-        'long_arrays': 128, 'long_array_elements': 128, 'environments': 384,
+        'long_arrays': 128, 'long_array_elements': 255, 'environments': 384,
     }
     if image.code_bram_overflow:
         report['errors'].append(

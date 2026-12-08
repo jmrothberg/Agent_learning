@@ -101,6 +101,9 @@ def check_browser_services(code):
 def prepare_preview(path, stage, expected_sheets=None):
     original = path.read_bytes()
     html = original.decode("utf-8")
+    from tools.game_export import prepare_game
+    html = prepare_game(html, stage.stem, expected_sheets or read_jmr_spr(html) or [])
+    original = html.encode("utf-8")
     canvas = CanvasSize()
     canvas.feed(html)
     if canvas.sizes != (("800", "600"),):
@@ -195,6 +198,12 @@ def verify_game(stage, html, art, *, full_model_check=False):
         raise ValueError(f"Compiled KU5P game fault {fault} during startup or first frames."
                          + (f" {detail}" if detail else ""))
     # Use the compiled title palette even when its sprite bank is empty.
+    if "data:image/" in _game_source(html):
+        from tools.compile_js import _extract_data_uri_sprites
+        # The mint assigned embedded sheets in source order. Reuse its exact
+        # palette and indexed pixels in Chrome, including duplicate handles.
+        html, _ = _extract_data_uri_sprites(html)
+        art = build_artx(chunk.palette, chunk.sprites or [])
     return html, art or build_artx(chunk.palette, []), report
 
 
@@ -293,7 +302,7 @@ def main():
             if args.export_dir and report["model_status"] == "passed":
 
                 args.export_dir.mkdir()
-                copyfile(args.source, args.export_dir / stage.name)
+                copyfile(stage, args.export_dir / stage.name)
                 # Include the exact Chrome palette even when the title draws every shape.
                 (args.export_dir / stage.with_suffix(".ARTX").name).write_bytes(art)
                 sounds = set(audio_files_in_html(args.source.read_bytes()))

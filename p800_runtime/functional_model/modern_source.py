@@ -429,11 +429,11 @@ class Lowerer:
         if (
             t == "NewExpression"
             and n.callee.type == "Identifier"
-            and n.callee.name in ("Uint8Array", "Int16Array", "Uint16Array")
+            and n.callee.name in ("Uint8Array", "Int16Array", "Uint16Array", "Float32Array")
             and len(n.arguments) <= 1
         ):
             length = self.capture(n.arguments[0], out) if n.arguments else "0"
-            width = 1 if n.callee.name == "Uint8Array" else 2
+            width = 4 if n.callee.name == "Float32Array" else 1 if n.callee.name == "Uint8Array" else 2
             signed = "true" if n.callee.name == "Int16Array" else "false"
             return f"_ku_packed({length},{width},{signed})"
         if (t == "NewExpression" and n.callee.type == "Identifier" and n.callee.name == "Audio"
