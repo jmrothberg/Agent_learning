@@ -267,7 +267,8 @@ def lower_game_logic(html, *, chrome_float32=False):
 
     def lower(match):
         attrs = _script_attributes(match)
-        if "data-ku5p-logic" not in attrs or (attrs.get("data-host") or "").lower() == "chrome":
+        versioned = "data-ku5p-logic" in attrs or (attrs.get("type") or "").lower() == "data-ku5p-logic"
+        if not versioned or (attrs.get("data-host") or "").lower() == "chrome":
             return match[0]
         body = match[2]
         if not DIRECTIVE.match(body):

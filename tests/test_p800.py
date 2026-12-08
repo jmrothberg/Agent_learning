@@ -1411,6 +1411,7 @@ for declaration, diagnostic in (
     ('tbSessionProperty(ctx, 0, "Asteroids");', 'role 8 in session property 0'),
     ('var audio = new (window.AudioContext || window.webkitAudioContext)();',
      'window.AudioContext is a browser API'),
+    ("img.src = sheetCanvas.toDataURL('image/png');", 'cannot turn a canvas into a PNG'),
 ):
     try:
         check_browser_services(declaration, expected_card='STACKING.HTM')
@@ -1466,11 +1467,12 @@ var length = items.unshift(1,2);
 var emptyLength = items.unshift();
 var outcome = length * 10000 + emptyLength * 1000 + items[0] * 100 + items[1] * 10 + items[2];
 </script>"""
-model = JsHwVm()
-model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
-model.frame_tick()
-assert model.error is None, model.error
-assert model.globals['outcome'] == 33123, model.globals
+for html in (program, program.replace('script data-ku5p-logic', 'script type="data-ku5p-logic"')):
+    model = JsHwVm()
+    model.load_image(ProgramImage(encode_html_chunk(compile_html_text(html))))
+    model.frame_tick()
+    assert model.error is None, model.error
+    assert model.globals['outcome'] == 33123, model.globals
 '''
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 

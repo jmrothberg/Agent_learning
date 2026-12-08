@@ -128,6 +128,10 @@ def check_browser_services(code, *, expected_card=None):
                 "Old graphics will remain visible. Repaint the background directly on the game "
                 "screen before drawing the next view, or use a packed sprite sheet."
             )
+        if (words[i:i + 3] == [".", "toDataURL", "("] and i >= 4 and words[i - 4:i - 1] == [".", "src", "="]
+                and words[i + 3:i + 4] in (["'image/png'"], ['"image/png"'])):
+            raise ValueError(f"Game script line {line}: KU5P cannot turn a canvas into a PNG. "
+                             "Draw the supplied packed sprite crops directly.")
         if (
             words[i] in contexts
             and words[i + 1 : i + 2] == ["."]
