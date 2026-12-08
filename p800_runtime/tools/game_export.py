@@ -21,6 +21,18 @@ def prepare_game(html, stem, sheets):
         except esprima.Error:
             continue  # Let the compiler issue its normal source diagnostic.
         base = script.start(2)
+
+        def bind_sheet(node):
+            value = node.get('value')
+            if not isinstance(value, str) or not value.lower().endswith('.png'):
+                return
+            key = value.removeprefix('./').casefold()
+            if key not in names:
+                line = html.count('\n', 0, base) + node['loc']['start']['line']
+                raise ValueError(f'HTML line {line}: unknown sheet {value}. Available: {", ".join(sheets)}')
+            a, b = node['range']
+            edits.append((base+a, base+b, json.dumps(f'jmr:spr:{names[key]}')))
+
         def visit(n):
             if isinstance(n, list):
                 for child in n:
@@ -40,15 +52,16 @@ def prepare_game(html, stem, sheets):
             if n.get('type') == 'AssignmentExpression' and n['operator'] == '=':
                 left, right = n['left'], n['right']
                 prop = left.get('property', {})
-                value = right.get('value')
-                if (prop.get('value' if left.get('computed') else 'name') == 'src'
-                        and isinstance(value, str) and value.lower().endswith('.png')):
-                    key = value.removeprefix('./').casefold()
-                    if key not in names:
-                        line = html.count('\n', 0, base) + right['loc']['start']['line']
-                        raise ValueError(f'HTML line {line}: unknown sheet {value}. Available: {", ".join(sheets)}')
-                    a,b = right['range']
-                    edits.append((base+a,base+b,json.dumps(f'jmr:spr:{names[key]}')))
+                if prop.get('value' if left.get('computed') else 'name') == 'src':
+                    bind_sheet(right)
+            if n.get('type') == 'ObjectExpression':
+                fields = {item['key'].get('name', item['key'].get('value')): item['value']
+                          for item in n['properties'] if item['type'] == 'Property' and not item['computed']}
+                img = fields.get('img', {})
+                if img.get('type') == 'NewExpression' and img['callee'].get('name') == 'Image':
+                    bind_sheet(fields.get('src', {}))
+                if fields.get('crops', {}).get('type') == 'ObjectExpression':
+                    bind_sheet(fields.get('file', {}))
             for child in n.values():
                 visit(child)
         visit(tree)

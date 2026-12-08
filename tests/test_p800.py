@@ -1983,20 +1983,28 @@ def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
     assert check_poses({"bg_sky": path}, {}) == {"bg_sky": path}
 
 
-@pytest.mark.parametrize("embedded,nested", [(False, False), (True, False), (False, True)])
-def test_export_binds_image_and_session(tmp_path, embedded, nested):
+@pytest.mark.parametrize("binding,nested", [
+    ("literal", False), ("embedded", False), ("literal", True), ("image_record", False), ("atlas_record", False),
+])
+def test_export_binds_image_and_session(tmp_path, binding, nested):
     import base64
     from p800 import validate
     root = machine_root()
     sheet = tmp_path / "SHEET-0.png"
     Image.new("RGBA", (7, 3), "red").save(sheet)
-    src = ("data:image/png;base64," + base64.b64encode(sheet.read_bytes()).decode()
-           if embedded else "./SHEET-0.png")
+    src = "./SHEET-0.png"
+    if binding == "embedded":
+        src = "data:image/png;base64," + base64.b64encode(sheet.read_bytes()).decode()
+    load = f'var atlas=new Image();atlas.src="{src}";'
+    if binding == "image_record":
+        load = f'var sheet={{src:"{src}",img:new Image()}};var atlas=sheet.img;atlas.src=sheet.src;'
+    if binding == "atlas_record":
+        load = f'var sheet={{file:"{src}",crops:{{idle:[0,0,7,3]}}}};var atlas=new Image();atlas.src=sheet.file;'
     html = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
     html = "\n".join(line for line in html.splitlines() if not line.startswith(
         ("<!-- jmr-", "tbSessionProgram(", "tbSessionProperty(ctx, 0,", "tbSessionProperty(ctx, 1,")))
     html = html.replace("function frame() {", f"""
-var atlas=new Image();atlas.src="{src}";
+{load}
 var pixels=atlas.complete && atlas.naturalWidth===7 && atlas.naturalHeight===3;
 var positions=new Float32Array(300);positions[275]=-1.25;
 function frame() {{""")
@@ -2009,10 +2017,10 @@ function frame() {{""")
     source = tmp_path / "LOOK.HTML"
     source.write_text(html)
     checks = [{"name":"image", "expr":"pixels && atlas.width===7 && atlas.height===3 && positions[275]===-1.25"}]
-    assert not asyncio.run(validate(source,"LOOK",checks,root,[] if embedded else [sheet.name]))
+    assert not asyncio.run(validate(source,"LOOK",checks,root,[] if binding == "embedded" else [sheet.name]))
     exported = (tmp_path / "for_storage/LOOK.HTML").read_text()
     assert 'tbSessionProgram("LOOK.HTM")' in exported
-    assert embedded or 'atlas.src="jmr:spr:0"' in exported
+    assert binding == "embedded" or '"jmr:spr:0"' in exported
     assert source.read_text() == html
 
 
