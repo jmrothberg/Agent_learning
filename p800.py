@@ -1288,7 +1288,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     probes = plan_probes(agent, plan, fresh=not source or recheck_source)
     has_actions = any(player_action(probe) for probe in probes)
     invalid = {probe["name"]: probe["input_error"] for probe in probes if probe.get("input_error")}
-    if not recheck_source and (not has_actions or invalid):
+    if not has_actions or invalid:
         request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
         if has_actions:
             request += "\nRepair these input descriptions:\n" + "\n".join(

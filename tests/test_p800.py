@@ -88,17 +88,23 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path)
     assert "ctx." not in task
 
 
-def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(tmp_path):
+@pytest.mark.parametrize("resume", [False, True])
+def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(tmp_path, resume):
     from p800 import run_game
 
     stages = []
-    replies = iter([
+    saved_plan = (
         '<probes>[{"name":"start","expr":"state.started","controls":["Space",1]},'
         '{"name":"restart","expr":"state.score === 0",'
-        '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]</probes>',
+        '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]</probes>'
+    )
+    replies = iter(([] if resume else [saved_plan]) + [
         '<probes>[{"name":"restart","expr":"state.score === 0","controls":["R",2]},'
         '{"name":"unplanned","expr":"state.alive","controls":["J",1]}]</probes>',
     ])
+    seed = tmp_path / "prior.html" if resume else None
+    if seed:
+        seed.write_text("<html><canvas></canvas></html>")
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
@@ -108,12 +114,14 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
             return SimpleNamespace(text=next(replies))
 
     async def plan():
-        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html")
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html", seed_file=seed)
+        if resume:
+            agent._p800_resume_plan = saved_plan
         return [event async for event in run_game(agent, "Space starts. R restarts.", plan_only=True)]
 
     plan = next(event.text for event in asyncio.run(plan()) if event.kind == "plan")
     checks = plan_probes(GameAgent, plan)
-    assert stages == ["p800_plan", "p800_probe"]
+    assert stages == (["p800_probe"] if resume else ["p800_plan", "p800_probe"])
     assert [(check["name"], check["controls"]) for check in checks] == [
         ("start", ["Space", 1]), ("restart", ["R", 2]),
     ]
