@@ -58,11 +58,16 @@ def check_session_setup(tokens, words, expected_card):
     session_properties = [(words[i + 4], words[i + 6], tokens[i][2]) for i in range(len(words) - 7)
                           if words[i:i + 2] == ["tbSessionProperty", "("] and words[i + 3] == ","
                           and words[i + 5] == "," and words[i + 7] == ")"]
-    if expected_card and not any(field == "0" and value == "8" for field, value, _ in session_properties):
+    if expected_card:
+        has_game_role = any(field == "0" and value == "8" for field, value, _ in session_properties)
         for field, value, line in session_properties:
-            if (field, value) in (("1", "8"), ("0", "0"), ("8", "8")) or (
-                field == "0" and value.startswith(('"', "'"))
-            ):
+            # An exporter-provided role does not make a later viewport of 8 valid.
+            if (field, value) == ("1", "8"):
+                diagnostics.append(f"Game script line {line}: Session property 1 sets the viewport. "
+                                   "Use viewport 0 and put role 8 in session property 0.")
+                break
+            if not has_game_role and ((field, value) in (("0", "0"), ("8", "8")) or
+                                      (field == "0" and value.startswith(('"', "'")))):
                 diagnostics.append(f"Game script line {line}: P800 needs role 8 in session property 0 before drawing. "
                                    "Set viewport 0 in property 1 and the About text in property 2.")
                 break

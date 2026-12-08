@@ -1428,6 +1428,12 @@ for declaration, diagnostic in (
         raise AssertionError('The malformed session setup was accepted')
 check_browser_services('tbSessionProperty(ctx,0,8); tbSessionProperty(ctx,1,0);', expected_card='STACKING.HTM')
 try:
+    check_browser_services('tbSessionProperty(ctx,0,8);\\nwindow.tbSessionProperty(ctx,1,8);', expected_card='STACKING.HTM')
+except ValueError as error:
+    assert 'line 2' in str(error) and 'property 1 sets the viewport' in str(error)
+else:
+    raise AssertionError('The added game role masked an invalid viewport')
+try:
     check_browser_services('tbSessionProperty(ctx,0,"Asteroids"); tbSessionFrame();', expected_card='ASTEROID.HTM')
 except ValueError as error:
     assert 'role 8 in session property 0' in str(error) and 'tbSessionFrame needs the function' in str(error)
@@ -1715,19 +1721,22 @@ def test_p800_replays_nested_keyboard_actions_and_reads_fresh_game_state():
 
 
 def test_p800_preserves_ordered_pointer_actions_and_waits():
-    from p800 import player_action
+    from p800 import opening_input, player_action
 
     plan = """<probes>[
         {"name":"move cards","expr":"state.moves === 2","controls":[
-            {"click":{"x":80,"y":120}}, {"wait_frames":10},
+            {"tap":{"x":80,"y":120}}, {"wait_frames":10},
             {"drag":{"from":[200,180],"to":[280,180]}},
             {"key":"R","frames":2}]},
+        {"name":"press start","expr":"state.started","tap":[89,100]},
         {"name":"wait","expr":"state.ready","controls":[{"wait_frames":20}]}]
         </probes>"""
-    move, idle = plan_probes(GameAgent, plan)
-    assert move["controls"] == [{"click": [80, 120]}, 1, None, 10,
+    move, start, idle = plan_probes(GameAgent, plan)
+    assert move["controls"] == [{"tap": [80, 120]}, 1, None, 10,
                                 {"drag": [[200, 180], [280, 180]]}, 1, "R", 2]
-    assert player_action(move) and not player_action(idle)
+    assert player_action(move) and player_action(start) and not player_action(idle)
+    assert opening_input([move]) == {"click": [80, 120]}
+    assert opening_input([start]) == {"click": [89, 100]}
     bad = plan_probes(GameAgent, plan.replace('"x":80', '"x":800'))[0]
     assert not player_action(bad) and "input_error" in bad
 

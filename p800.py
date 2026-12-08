@@ -14,6 +14,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
+from agent_probes import P800_POINTER_ACTIONS
 from assets import (
     _safe_filename,
     generate_assets,
@@ -438,7 +439,7 @@ async def check_probe(page, game, probe, evidence=None):
         }""", count)
 
     controls = probe.get("controls", ())
-    if "before" in probe and not any(key in probe for key in ("click", "drag", "type_from")):
+    if "before" in probe and not any(key in probe for key in (*P800_POINTER_ACTIONS, "type_from")):
         # The starting sample belongs to the action, after any planned idle time.
         while len(controls) >= 2 and controls[0] is None and any(key is not None for key in controls[::2]):
             await wait_frames(controls[1])
@@ -471,6 +472,9 @@ async def check_probe(page, game, probe, evidence=None):
         if "click" in action:
             await page.mouse.click(*screen_xy(action["click"]))
             input_sent()
+        if "tap" in action:
+            await page.touchscreen.tap(*screen_xy(action["tap"]))
+            input_sent()
         if "drag" in action:
             start, end = action["drag"]
             await page.mouse.move(*screen_xy(start))
@@ -481,7 +485,7 @@ async def check_probe(page, game, probe, evidence=None):
             finally:
                 await page.mouse.up()
 
-    if "click" in probe or "drag" in probe:
+    if any(action in probe for action in P800_POINTER_ACTIONS):
         await send_pointer(probe)
     if "type_from" in probe:
         word = await game.evaluate(expressions["type_from"])
@@ -545,7 +549,7 @@ async def check_probe(page, game, probe, evidence=None):
 
 def player_action(check):
     return not check.get("input_error") and (
-        any(key in check for key in ("click", "drag", "type_from"))
+        any(key in check for key in (*P800_POINTER_ACTIONS, "type_from"))
         or any(key is not None for key in check.get("controls", ())[::2])
         or check["expr"] == "p800.moveRight")
 
@@ -556,7 +560,7 @@ def repair_observation(event):
         return "Chrome opened the game, but the checks could not read the global gameplay state."
     probe = event["probe"]
     label = probe["name"].replace("_", " ")
-    keys = [pointer for pointer in ("click", "drag") if pointer in probe]
+    keys = [pointer for pointer in P800_POINTER_ACTIONS if pointer in probe]
     if "type_from" in probe:
         keys.append("type")
     for key in probe.get("controls", ())[::2]:
@@ -624,6 +628,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
     from playwright.async_api import async_playwright, Error as BrowserError
 
     page_errors = []
+    touch = any("tap" in probe or any(isinstance(action, dict) and "tap" in action
+                                     for action in probe.get("controls", ())[::2]) for probe in probes)
     async with async_playwright() as pw:
         chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
         mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -631,7 +637,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             chrome = str(mac_chrome)
         browser = await pw.chromium.launch(executable_path=chrome)
         try:
-            page = await browser.new_page()
+            page = await browser.new_page(has_touch=touch)
             def on_page_error(exc):
                 page_errors.append(str(exc))
 
@@ -869,12 +875,13 @@ def opening_input(probes):
     probe = next((probe for probe in probes if player_action(probe)), None)
     if probe is None or "wait_until" in probe or "type_from" in probe:
         return None
-    for action in ("click", "drag"):
+    for action in P800_POINTER_ACTIONS:
         if action in probe:
-            return {action: probe[action]}
+            return {"click" if action == "tap" else action: probe[action]}
     if probe["expr"] == "p800.moveRight":
         return "ArrowRight"
-    return next((key for key in probe.get("controls", ())[::2] if key is not None), None)
+    action = next((key for key in probe.get("controls", ())[::2] if key is not None), None)
+    return {"click": action["tap"]} if isinstance(action, dict) and "tap" in action else action
 
 
 async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, board_capabilities=None):
@@ -1051,7 +1058,7 @@ def seed_sheets(seed, output, stem):
 
 P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
 Each check needs a name and a boolean expr that reads state. Use a fixed starting value only when the brief specifies it.
-Put actions in controls for key and frame pairs, click or drag for coordinates, and type_from for displayed text.
+Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text.
 Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
 Give before as a string that reads the starting value. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
 

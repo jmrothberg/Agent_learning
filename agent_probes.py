@@ -29,6 +29,9 @@ from typing import Any
 from agent_helpers import _PROBES_RE, _strip_thinking
 
 
+P800_POINTER_ACTIONS = ("click", "tap", "drag")
+
+
 class ProbeHandlingMixin:
     """Probe-result post-processing for GameAgent (see module docstring)."""
 
@@ -625,10 +628,10 @@ class ProbeHandlingMixin:
                         if "input" in item and not isinstance(item["input"], dict):
                             malformed.append("input")
                         if isinstance(action := item.get("input"), dict):
-                            fields = ("controls", "inputs", "key", "frames", "click", "drag", "type_from",
+                            fields = ("controls", "inputs", "key", "frames", *P800_POINTER_ACTIONS, "type_from",
                                       "wait_until", "wait_after_input", "wait_frames")
                             malformed.extend(sorted(action.keys() - set(fields) - {"keys", "expr"}))
-                            if "frames" in action and not {"keys", "key", "controls", "inputs", "click", "drag",
+                            if "frames" in action and not {"keys", "key", "controls", "inputs", *P800_POINTER_ACTIONS,
                                                            "type_from"} & action.keys():
                                 malformed.append("frames without an action")
                             if "keys" in action and not {"controls", "inputs", "key"} & (action.keys() | item.keys()):
@@ -636,11 +639,11 @@ class ProbeHandlingMixin:
                                 action = {**action, "controls": controls}
                             item = {**{field: action[field] for field in fields if field in action}, **item}
                         if isinstance(action := item.get("control"), dict):
-                            fields = ("key", "frames", "click", "drag", "wait_frames")
+                            fields = ("key", "frames", *P800_POINTER_ACTIONS, "wait_frames")
                             if "key" in action and action["key"] is None and "frames" in action:
                                 action = {**action, "wait_frames": action["frames"]}
                             item = {**{field: action[field] for field in fields if field in action}, **item}
-                        if not any(field in item for field in ("controls", "inputs", "key", "click", "drag", "type_from")):
+                        if not any(field in item for field in ("controls", "inputs", "key", *P800_POINTER_ACTIONS, "type_from")):
                             expression = out[-1]["expr"].strip()
                             key_step = r"""\{\s*key:\s*(?P<quote>['"])(?P<key>[^'"\\\r\n]+)(?P=quote),\s*frames:\s*(?P<frames>[1-9]\d{0,5})\s*\}"""
                             control = re.fullmatch(r"\(controls:\s*" + key_step + r"\),\s*(?P<result>.+)", expression, re.S)
@@ -679,12 +682,13 @@ class ProbeHandlingMixin:
                                 return None
                             if step.keys() == {"keys"} and isinstance(keys := step["keys"], list):
                                 if keys and all(isinstance(key, str) and key and key.casefold() not in
-                                                ("click", "drag", "null") for key in keys):
+                                                (*P800_POINTER_ACTIONS, "null") for key in keys):
                                     normalized = [key_names.get(key.casefold(), key) for key in keys]
                                     if len(set(normalized)) == len(normalized):
                                         return {"keys": normalized}
-                            if step.keys() == {"click"} and screen_point(point := point_list(step["click"])):
-                                return {"click": point}
+                            for point_action in ("click", "tap"):
+                                if step.keys() == {point_action} and screen_point(point := point_list(step[point_action])):
+                                    return {point_action: point}
                             if step.keys() == {"drag"}:
                                 points = step["drag"]
                                 if isinstance(points, dict):
@@ -693,9 +697,9 @@ class ProbeHandlingMixin:
                                     return {"drag": points}
                             return None
 
-                        click = point_list(item.get("click"))
-                        if screen_point(click):
-                            out[-1]["click"] = click
+                        for point_action in ("click", "tap"):
+                            if screen_point(point := point_list(item.get(point_action))):
+                                out[-1][point_action] = point
                         drag = item.get("drag")
                         if isinstance(drag, list) and len(drag) == 2 and all(map(screen_point, drag)):
                             out[-1]["drag"] = drag
@@ -758,7 +762,8 @@ class ProbeHandlingMixin:
                             point = [controls[0].get("x"), controls[0].get("y")]
                         else:
                             point = None
-                        if screen_point(point) and "click" not in item and "drag" not in item:
+                        has_pointer_action = any(field in item for field in P800_POINTER_ACTIONS)
+                        if screen_point(point) and not has_pointer_action:
                             out[-1]["click"] = point
                             control_field = None
                             controls = None
@@ -766,14 +771,14 @@ class ProbeHandlingMixin:
                               and len(controls) % 2 == 0 and screen_point(controls[0])
                               and all(key is None for key in controls[2::2])
                               and all(type(frames) is int and frames >= 1 for frames in controls[1::2])
-                              and "click" not in item and "drag" not in item):
+                              and not has_pointer_action):
                             out[-1]["click"] = controls[0]
                             controls = [None, *controls[1:]]
                         if (isinstance(controls, list) and len(controls) > 2 and type(controls[-1]) is int
                                 and all(isinstance(k, str) and k for k in controls[:-1])):
                             controls = [part for key in controls[:-1] for part in (key, controls[-1])]
                         if isinstance(controls, list) and (not controls or (
-                            controls[0] in ("click", "drag") and controls[0] in out[-1]
+                            controls[0] in P800_POINTER_ACTIONS and controls[0] in out[-1]
                             and all(value is None for value in controls[1:])
                         )):
                             control_field, controls = None, None
@@ -806,13 +811,13 @@ class ProbeHandlingMixin:
                             controls[::2] = [key_names.get(key.casefold(), key or None) if isinstance(key, str) else key
                                              for key in controls[::2]]
                         if (isinstance(controls, list) and controls and len(controls) % 2 == 0
-                                and all(k is None or (isinstance(k, str) and k and k.casefold() not in ("click", "drag"))
+                                and all(k is None or (isinstance(k, str) and k and k.casefold() not in P800_POINTER_ACTIONS)
                                         or compound_step(k)
                                         for k in controls[::2])
                                 and all(type(n) is int and n >= 1 for n in controls[1::2])):
                             controls[::2] = [compound_step(key) if isinstance(key, dict) else key for key in controls[::2]]
                             out[-1]["controls"] = controls
-                        malformed.extend(k for k in ("click", "drag") if k in item and k not in out[-1])
+                        malformed.extend(k for k in P800_POINTER_ACTIONS if k in item and k not in out[-1])
                         if control_field and "controls" not in out[-1]:
                             malformed.append(control_field)
                         if malformed:
