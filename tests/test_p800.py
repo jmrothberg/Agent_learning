@@ -1549,15 +1549,32 @@ def test_control_release_precedes_idle_frames():
                 events.append(("frames", args[0]))
             return True
 
-    plan = '<probes>[{"controls":["j",2,null,16,"j",2],"wait_frames":2,"expr":"p800.canvas"}]</probes>'
+    plan = '<probes>[{"controls":["J",2,null,16,"j",2],"wait_frames":2,"expr":"p800.canvas"}]</probes>'
     probe, = plan_probes(GameAgent, plan)
     evidence = {}
     assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), probe, evidence))
     assert evidence["input_sent"] is True
     assert events == [
-        ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 16),
-        ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 2),
+        ("down", "KeyJ"), ("frames", 2), ("up", "KeyJ"), ("frames", 16),
+        ("down", "KeyJ"), ("frames", 2), ("up", "KeyJ"), ("frames", 2),
     ]
+
+
+def test_board_replay_sends_uppercase_letters_only_with_shift():
+    import subprocess
+
+    source = '''from types import SimpleNamespace
+from tools.p800_preview import exercise_first_input
+
+keys = []
+model = SimpleNamespace(input=SimpleNamespace(key_event=lambda *event: keys.append(event)),
+                        error=False, frame_tick=lambda: None)
+assert exercise_first_input(model, 'R')
+assert exercise_first_input(model, {'keys': ['Shift', 'KeyH']})
+assert keys == [(82, 'r', True), (82, 'r', False), (16, 'Shift', True),
+                (72, 'H', True), (72, 'H', False), (16, 'Shift', False)]
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
 def test_plan_normalizes_nested_actions_and_excludes_constant_checks():

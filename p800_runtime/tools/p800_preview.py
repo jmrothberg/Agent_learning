@@ -279,14 +279,17 @@ def exercise_first_input(model, action):
                  "Enter": 13, "Shift": 16, "ShiftLeft": 16, "ShiftRight": 16,
                  "Space": 32, " ": 32, "/": 191}
         events = []
+        shifted = False
         for key in keys:
             key = key.removeprefix("Key") if re.fullmatch(r"Key[A-Z]", key) else key
             code = codes.get(key)
             if re.fullmatch(r"[A-Za-z0-9]", key):
                 code = ord(key.upper())
+                key = key.upper() if shifted else key.lower()
             if code is None:
                 return False
             events.append((code, " " if code == 32 else key))
+            shifted = shifted or code == 16
         for code, key in events:
             model.input.key_event(code, key, True)
         model.frame_tick()

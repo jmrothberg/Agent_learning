@@ -513,6 +513,8 @@ async def check_probe(page, game, probe, evidence=None):
                     if not isinstance(key, str) or len(key) != 1 or not key.isascii() or not key.isprintable():
                         raise ValueError("The displayed character for this replay is unavailable.")
                     key = "Space" if key == " " else key
+                elif re.fullmatch(r"[A-Za-z]", key):
+                    key = "Key" + key.upper()
                 await page.keyboard.down(key)
                 held.append(key)
                 input_sent()
