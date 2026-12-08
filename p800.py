@@ -264,8 +264,9 @@ async def check_probe(page, game, probe, evidence=None):
         for key, frames in zip(controls[::2], controls[1::2]):
             if held is not None:
                 await page.keyboard.up(held)
-            await page.keyboard.down(key)
             held = key
+            if key is not None:
+                await page.keyboard.down(key)
             await game.evaluate("""async n => {
                 for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
             }""", frames)
@@ -786,9 +787,11 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         return
     if needs_art and not parse_assets_block(plan, max_assets="all"):
         # Preserve the accepted plan and ask only for the missing asset roster.
-        repair = (game_request + "\nReturn only the <assets> JSON array. Cover the requested "
-                  "subjects and poses, using their art reference.")
+        repair = (game_request + "\nReturn one <assets>...</assets> block containing a JSON array. "
+                  "Cover the requested subjects and poses, using their art reference.")
         roster = await ask(repair, planning, stream=True, stage="p800_plan_retry")
+        if not re.search(r"<assets>", roster, re.I):
+            roster = f"<assets>{roster.strip()}</assets>"
         if not parse_assets_block(roster, max_assets="all"):
             yield AgentEvent("error", "The local planner did not supply the requested sprite roster on retry.")
             return
@@ -895,10 +898,22 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if not source and any(probe["expr"] == "p800.moveRight" for probe in probes):
         task += "The movement check reads state.player.x.\n"
     if layout:
+        sprite_sheets = []
+        for index, sheet in enumerate(layout):
+            width, height = sheet["cell_w"], sheet["cell_h"]
+            sprite_sheets.append({
+                "file": sheet["file"],
+                "handle": f"jmr:spr:{index}",
+                "crops": {name: [frame * width, 0, width, height]
+                          for frame, name in enumerate(sheet["names"])},
+            })
         task += (
-            f"Sheet layout: {json.dumps(layout)}\n"
-            'The packer already has the ordered sheet filenames.\n'
-            'Use literal handles such as atlas.src="jmr:spr:0" and drawImage with the supplied crop.\n'
+            f"Packed sprite sheets: {json.dumps(sprite_sheets)}\n"
+            "Each sheet needs its own Image with the listed literal handle. "
+            "Draw each named sprite using its sheet and the listed source rectangle "
+            "in x, y, width, height order. The packer already knows the filenames. "
+            "Draw using the supplied dimensions without checking browser image properties "
+            "such as complete or naturalWidth.\n"
         )
     missing = [item["name"] for item in specs if item["name"] not in sheets]
     if missing:
@@ -913,8 +928,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     draft = None
     attempt = 0
     attempts_available = agent.max_iters
-    previous_failures = set()
     player_notes = []
+    gameplay_repair_used = False
     while attempt < attempts_available:
         attempt += 1
         yield AgentEvent("phase", f"P800 build {attempt}/{attempts_available}")
@@ -952,6 +967,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         review = {"preview": "previous" if last_preview.is_file() else "unavailable",
                   "board": "not_checked", "exported": False,
                   "passed": 0, "unconfirmed": 0, "unusable": 0}
+        failed_actions = []
 
         def record_check(event):
             agent._trace(event)
@@ -967,9 +983,13 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             elif kind == "p800_player_check":
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"
                 review[outcome] += 1
+                if outcome == "unconfirmed" and player_action(event["probe"]):
+                    failed_actions.append(event["probe"]["name"])
         try:
+            # Try a focused edit before escalating a repeated failure to reasoning.
+            needs_reasoning = attempt > 2 or (attempt > 1 and bool(player_notes))
             if not partial:
-                reply = await ask(prompt, instructions, stream=True, stage="p800_build", retry=attempt > 1)
+                reply = await ask(prompt, instructions, stream=True, stage="p800_build", retry=needs_reasoning)
                 partial = unfinished_document(reply) if not extract_patches(reply) else ""
             while partial:
                 yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
@@ -984,7 +1004,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                           "through </html>. End with </continuation>.")
                 if reply_diagnostic:
                     resume += "\n" + reply_diagnostic
-                more = await ask(resume, instructions, stream=True, stage="p800_continue", retry=attempt > 1)
+                more = await ask(resume, instructions, stream=True, stage="p800_continue", retry=needs_reasoning)
                 reply = join_continuation(partial, more)
                 partial = unfinished_document(reply)
 
@@ -1053,6 +1073,18 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 attempts_available = max(attempts_available, attempt + 1)
                 continue
         if not errors:
+            if (not agent._step_mode and not agent._user_force_done and not gameplay_repair_used
+                    and attempt < attempts_available and failed_actions):
+                gameplay_repair_used = True
+                source_diagnostic = (
+                    "The browser replayed these player actions and did not observe the expected results:\n"
+                    + "\n".join(f"- {name}" for name in failed_actions)
+                    + "\nFix the observable behavior. Preserve working controls and gameplay."
+                )
+                agent._trace({"kind": "p800_auto_gameplay_repair", "iteration": attempt,
+                              "checks": failed_actions})
+                yield AgentEvent("info", "Auto is sending failed player checks back to the coder for one repair.")
+                continue
             if not warnings:
                 agent._save_best(source)
             label = "P800 preview with warnings" if warnings else "P800 preview"
@@ -1071,9 +1103,4 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 message += f"\nFiles to copy to storage: {directory}"
             yield AgentEvent("done", message)
             return
-        signature = re.sub(r" at IP \d+", "", "\n".join(errors))
-        if not agent._p800_user_iter_limit and signature not in previous_failures:
-            attempts_available = max(attempts_available, attempt + 1)
-        previous_failures.add(signature)
-    reason = "P800 reached the requested iteration count." if agent._p800_user_iter_limit else "The local coder repeated an unresolved P800 failure."
-    yield AgentEvent("error", reason + " " + "\n".join(errors))
+    yield AgentEvent("error", "P800 reached its iteration count. " + "\n".join(errors))

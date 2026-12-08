@@ -183,7 +183,9 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert all("function localCell(" not in messages[0]["content"] for messages in calls)
     assert len(calls) == 3
     assert all("Paddle game. Art reference: the requested paddle art." in call[1]["content"] for call in calls)
-    assert [options.get("_p800_retry", False) for options in request_options] == [False, False, True]
+    assert [options.get("_p800_retry", False) for options in request_options] == [False, False, False]
+    assert '"handle": "jmr:spr:0"' in calls[1][1]["content"]
+    assert '"ship_idle": [0, 0, 4, 4]' in calls[1][1]["content"]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
@@ -252,6 +254,99 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
     assert len(saved) == 2 and saved[0] == saved[1]
     assert "var state = " in calls[2][1]["content"]
     assert "I would like the score to be easier to read." in calls[3][1]["content"]
+
+
+def test_auto_repairs_a_failed_control_and_replays_it(tmp_path):
+    guide = (machine_root() / "P800.md").read_text()
+    fixed = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
+    broken = fixed.replace("8 * (state.right - state.left)", "8 * (0 - state.left)")
+    assert fixed != broken
+    replies = iter([
+        '<plan>Paddle</plan><probes>[{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>',
+        "<html_file>" + broken + "</html_file>",
+        "<html_file>" + fixed + "</html_file>",
+    ])
+    requests = []
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            requests.append(messages[-1]["content"])
+            return SimpleNamespace(text=next(replies))
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=2)
+        agent._p800_mode = True
+        agent.set_step_mode(False)
+        return [event async for event in agent.run_with_restarts("Paddle game")]
+
+    events = asyncio.run(run())
+    reports = [event.data for event in events if event.kind == "test"]
+    assert [row["p800_review"]["unconfirmed"] for row in reports] == [1, 0]
+    assert all(row["ok"] for row in reports)
+    assert "browser replayed these player actions" in requests[-1]
+    assert "Right moves paddle" in requests[-1]
+    assert not any(event.kind == "await_user" for event in events)
+    assert events[-1].kind == "done"
+
+
+def test_auto_does_not_extend_iterations_for_new_compiler_errors(tmp_path, monkeypatch):
+    guide = (machine_root() / "P800.md").read_text()
+    html = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
+    diagnostics = iter(["First compiler error", "Different compiler error"])
+
+    async def validate(*args, **kwargs):
+        raise ValueError(next(diagnostics))
+
+    monkeypatch.setattr("p800.validate", validate)
+    replies = iter([
+        '<plan>Paddle</plan><probes>[{"name":"right","expr":"p800.moveRight"}]</probes>',
+        "<html_file>" + html + "</html_file>",
+        "<html_file>" + html + "</html_file>",
+    ])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            return SimpleNamespace(text=next(replies))
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.HTML")
+        agent._p800_mode = True
+        agent.max_iters = 2
+        return [event async for event in agent.run_with_restarts("Paddle game")]
+
+    events = asyncio.run(run())
+    assert [event.data["iteration"] for event in events if event.kind == "test"] == [1, 2]
+    assert events[-1].kind == "error"
+    assert "Different compiler error" in events[-1].text
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```"])
+def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper):
+    plan = '<plan>Paddle</plan><probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
+    roster = '[{"name":"ship_idle","size":"32x32","prompt":"red ship"}]'
+    replies = iter([plan, wrapper.format(roster)])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            return SimpleNamespace(text=next(replies))
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.HTML")
+        agent._p800_mode = True
+        return [event async for event in agent.run(
+            "Paddle game. Artwork method: generated PNGs.", plan_only=True
+        )]
+
+    events = asyncio.run(run())
+    recovered = next(event.text for event in events if event.kind == "plan")
+    assert plan in recovered and "<assets>" in recovered and roster in recovered
+    assert not any(event.kind == "error" for event in events)
 
 
 def test_p800_pose_and_control_requests_preserve_the_plan():
@@ -647,9 +742,13 @@ def test_control_release_precedes_idle_frames():
                 events.append(("frames", args[0]))
             return True
 
-    probe = {"controls": ["ArrowLeft", 5], "wait_frames": 2, "expr": "true"}
+    plan = '<probes>[{"controls":["j",2,null,16,"j",2],"wait_frames":2,"expr":"true"}]</probes>'
+    probe, = plan_probes(GameAgent, plan)
     assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), probe))
-    assert events == [("down", "ArrowLeft"), ("frames", 5), ("up", "ArrowLeft"), ("frames", 2)]
+    assert events == [
+        ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 16),
+        ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 2),
+    ]
 
 
 def test_missing_probe_field_is_reported_before_input():

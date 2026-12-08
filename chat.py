@@ -1186,7 +1186,6 @@ class CodingBoxApp(App):
         self._ollama_placement_status: str = ""
         # /iters lets the user change the max-iters cap before starting a
         # session or extending. Default matches GameAgent's default.
-        self._iters_set_by_user = False
         self._max_iters: int = 6
         # /ctx sets Ollama num_ctx (KV reservation). Sticky across /new.
         self._num_ctx: int = default_num_ctx()
@@ -2127,7 +2126,11 @@ class CodingBoxApp(App):
         visual_on = getattr(runtime, "_use_vlm_critique", False)
         visual_auto = getattr(runtime, "_vlm_critique_auto", self._vlm_critique_auto)
         architect_on = getattr(runtime, "_use_architect_split", False)
-        if getattr(runtime, "_all_roles_enabled", self._all_roles_enabled):
+        if getattr(runtime, "_p800_mode", False) is True:
+            replay = ("WAIT · pause for player feedback" if self._effective_step_mode()
+                      else "AUTO · replay controls and repair a failed check")
+            roles_line = f"\n[bold]P800 playtest:[/bold] {replay}"
+        elif getattr(runtime, "_all_roles_enabled", self._all_roles_enabled):
             role_detail = (
                 "uses staged slots where assigned"
                 if self._session_backend2 or self._session_backend3
@@ -5665,7 +5668,6 @@ class CodingBoxApp(App):
         if not arg.isdigit() or int(arg) <= 0:
             self._log_info(f"usage: /iters <positive int>  (current: {self._max_iters})")
             return
-        self._iters_set_by_user = True
         self._max_iters = int(arg)
         self._log_info(
             f"max iterations set to [b]{self._max_iters}[/b] for next session/extension"
@@ -6548,7 +6550,6 @@ class CodingBoxApp(App):
         self._staged_ref_image_bytes = None
         self._staged_ref_image_name = None
         self._staged_asset_paths = []
-        self._iters_set_by_user = False
         self._max_iters = 6
         self._num_ctx = default_num_ctx()
         self._ctx_max = self._num_ctx
@@ -7233,6 +7234,9 @@ class CodingBoxApp(App):
     def _code_critic_label(self) -> str:
         """Status text for the code critic: what it will do on the NEXT
         iteration and why. Live agent wins (it knows the real backend)."""
+        runtime = self.agent if self.agent is not None else self
+        if getattr(runtime, "_p800_mode", False) is True:
+            return "P800 uses browser playtests"
         if self.agent is not None:
             try:
                 return self.agent._code_critic_status_label()
@@ -7891,24 +7895,24 @@ class CodingBoxApp(App):
         self.agent._all_roles_enabled = self._all_roles_enabled
         self.agent._vlm_critique_auto = self._vlm_critique_auto
         self.agent.set_stuck_bon_enabled(self._stuck_bon_enabled)
+        self.agent._p800_mode = getattr(self, "_p800_mode", False)
         # Code critic sidecar: one line so the user knows whether a
         # reviewer is on this session and why (see /critic).
-        try:
-            self._log_info(f"[dim]code critic: {self.agent._code_critic_status_label()}  (/critic on|off|auto · /server on for parallel auto)[/dim]")
-        except Exception:
-            pass
+        if not self.agent._p800_mode:
+            try:
+                self._log_info(f"[dim]code critic: {self.agent._code_critic_status_label()}  (/critic on|off|auto · /server on for parallel auto)[/dim]")
+            except Exception:
+                pass
         # Lean system-prompt override (None = agent auto-decides: on for
         # local backends). Only set when the user explicitly toggled it.
         if self._lean_prompt is not None:
             self.agent.set_lean_prompt(self._lean_prompt)
         self.agent.set_simulator_mode(self._simulator_mode)
         self.agent.set_jmr_png_mode(getattr(self, "_jmr_png_mode", False))
-        self.agent._p800_mode = getattr(self, "_p800_mode", False)
         if public_folder is not None:
             self.agent._p800_public_folder = public_folder
         if seed_assets is not None:
             self.agent._p800_seed_assets = seed_assets
-        self.agent._p800_user_iter_limit = getattr(self, "_iters_set_by_user", False)
         # The wait preference survives backend changes and fresh game staging.
         self.agent.set_step_mode(self._wait_mode_requested)
         self.agent.set_auto_step_on_failure(self._wait_mode_requested)

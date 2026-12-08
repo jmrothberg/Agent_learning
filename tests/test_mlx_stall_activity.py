@@ -269,7 +269,7 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
         return request["enable_thinking"], request.get("reasoning_effort")
 
     assert settings("p800_plan") == (True, "low")
-    assert settings("p800_plan_retry") == (True, "low")
+    assert settings("p800_plan_retry") == (False, None)
     assert settings("p800_build") == (False, None)
     assert settings("p800_continue") == (False, None)
     assert settings("p800_build", retry=True) == (True, "low")
@@ -277,6 +277,7 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     assert settings("first_build", p800=False) == (True, "low")
     monkeypatch.setenv("REASONING_EFFORT", "max")
     assert settings("p800_build") == (True, "max")
+    assert settings("p800_plan_retry") == (True, "max")
     monkeypatch.setenv("REASONING_EFFORT", "off")
     assert settings("p800_build", retry=True) == (False, None)
     assert all("reasoning_budget_tokens" not in request for request in requests)

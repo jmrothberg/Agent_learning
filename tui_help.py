@@ -261,6 +261,8 @@ _HELP_TOPICS: dict[str, list[str]] = {
         "  type feedback or press Enter to continue.",
         "",
         "[b]OFF[/b]: loop runs continuously; coaching queues for next coder turn.",
+        "  In [b]/800png[/b], Auto can repair a failed player check once and replay it.",
+        "  P800 uses the coding model for planning, building and any repair.",
         "",
         "[b]Interaction[/b]",
         "  • [b]/wait on[/b] pauses automatic visual review. Explicit ON still reviews.",

@@ -862,7 +862,6 @@ class GameAgent(
         self._last_stream_role: str = "coder"
         self.out_path = Path(out_path)
         self.browser = browser
-        self._p800_user_iter_limit = max_iters is not None
         self.max_iters = 6 if max_iters is None else max_iters
         self.best_of_n = max(1, best_of_n)
         self.num_ctx = num_ctx if num_ctx is not None else default_num_ctx()

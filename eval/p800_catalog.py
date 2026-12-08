@@ -131,7 +131,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
             destination.mkdir(exist_ok=True, parents=True)
             work_readme(folder, destination)
         agent._p800_mode = True
-        agent.set_step_mode(True)
+        agent.set_step_mode(not auto_finish)
         with (folder / "events.jsonl").open("a", buffering=1) as events:
             def record(kind, text, data=None):
                 events.write(json.dumps(dict(kind=kind, text=text, data=data), default=str) + "\n")
@@ -211,7 +211,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Working files and run report (default: build-history)")
     parser.add_argument("--games-dir", type=Path, default=ROOT / "games", help="One public board folder per title")
-    parser.add_argument("--auto-finish", action="store_true", help="Record gameplay warnings and finish without waiting for a player.")
+    parser.add_argument("--auto-finish", action="store_true", help="Run with WAIT off, including automatic gameplay repair.")
     parser.add_argument("--storage-ready", action="store_true",
                         help="Place only passing board packages directly in --games-dir, one folder per title.")
     parser.add_argument("--parallel", type=int)

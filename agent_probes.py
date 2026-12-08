@@ -641,7 +641,8 @@ class ProbeHandlingMixin:
                                 and all(isinstance(k, str) and k for k in controls[:-1])):
                             controls = [part for key in controls[:-1] for part in (key, controls[-1])]
                         if (isinstance(controls, list) and controls and len(controls) % 2 == 0
-                                and all(isinstance(k, str) and k for k in controls[::2])
+                                and any(k is not None for k in controls[::2])
+                                and all(k is None or (isinstance(k, str) and k) for k in controls[::2])
                                 and all(type(n) is int and n >= 1 for n in controls[1::2])):
                             out[-1]["controls"] = controls
                         malformed = [k for k in ("click", "drag", "controls") if k in item and k not in out[-1]]
