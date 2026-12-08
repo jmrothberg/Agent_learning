@@ -2338,13 +2338,13 @@ class MLXServerBackend(Backend):
         if (
             cluster_prefix == "MLX_DEEPSEEK_CLUSTER"
             and opts.get("_p800_mode")
-            and stage in ("p800_plan_retry", "p800_probe", "p800_build", "p800_continue")
+            and stage in ("p800_plan_retry", "p800_probe", "p800_continue")
             and not opts.get("_p800_retry")
             and not any(os.environ.get(key) is not None for key in (
                 "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
             ))
         ):
-            # Keep reasoning for the full plan. Focused follow-ups can use direct output.
+            # Keep reasoning for complete plans and builds. Narrow follow-ups can use direct output.
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
