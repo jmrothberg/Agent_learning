@@ -11,6 +11,16 @@ browser results, fix a concrete failure, and verify the fix on another example.
 
 ---
 
+## `/800png` gameplay and KU5P checks
+
+Use `/mode wait` to play each available build and give feedback. Use `/mode auto` to replay controls and repair a failed check. `/wait on` and `/wait off` select the same two choices. The selected model handles the brief, the build, and any repair.
+
+The bundled KU5P release supports fixed-size `Float32Array` buffers, card sprite size and readiness fields, ordinary lists up to 255 elements, and a 16 MiB art bank. The exporter binds supplied PNG filenames and fills in missing session defaults. Storage export requires the same revision to pass the KU5P and Chrome checks.
+
+Replay unchanged saved builds first to see which problems persist. Record frames for visual issues and log the actual controls that ran. Update the game-class guidance when a repeatable failure points to a missing or unclear instruction.
+
+---
+
 ## HARD RULES — overnight batch (never violate)
 
 **One script / one double-click.** Prefer the Terminal Q&A (no command line). CLI flags still work for agents.

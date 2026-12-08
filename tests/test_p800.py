@@ -62,6 +62,63 @@ def test_plan_accepts_expanded_canvas_size_and_preserves_input_check():
     assert other_size[1]["controls"] == ["Space", 3]
 
 
+def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path):
+    from p800 import run_game
+
+    messages = []
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, prompt, **kwargs):
+            messages.append(prompt[-1]["content"])
+            return SimpleNamespace(text=('<plan>Play pinball.</plan><probes>'
+                                         '[{"name":"launch","expr":"state.launched","controls":["Space",1]}]'
+                                         '</probes>'))
+
+    async def plan():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PINBALL.html")
+        return [event async for event in run_game(agent, "Launch with Space. Game class: pinball.", plan_only=True)]
+
+    assert any(event.kind == "plan" for event in asyncio.run(plan()))
+    task, = messages
+    assert "Launch with Space." in task
+    assert "each flipper separately" in task and "reachable bumper" in task
+    assert "Reach the lift" not in task
+    assert "ctx." not in task
+
+
+def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(tmp_path):
+    from p800 import run_game
+
+    stages = []
+    replies = iter([
+        '<probes>[{"name":"start","expr":"state.started","controls":["Space",1]},'
+        '{"name":"restart","expr":"state.score === 0",'
+        '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]</probes>',
+        '<probes>[{"name":"restart","expr":"state.score === 0","controls":["R",2]},'
+        '{"name":"unplanned","expr":"state.alive","controls":["J",1]}]</probes>',
+    ])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, prompt, **kwargs):
+            stages.append(kwargs["options"]["_stage"])
+            return SimpleNamespace(text=next(replies))
+
+    async def plan():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html")
+        return [event async for event in run_game(agent, "Space starts. R restarts.", plan_only=True)]
+
+    plan = next(event.text for event in asyncio.run(plan()) if event.kind == "plan")
+    checks = plan_probes(GameAgent, plan)
+    assert stages == ["p800_plan", "p800_probe"]
+    assert [(check["name"], check["controls"]) for check in checks] == [
+        ("start", ["Space", 1]), ("restart", ["R", 2]),
+    ]
+
+
 def test_select_and_leave_target():
     app = CodingBoxApp.__new__(CodingBoxApp)
     app.agent = None
@@ -77,13 +134,50 @@ def test_select_and_leave_target():
     assert not app._p800_mode and not app._simulator_mode
 
 
+def test_p800_help_and_commands_offer_only_wait_or_auto():
+    app = CodingBoxApp.__new__(CodingBoxApp)
+    app.agent = None
+    app._p800_mode = True
+    app._run_profile = "local_manual"
+    app._wait_mode_requested = True
+    app._update_status = lambda: None
+    app._update_mode_bar = lambda: None
+    messages = []
+    app._log = messages.append
+    app._log_info = messages.append
+    app._render_help_lines = messages.extend
+
+    app._cmd_help()
+    help_text = "\n".join(messages)
+    assert "/mode wait" in help_text and "/mode auto" in help_text
+    assert all(command not in help_text for command in ("/critic", "/architect", "/model2"))
+
+    app._cmd_set_mode("auto")
+    assert not app._wait_mode_requested
+    app._cmd_set_mode("wait")
+    assert app._wait_mode_requested
+
+    app._cmd_set_model2 = lambda arg: pytest.fail("P800 tried to configure a sidecar")
+    asyncio.run(app._handle_slash("/model2 secondary"))
+    assert "P800 uses one model" in messages[-1]
+
+
 def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     root = machine_root()
+    public = tmp_path / "gallery" / "paddle"
+    public.mkdir(parents=True)
+    accepted = public / "PADDLE.HTML"
+    accepted.write_text("previous accepted revision")
+    published_preview = public.with_suffix(".p800.html")
+    published_preview.write_text("previous accepted preview")
     monkeypatch.setenv("JMR_KU5P_PYTHON", str(tmp_path / "old interpreter"))
     guide = (root / "P800.md").read_text()
     html = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
+    html = re.sub(r"(?m)^<!-- jmr-(?:toolbox|clean-ui):[^\n]+\n", "", html)
     logic = '<script data-ku5p-logic>"use ku5p 1";var tiles=new Uint8Array(400);tiles[399]=7;function tile(){return tiles[399];}</script>'
-    html = html.replace("<script>\nvar ctx", logic + "<script>\nvar ctx", 1)
+    metadata = ('<script id="card" type="application/json">{"card":"GAME.HTM"}</script>'
+                '<script type="text/plain" id="card-label">GAME.HTM</script>')
+    html = html.replace("<script>\nvar ctx", metadata + logic + "<script>\nvar ctx", 1)
     html = html.replace(
         "function frame() {",
         'var initialTime=Date.now(); var atlas=new Image(); atlas.src="jmr:spr:0";\nfunction frame() {\nctx.drawImage(atlas,0,0,4,4,799,100,-4,4);',
@@ -96,7 +190,9 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         if len(art_calls) == 1:
             kwargs["errors"][specs[0]["name"]] = "fixture diffuser interrupted"
             return {}
-        assert "Match the requested paddle art" in specs[0]["prompt"]
+        assert specs[0]["art_reference"] == "the requested paddle art"
+        assert specs[0]["prompt"] == "red ship"
+        assert "extra interface icons" not in specs[0]["prompt"]
         directory.mkdir()
         pose = directory / "ship_idle.png"
         sprite = Image.new("RGBA", (4, 4), "red")
@@ -126,7 +222,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         + json.dumps(probes)
         + "</probes>"
     )
-    plan += '<assets>[{"name":"ship_idle","size":"32x32","prompt":"red ship"}]</assets>'
+    plan += '<assets>[{"name":"ship_idle.png","size":"32x32","visual prompt":"red ship"}]</assets>'
+    plan += '<art_reference>Scene with extra interface icons</art_reference>'
     calls = []
     request_options = []
 
@@ -154,7 +251,9 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
             model="fixture", backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=2
         )
         agent._p800_mode = True
-        return [ev async for ev in agent.run_with_restarts("Paddle game. Art reference: the requested paddle art. Game class: paddle-ball.")]
+        agent._p800_public_folder = public
+        goal = "Paddle game.\nReference game: Catalog label. Art reference: the requested paddle art. Game class: paddle-ball."
+        return [ev async for ev in agent.run_with_restarts(goal)]
 
     events = asyncio.run(run())
     checks = [ev for ev in events if ev.kind == "test"]
@@ -162,6 +261,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert checks[0].data["p800_review"]["failure"] == "board"
     review = checks[-1].data["p800_review"]
     assert (review["preview"], review["board"], review["exported"]) == ("ready", "passed", True)
+    assert review["board_first_input"] == "ArrowRight"
     assert (review["passed"], review["unconfirmed"], review["unusable"]) == (6, 1, 1)
     assert [f["label"] for f in review["frames"]] == ["Opening", "input", "turn then reverse"]
     for frame in review["frames"]:
@@ -172,31 +272,30 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert len(art_calls) == 2 and art_calls[0] == art_calls[1]
     assert any(e.kind == "info" and "Retrying missing sprite" in e.text for e in events)
     assert "createPattern" in calls[2][1]["content"]
-    assert "PADDLE-0.png" in calls[1][1]["content"]
-    import json
-    memory = Path(__file__).resolve().parents[1] / "memory" / "implementation_outlines.jsonl"
-    recipe = next(row["p800"] for line in memory.read_text().splitlines()
-                  if (row := json.loads(line))["id"] == "outline-paddle-ball")
-    assert recipe["playtest"] in calls[0][1]["content"]
-    assert "function paddleOffset(" in calls[1][0]["content"]
-    assert "function paddleOffset(" not in calls[2][0]["content"]
-    assert all("function localCell(" not in messages[0]["content"] for messages in calls)
+    assert "function paddleOffset(" not in calls[1][0]["content"]
+    assert "PADDLE.HTM on the card and the game's requested name on screen" in calls[1][0]["content"]
+    assert all("<!DOCTYPE" not in messages[0]["content"] for messages in calls)
     assert len(calls) == 3
-    assert all("Paddle game. Art reference: the requested paddle art." in call[1]["content"] for call in calls)
+    for call in calls:
+        assert "Paddle game." in call[1]["content"]
+        assert "Art reference: the requested paddle art." in call[1]["content"]
+        assert "Catalog label" not in call[1]["content"]
     assert [options.get("_p800_retry", False) for options in request_options] == [False, False, False]
-    assert "jmr:spr:0" not in calls[1][1]["content"]
-    assert '"ship_idle": [0, 0, 4, 4]' in calls[1][1]["content"]
+    packed = next(line.split(": ", 1)[1] for line in calls[1][1]["content"].splitlines()
+                  if line.startswith("Packed sprites"))
+    assert json.loads(packed) == [{"file": "PADDLE-0.png", "crops": {"ship_idle_png": [0, 0, 4, 4]}}]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
-    assert "<!DOCTYPE html>" in calls[1][0]["content"]
-    assert "<!DOCTYPE html>" not in calls[2][0]["content"]
-    assert "<<<<<<< SEARCH" in calls[2][1]["content"]
+    assert "<!DOCTYPE html>" not in calls[1][1]["content"]
+    assert "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE" in calls[2][1]["content"]
+    assert "complete corrected document in <html_file>" in calls[2][1]["content"]
+    assert "\n<<<<<<< SEARCH\n" not in calls[2][1]["content"]
     for messages in calls:
         assert not any(limit in messages[0]["content"] for limit in ("49,152", "2,048", "128 items", "32 fields"))
-    assert "rows 22–599" in calls[0][0]["content"]
+    assert "rows 22–599" in calls[1][0]["content"]
     assert "tbSessionFrame" not in calls[0][0]["content"]
-    assert all("fillText" in m[0]["content"] and "<probes>" not in m[0]["content"] for m in calls[1:])
+    assert all("tbSessionFrame" in m[0]["content"] and "<probes>" not in m[0]["content"] for m in calls[1:])
     for messages in calls:
         assert "## Maintainer handoff" not in messages[0]["content"]
     assert events[-1].kind == "done"
@@ -204,7 +303,13 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     export = tmp_path / "for_storage"
     assert str(export) in events[-1].text
     assert (export / "PADDLE.HTML").read_bytes() == (tmp_path / "PADDLE.HTML").read_bytes()
+    exported_source = (export / "PADDLE.HTML").read_text()
+    assert "<!-- jmr-toolbox: resident-v2 -->" in exported_source
+    assert "<!-- jmr-clean-ui: session-v3-explicit -->" in exported_source
     assert (export / "PADDLE.ARTX").stat().st_size > 0
+    assert "Held by the harness" in events[-1].text
+    assert accepted.read_text() == "previous accepted revision"
+    assert published_preview.read_text() == "previous accepted preview"
 
 def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
     import p800
@@ -256,17 +361,36 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
     assert "I would like the score to be easier to read." in calls[3][1]["content"]
 
 
-def test_auto_repairs_a_failed_control_and_replays_it(tmp_path):
+@pytest.mark.parametrize(("failure", "resume"), [
+    ("movement", False), ("state", False), ("movement", True), ("sample", True), ("opening", True),
+])
+def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume):
     guide = (machine_root() / "P800.md").read_text()
     fixed = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
-    broken = fixed.replace("8 * (state.right - state.left)", "8 * (0 - state.left)")
+    plan = '<plan>Paddle</plan><probes>[{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>'
+    if failure == "sample":
+        broken = fixed
+        fixed = fixed.replace("score:0", "score:0, startX:704")
+        plan = ('<probes>[{"name":"Right moves paddle","before":"state.startX",'
+                '"expr":"state.player.x > before","controls":["ArrowRight",4]}]</probes>')
+    elif failure == "state":
+        broken = re.sub(r"\bstate\b", "gameState", fixed)
+        plan = ('<probes>[{"name":"opening","expr":"state.score === 0"},'
+                '{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>')
+    elif failure == "opening":
+        broken = fixed.replace("state.score = 0", "state.score = 9")
+        plan = ('<probes>[{"name":"Opening score is zero","expr":"state.score === 0"},'
+                '{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>')
+    else:
+        broken = fixed.replace("8 * (state.right - state.left)", "8 * (0 - state.left)")
     assert fixed != broken
-    replies = iter([
-        '<plan>Paddle</plan><probes>[{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>',
-        "<html_file>" + broken + "</html_file>",
-        "<html_file>" + fixed + "</html_file>",
-    ])
+    replies = iter(([] if resume else [plan, "<html_file>" + broken + "</html_file>"])
+                   + ["<html_file>" + fixed + "</html_file>"])
+    seed = tmp_path / "prior.html" if resume else None
+    if seed:
+        seed.write_text(broken)
     requests = []
+    destination = tmp_path / "gallery" / "paddle"
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
@@ -276,19 +400,42 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path):
             return SimpleNamespace(text=next(replies))
 
     async def run():
-        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=2)
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=2, seed_file=seed)
         agent._p800_mode = True
+        agent._p800_public_folder = destination
+        if resume:
+            agent._p800_resume_plan = plan
         agent.set_step_mode(False)
         return [event async for event in agent.run_with_restarts("Paddle game")]
 
     events = asyncio.run(run())
     reports = [event.data for event in events if event.kind == "test"]
-    assert [row["p800_review"]["unconfirmed"] for row in reports] == [1, 0]
     assert all(row["ok"] for row in reports)
-    assert "browser replayed these player actions" in requests[-1]
-    assert "Right moves paddle" in requests[-1]
+    failed, recovered = [row["p800_review"] for row in reports]
+    assert recovered["inputs_passed"] == 1
+    if failure == "state":
+        assert failed["state_unavailable"] and not failed["inputs_replayed"]
+        assert requests[-1].count("could not read the global gameplay state") == 1
+        assert "could not verify opening" not in requests[-1].split("Current HTML:")[0].lower()
+    elif failure == "sample":
+        assert failed["unusable"] == 1 and not failed["inputs_replayed"]
+        assert "could not read the starting values" in requests[-1]
+    elif failure == "opening":
+        assert failed["unconfirmed"] == 1 and failed["inputs_passed"] == 1
+        assert "Opening score is zero" in requests[-1].split("Current HTML:")[0]
+        assert "state.score === 0" not in requests[-1].split("Current HTML:")[0]
+    else:
+        assert failed["unconfirmed"] == 1
+        assert "Chrome replayed ArrowRight" in requests[-1]
+        assert "Right moves paddle" in requests[-1]
     assert not any(event.kind == "await_user" for event in events)
     assert events[-1].kind == "done"
+    assert (destination / "PADDLE.HTML").read_text() == (tmp_path / "PADDLE.HTML").read_text()
+    assert destination.with_suffix(".p800.html").is_file()
+    assert len(requests) == (1 if resume else 3)
+    if resume:
+        assert seed.read_text() == broken
+        assert any(event.text == "Rechecking saved P800 build" for event in events)
 
 
 def test_auto_does_not_extend_iterations_for_new_compiler_errors(tmp_path, monkeypatch):
@@ -324,16 +471,22 @@ def test_auto_does_not_extend_iterations_for_new_compiler_errors(tmp_path, monke
     assert "Different compiler error" in events[-1].text
 
 
-@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```"])
-def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper):
+@pytest.mark.parametrize(("wrapper", "oversized"), [("{}", False), ("```json\n{}\n```", False), ("{}", True)])
+def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper, oversized):
+    import json
+
     plan = '<plan>Paddle</plan><probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
     roster = '[{"name":"ship_idle","size":"32x32","prompt":"red ship"}]'
-    replies = iter([plan, wrapper.format(roster)])
+    large = [{"name": f"bg_room_{i}", "size": "1024x1024", "prompt": f"Room {i}"} for i in range(17)]
+    first = plan + "<assets>" + json.dumps(large) + "</assets>" if oversized else plan
+    replies = iter([first, wrapper.format(roster)])
+    requests = []
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
 
         async def stream_chat(self, messages, **kwargs):
+            requests.append(messages[-1]["content"])
             return SimpleNamespace(text=next(replies))
 
     async def run():
@@ -347,6 +500,9 @@ def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper):
     recovered = next(event.text for event in events if event.kind == "plan")
     assert plan in recovered and "<assets>" in recovered and roster in recovered
     assert not any(event.kind == "error" for event in events)
+    if oversized:
+        assert "17,825,792 pixels" in requests[1] and "16,776,448" in requests[1]
+        assert "bg_room_16" in requests[1] and "bg_room" not in recovered
 
 
 def test_p800_pose_and_control_requests_preserve_the_plan():
@@ -360,6 +516,22 @@ def test_p800_pose_and_control_requests_preserve_the_plan():
     compact = {"name":"keys", "controls":["X", "Y", 3], "expr":"state.ready"}
     assert plan_probes(GameAgent, "<probes>" + json.dumps([action, typing, compact]) + "</probes>") == [
         action, typing, {**compact, "controls":["X", 3, "Y", 3]}]
+
+def test_p800_recovers_complete_atlas_requests_without_list_punctuation():
+    from assets import parse_assets_block
+    from p800 import clean_asset_roster
+
+    reply = ('<probes>[{"name":"opening","expr":"state.ready"}]</probes>\n<assets>\n'
+             '{name:"idle",size:[32,48],prompt:"Standing pose with the words } { on a sign"}\n'
+             '{name:"run",size:[32,48],prompt:"Running pose",from_image:"idle",}\n</assets>')
+    fixed = clean_asset_roster(reply)
+    idle, run = parse_assets_block(fixed, max_assets="all")
+    assert fixed.split("<assets>")[0] == reply.split("<assets>")[0]
+    assert idle["prompt"] == "Standing pose with the words } { on a sign"
+    assert run["size"] == (32, 48) and run["from_image"] == "idle"
+    xml = '<assets><asset name="run" size="32x48" from_image="idle" prompt="Running pose"/></assets>'
+    assert parse_assets_block(clean_asset_roster(xml), max_assets="all") == [run]
+
 
 def test_catalog_p800_class_examples_compile_on_target():
     import json
@@ -388,14 +560,19 @@ def test_continuation_can_echo_verified_function_without_duplicating_it():
 def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     from prompt_library import get_prompt, effective_prompt
     current = []
+    options = []
     responses = iter(["", "<plan>Maze and controls.</plan><assets>[]</assets>",
-                      '<assets>[{"name":"hero","size":"32x32","prompt":"yellow hero"}]</assets>',
-                      '<probes>[{"name":"move", "controls":["ArrowLeft", 4], "expr":"true"}]</probes>'])
+                      '<probes>[{"name":"unrequested","expr":"state.won"}]</probes>'
+                      '<assets>[{name:"hero",size:"32x32",prompt:"yellow hero, prompt: unchanged",},]</assets>',
+                      '<probes>[{"name":"idle","expr":"state.ready"}]</probes>',
+                      '<probes>[{"name":"move", "controls":["ArrowLeft", 4],'
+                      ' "before":"state.player.x", "expr":"state.player.x < before"}]</probes>'])
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
         async def stream_chat(self, messages, **kwargs):
             current.append(messages)
+            options.append(kwargs["options"])
             return SimpleNamespace(text=next(responses))
 
     async def play():
@@ -407,8 +584,12 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
 
     events = asyncio.run(play())
     plan = next(e.text for e in events if e.kind == "plan")
-    assert "Maze and controls" in plan and "yellow hero" in plan
-    assert "ArrowLeft" in plan and "missing a playable control check" in current[3][1]["content"]
+    assert "Maze and controls" in plan and "yellow hero, prompt: unchanged" in plan and "unrequested" not in plan
+    assert "ArrowLeft" in plan and "Return only the missing player checks" in current[3][1]["content"]
+    assert "Return only the missing sprite roster" in current[2][0]["content"]
+    assert "<probes>" not in current[2][0]["content"]
+    assert options[3]["_stage"] == options[4]["_stage"] == "p800_probe"
+    assert not options[3].get("_p800_retry") and options[4]["_p800_retry"]
     assert get_prompt(4)["p800_art_reference"] in current[2][1]["content"]
     assert all(get_prompt(4)["prompt"] in call[1]["content"] for call in current)
 
@@ -432,6 +613,121 @@ def test_p800_reports_a_disconnected_planner_without_crashing(tmp_path):
     assert not (tmp_path / "MAZE.html").exists()
 
 
+def test_p800_native_art_mode_skips_unsolicited_pngs(tmp_path, monkeypatch):
+    import p800
+
+    replies = iter([
+        '<plan>Clear the paths.</plan><probes>[{"name":"move","controls":["ArrowLeft",4],"expr":"state.ready"}]</probes>'
+        '<assets>[{"name":"extra","size":"32x32","prompt":"wall"}]</assets>',
+        "No document was produced.",
+    ])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            return SimpleNamespace(text=next(replies))
+
+    def unexpected_assets(*args, **kwargs):
+        pytest.fail("Native drawing unexpectedly requested PNG generation")
+
+    monkeypatch.setattr(p800, "generate_assets", unexpected_assets)
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "MAZE.HTML", max_iters=1)
+        return [event async for event in p800.run_game(agent, "A maze. Artwork method: native drawing.")]
+
+    events = asyncio.run(run())
+    assert "<assets>" not in next(event.text for event in events if event.kind == "plan")
+    assert any(event.kind == "test" for event in events)
+
+
+def test_generated_png_filenames_bind_only_known_card_sheets(tmp_path):
+    import subprocess
+
+    Image.new("RGBA",(4,4),"red").save(tmp_path / "GAME-0.png")
+    program = '''import sys
+from pathlib import Path
+from tools.p800_preview import prepare_preview
+
+root = Path(sys.argv[1])
+source = root / "SOURCE.html"
+source.write_text('<canvas width="800" height="600"></canvas><script>'
+                  'var atlas = new Image(); atlas.src = "GAME-0.png";</script>')
+prepare_preview(source, root / "GAME.HTML", ["GAME-0.png"])
+assert '"jmr:spr:0"' in (root / "GAME.HTML").read_text()
+assert '"GAME-0.png"' in source.read_text()
+
+source.write_text('<canvas width="800" height="600"></canvas><script>'
+                  'function load(path) { var atlas = new Image(); atlas.src = path; return atlas; }'
+                  'var atlas = load("assets/jmr_spr_0.png");</script>')
+try:
+    prepare_preview(source, root / "GAME.HTML", ["GAME-0.png"])
+except ValueError as error:
+    assert "no card handles" in str(error) and "assets/jmr_spr_0.png" in str(error)
+else:
+    raise AssertionError("An invented PNG path passed for a card sprite handle")
+'''
+    subprocess.run([sys.executable, "-c", program, str(tmp_path)], cwd=machine_root(), check=True)
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_standard_p800_exports_float32_and_sprite_metadata(tmp_path, versioned):
+    from p800 import P800_BUILD_RULES, validate
+
+    root = machine_root()
+    guide = (root / "P800.md").read_text()
+    html = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
+    script_tag = '<script data-ku5p-logic>\n"use ku5p 1";\n' if versioned else '<script>\n'
+    logic = (script_tag + "var values = new Float32Array(40); values[39] = -1.25;\n"
+             "function decimalSample() { return values[39] + values[0]; }\n</script>\n")
+    html = html.replace("<script>\nvar ctx", logic + "<script>\nvar ctx")
+    html = html.replace("var state =", 'var sheet = new Image(); sheet.src = "jmr:spr:0";\nvar state =')
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(html)
+    Image.new("RGBA", (4, 5), "red").save(tmp_path / "PADDLE-0.png")
+    evidence = []
+    probes = [
+        {"name": "sprite fields", "expr": "decimalSample() === -1.25 && sheet.complete === true"
+         " && sheet.naturalWidth === 4 && sheet.naturalHeight === 5"},
+        {"name": "movement", "expr": "p800.moveRight"},
+    ]
+
+    assert "Float32Array" in P800_BUILD_RULES and "naturalWidth" in P800_BUILD_RULES
+    assert asyncio.run(validate(source, "PADDLE", probes, root, ["PADDLE-0.png"], observe=evidence.append)) == []
+    board = next(e for e in evidence if e["kind"] == "p800_board_check")
+    assert board["model_status"] == "passed"
+    assert all(e["passed"] for e in evidence if e["kind"] == "p800_player_check")
+    assert sum(e.get("input_sent") is True for e in evidence) == 1
+    assert (tmp_path / "for_storage/PADDLE.HTML").is_file()
+    assert source.read_text() == html
+
+
+def test_standard_p800_replays_and_exports_long_lists(tmp_path):
+    import json
+
+    from p800 import validate
+
+    root = machine_root()
+    guide = (root / "P800.md").read_text()
+    html = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
+    values = json.dumps(list(range(255)))
+    html = html.replace("var state =", f"var values = {values};\nvar state =")
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(html)
+    evidence = []
+    probes = [{"name": "last index", "expr": "values.length === 255 && values[254] === 254"},
+              {"name": "movement", "expr": "p800.moveRight"}]
+
+    assert asyncio.run(validate(source, "PADDLE", probes, root, observe=evidence.append)) == []
+    board = next(e for e in evidence if e["kind"] == "p800_board_check")
+    assert board["model_status"] == "passed"
+    assert all(e["passed"] for e in evidence if e["kind"] == "p800_player_check")
+    assert sum(e.get("input_sent") is True for e in evidence) == 1
+    assert (tmp_path / "for_storage/PADDLE.HTML").is_file()
+    assert source.read_text() == html
+
+
 def test_p800_partial_model_edits_can_be_reanchored_as_one_transaction():
     from p800 import candidate, UnmatchedModelEdits
     original = "<html>\nbase\nrepeat\nnext\nrepeat\n</html>"
@@ -440,8 +736,14 @@ def test_p800_partial_model_edits_can_be_reanchored_as_one_transaction():
     with pytest.raises(UnmatchedModelEdits) as pending:
         candidate(first + ambiguous, original)
     assert "changed" in pending.value.draft and "selected" not in pending.value.draft
+    assert "SEARCH block matched 2 places" in str(pending.value)
+    assert "selected" not in str(pending.value)
     fixed = ambiguous.replace("SEARCH\nrepeat", "SEARCH\nnext\nrepeat").replace("=======\nselected", "=======\nnext\nselected")
     assert "changed\nrepeat\nnext\nselected" in candidate(fixed, pending.value.draft)
+    unchanged = "<patch>\n<<<<<<< SEARCH\nabsent\n=======\nabsent\n>>>>>>> REPLACE\n</patch>"
+    assert candidate(first + first + unchanged, original).endswith(original.replace("base", "changed"))
+    with pytest.raises(ValueError, match="no source changes"):
+        candidate(unchanged, original)
 
 
 def test_original_native_array_location_excludes_versioned_storage():
@@ -529,6 +831,9 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     assert command[command.index("--parallel") + 1] == "8"
     assert command[command.index("--endpoint") + 1] == "http://localhost:5555"
     assert "--auto-finish" in command
+    msg, _ = batch.batch_command("4", games, "http://localhost:8082", wait=True, model="selected-cluster")
+    assert "WAIT" in msg and "--auto-finish" not in calls[-1]
+    assert calls[-1][calls[-1].index("--model") + 1] == "selected-cluster"
     for selection in ("66", "all", "missing"):
         batch.batch_command(selection, games, "http://localhost:5555")
         assert calls[-1][-1] == "66"
@@ -537,6 +842,35 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     (review / "review.json").write_text("{}")
     batch.batch_command("feedback 4 The ghosts stop after I lose a life.", games, "", folder)
     assert (review / "reply.txt").read_text() == "The ghosts stop after I lose a life."
+    (folder / "harness-progress.md").touch()
+    assert batch.batch_status(folder).startswith("Running.")
+    (review / "review.json").unlink()
+    (review / "events.jsonl").write_text(
+        '{"kind":"done"}\n{"kind":"storage_package","data":{"ready":false}}\n'
+    )
+    assert "0 ready for storage, 1 held" in batch.batch_status(folder)
+
+
+def test_p800_batch_uses_the_served_identifier_for_the_thunderbolt_model(monkeypatch):
+    from io import StringIO
+    from eval import p800_catalog as catalog
+
+    endpoint = "http://127.0.0.1:8082"
+    name = "DeepSeek-V4.1-Flash-1017-Lossless"
+    served = "DeepSeek-V4.1-Flash-1017-MLX-Serve-Lossless"
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", name)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", served)
+
+    def models(url):
+        assert url == endpoint + "/v1/models"
+        return StringIO('{"data":[{"id":"other"},{"id":"' + served + '","max_model_len":131072}]}')
+
+    monkeypatch.setattr(catalog, "urlopen", models)
+    assert catalog.live_backend(endpoint, name).model == served
+    assert catalog.live_backend(endpoint, served).model == served
+    with pytest.raises(ValueError, match="did not advertise"):
+        catalog.live_backend(endpoint, "different-model")
 
 
 @pytest.mark.parametrize("source", [
@@ -562,6 +896,8 @@ def test_native_canvas_check_allows_2d_and_ignores_comments():
     canvas.getContext("2d");
     </script>"""
     assert not native_canvas_runtime_error(html)
+    external = '<!--\n<script src="comment.js"></script> -->\n<script src="first.js"></script>\n\n<script src="last.js"></script>'
+    assert "HTML lines 3, 5" in native_canvas_runtime_error(external)
 
 
 def test_opaque_tiling_material_can_pack_without_exempting_foreground(tmp_path):
@@ -574,6 +910,7 @@ def test_opaque_tiling_material_can_pack_without_exempting_foreground(tmp_path):
     pickup = {"name": "stone_pickup", "prompt": "stone pickup with repeating surface texture on a transparent background"}
     assert is_repeating_surface(floor)
     assert not is_repeating_surface(pickup)
+    assert is_repeating_surface({"prompt": "Seamless lattice and diamond card back, tileable continuous fill"})
     errors = {}
     assert check_poses(
         {floor["name"]: path, pickup["name"]: path}, errors,
@@ -595,6 +932,107 @@ def test_native_probe_recovers_escaped_comparison_and_trailing_semicolon():
 
     probe = {"before": "state.yaw;", "expr": "state.yaw &gt; before;"}
     assert asyncio.run(check_probe(None, Realm(), probe)) is True
+    probe["before"] = "(function(){ state.yaw; })()"
+    assert asyncio.run(check_probe(None, Realm(), probe)) is True
+
+
+def test_p800_repair_reports_the_sample_at_the_actual_input():
+    from p800 import check_probe, repair_observation
+
+    calls = []
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if expression.startswith("async n"):
+                calls.append(("wait", args[0]))
+            elif expression == "state.lap":
+                calls.append("sample")
+                return 1
+            else:
+                assert args == (1,)
+                return False
+
+    class Keyboard:
+        async def down(self, key):
+            calls.append(("down", key))
+
+        async def up(self, key):
+            calls.append(("up", key))
+
+    probe = {"name": "restart_resets_lap", "controls": [None, 5, "KeyR", 2],
+             "before": "state.lap", "expr": "state.lap !== before"}
+    evidence = {"probe": probe}
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keyboard()), Realm(), probe, evidence)) is False
+    assert calls == [("wait", 5), "sample", ("down", "KeyR"), ("wait", 2), "sample", ("up", "KeyR")]
+    assert "Replayed R" in repair_observation(evidence)
+    assert "lap reading was 1 before and 1 after" in repair_observation(evidence)
+    assert "state.lap" not in repair_observation(evidence)
+
+
+def test_p800_replays_the_displayed_letter_as_a_key():
+    from p800 import check_probe
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if expression == "state.word[0]":
+                return "p"
+            return expression == "state.lettersTyped === 1"
+
+    sent = []
+
+    class Keyboard:
+        async def down(self, key):
+            sent.append(("down", key))
+
+        async def up(self, key):
+            sent.append(("up", key))
+
+    probe = {"name": "type letter", "controls": ["${state.word[0]}", 1],
+             "expr": "state.lettersTyped === 1"}
+    evidence = {"probe": probe}
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keyboard()), Realm(), probe, evidence)) is True
+    assert sent == [("down", "p"), ("up", "p")]
+    assert evidence["input_sent"]
+
+
+def test_p800_keeps_chord_keys_held_for_the_same_frames():
+    from p800 import check_probe
+
+    plan = ('<probes>[{"name":"focused movement","expr":"state.slow",'
+            '"controls":[{"keys":["Shift","Left"],"frames":12}]}]</probes>')
+    probe, = plan_probes(GameAgent, plan)
+    sent = []
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if expression.startswith("async n"):
+                sent.append(("wait", args[0]))
+            return True
+
+    class Keyboard:
+        async def down(self, key):
+            sent.append(("down", key))
+
+        async def up(self, key):
+            sent.append(("up", key))
+
+    page = SimpleNamespace(keyboard=Keyboard())
+    assert asyncio.run(check_probe(page, Realm(), probe)) is True
+    assert sent == [("down", "Shift"), ("down", "ArrowLeft"), ("wait", 12),
+                    ("up", "ArrowLeft"), ("up", "Shift")]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("expr", "(()=>{state.timeLeft = 0; return state.phase === 'results';})()"),
+    ("before", "state.player.x++"),
+    ("wait_until", "(window.state.combo += 1, state.ready)"),
+])
+def test_p800_rejects_game_state_writes_before_any_player_input(field, value):
+    from p800 import check_probe
+
+    probe = {"expr": "state.ready", "controls": ["Space", 1], field: value}
+    with pytest.raises(ValueError, match="must read gameplay"):
+        asyncio.run(check_probe(None, None, probe))
 
 
 def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
@@ -613,11 +1051,90 @@ def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
 
     assert not stage_storage_package(case, destination, {"ok": True, "soft_warnings": ["startup unverified"]})
     assert not destination.exists()
-    assert stage_storage_package(case, destination, {"ok": True, "soft_warnings": []})
+    from p800 import release_name_check
+    capability = {"source_commit": "d5668a2ab34d", "limits": {"names": 1024}}
+    assert release_name_check({"usage": {"names": 1024}}, capability) is None
+    excess = release_name_check({"usage": {"names": 1045}}, capability)
+    assert "1,024" in excess and "1,045" in excess
+    runtime_excess = release_name_check({"usage": {"names": 1024}, "model_native_names": 1026}, capability)
+    assert "1,026 during startup and input checks" in runtime_excess
+    passing = {"ok": True, "p800_review": {"board": "passed", "exported": True}}
+    rejected = {"ok": True, "p800_review": {"board": "rejected", "exported": False}}
+    assert not stage_storage_package(case, destination, {**passing, "soft_warnings": [excess]})
+    assert not stage_storage_package(case, destination, rejected)
+    assert not destination.exists()
+    assert stage_storage_package(case, destination, passing)
     assert sorted(path.name for path in destination.iterdir()) == ["GAME.ARTX", "GAME.HTML"]
     assert (export / "GAME.HTML").is_file()
     with pytest.raises(FileExistsError):
-        stage_storage_package(case, destination, {"ok": True})
+        stage_storage_package(case, destination, passing)
+
+
+def test_catalog_counts_verified_chrome_startup_from_events(tmp_path):
+    import json
+    from eval.p800_catalog import write_report
+
+    for name, review in (
+        ("board-rejected", {"preview": "draft", "board": "rejected"}),
+        ("controls-failed", {"preview": "draft", "browser_ready": True}),
+    ):
+        case = tmp_path / name
+        case.mkdir()
+        (case / "GAME-failed.p800.html").touch()
+        (case / "events.jsonl").write_text(json.dumps({
+            "kind": "test", "text": "Check failed", "data": {"p800_review": review},
+        }) + "\n")
+
+    report = write_report(tmp_path, [{"n": 66, "name": "quake"}]).read_text()
+    assert "Chrome startup verified 1" in report
+    assert "| 66-quake | Not started |" in report
+    assert "[board-rejected](board-rejected/events.jsonl) | In progress | — |" in report
+    assert "[controls-failed](controls-failed/events.jsonl) | In progress | Yes |" in report
+
+
+def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
+    import json
+    from eval.p800_catalog import held_revision
+
+    batch = tmp_path / "batch-01"
+    case = batch / "01-test"
+    snapshot = case / "snapshots" / "session" / "iter_01.html"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.touch()
+    snapshot.with_name("iter_02.html").touch()
+    snapshot.with_name("iter_03.html").touch()
+    snapshot.with_name("iter_04.html").touch()
+    chrome_only = snapshot.with_name("iter_05.html")
+    chrome_only.touch()
+    for name in ("right.png", "left.png"):
+        Image.new("RGB", (800, 600), "black").save(case / name)
+    frames = [{"path": str(case / name)} for name in ("right.png", "left.png")]
+    (case / "request.txt").write_text("Same brief")
+    plan = "Original player replay"
+    review = {"board": "passed", "browser_ready": True, "inputs_passed": 2}
+    rows = [
+        {"kind": "plan", "text": plan},
+        {"kind": "code"}, {"kind": "test", "data": {"ok": True, "p800_review": review}},
+        {"kind": "code"}, {"kind": "test", "data": {"ok": False}},
+        {"kind": "code"}, {"kind": "test", "data": {
+            "ok": True, "p800_review": {**review, "inputs_passed": 3},
+            "soft_warnings": ["Visual check: repeated scenery around sprites"],
+        }},
+        {"kind": "code"}, {"kind": "test", "data": {
+            "ok": True, "p800_review": {**review, "inputs_passed": 4, "frames": frames},
+        }},
+        {"kind": "code"}, {"kind": "test", "data": {
+            "ok": False, "p800_review": {**review, "board": "rejected", "inputs_passed": 8,
+                                         "board_diagnostic": "Float32Array is unavailable"},
+        }},
+        {"kind": "done"},
+    ]
+    (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+    assert held_revision(tmp_path, case.name, "Same brief", "TEST") == (snapshot, case / "TEST.html", plan)
+    assert held_revision(tmp_path, case.name, "New brief", "TEST") is None
+    rows[2]["data"]["ok"] = False
+    (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+    assert held_revision(tmp_path, case.name, "Same brief", "TEST") == (chrome_only, case / "TEST.html", plan)
 
 
 def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
@@ -630,6 +1147,44 @@ def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
     assert html.endswith(final)
 
 
+def test_blank_playfield_ignores_the_menu_and_checks_player_pixels():
+    from io import BytesIO
+    from p800 import blank_playfield
+
+    frame = Image.new("RGB", (800, 600), "black")
+    frame.paste("white", (0, 0, 800, 22))
+    png = BytesIO()
+    frame.save(png, "PNG")
+    assert blank_playfield(png.getvalue())
+    frame.putpixel((177, 111), (255, 255, 255))
+    png = BytesIO()
+    frame.save(png, "PNG")
+    assert not blank_playfield(png.getvalue())
+
+
+def test_p800_screens_movement_checks_and_opening_inputs_separately():
+    from p800 import checks_visible_movement
+
+    controls = [None, 2, "ArrowUp", 12]
+    assert checks_visible_movement({"before": "state.player.z", "controls": controls})
+    assert checks_visible_movement({"before": "window.state.playerX", "controls": controls})
+    assert not checks_visible_movement({"before": "state.scene", "controls": controls})
+    assert not checks_visible_movement({"before": "state.player.z", "controls": ["Enter", 1]})
+
+
+@pytest.mark.parametrize("body_close", ["</body>", ""])
+@pytest.mark.parametrize("wrapper_open", ["<html_file>", ""])
+def test_p800_keeps_a_finished_model_document_with_optional_end_tags(body_close, wrapper_open):
+    from p800 import candidate, unfinished_document
+
+    document = ("<!DOCTYPE html>\n<html><body><canvas></canvas>"
+                "<script>var ready = true;</script>" + body_close)
+    reply = wrapper_open + document + "</html_file>"
+    assert not unfinished_document(reply)
+    assert candidate(reply, None).endswith(document)
+    assert unfinished_document(reply.removesuffix("</html_file>"))
+
+
 def test_p800_candidate_reads_complete_edits_inside_a_non_document_wrapper():
     from p800 import candidate
 
@@ -638,6 +1193,71 @@ def test_p800_candidate_reads_complete_edits_inside_a_non_document_wrapper():
              '<<<<<<< SEARCH\n<p>Before</p>\n=======\n<p>After</p>\n>>>>>>> REPLACE\n'
              '</patch>\n</html_file>')
     assert candidate(reply, source).endswith(source.replace("Before", "After"))
+
+
+def test_p800_candidate_reads_a_complete_local_model_document_result():
+    from p800 import candidate
+
+    original = "<html><body>old</body></html>"
+    replacement = "<html><body>new</body></html>"
+    reply = ("""<patch>\n<<<<<<< SEARCH\nmissing\n=======\nunused\n>>>>>>> REPLACE\n</patch>\n"""
+             f"""<result>\n<name>GAME.HTM</name>\n<content>'{replacement}'</content>\n</result>""")
+    assert candidate(reply, original).endswith(replacement)
+    with pytest.raises(ValueError):
+        candidate(reply.replace("</html>", ""), original)
+
+
+def test_p800_decodes_a_complete_html_file_from_the_local_model_json_wrapper():
+    import json
+    from p800 import candidate, unfinished_document
+
+    document = '<!DOCTYPE html>\n<html><canvas width="800" height="600"></canvas>\n</html>'
+    protocol = ('<|im_start|>assistant\n'
+                '<|channel|>commentary to=output_format<|constrain|>json\n')
+    encoded = json.dumps({"html_file": document})
+    model_reply = protocol + encoded[:-1] + '\n<|im_end|>'
+    assert not unfinished_document(model_reply)
+    assert candidate(model_reply, "old source").endswith(document)
+    assert candidate(encoded, None).endswith(document)
+    with pytest.raises(ValueError):
+        candidate(encoded[:-1], None)
+    invalid = protocol + json.dumps({"html_file": document, "extra": "trailing"})
+    with pytest.raises(ValueError):
+        candidate(invalid, None)
+
+
+def test_p800_reads_complete_tagged_edits_without_applying_an_incomplete_reply():
+    from p800 import extract_p800_edits
+
+    wrapped = "<patch>\n<SEARCH>\n  Before\n</SEARCH>\n<REPLACE>\n  After\n</SEARCH>\n</patch>"
+    standalone = "<search>Earlier</search>\n<replace>Later</replace>"
+    edits = extract_p800_edits(wrapped + "\n" + standalone)
+    assert [(edit.search, edit.replace) for edit in edits] == [
+        ("  Before", "  After"), ("Earlier", "Later"),
+    ]
+    assert extract_p800_edits(wrapped + "\n<patch><SEARCH>Incomplete") == []
+    assert extract_p800_edits("<search>Before</search><replace>After</search>") == []
+    loose = "<SEARCH>\nBefore\n=======\nAfter\n>>>>>>> REPLACE"
+    edit, = extract_p800_edits(loose)
+    assert (edit.search, edit.replace) == ("Before", "After")
+    assert extract_p800_edits(loose + "\n>>>>>>> REPLACE") == [edit]
+    raw = loose.replace("<SEARCH>", "<<<<<<< SEARCH")
+    assert extract_p800_edits(raw + "\n" + raw.replace("Before", "Earlier") + "\n</patch>") == [
+        edit, type(edit)("Earlier", "After"),
+    ]
+    assert extract_p800_edits(loose + "\n<SEARCH>\nIncomplete") == []
+    model_envelope = ('A focused edit follows.\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="patch">\n'
+                      '<<<<<<< SEARCH\nBefore\n=======\nAfter\n>>>>>>> REPLACE\n'
+                      '</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>')
+    assert extract_p800_edits(model_envelope) == [edit]
+    assert extract_p800_edits(model_envelope.replace('name="patch"', 'name="other"')) == []
+    first_record = model_envelope.split("<｜DSML｜ calls>\n", 1)[1].split("</｜DSML｜ calls>", 1)[0]
+    second_record = first_record.replace("Before", "Earlier").replace("After", "Later")
+    multi_record = model_envelope.replace(first_record, first_record + second_record)
+    assert [(p.search, p.replace) for p in extract_p800_edits(multi_record)] == [
+        ("Before", "After"), ("Earlier", "Later"),
+    ]
+    assert extract_p800_edits(multi_record.replace(second_record, second_record.replace('name="patch"', 'name="other"'))) == []
 
 
 def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
@@ -652,7 +1272,7 @@ def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     assert preview_path(source).is_file()
 
 
-def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_release(tmp_path):
+def test_failed_native_build_remains_playable_in_chrome(tmp_path):
     from p800 import P800ValidationError, failed_preview_path, playtest, validate
 
     root = machine_root()
@@ -661,15 +1281,8 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
     html = starter.replace("var ctx", literals + "\nvar ctx", 1)
     source = tmp_path / "PADDLE.HTML"
     source.write_text(html)
-    folder = tmp_path / "games" / "paddle"
-    folder.mkdir(parents=True)
-    board_game = folder / "PADDLE.HTML"
-    board_game.write_text("previous board game")
-    released_preview = folder.with_suffix(".p800.html")
-    released_preview.write_text("previous accepted preview")
-
     with pytest.raises(P800ValidationError, match=r"name count \d+ > NAME_CAP 2048") as rejected:
-        asyncio.run(validate(source, "PADDLE", [], root, public_folder=folder))
+        asyncio.run(validate(source, "PADDLE", [], root))
 
     preview = failed_preview_path(source)
     assert rejected.value.preview == preview
@@ -677,8 +1290,6 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
     assert source.read_text() == html
     assert not preview_path(source).exists()
     assert not (tmp_path / "for_storage").exists()
-    assert board_game.read_text() == "previous board game"
-    assert released_preview.read_text() == "previous accepted preview"
 
     async def ready():
         pass
@@ -694,26 +1305,6 @@ def test_failed_native_build_remains_playable_in_chrome_without_replacing_board_
     assert warnings == ["Could not verify label gap. The check looked for MISSING_POSITION, which the game does not expose."]
 
 
-def test_game_reference_only_selects_requested_features():
-    from p800 import game_reference
-
-    guide = (machine_root() / "P800.md").read_text()
-    assert not game_reference(guide, "Jump over the platforms")
-    assert not game_reference(guide, "A dragon jumps over a castle")
-    assert "Uint8Array" in game_reference(guide, "Find a route across a grid")
-    assert "pointerdown" in game_reference(guide, "Click a tile")
-    assert not game_reference(guide, "Set a timer and collect a set of tiles")
-    for request in ("new Set(items)", "queue.shift()", "array spread"):
-        hints = game_reference(guide, request)
-        assert "data-ku5p-logic" in hints and "splice" in hints and "Object.entries" not in hints
-    records = game_reference(guide, "Object.keys(record)")
-    assert "data-ku5p-logic" in records and "Object.entries" in records and "flatMap" not in records
-    glow = game_reference(guide, "Drag the glowing pieces")
-    assert "setPointerCapture" in glow and "lighter" in glow
-    assert "WAV" not in glow and "localStorage" not in glow
-    assert "currentTime" in game_reference(guide, "Use a local WAV clip")
-
-
 def test_capacity_feedback_distinguishes_resources():
     from p800 import capacity_feedback
 
@@ -721,8 +1312,204 @@ def test_capacity_feedback_distinguishes_resources():
     assert "35 over" in feedback and "2048" in feedback
     assert "string bytes" in capacity_feedback("name bytes 61441 > NAME_BYTES 61440")
     assert "object fields" in capacity_feedback("object slots 33 > 32 writing key 'status'")
+    assert "indexed collection" in capacity_feedback("object slots 33 > 32 writing key '32'")
     assert "array elements" in capacity_feedback("array length 136 > 128")
     assert not capacity_feedback("Compilation succeeded")
+
+
+def test_versioned_call_diagnostic_reports_the_original_html_line():
+    import subprocess
+
+    source = r"""from functional_model.compiler import CompileError
+from tools.compile_js import lower_game_logic
+
+for tag in ('<script data-ku5p-logic>', '<script id="logic" data-ku5p-logic>'):
+    html = '\n'.join((
+        '<!DOCTYPE html>',
+        '<html><body>',
+        tag,
+        '"use ku5p 1";',
+        '(function () {})();',
+        '</script>',
+        '</body></html>',
+    ))
+    try:
+        lower_game_logic(html)
+    except CompileError as error:
+        assert error.line == 5, error.line
+        assert "cannot immediately invoke a function expression" in error.message
+    else:
+        raise AssertionError("The unsupported call passed")
+
+for tag in ('<script title="data-ku5p-logic">', '<script data-host="chrome" data-ku5p-logic>'):
+    html = tag + 'window.init();</script>'
+    assert lower_game_logic(html) == html
+
+invalid = '<html>\n<script data-ku5p-logic>\n"use ku5p 1";\nvar x = :;\n</script></html>'
+try:
+    lower_game_logic(invalid)
+except CompileError as error:
+    assert error.line == 4 and error.message == 'Unexpected token :', vars(error)
+else:
+    raise AssertionError("The syntax error was accepted")
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_resident_session_diagnostics_distinguish_about_and_input_faults():
+    import subprocess
+
+    source = """from tools.p800_preview import check_browser_services, resident_session_fault
+from tools.toolbox_linker import WORDS, compile_linked
+
+chunk = compile_linked('var ready = true;')
+about = chunk.functions['tbSessionProperty'][0]
+controls = chunk.functions['_tbSessionList'][0]
+transform = chunk.functions['tbSessionTransform'][0]
+port = chunk.functions['tbPortPush'][0]
+assert 'About box' in resident_session_fault(chunk, f'array length 129 > 128 at IP {about}')
+assert 'non-text event name' in resident_session_fault(chunk, f'CALL_NATIVE requires a string Value at IP {controls}')
+assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind 1.setTransform at IP {transform}')
+assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind None.save at IP {port}')
+try:
+    check_browser_services('tbSessionProperty(0, 8);')
+except ValueError as error:
+    assert 'in place of the canvas drawing context' in str(error)
+else:
+    raise AssertionError('The session property call was missing its drawing context')
+try:
+    check_browser_services("var ctx=canvas.getContext('2d'); ctx.fillStyle='hsla('+hue+')';")
+except ValueError as error:
+    assert 'drawing color uses HSL' in str(error)
+else:
+    raise AssertionError('The game used an unsupported drawing color')
+try:
+    check_browser_services('Object.defineProperty(window, "state", {get: function(){return live;}});')
+except ValueError as error:
+    assert 'does not support property descriptors' in str(error)
+else:
+    raise AssertionError('The board state getter should be reported before execution')
+try:
+    check_browser_services('tbSessionProgram("STACKING-TOWER.HTML");', expected_card='STACKING.HTM')
+except ValueError as error:
+    assert 'STACKING-TOWER.HTML' in str(error) and 'STACKING.HTM' in str(error)
+else:
+    raise AssertionError('The card name mismatch should be reported before execution')
+check_browser_services('tbSessionProgram("STACKING.HTM");', expected_card='STACKING.HTM')
+for declaration, diagnostic in (
+    ('window.tbSessionProgram({filename:"STACKING.HTM"});', 'card filename STACKING.HTM as text'),
+    ('window.tbSessionProperty(ctx, 1, 8);', 'role 8 in session property 0'),
+    ('tbSessionProperty(ctx, 0, "Asteroids");', 'role 8 in session property 0'),
+):
+    try:
+        check_browser_services(declaration, expected_card='STACKING.HTM')
+    except ValueError as error:
+        assert diagnostic in str(error), error
+    else:
+        raise AssertionError('The malformed session setup was accepted')
+check_browser_services('tbSessionProperty(ctx,0,8); tbSessionProperty(ctx,1,0);', expected_card='STACKING.HTM')
+try:
+    check_browser_services('tbSessionProperty(ctx,0,"Asteroids"); tbSessionFrame();', expected_card='ASTEROID.HTM')
+except ValueError as error:
+    assert 'role 8 in session property 0' in str(error) and 'tbSessionFrame needs the function' in str(error)
+else:
+    raise AssertionError('The missing frame callback should be diagnosed with the wrong role')
+game_fault = f'array length 129 > 128 at IP {WORDS}'
+assert resident_session_fault(chunk, game_fault) == game_fault
+native = f'native ID 57 argument error at IP {WORDS}: tagged Value is not a Number'
+assert resident_session_fault(chunk, native) == native.replace('native ID 57', 'Math.ceil')
+try:
+    compile_linked('function tbSessionProgram() {}')
+except ValueError as error:
+    assert str(error).endswith('tbSessionProgram')
+else:
+    raise AssertionError('The application redefined a resident function')
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_versioned_logic_with_a_null_literal_uses_normal_lowering():
+    import subprocess
+
+    source = '''from functional_model.modern_source import lower_source
+
+lowered = lower_source('"use ku5p 1"; var pending = null; function ready() {return pending === null;}')
+assert "function ready(" in lowered
+assert "_ku_" in lowered
+numeric = '\\nvar elapsed = 0; elapsed += 16;'
+assert lower_source('"use ku5p 1"' + numeric) == numeric
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_versioned_logic_prepends_multiple_items_on_ku5p():
+    import subprocess
+
+    source = '''from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+
+program = """<script data-ku5p-logic>"use ku5p 1";
+var items = [3];
+var length = items.unshift(1,2);
+var emptyLength = items.unshift();
+var outcome = length * 10000 + emptyLength * 1000 + items[0] * 100 + items[1] * 10 + items[2];
+</script>"""
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
+model.frame_tick()
+assert model.error is None, model.error
+assert model.globals['outcome'] == 33123, model.globals
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_versioned_do_while_checks_after_the_body_on_ku5p():
+    import subprocess
+
+    source = '''from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+
+program = """<script data-ku5p-logic>"use ku5p 1";
+var i = 0, tests = 0, visits = 0, once = 0;
+function again() { tests++; return i < 4; }
+do { i++; if (i === 1) continue; if (i === 3) break; visits++; } while (again());
+do { once++; } while (false);
+function leave() { do { return 7; } while (again()); return 0; }
+var result = leave();
+</script>"""
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
+model.frame_tick()
+assert model.error is None, model.error
+assert [model.globals[k] for k in ('i', 'tests', 'visits', 'once', 'result')] == [3, 2, 1, 1, 7]
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_call_inlining_respects_future_slots_in_a_spilled_frame():
+    import subprocess
+
+    source = '''from functional_model.bytecode import VM
+from functional_model.compiler import compile_source
+
+bindings = ', '.join(f'slot{i}={i}' for i in range(16))
+program = f"""
+function small(extra) {{ return extra + 1; }}
+function wide() {{
+  var {bindings};
+  var result = small(3);
+  var later = 2;
+  return result + later + later + result;
+}}
+var output = wide();
+"""
+vm = VM()
+vm.run(compile_source(program))
+assert vm.globals['output'] == 12, vm.globals
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
 def test_control_release_precedes_idle_frames():
@@ -742,13 +1529,220 @@ def test_control_release_precedes_idle_frames():
                 events.append(("frames", args[0]))
             return True
 
-    plan = '<probes>[{"controls":["j",2,null,16,"j",2],"wait_frames":2,"expr":"true"}]</probes>'
+    plan = '<probes>[{"controls":["j",2,null,16,"j",2],"wait_frames":2,"expr":"p800.canvas"}]</probes>'
     probe, = plan_probes(GameAgent, plan)
-    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), probe))
+    evidence = {}
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), probe, evidence))
+    assert evidence["input_sent"] is True
     assert events == [
         ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 16),
         ("down", "j"), ("frames", 2), ("up", "j"), ("frames", 2),
     ]
+
+
+def test_plan_normalizes_nested_actions_and_excludes_constant_checks():
+    plan = """<probes>[
+      {"name":"placeholder","expr":"true"},
+      {"name":"turn","expr":"state.turn > before","before":"state.turn",
+       "controls":[["Right",12],["",4]]},
+      {"name":"start","expr":"state.started","controls":[{"key":"Enter","frames":2}]},
+      {"name":"bad","expr":"state.started","controls":[[12,2]]}
+    ]</probes>"""
+    turn, start, bad = plan_probes(GameAgent, plan)
+    assert turn["controls"] == ["ArrowRight", 12, None, 4]
+    assert start["controls"] == ["Enter", 2]
+    assert "input_error" in bad
+
+
+def test_passive_timing_and_invalid_starting_samples_are_not_player_actions():
+    from p800 import player_action
+
+    plan = """<probes>[
+      {"name":"timer","expr":"state.tick > before","before":"state.tick","controls":[null,120]},
+      {"name":"move","expr":"state.x > before.x","before":{"state":"playing"},"controls":["Right",4]}
+    ]</probes>"""
+    timing, malformed = plan_probes(GameAgent, plan)
+    assert timing["controls"] == [None, 120] and "input_error" not in timing
+    assert "starting sample" in malformed["input_error"]
+    assert not player_action(timing) and not player_action(malformed)
+
+
+def test_p800_replays_explicit_input_lists_and_single_key_presses():
+    from p800 import player_action
+
+    plan = """<probes>[
+      {"name":"move","inputs":[{"key":"Right","frames":12},{"key":null,"frames":10}],"expr":"state.ready"},
+      {"name":"drop","key":"space","wait_frames":3,"expr":"state.falling"},
+      {"name":"idle","key":null,"wait_frames":30,"expr":"state.ready"},
+      {"name":"turn","controls":{"keys":["ArrowLeft"],"frames":3},"expr":"state.ready"},
+      {"name":"wait","controls":{"key":null,"frames":20},"expr":"state.ready"},
+      {"name":"drop_and_wait","controls":{"key":"Space","wait_frames":90},"expr":"state.ready"},
+      {"name":"wait_only","controls":{"key":null,"wait_frames":12},"expr":"state.ready"},
+      {"name":"chord","controls":{"keys":["ArrowLeft","Shift"],"frames":3},"expr":"state.ready"},
+      {"name":"duplicate","controls":{"keys":["ArrowLeft","Left"],"frames":3},"expr":"state.ready"},
+      {"name":"singular","control":{"key":"z","frames":2},"expr":"state.ready"},
+      {"name":"singular_idle","control":{"key":null,"frames":2},"expr":"state.ready"}
+    ]</probes>"""
+    move, drop, idle, turn, wait, drop_and_wait, wait_only, chord, duplicate, singular, singular_idle = plan_probes(GameAgent, plan)
+    assert move["controls"] == ["ArrowRight", 12, None, 10] and player_action(move)
+    assert drop["controls"] == ["Space", 1] and drop["wait_frames"] == 3 and player_action(drop)
+    assert idle["wait_frames"] == 30 and not player_action(idle)
+    assert turn["controls"] == ["ArrowLeft", 3] and player_action(turn)
+    assert wait["controls"] == [None, 20] and not player_action(wait)
+    assert drop_and_wait["controls"] == ["Space", 1] and drop_and_wait["wait_frames"] == 90
+    assert wait_only["wait_frames"] == 12 and not player_action(wait_only)
+    assert chord["controls"] == [{"keys": ["ArrowLeft", "Shift"]}, 3] and player_action(chord)
+    assert "input_error" in duplicate
+    assert singular["controls"] == ["z", 2] and player_action(singular)
+    assert singular_idle["wait_frames"] == 2 and not player_action(singular_idle)
+
+
+def test_p800_fresh_probes_use_the_state_object_across_all_samples():
+    plan = """<probes>[{"name":"turn","controls":["Right",4],"before":"game.heading",
+      "wait_until":"game.ready", "expr":"game && game.heading !== before && state.game !== 'game.done'"}]</probes>"""
+    fresh, = plan_probes(GameAgent, plan, fresh=True)
+    existing, = plan_probes(GameAgent, plan)
+    assert fresh["before"] == "state.heading" and fresh["wait_until"] == "state.ready"
+    assert fresh["expr"] == "state && state.heading !== before && state.game !== 'game.done'"
+    assert existing["before"] == "game.heading" and existing["controls"] == fresh["controls"]
+    function_spelling = plan.replace("game.heading", "state().heading").replace("game.ready", "state().ready")
+    updated, = plan_probes(GameAgent, function_spelling, fresh=True)
+    assert updated == fresh
+    assert plan_probes(GameAgent, function_spelling)[0]["before"] == "state().heading"
+
+
+def test_p800_recovers_a_starting_sample_from_a_repeated_expression_field():
+    plan = ('<probes>[{"name":"move","expr":"state.x","controls":["ArrowRight",10],'
+            '"expr":"state.x > before"}]</probes>')
+    check, = plan_probes(GameAgent, plan)
+    assert check["before"] == "state.x" and check["expr"] == "state.x > before"
+    assert "before" not in GameAgent._extract_probes(plan)[0]
+
+
+def test_p800_recovers_a_wrapped_player_input_without_overriding_explicit_controls():
+    plan = ('<probes>[{"name":"move","expr":"state.player.x > before","before":"state.player.x",'
+            '"input":{"controls":["ArrowRight",30],"expr":"false"}}]</probes>')
+    check, = plan_probes(GameAgent, plan)
+    assert check["controls"] == ["ArrowRight", 30]
+    assert check["expr"] == "state.player.x > before"
+    explicit = plan.replace('"input":', '"controls":["ArrowLeft",10],"input":')
+    assert plan_probes(GameAgent, explicit)[0]["controls"] == ["ArrowLeft", 10]
+    incomplete = plan.replace('"controls":["ArrowRight",30],"expr":"false"',
+                              '"wait_until":"state.player.x > 100","frames":600')
+    assert "frames without an action" in plan_probes(GameAgent, incomplete)[0]["input_error"]
+
+
+def test_p800_replays_nested_keyboard_actions_and_reads_fresh_game_state():
+    from p800 import player_action
+
+    plan = '''<probes>[
+        {"name":"steer","input":{"keys":["ArrowLeft"],"frames":1},
+         "expr":"(()=>{const s=window.__snakeState;return s.direction.x===-1;})()"},
+        {"name":"focus","input":{"keys":["Shift","ArrowLeft"],"frames":12},
+         "wait_after_input":"window.__bossState.ready",
+         "expr":"window.__bossState.focused && state.title !== 'window.__bossState'"},
+        {"name":"recover","input":{"keys":[],"frames":1},"wait_frames":40,"expr":"state.move === 'idle'"}
+    ]</probes>'''
+    steer, focus, recover = plan_probes(GameAgent, plan, fresh=True)
+    assert steer["controls"] == ["ArrowLeft", 1]
+    assert steer["expr"] == "(()=>{const s=state;return s.direction.x===-1;})()"
+    assert focus["controls"] == [{"keys": ["Shift", "ArrowLeft"]}, 12]
+    assert focus["wait_after_input"] == "state.ready"
+    assert focus["expr"] == "state.focused && state.title !== 'window.__bossState'"
+    assert recover["controls"] == [None, 1] and recover["wait_frames"] == 40
+    assert not player_action(recover)
+    assert "window.__snakeState" in plan_probes(GameAgent, plan)[0]["expr"]
+
+
+def test_p800_preserves_ordered_pointer_actions_and_waits():
+    from p800 import player_action
+
+    plan = """<probes>[
+        {"name":"move cards","expr":"state.moves === 2","controls":[
+            {"click":{"x":80,"y":120}}, {"wait_frames":10},
+            {"drag":{"from":[200,180],"to":[280,180]}},
+            {"key":"R","frames":2}]},
+        {"name":"wait","expr":"state.ready","controls":[{"wait_frames":20}]}]
+        </probes>"""
+    move, idle = plan_probes(GameAgent, plan)
+    assert move["controls"] == [{"click": [80, 120]}, 1, None, 10,
+                                {"drag": [[200, 180], [280, 180]]}, 1, "R", 2]
+    assert player_action(move) and not player_action(idle)
+    bad = plan_probes(GameAgent, plan.replace('"x":80', '"x":800'))[0]
+    assert not player_action(bad) and "input_error" in bad
+
+
+def test_p800_preserves_the_keys_and_waits_in_recorded_tap_and_pointer_formats():
+    from p800 import player_action
+
+    plan = '''<probes>[
+        {"name":"jab","controls":["ArrowRight",24,null,2,"j",null,10],"wait_after_input":4,"expr":"state.score > 0"},
+        {"name":"choose","controls":["click",null,null,null],"click":[400,300],"wait_after_input":8,"expr":"state.selected"},
+        {"name":"reset","controls":["R",null],"wait_after_input":20,"expr":"state.score === 0"},
+        {"name":"idle","controls":[],"expr":"state.ready"},
+        {"name":"incomplete","click":[400,300],"input_error":"Invalid controls in the planned player action.","expr":"state.ready"}
+    ]</probes>'''
+    jab, choose, reset, idle, incomplete = plan_probes(GameAgent, plan)
+    assert jab["controls"] == ["ArrowRight", 24, None, 2, "j", 1, None, 10]
+    assert jab["wait_frames"] == 4
+    assert choose["click"] == [400, 300] and choose["wait_frames"] == 8 and player_action(choose)
+    assert reset["controls"] == ["R", 1] and reset["wait_frames"] == 20
+    assert not player_action(idle) and "input_error" not in idle
+    assert not player_action(incomplete) and "input_error" in incomplete
+
+
+def test_p800_separates_an_embedded_control_from_its_result_expression():
+    plan = """<probes>[{"name":"launch","before":"state.ball.y",
+        "expr":"(controls:{key:'Space',frames:20}), state.ball.y < before"}]</probes>"""
+    assert plan_probes(GameAgent, plan) == [{
+        "name": "launch", "before": "state.ball.y", "expr": "state.ball.y < before",
+        "controls": ["Space", 20],
+    }]
+    plan = """<probes>[
+        {"name":"steer","before":"state.angle","expr":"(controls: [{key:'ArrowLeft', frames:8}], state.angle !== before)"},
+        {"name":"hit","before":"state.hp","expr":"(click:{x:400,y:300}, state.hp < before || state.done === true)"},
+        {"name":"select","click":{"x":110,"y":200},"expr":"state.selected"},
+        {"name":"outside","click":{"x":800,"y":200},"expr":"state.selected"}]
+        </probes>"""
+    steer, hit, select, outside = plan_probes(GameAgent, plan)
+    assert steer == {"name": "steer", "before": "state.angle", "expr": "state.angle !== before",
+                     "controls": ["ArrowLeft", 8]}
+    assert hit == {"name": "hit", "before": "state.hp", "expr": "state.hp < before || state.done === true",
+                   "click": [400, 300]}
+    assert select["click"] == [110, 200]
+    assert "click" not in outside and "Invalid click" in outside["input_error"]
+
+
+def test_p800_samples_a_model_comparison_before_the_input():
+    plan = '''<probes>[{"name":"move","controls":["ArrowRight",24],
+        "expr":"(() => { const before = state.playerX; return Math.abs(state.playerX - before) > 0.01; })()"}]</probes>'''
+    probe, = plan_probes(GameAgent, plan)
+    assert probe["before"] == "state.playerX"
+    assert probe["expr"] == "Math.abs(state.playerX - before) > 0.01"
+    bare = '<probes>[{"name":"accelerate","controls":["ArrowUp",45],"expr":"state.speed > before"}]</probes>'
+    assert plan_probes(GameAgent, bare)[0]["before"] == "state.speed"
+
+
+def test_p800_samples_an_explicit_before_map_from_live_fields():
+    plan = """<probes>[
+      {"name":"run","before":{"state.player.x":0},"controls":["ArrowRight",12],
+       "expr":"state.player.x > before['state.player.x']"},
+      {"name":"start","before":null,"controls":["Enter",1],"expr":"state.playing"}
+    ]</probes>"""
+    run, start = plan_probes(GameAgent, plan)
+    assert run["before"] == '({"state.player.x": state.player.x})'
+    assert "input_error" not in run
+    assert "before" not in start and "input_error" not in start
+
+
+def test_p800_passes_checked_state_labels_with_the_live_field_names():
+    from p800 import probe_state_contract
+
+    checks = [{"expr": "state.phase === 'aiming' && state.shots > 0"},
+              {"expr": 'state.phase === "won" || state.phase === "lost"',
+               "wait_until": "state.phase === 'aiming'"},
+              {"expr": "typeof state.objective === 'string' && state.objective.includes('aim')"}]
+    assert probe_state_contract(checks) == "state.objective, state.phase (aiming/lost/won), state.shots"
 
 
 def test_missing_probe_field_is_reported_before_input():
@@ -758,9 +1752,12 @@ def test_missing_probe_field_is_reported_before_input():
         async def evaluate(self, expression):
             return True if expression.startswith("typeof") else None
 
+    evidence = {}
     with pytest.raises(ValueError, match="Missing starting value for state.selection"):
         asyncio.run(check_probe(None, Realm(), {"before": "state.selection", "expr": "true",
-                                               "controls": ["ArrowLeft", 2]}))
+                                               "controls": ["ArrowLeft", 2]}, evidence))
+    assert evidence["missing_start_value"]
+    assert "input_sent" not in evidence
 
 
 def test_pointer_action_in_controls_keeps_the_original_coordinates():
@@ -770,6 +1767,17 @@ def test_pointer_action_in_controls_keeps_the_original_coordinates():
     nested = plan.replace("160,288", "[160,288]")
     assert plan_probes(GameAgent, nested) == plan_probes(GameAgent, plan)
     assert "input_error" in plan_probes(GameAgent, nested.replace("288", "600"))[0]
+    point = plan.replace('["click",160,288]', '[{"x":160,"y":288},null]')
+    assert plan_probes(GameAgent, point) == plan_probes(GameAgent, plan)
+    assert "input_error" in plan_probes(GameAgent, point.replace('"x":160', '"x":800'))[0]
+    missing_point = plan.replace('["click",160,288]', '["click",1,null,10]')
+    assert "input_error" in plan_probes(GameAgent, missing_point)[0]
+    timed_point = plan.replace('["click",160,288]', '[[160,288],2,null,4]')
+    assert plan_probes(GameAgent, timed_point) == [
+        {"name": "tile", "click": [160, 288], "controls": [None, 2, None, 4], "expr": "state.selected"},
+    ]
+    idle = plan.replace('["click",160,288]', '["null",12]')
+    assert plan_probes(GameAgent, idle)[0]["controls"] == [None, 12]
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
@@ -788,14 +1796,6 @@ def test_secondary_canvas_copy_is_rejected_but_inspectable(tmp_path, quote):
     assert rejected.value.preview == failed_preview_path(source)
     assert rejected.value.preview.is_file()
     assert not (tmp_path / "for_storage").exists()
-
-
-def test_p800_camera_guidance_is_selective():
-    from p800 import game_reference
-    guide = (machine_root() / "P800.md").read_text()
-    for request in ("first-person corridor", "scrolling hills", "3D race", "camera turns"):
-        assert "framebuffer persists" in game_reference(guide, request)
-    assert "framebuffer persists" not in game_reference(guide, "match the cards")
 
 
 def test_repeated_scenery_panels_warn_without_changing_the_atlas(tmp_path):
@@ -851,13 +1851,13 @@ def test_start_action_precedes_its_own_outcome_and_preserves_later_prerequisites
     plan = """<probes>[
       {"name":"screen","expr":"p800.canvas"},
       {"name":"start","controls":["Enter",4],"before":"state.phase",
-       "wait_until":"state.phase === 'race'","expr":"state.phase === 'race'"},
+       "wait_until":"state.phase === 'race'","expr":"state.phase === 'race' && state.speed === 0"},
       {"name":"accelerate","controls":["ArrowUp",10],"before":"state.speed",
        "wait_until":"state.phase === 'race'","expr":"state.speed > before"}
     ]</probes>"""
     _, start, accelerate = plan_probes(GameAgent, plan)
-    assert start["wait_after_input"] == start["expr"] and "wait_until" not in start
-    assert accelerate["wait_until"] == start["expr"]
+    assert start["wait_after_input"] == "state.phase === 'race'" and "wait_until" not in start
+    assert accelerate["wait_until"] == start["wait_after_input"]
     events = []
 
     class Keys:
@@ -877,7 +1877,7 @@ def test_start_action_precedes_its_own_outcome_and_preserves_later_prerequisites
                 return True
 
         async def wait_for_function(self, expr):
-            assert expr == start["expr"]
+            assert expr == start["wait_after_input"]
             events.append("wait")
 
     assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), start))
@@ -904,14 +1904,14 @@ def test_p800_render_prompt_and_alpha_survive_cache_and_packing(tmp_path):
             return str(path)
 
     specs = [
-        dict(name="pilot_idle", prompt="gold pilot, standing idle, transparent background"),
+        dict(name="pilot_idle", prompt="pixel art gold pilot, standing idle, transparent background"),
         dict(name="pilot_run", prompt="running left, white background", from_image="pilot_idle"),
         dict(name="bg_sky", prompt="cloudy sky"),
         dict(name="floor", prompt="seamless sand texture"),
     ]
     for spec in specs:
         spec["size"] = (32, 32)
-        describe_asset(spec, "pixel art", surface=spec["name"] == "floor")
+        describe_asset(spec, "bright ladders and brick scenery", surface=spec["name"] == "floor")
     for n in range(2):
         folder = tmp_path / str(n)
         poses = generate_assets(specs, folder, image_generator=Flux2KleinMfluxGenerator(),
@@ -932,6 +1932,7 @@ def test_p800_render_prompt_and_alpha_survive_cache_and_packing(tmp_path):
         if "pilot" in call:
             assert call.count("background") == call.count("pixel art") == 1
             assert "transparent" not in call
+            assert "ladders" not in call and "brick" not in call
         else:
             assert "background" not in call
     run = next(call for call in calls if "running" in call)

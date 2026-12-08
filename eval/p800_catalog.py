@@ -22,9 +22,9 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from agent import GameAgent
 from assets import jmr_title_stem
-from backend import BackendInfo, make_backend, running_mlx_cluster_models
+from backend import BackendInfo, make_backend, mlx_server_api_model_id
 import p800
-from p800_library import new_run, work_readme
+from p800_library import new_run, read_case_events, work_readme
 from prompt_library import effective_prompt, get_prompt, load_prompt_library
 
 
@@ -40,27 +40,36 @@ def select_games(numbers):
     return rows
 
 
-def write_report(folder):
+def write_report(folder, requested=(), *, progress=False):
     """Summarize observed events, including failures before the first preview."""
     lines = []
     totals = Counter()
+    recorded = set()
     for log in sorted(folder.glob("*/events.jsonl")):
         case = log.parent
-        events = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        events = read_case_events(log)
         if not events:
             continue
+        recorded.add(case.name)
         last = next((e for e in reversed(events) if e["kind"] != "storage_package"), events[-1])
         tests = [e for e in events if e["kind"] == "test"]
         report = (tests[-1].get("data") or {}) if tests else {}
         notes = [e["text"] for e in events if e["kind"] == "player_feedback"]
         storage = next((e for e in reversed(events) if e["kind"] == "storage_package"), None)
-        opened = any(case.glob("*.p800.html"))
+        chrome_verified = any(
+            review.get("browser_ready") or review.get("preview") == "ready"
+            for event in tests
+            if (review := (event.get("data") or {}).get("p800_review"))
+        )
         if storage is not None and storage.get("data", {}).get("ready"):
             status = "Ready for storage"
         elif storage is not None:
             status = "Held by harness"
         elif last["kind"] == "done":
-            status = "Completed with warnings" if report.get("soft_warnings") else "Completed cleanly"
+            if report.get("p800_review", {}).get("board_diagnostic"):
+                status = "Held by harness"
+            else:
+                status = "Completed with warnings" if report.get("soft_warnings") else "Completed cleanly"
         elif last["kind"] in ("exception", "error"):
             status = "Stopped on error"
         elif (case / "review.json").exists():
@@ -68,8 +77,8 @@ def write_report(folder):
         else:
             status = "In progress"
         totals[status] += 1
-        if opened:
-            totals["Opened in Chrome"] += 1
+        if chrome_verified:
+            totals["Chrome startup verified"] += 1
         counts = []
         for field, name in (("player-checks.json", "Plan replay"), ("independent-checks.json", "Player replay")):
             data = case / field
@@ -81,7 +90,11 @@ def write_report(folder):
             traces = sorted((case / "traces").glob("*.jsonl"))
             if traces:
                 counts.append(f"[Trace]({case.name}/traces/{traces[-1].name})")
+        if "inputs_replayed" in (review := report.get("p800_review", {})):
+            counts.insert(0, f"Chrome controls {review['inputs_passed']}/{review['inputs_replayed']}")
         detail = last["text"] if last["kind"] in ("error", "exception") else " ".join(report.get("soft_warnings", []))
+        if board_diagnostic := review.get("board_diagnostic"):
+            detail = " ".join(part for part in (board_diagnostic, detail) if part)
         player_observation = case / "player-observation.json"
         if player_observation.is_file():
             observed = json.loads(player_observation.read_text())
@@ -89,23 +102,32 @@ def write_report(folder):
             if observed.get("errors"):
                 detail += " Player observed: " + observed.get("status", observed["errors"][0])
         detail = detail.replace("|", r"\|").replace("\n", " ").strip()
-        lines.append(f"| [{case.name}]({case.name}/events.jsonl) | {status} | {'Yes' if opened else '—'} | "
+        lines.append(f"| [{case.name}]({case.name}/events.jsonl) | {status} | {'Yes' if chrome_verified else '—'} | "
                      f"{', '.join(counts)} | {len(notes)} | {detail} |")
-    summary = ["# P800 catalog review", "", f"{len(lines)} recorded cases. " +
+    for row in requested:
+        name = f"{row['n']:02d}-{row['name']}"
+        if name not in recorded:
+            totals["Not started"] += 1
+            lines.append(f"| {name} | Not started | — | | 0 | |")
+    summary = ["# P800 catalog review", "", f"{len(recorded)} recorded cases. " +
                ". ".join(f"{k} {v}" for k,v in sorted(totals.items())) + ".",
-               "", "Chrome records whether any revision opened. A completed run may still have player observations. "
+               "", "Chrome records whether any revision passed startup in the browser. A completed run may still have player observations. "
                "The replay fractions count successful checks in the linked evidence for that revision.", "",
                "| Catalog case and log | Last state | Chrome | Evidence | Player notes | Last warning or error |",
                "|---|---|---|---|---:|---|", *lines]
-    output = folder / "harness-review.md"
-    output.write_text("\n".join(summary) + "\n")
+    output = folder / ("harness-progress.md" if progress else "harness-review.md")
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as pending:
+        pending.write("\n".join(summary) + "\n")
+    Path(pending.name).replace(output)
     return output
 
 
 def stage_storage_package(case, destination, report):
     """Expose only a finished board package with passing harness checks."""
     export = case / "for_storage"
-    if not report.get("ok") or report.get("soft_warnings") or not any(export.glob("*.HTML")):
+    review = report.get("p800_review", {})
+    if (not report.get("ok") or report.get("soft_warnings") or review.get("board") != "passed"
+            or not review.get("exported") or not any(export.glob("*.HTML"))):
         return False
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         package = Path(scratch) / "package"
@@ -116,7 +138,55 @@ def stage_storage_package(case, destination, report):
     return True
 
 
-async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready):
+def held_revision(root, folder_name, goal, stem):
+    """Find a saved revision for a new check of its unchanged brief."""
+    batches = [root, *sorted(root.glob("batch-*"), reverse=True)]
+    for batch in batches:
+        case = batch / folder_name
+        log = case / "events.jsonl"
+        request = case / "request.txt"
+        if not (log.is_file() and request.is_file()):
+            continue
+        if request.read_text() != goal:
+            continue
+        events = read_case_events(log)
+        if not events or events[-1]["kind"] not in {"done", "error", "exception", "storage_package"}:
+            continue
+        plans, candidates = [], []
+        snapshots = 0
+        for event in events:
+            kind = event["kind"]
+            if kind == "plan":
+                plans.append(event["text"])
+            elif kind == "code":
+                snapshots += 1
+            elif kind == "test" and snapshots and plans:
+                report = event.get("data") or {}
+                review = report.get("p800_review", {})
+                board_score = {"passed": 2, "inconclusive": 1}.get(review.get("board"), 0)
+                playable = not report.get("errors") and (review.get("board_diagnostic") or (report.get("ok") and board_score))
+                if (playable and review.get("browser_ready")
+                        and not any(note.startswith("Visual check:") for note in report.get("soft_warnings", []))):
+                    frames = [Path(frame["path"]) for frame in review.get("frames", [])[-2:]]
+                    try:
+                        blank = len(frames) == 2 and all(frame.is_file() and p800.blank_playfield(frame.read_bytes())
+                                                         for frame in frames)
+                    except OSError:
+                        continue
+                    if blank:
+                        continue
+                    paths = list(case.glob(f"snapshots/*/iter_{snapshots:02d}.html"))
+                    if len(paths) == 1:
+                        candidates.append((board_score, review.get("inputs_passed", 0),
+                                           snapshots, paths[0], plans[-1]))
+        if candidates:
+            _, _, _, source, plan = max(candidates, key=lambda row: row[:3])
+            return source, case / (stem + ".html"), plan
+    return None
+
+
+async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready,
+                max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None):
     async with active:
         row = get_prompt(row["n"])
         folder = output / f"{row['n']:02d}-{row['name']}"
@@ -124,18 +194,29 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
         stem = jmr_title_stem(row["name"])
         goal = effective_prompt(row, p800_mode=True)
         (folder / "request.txt").write_text(goal)
-        agent = GameAgent(backend=make_backend(info), out_path=folder / (stem + ".html"))
+        resume = prepared or next(
+            (seed for prior in resume_from if (seed := held_revision(prior, folder.name, goal, stem))), None
+        )
+        agent = GameAgent(backend=make_backend(info), out_path=folder / (stem + ".html"),
+                          max_iters=max_iters, seed_file=resume[0] if resume else None)
+        if resume:
+            _, agent._p800_seed_assets, agent._p800_resume_plan = resume
         destination = games_dir / row["name"]
         if not storage_ready:
             agent._p800_public_folder = destination
             destination.mkdir(exist_ok=True, parents=True)
             work_readme(folder, destination)
         agent._p800_mode = True
+        agent._p800_board_capabilities = board_capabilities
         agent.set_step_mode(not auto_finish)
         with (folder / "events.jsonl").open("a", buffering=1) as events:
             def record(kind, text, data=None):
                 events.write(json.dumps(dict(kind=kind, text=text, data=data), default=str) + "\n")
             try:
+                if resume and resume[0]:
+                    record("info", "Rechecking the saved revision.", {"seed": str(resume[0])})
+                elif resume:
+                    record("info", "Reusing the model’s saved controls and art request.")
                 async for event in agent.run_with_restarts(goal):
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
@@ -146,7 +227,9 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     if event.kind != "await_user":
                         continue
                     report = agent._last_test_report
-                    if auto_finish or not report.get("ok") or (accept_passing and not report["soft_warnings"]):
+                    review = report.get("p800_review", {})
+                    accepted = report.get("ok") and review.get("exported") and not report["soft_warnings"]
+                    if auto_finish or not review.get("browser_ready") or (accept_passing and accepted):
                         agent.signal_step_continue()
                         continue
                     review = folder / "review.json"
@@ -170,14 +253,18 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                 record("exception", repr(error))
 
 
+def live_backend(endpoint, model=None):
+    """Use the served identifier for the selected model on the running endpoint."""
+    with urlopen(endpoint.rstrip("/") + "/v1/models") as response:
+        models = {item["id"]: item for item in json.load(response)["data"]}
+    selected = mlx_server_api_model_id(model, endpoint) if model else next(iter(models), None)
+    if selected not in models:
+        raise ValueError(f"The selected server did not advertise {selected or 'a model'}.")
+    return BackendInfo("vllm", selected, "running local model server", endpoint, models[selected].get("max_model_len"))
+
+
 async def run(args):
-    with urlopen(args.endpoint.rstrip("/") + "/v1/models") as response:
-        model = json.load(response)["data"][0]
-    info = next(
-        (cluster for cluster in running_mlx_cluster_models()
-         if cluster.endpoint == args.endpoint.rstrip("/")),
-        BackendInfo("vllm", model["id"], "local model server", args.endpoint, model.get("max_model_len")),
-    )
+    info = live_backend(args.endpoint, args.model)
     args.output.mkdir(exist_ok=True, parents=True)
     delivery = ("Ready-to-drag FPGA packages appear directly in the games folder. "
                 if args.storage_ready else "Open the games folder for the Chrome files and FPGA packages. ")
@@ -200,7 +287,9 @@ async def run(args):
 
     p800.generate_assets = generate_on_device
     try:
-        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir, args.auto_finish, args.storage_ready)
+        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir,
+                                    args.auto_finish, args.storage_ready, args.max_iters,
+                                    args.resume_from, args.board_capabilities)
                                for row in select_games(args.games)))
     finally:
         p800.generate_assets = generate
@@ -215,11 +304,17 @@ if __name__ == "__main__":
     parser.add_argument("--storage-ready", action="store_true",
                         help="Place only passing board packages directly in --games-dir, one folder per title.")
     parser.add_argument("--parallel", type=int)
+    parser.add_argument("--max-iters", type=int, help="Build attempts per game for a controlled comparison.")
+    parser.add_argument("--resume-from", type=Path, action="append", default=[],
+                        help="Recheck a playable revision from a previous P800 batch before repairing it.")
+    parser.add_argument("--board-manifest", type=Path,
+                        help="Check the linked game against this installed KU5P release's capabilities.json.")
     parser.add_argument("--report", action="store_true", help="Summarize an existing run without starting the local model.")
     parser.add_argument("--batch-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--accept-passing", action="store_true",
                         help="Finish clean builds automatically and pause for playable warnings.")
     parser.add_argument("--endpoint", default="http://127.0.0.1:8014")
+    parser.add_argument("--model", help="Use this model's advertised ID or configured two-Mac name.")
     parser.add_argument("games", nargs="*", type=int)
     args = parser.parse_args()
     if args.report and not args.output:
@@ -227,10 +322,24 @@ if __name__ == "__main__":
     if args.report:
         if not args.output.is_dir():
             parser.error("Choose an existing catalog run for --report.")
-        print(write_report(args.output))
+        print(write_report(args.output, select_games(args.games) if args.games else (),
+                           progress=not (args.output / "harness-review.md").is_file()))
         sys.exit(0)
     if args.parallel is None or args.parallel < 1:
         parser.error("--parallel must be positive")
+    if args.max_iters is not None and args.max_iters < 1:
+        parser.error("--max-iters must be positive")
+    if any(not prior.is_dir() for prior in args.resume_from):
+        parser.error("--resume-from must be an existing batch directory.")
+    args.board_capabilities = None
+    if args.board_manifest:
+        try:
+            args.board_capabilities = json.loads(args.board_manifest.read_text())
+            names = args.board_capabilities["limits"]["names"]
+            if type(names) is not int or names < 1:
+                raise ValueError("Native name capacity must be a positive integer.")
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            parser.error(f"Invalid KU5P board manifest: {error}")
     if args.output is None:
         args.output = new_run(args.games_dir, "catalog")
     if args.batch_worker:
@@ -239,18 +348,30 @@ if __name__ == "__main__":
         if args.output.exists() and any(p.name not in {"runner.log", "README.md"} for p in args.output.iterdir()):
             args.output = Path(tempfile.mkdtemp(prefix="run-", dir=args.output))
         try:
-            requested = [row["n"] for row in select_games(args.games)]
+            rows = select_games(args.games)
+            requested = [row["n"] for row in rows]
         except ValueError as error:
             parser.error(str(error))
-        for start in range(0, len(requested), args.parallel):
-            command = [sys.executable, str(Path(__file__).resolve()), "--batch-worker",
-                       "--output", str(args.output.resolve()), "--endpoint", args.endpoint,
-                       "--parallel", str(args.parallel), "--games-dir", str(args.games_dir.resolve())]
-            if args.storage_ready:
-                command.append("--storage-ready")
-            if args.auto_finish:
-                command.append("--auto-finish")
-            if args.accept_passing:
-                command.append("--accept-passing")
-            subprocess.run(command + [str(n) for n in requested[start:start+args.parallel]], check=True)
-        print(write_report(args.output), flush=True)
+        command = [sys.executable, str(Path(__file__).resolve()), "--batch-worker",
+                   "--output", str(args.output.resolve()), "--endpoint", args.endpoint,
+                   "--parallel", str(args.parallel), "--games-dir", str(args.games_dir.resolve())]
+        if args.storage_ready:
+            command.append("--storage-ready")
+        if args.model:
+            command.extend(("--model", args.model))
+        if args.auto_finish:
+            command.append("--auto-finish")
+        if args.accept_passing:
+            command.append("--accept-passing")
+        if args.max_iters is not None:
+            command.extend(("--max-iters", str(args.max_iters)))
+        for prior in args.resume_from:
+            command.extend(("--resume-from", str(prior.resolve())))
+        if args.board_manifest:
+            command.extend(("--board-manifest", str(args.board_manifest.resolve())))
+        try:
+            for start in range(0, len(requested), args.parallel):
+                subprocess.run(command + [str(n) for n in requested[start:start+args.parallel]], check=True)
+        finally:
+            args.output.mkdir(parents=True, exist_ok=True)
+            print(write_report(args.output, rows), flush=True)

@@ -596,8 +596,20 @@ class ProbeHandlingMixin:
         # Strip a fenced ```json``` if present.
         body = re.sub(r"^```(?:json|JSON)?\s*\n", "", body)
         body = re.sub(r"\n?```$", "", body).strip()
+
+        def probe_object(pairs):
+            parsed = dict(pairs)
+            if "before" in parsed or "expr" not in parsed:
+                return parsed
+            expressions = [value for key, value in pairs if key == "expr"]
+            if (len(expressions) == 2 and all(isinstance(value, str) for value in expressions)
+                    and re.search(r"(?<![\w$.])before\b", expressions[1])
+                    and not re.search(r"(?<![\w$.])before\b", expressions[0])):
+                parsed["before"] = expressions[0]
+            return parsed
+
         try:
-            obj = json.loads(body)
+            obj = json.loads(body, object_pairs_hook=probe_object if include_controls else None)
         except Exception:
             return []
         out: list[dict] = []
@@ -609,45 +621,206 @@ class ProbeHandlingMixin:
                         "expr": str(item["expr"]),
                     })
                     if include_controls:
-                        out[-1]["expr"] = str(item["expr"])
-                        if isinstance(item.get("before"), str):
-                            out[-1]["before"] = item["before"]
+                        malformed = []
+                        if "input" in item and not isinstance(item["input"], dict):
+                            malformed.append("input")
+                        if isinstance(action := item.get("input"), dict):
+                            fields = ("controls", "inputs", "key", "frames", "click", "drag", "type_from",
+                                      "wait_until", "wait_after_input", "wait_frames")
+                            malformed.extend(sorted(action.keys() - set(fields) - {"keys", "expr"}))
+                            if "frames" in action and not {"keys", "key", "controls", "inputs", "click", "drag",
+                                                           "type_from"} & action.keys():
+                                malformed.append("frames without an action")
+                            if "keys" in action and not {"controls", "inputs", "key"} & (action.keys() | item.keys()):
+                                controls = {"keys": action["keys"], "frames": action.get("frames", 1)}
+                                action = {**action, "controls": controls}
+                            item = {**{field: action[field] for field in fields if field in action}, **item}
+                        if isinstance(action := item.get("control"), dict):
+                            fields = ("key", "frames", "click", "drag", "wait_frames")
+                            if "key" in action and action["key"] is None and "frames" in action:
+                                action = {**action, "wait_frames": action["frames"]}
+                            item = {**{field: action[field] for field in fields if field in action}, **item}
+                        if not any(field in item for field in ("controls", "inputs", "key", "click", "drag", "type_from")):
+                            expression = out[-1]["expr"].strip()
+                            key_step = r"""\{\s*key:\s*(?P<quote>['"])(?P<key>[^'"\\\r\n]+)(?P=quote),\s*frames:\s*(?P<frames>[1-9]\d{0,5})\s*\}"""
+                            control = re.fullmatch(r"\(controls:\s*" + key_step + r"\),\s*(?P<result>.+)", expression, re.S)
+                            if control is None:
+                                control = re.fullmatch(r"\(controls:\s*\[\s*" + key_step + r"\s*\],\s*(?P<result>.+)\)",
+                                                       expression, re.S)
+                            if control:
+                                item = {**item, "controls": [control["key"], int(control["frames"])]}
+                                out[-1]["expr"] = control["result"]
+                            elif click := re.fullmatch(r"\(click:\s*\{\s*x:\s*(\d+),\s*y:\s*(\d+)\s*\},\s*(.+)\)",
+                                                       expression, re.S):
+                                item = {**item, "click": [int(click[1]), int(click[2])]}
+                                out[-1]["expr"] = click[3]
+                        before = item.get("before")
+                        if isinstance(before, dict) and before and all(
+                            re.fullmatch(r"(?:window\.)?state(?:\.\w+|\[\d+\])+", field)
+                            and re.search(rf"\bbefore\[\s*(['\"]){re.escape(field)}\1\s*\]", out[-1]["expr"])
+                            for field in before
+                        ):
+                            before = "({" + ", ".join(f"{json.dumps(field)}: {field}" for field in before) + "})"
+                        if isinstance(before, str) and before.strip():
+                            out[-1]["before"] = before
                         def screen_point(point):
                             return (isinstance(point, list) and len(point) == 2
                                     and all(type(n) in (int, float) for n in point)
                                     and 0 <= point[0] < 800 and 0 <= point[1] < 600)
-                        if screen_point(item.get("click")):
-                            out[-1]["click"] = item["click"]
+
+                        def point_list(point):
+                            return [point.get("x"), point.get("y")] if isinstance(point, dict) else point
+
+                        key_names = {"left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp",
+                                     "down": "ArrowDown", "space": "Space", "spacebar": "Space", "null": None}
+
+                        def compound_step(step):
+                            if not isinstance(step, dict):
+                                return None
+                            if step.keys() == {"keys"} and isinstance(keys := step["keys"], list):
+                                if keys and all(isinstance(key, str) and key and key.casefold() not in
+                                                ("click", "drag", "null") for key in keys):
+                                    normalized = [key_names.get(key.casefold(), key) for key in keys]
+                                    if len(set(normalized)) == len(normalized):
+                                        return {"keys": normalized}
+                            if step.keys() == {"click"} and screen_point(point := point_list(step["click"])):
+                                return {"click": point}
+                            if step.keys() == {"drag"}:
+                                points = step["drag"]
+                                if isinstance(points, dict):
+                                    points = [point_list(points.get("from")), point_list(points.get("to"))]
+                                if isinstance(points, list) and len(points) == 2 and all(map(screen_point, points)):
+                                    return {"drag": points}
+                            return None
+
+                        click = point_list(item.get("click"))
+                        if screen_point(click):
+                            out[-1]["click"] = click
                         drag = item.get("drag")
                         if isinstance(drag, list) and len(drag) == 2 and all(map(screen_point, drag)):
                             out[-1]["drag"] = drag
-                        if isinstance(item.get("wait_until"), str) and item["wait_until"].strip():
-                            out[-1]["wait_until"] = item["wait_until"]
+                        for field in ("wait_until", "wait_after_input"):
+                            if isinstance(item.get(field), str) and item[field].strip():
+                                out[-1][field] = item[field]
                         if type(item.get("wait_frames")) is int and item["wait_frames"] >= 0:
                             out[-1]["wait_frames"] = item["wait_frames"]
+                        elif type(item.get("wait_after_input")) is int and item["wait_after_input"] >= 0:
+                            out[-1]["wait_frames"] = item["wait_after_input"]
                         if isinstance(item.get("type_from"), str) and item["type_from"].strip():
                             out[-1]["type_from"] = item["type_from"]
-                        controls = item.get("controls")
+                        control_field = next((field for field in ("controls", "inputs") if field in item), None)
+                        controls = item.get(control_field)
+                        if control_field is None and item.get("key") is not None:
+                            control_field = "key"
+                            controls = [item["key"], item.get("frames", 1)]
+                        if isinstance(controls, dict) and "frames" in controls:
+                            if "key" in controls:
+                                controls = [controls["key"], controls["frames"]]
+                            elif isinstance(keys := controls.get("keys"), list) and len(keys) <= 1:
+                                controls = [next(iter(keys), None), controls["frames"]]
+                            elif "keys" in controls:
+                                controls = [{"keys": controls["keys"]}, controls["frames"]]
+                        elif isinstance(controls, dict) and "key" in controls:
+                            wait = controls.get("wait_frames")
+                            if type(wait) is int and wait >= 0:
+                                out[-1].setdefault("wait_frames", wait)
+                                if controls["key"] is None:
+                                    control_field = None
+                                    controls = None
+                                else:
+                                    controls = [controls["key"], 1]
+                        if isinstance(controls, list) and controls:
+                            if all(isinstance(pair, list) and len(pair) == 2 for pair in controls):
+                                controls = [part for pair in controls for part in pair]
+                            elif all(isinstance(step, dict) and "key" in step and "frames" in step
+                                     for step in controls):
+                                controls = [part for step in controls for part in (step["key"], step["frames"])]
+                            elif all(isinstance(step, dict) for step in controls):
+                                steps = []
+                                for step in controls:
+                                    if pointer := compound_step(step):
+                                        steps.extend((pointer, 1))
+                                    elif step.keys() == {"keys", "frames"}:
+                                        steps.extend(({"keys": step["keys"]}, step["frames"]))
+                                    elif step.keys() == {"wait_frames"}:
+                                        steps.extend((None, step["wait_frames"]))
+                                    elif step.keys() == {"key", "frames"}:
+                                        steps.extend((step["key"], step["frames"]))
+                                    else:
+                                        break
+                                else:
+                                    controls = steps
                         # Local planners also put pointer coordinates in the action list.
                         if isinstance(controls, list) and controls[:1] == ["click"]:
                             point = controls[1] if len(controls) == 2 else controls[1:]
+                        elif (isinstance(controls, list) and len(controls) == 2
+                              and isinstance(controls[0], dict) and controls[1] is None):
+                            point = [controls[0].get("x"), controls[0].get("y")]
                         else:
                             point = None
                         if screen_point(point) and "click" not in item and "drag" not in item:
                             out[-1]["click"] = point
-                            item = {k: v for k, v in item.items() if k != "controls"}
+                            control_field = None
                             controls = None
+                        elif (isinstance(controls, list) and len(controls) >= 2
+                              and len(controls) % 2 == 0 and screen_point(controls[0])
+                              and all(key is None for key in controls[2::2])
+                              and all(type(frames) is int and frames >= 1 for frames in controls[1::2])
+                              and "click" not in item and "drag" not in item):
+                            out[-1]["click"] = controls[0]
+                            controls = [None, *controls[1:]]
                         if (isinstance(controls, list) and len(controls) > 2 and type(controls[-1]) is int
                                 and all(isinstance(k, str) and k for k in controls[:-1])):
                             controls = [part for key in controls[:-1] for part in (key, controls[-1])]
+                        if isinstance(controls, list) and (not controls or (
+                            controls[0] in ("click", "drag") and controls[0] in out[-1]
+                            and all(value is None for value in controls[1:])
+                        )):
+                            control_field, controls = None, None
+                        if isinstance(controls, list) and any(value is None for value in controls[1::2]):
+                            # Compact taps in model replies use [key, null, idle frames].
+                            steps = []
+                            index = 0
+                            while index + 1 < len(controls):
+                                action, frames = controls[index:index + 2]
+                                if type(frames) is int:
+                                    steps.extend((action, frames))
+                                    index += 2
+                                elif isinstance(action, str) and action and frames is None:
+                                    if index + 2 < len(controls) and type(controls[index + 2]) is int:
+                                        steps.extend((action, 1, None, controls[index + 2]))
+                                        index += 3
+                                    elif index + 2 == len(controls) and out[-1].get("wait_frames", 0) > 0:
+                                        steps.extend((action, 1))
+                                        index += 2
+                                    else:
+                                        break
+                                else:
+                                    break
+                            if index == len(controls):
+                                controls = steps
+                        if (isinstance(controls, list) and len(controls) % 2 == 0
+                                and all(key is None or isinstance(key, str) or compound_step(key)
+                                        for key in controls[::2])):
+                            controls = controls.copy()
+                            controls[::2] = [key_names.get(key.casefold(), key or None) if isinstance(key, str) else key
+                                             for key in controls[::2]]
                         if (isinstance(controls, list) and controls and len(controls) % 2 == 0
-                                and any(k is not None for k in controls[::2])
-                                and all(k is None or (isinstance(k, str) and k) for k in controls[::2])
+                                and all(k is None or (isinstance(k, str) and k and k.casefold() not in ("click", "drag"))
+                                        or compound_step(k)
+                                        for k in controls[::2])
                                 and all(type(n) is int and n >= 1 for n in controls[1::2])):
+                            controls[::2] = [compound_step(key) if isinstance(key, dict) else key for key in controls[::2]]
                             out[-1]["controls"] = controls
-                        malformed = [k for k in ("click", "drag", "controls") if k in item and k not in out[-1]]
+                        malformed.extend(k for k in ("click", "drag") if k in item and k not in out[-1])
+                        if control_field and "controls" not in out[-1]:
+                            malformed.append(control_field)
                         if malformed:
                             out[-1]["input_error"] = "Invalid " + ", ".join(malformed) + " in the planned player action."
+                        elif before is not None and "before" not in out[-1]:
+                            out[-1]["input_error"] = "The planned starting sample must be a non-empty string."
+                        elif isinstance(item.get("input_error"), str) and item["input_error"].strip():
+                            out[-1]["input_error"] = item["input_error"]
                 elif isinstance(item, str):
                     out.append({"name": f"probe_{i}", "expr": item})
         return out if include_controls else out[:8]

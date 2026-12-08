@@ -2116,7 +2116,7 @@ class CodingBoxApp(App):
             # MULTI-LORA: project/stamp so two LoRA projects are told apart.
             lora_hint = f"  [cyan]+ LoRA {_esc(backend_mod.lora_label(lora_dir.rstrip('/')))}[/cyan]"
         review_hint = ""
-        if self._run_profile == "local_plus_review" and self._profile_review_model:
+        if not self._p800_workflow() and self._run_profile == "local_plus_review" and self._profile_review_model:
             apply_hint = "auto-apply" if self._profile_review_auto_apply else "manual-apply"
             review_hint = (
                 f"\n[bold]Review model:[/bold] {_esc(self._profile_review_model)} "
@@ -2126,7 +2126,7 @@ class CodingBoxApp(App):
         visual_on = getattr(runtime, "_use_vlm_critique", False)
         visual_auto = getattr(runtime, "_vlm_critique_auto", self._vlm_critique_auto)
         architect_on = getattr(runtime, "_use_architect_split", False)
-        if getattr(runtime, "_p800_mode", False) is True:
+        if self._p800_workflow():
             replay = ("WAIT · pause for player feedback" if self._effective_step_mode()
                       else "AUTO · replay controls and repair a failed check")
             roles_line = f"\n[bold]P800 playtest:[/bold] {replay}"
@@ -2179,6 +2179,12 @@ class CodingBoxApp(App):
         }
         return labels.get(self._run_profile, self._run_profile)
 
+    def _p800_workflow(self) -> bool:
+        agent = getattr(self, "agent", None)
+        if agent is not None and not self._session_done:
+            return bool(getattr(agent, "_p800_mode", False))
+        return bool(getattr(self, "_p800_mode", False))
+
     def _effective_step_mode(self) -> bool:
         """UI truth for WAIT mode before and after a GameAgent exists."""
         if self.agent is not None:
@@ -2193,6 +2199,8 @@ class CodingBoxApp(App):
         iter-1 best-of-N fan-out hammered every GPU at once. Multi-slot
         is now strictly opt-in via /model2 /model3 /modelall.
         """
+        if self._p800_workflow():
+            return False
         primary_backend = (self._next_backend or "auto").lower()
         if primary_backend in ("mlx", "vllm", "openai", "anthropic", "claude"):
             return False
@@ -2249,7 +2257,7 @@ class CodingBoxApp(App):
             out += f"[b]Model 3:[/b] {self._session_model3}\n"
         if self._ollama_placement_status:
             out += f"[b]Ollama placement:[/b] {_esc(self._ollama_placement_status)}\n"
-        if self._run_profile == "local_plus_review" and self._profile_review_model:
+        if not self._p800_workflow() and self._run_profile == "local_plus_review" and self._profile_review_model:
             apply_hint = "auto-apply in AUTO mode" if self._profile_review_auto_apply else "manual apply"
             out += (
                 f"[b]Review hook:[/b] {_esc(self._profile_review_model)} "
@@ -2283,7 +2291,7 @@ class CodingBoxApp(App):
         staged_model2 = self._next_model2
         differs_b2 = staged_backend2 is not None and staged_backend2 != cur_backend2
         differs_m2 = staged_model2 is not None and staged_model2 != self._session_model2
-        if differs_b2 or differs_m2:
+        if not self._p800_workflow() and (differs_b2 or differs_m2):
             label_b2 = (staged_backend2 or cur_backend2 or "auto").upper()
             label_m2 = staged_model2 or self._session_model2 or "—"
             role2 = self._next_role2 or self._session_role2 or ""
@@ -2301,7 +2309,7 @@ class CodingBoxApp(App):
         staged_model3 = self._next_model3
         differs_b3 = staged_backend3 is not None and staged_backend3 != cur_backend3
         differs_m3 = staged_model3 is not None and staged_model3 != self._session_model3
-        if differs_b3 or differs_m3:
+        if not self._p800_workflow() and (differs_b3 or differs_m3):
             label_b3 = (staged_backend3 or cur_backend3 or "auto").upper()
             label_m3 = staged_model3 or self._session_model3 or "—"
             role3 = self._next_role3 or self._session_role3 or ""
@@ -3621,6 +3629,14 @@ class CodingBoxApp(App):
         arg = parts[1].strip() if len(parts) > 1 else ""
         # Echo the command so the trace shows what was typed.
         self._log(f"[bold cyan]>[/bold cyan] /{cmd}{(' ' + arg) if arg else ''}")
+        if self._p800_workflow() and cmd in {
+            "model2", "model3", "modelall", "loadall", "architect", "arch", "critic", "codecritic",
+            "code-critic", "review", "allroles", "all-roles", "solo", "vlm-critique", "vlmcritique",
+            "vc", "judge", "watch", "vision", "critique", "playtest", "feedback", "play",
+            "bestof", "best-of-n", "bon", "bestofn",
+        }:
+            self._log_info("P800 uses one model with gameplay checks. Use /mode wait or /mode auto.")
+            return
         try:
             if cmd in ("help", "h", "?"):
                 self._cmd_help(arg)
@@ -3754,6 +3770,16 @@ class CodingBoxApp(App):
         import tui_help as _tui_help
 
         topic = arg.strip().casefold()
+        if self._p800_workflow() and topic in {"", "commands", "mode", "roles", "allroles", "p800", "wait", "batch"}:
+            self._render_help_lines([
+                "[bold cyan]P800[/bold cyan] · one model builds and repairs after Chrome playtests",
+                "[b]/games[/b] choose a brief · [b]/new[/b] start a game · [b]/model[/b] choose the model",
+                "[b]/mode wait[/b] open the build, play it, then Enter or type feedback",
+                "[b]/mode auto[/b] replay the controls and repair a failed check",
+                "[b]/batch 1 2 3[/b] use the same mode for several games · [b]/batch status[/b] check the batch",
+                "[b]/open[/b] play in Chrome · [b]/status[/b] show the current build and checks",
+            ])
+            return
         if not topic:
             self._render_help_lines(_tui_help.quick_start_lines())
             return
@@ -4027,7 +4053,7 @@ class CodingBoxApp(App):
             "[magenta]VLM[/magenta] = can read screenshots (vision-language) · "
             "[dim]text[/dim] = text-only[/dim]"
         )
-        # Track active/staged model configurations across all slots
+        p800 = self._p800_workflow()
         staged_backend_1 = self._next_backend or "ollama"
         staged_backend_2 = self._next_backend2 or "ollama"
         staged_backend_3 = self._next_backend3 or "ollama"
@@ -4078,17 +4104,17 @@ class CodingBoxApp(App):
             active_roles = []
             if is_active_1:
                 active_roles.append("coder")
-            if is_active_2:
+            if is_active_2 and not p800:
                 active_roles.append(f"model2: {self._session_role2 or 'critic'}")
-            if is_active_3:
+            if is_active_3 and not p800:
                 active_roles.append(f"model3: {self._session_role3 or 'architect'}")
 
             staged_roles = []
             if is_staged_1:
                 staged_roles.append("coder")
-            if is_staged_2:
+            if is_staged_2 and not p800:
                 staged_roles.append(f"model2: {self._next_role2 or 'critic'}")
-            if is_staged_3:
+            if is_staged_3 and not p800:
                 staged_roles.append(f"model3: {self._next_role3 or 'architect'}")
 
             mark_active = ""
@@ -4100,6 +4126,9 @@ class CodingBoxApp(App):
             if staged_roles:
                 roles_str = ", ".join(staged_roles)
                 mark_staged = f"  [magenta]← staged ({roles_str})[/magenta]"
+            if p800:
+                mark_active = "  [yellow]← active[/yellow]" if is_active_1 else ""
+                mark_staged = "  [magenta]← staged[/magenta]" if is_staged_1 else ""
 
             # Show MLX entries by short basename when they're disk paths
             if b == "mlx" and "/" in name:
@@ -5196,15 +5225,19 @@ class CodingBoxApp(App):
         await self._new_session(arg)
 
     def _cmd_batch(self, arg: str) -> None:
-        if not getattr(self, "_p800_mode", False):
+        if not self._p800_workflow():
             self._log_info("Enter /png800 first, then /batch.")
             return
         from eval.p800_batch_chat import batch_command
         info = self._session_backend_info
-        endpoint = info.endpoint if info and info.name == "vllm" else backend_mod.vllm_endpoint_url()
+        selected = self._next_model or self._session_model
+        cluster_endpoint = backend_mod.mlx_cluster_endpoint(selected) if selected else None
+        active_endpoint = info.endpoint if info and info.name == "vllm" and (not selected or info.model == selected) else None
+        endpoint = cluster_endpoint or active_endpoint or backend_mod.vllm_endpoint_url()
         try:
             message, folder = batch_command(arg, (Path(__file__).resolve().parent / GAMES_DIR).resolve(), endpoint,
-                                            getattr(self, "_p800_batch_folder", None))
+                                            getattr(self, "_p800_batch_folder", None), wait=self._effective_step_mode(),
+                                            model=selected if cluster_endpoint or active_endpoint else None)
         except (OSError, ValueError) as error:
             self._log_error(_esc(str(error)))
             return
@@ -5363,7 +5396,7 @@ class CodingBoxApp(App):
             return
         import webbrowser
         target = self._out_path
-        if getattr(self, "_p800_mode", False):
+        if getattr(getattr(self, "agent", None) or self, "_p800_mode", False):
             from p800 import failed_preview_path, preview_path
             target = getattr(getattr(self, "agent", None), "_p800_published_preview", None) or preview_path(target)
             if not target.is_file():
@@ -5914,6 +5947,9 @@ class CodingBoxApp(App):
           - anything else → resolved against your local MLX VLMs
         With no argument, uses the active session model IF it's a VLM.
         """
+        if self._p800_workflow():
+            self._cmd_open()
+            return
         # Parse argument forms:
         #   (no arg)       -> active VLM session model
         #   "<N>"          -> /list row number (e.g. /check 17)
@@ -6642,6 +6678,15 @@ class CodingBoxApp(App):
         await self._fresh_start()
 
     def _cmd_status(self) -> None:
+        if self._p800_workflow():
+            mode = "WAIT" if self._effective_step_mode() else "AUTO"
+            model = self._session_model or self._next_model or "—"
+            self._log_info(f"[b]P800 · {mode}[/b] · {_esc(model)} · {_esc(self._phase_label)}")
+            review = (getattr(self.agent, "_last_test_report", None) or {}).get("p800_review", {})
+            if review:
+                board = review.get("board", "not checked").replace("_", " ")
+                self._log_info(f"KU5P {board} · Chrome controls {review.get('inputs_passed', 0)}/{review.get('inputs_replayed', 0)}")
+            return
         # Step-mode shows up here so users can confirm whether the
         # agent will pause between iters or run continuously.
         step_label = "ON" if self._effective_step_mode() else "off"
@@ -6763,6 +6808,13 @@ class CodingBoxApp(App):
           - custom: clear profile and keep manual command control
         """
         raw = (arg or "").strip()
+        if self._p800_workflow():
+            choice = raw.casefold()
+            if choice in {"wait", "local_manual", "auto", "local_auto"}:
+                self._cmd_toggle_wait("on" if choice in {"wait", "local_manual"} else "off")
+            else:
+                self._log_info("P800 uses /mode wait for feedback or /mode auto for automatic repair.")
+            return
         if not raw:
             self._log_info(
                 f"[b]/wait {'on' if self._effective_step_mode() else 'off'}[/b] is active. "
@@ -7234,8 +7286,7 @@ class CodingBoxApp(App):
     def _code_critic_label(self) -> str:
         """Status text for the code critic: what it will do on the NEXT
         iteration and why. Live agent wins (it knows the real backend)."""
-        runtime = self.agent if self.agent is not None else self
-        if getattr(runtime, "_p800_mode", False) is True:
+        if self._p800_workflow():
             return "P800 uses browser playtests"
         if self.agent is not None:
             try:
@@ -7584,7 +7635,7 @@ class CodingBoxApp(App):
         self._session_backend_info2 = None
         self._session_model2 = None
         self._session_role2 = self._next_role2
-        if self._next_backend2 and self._next_model2:
+        if not self._p800_mode and self._next_backend2 and self._next_model2:
             endpoint2 = None
             if self._next_backend2 == "ollama":
                 endpoint2 = backend_mod.ollama_endpoint_url(2)
@@ -7635,7 +7686,7 @@ class CodingBoxApp(App):
         self._session_backend_info3 = None
         self._session_model3 = None
         self._session_role3 = self._next_role3
-        if self._next_backend3 and self._next_model3:
+        if not self._p800_mode and self._next_backend3 and self._next_model3:
             endpoint3 = None
             if self._next_backend3 == "ollama":
                 endpoint3 = backend_mod.ollama_endpoint_url(3)
@@ -7843,6 +7894,7 @@ class CodingBoxApp(App):
             "active_stream_wallclock_cap": False,
         }
 
+        p800_session = self._p800_mode
         self.agent = GameAgent(
             backend=self._session_backend,
             out_path=self._out_path,
@@ -7874,10 +7926,10 @@ class CodingBoxApp(App):
             # when bullets actually retrieved.
             playbook_writeback=True,
             use_prefill=self._use_prefill,
-            use_vlm_critique=self._all_roles_enabled or self._use_vlm_critique,
-            code_critic_mode="on" if self._all_roles_enabled else self._code_critic_mode,
+            use_vlm_critique=not p800_session and (self._all_roles_enabled or self._use_vlm_critique),
+            code_critic_mode="off" if p800_session else ("on" if self._all_roles_enabled else self._code_critic_mode),
             use_double_screenshot=self._use_double_screenshot,
-            use_architect_split=self._use_architect_split,
+            use_architect_split=not p800_session and self._use_architect_split,
             backend2=self._session_backend2,
             model2_role=self._session_role2,
             backend3=self._session_backend3,
@@ -7890,12 +7942,13 @@ class CodingBoxApp(App):
         # GameAgent.__init__'s long kwargs list (every existing test
         # that constructs GameAgent would otherwise need updating).
         # Default on the agent is True; the App's runtime toggle wins.
-        self.agent._use_autonomous_feedback = self._use_autonomous_feedback
-        self.agent._use_feedback_directives = self._use_feedback_directives
-        self.agent._all_roles_enabled = self._all_roles_enabled
-        self.agent._vlm_critique_auto = self._vlm_critique_auto
-        self.agent.set_stuck_bon_enabled(self._stuck_bon_enabled)
-        self.agent._p800_mode = getattr(self, "_p800_mode", False)
+        self.agent._p800_mode = p800_session
+        if not p800_session:
+            self.agent._use_autonomous_feedback = self._use_autonomous_feedback
+            self.agent._use_feedback_directives = self._use_feedback_directives
+            self.agent._all_roles_enabled = self._all_roles_enabled
+            self.agent._vlm_critique_auto = self._vlm_critique_auto
+            self.agent.set_stuck_bon_enabled(self._stuck_bon_enabled)
         # Code critic sidecar: one line so the user knows whether a
         # reviewer is on this session and why (see /critic).
         if not self.agent._p800_mode:
@@ -8360,7 +8413,7 @@ class CodingBoxApp(App):
 
     def _maybe_trigger_profile_review(self, report: dict, blocker_category: str) -> None:
         """Schedule or suggest reviewer checks for local_plus_review."""
-        if self._run_profile != "local_plus_review":
+        if self._p800_workflow() or self._run_profile != "local_plus_review":
             return
         if report.get("ok"):
             return

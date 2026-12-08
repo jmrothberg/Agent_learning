@@ -1,5 +1,6 @@
 """Public KU5P game folders and private working files for the P800 writer."""
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,15 @@ def new_run(games, label):
     history = history_dir(games)
     history.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{label}-{datetime.now():%Y-%m-%d-%H%M%S}-", dir=history))
+
+
+def read_case_events(path):
+    """Read committed log lines while a batch worker may still be appending."""
+    events = []
+    for line in path.read_text().splitlines(keepends=True):
+        if line.strip() and line.endswith("\n"):
+            events.append(json.loads(line))
+    return events
 
 
 def new_game(games, goal, catalog_name=None):
@@ -52,8 +62,8 @@ def work_readme(work, folder):
     link = os.path.relpath(folder, work)
     (work / "README.md").write_text(
         f"# {folder.name.replace('-', ' ').title()} build files\n\n"
-        f"[Open the game folder]({link}/) for the KU5P files. "
-        f"[Open the Chrome version]({link}.p800.html) after it has been built.\n\n"
+        f"[Open the game folder]({link}/) for the accepted KU5P files. "
+        f"[Play the accepted version in Chrome]({link}.p800.html).\n\n"
         "This directory holds the generator’s source HTML, PNG sheets and working files. "
         "In batch runs, request.txt contains the brief and events.jsonl records what happened.\n"
     )

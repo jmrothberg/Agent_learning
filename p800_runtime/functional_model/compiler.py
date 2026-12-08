@@ -904,7 +904,8 @@ class Compiler:
         if any(p in cur for p in params):
             return False
         outer = self._frame_info[-1].get("outer") if self._frame_info else None
-        if outer and any(p in outer for p in params):
+        # A spill plan reserves all inner slots, including later declarations.
+        if outer and params:
             return False
         if len(cur) + len(params) > 16:
             return False
@@ -1259,8 +1260,9 @@ class Compiler:
                 t = self.tokens[self.i - 1]
             line = int(t[2]) if t is not None else 0
             fn = self._fn_compiling or "<anonymous>"
+            bindings = "local names" if any(key in self._frame_info[-1] for key in ("key", "outer")) else "parameters"
             raise CompileError(
-                f"{fn}(): {len(cur) + 1} parameters (name {name!r}) — "
+                f"{fn}(): {len(cur) + 1} {bindings} (name {name!r}) — "
                 f"over the 16-slot call scope (RTL ENV_SLOTS).",
                 line,
             )
@@ -2559,6 +2561,8 @@ class Compiler:
                 if cname in self.functions:
                     entry, _params = self.functions[cname]
                     self.classes[cname] = {"ctor": entry, "methods": {}}
+                elif cname == "Float32Array" and cname not in self._hoisted_fn_names:
+                    raise CompileError("Unsupported constructor in game logic: new Float32Array", ln2)
                 else:
                     self.classes[cname] = {"ctor": None, "methods": {}}
             self._emit(Op.NEW_OBJ, self._name(cname), argc)
@@ -2833,6 +2837,8 @@ class Compiler:
                         self._ternary()
                         self._emit(Op.SET_PROP, self._name(key))
                         self._emit(Op.POP)
+                    elif kt[0] == "NUM":
+                        raise CompileError("Numeric object keys are unsupported in this script", kt[2])
                     else:
                         raise CompileError("EXPECTED OBJECT KEY", kt[2])
                     if not self._match(","):

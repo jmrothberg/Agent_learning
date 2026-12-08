@@ -298,6 +298,8 @@ def test_parse_size_variants():
     assert _parse_size("128") == (128, 128)
     assert _parse_size("64x96") == (64, 96)
     assert _parse_size("32X32") == (32, 32)
+    assert _parse_size([384, 256]) == (384, 256)
+    assert _parse_size([1920, 0]) == (1024, 1)
 
 
 def test_parse_size_clamps():

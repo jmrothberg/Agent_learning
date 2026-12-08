@@ -72,8 +72,8 @@ def compile_linked(source):
     protected=set(c._hoisted_fn_names) | {name for name in c.names if name.startswith("_tb")}
     protected|={c.names[ins[1]] for ins in c.code if ins[0]==Op.CALL_NATIVE}
     probe=Compiler(source);probe._prescan_function_names()
-    if protected & probe._hoisted_fn_names:
-        raise ValueError('Application redefines a Toolbox function')
+    if conflicts := protected & probe._hoisted_fn_names:
+        raise ValueError('Application redefines resident Toolbox functions: ' + ', '.join(sorted(conflicts)))
     c.tokens=_isolate_iife_modules(_tokenize(source));c.i=0;c.optimize=True
     c._require_concat_helper=True
     chunk = mark_linked(c.compile(), c)

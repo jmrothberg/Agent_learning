@@ -4343,6 +4343,10 @@ class JsHwVm:
     def load_path(self, path: Path) -> None:
         self.load_blob(Path(path).read_bytes())
 
+    @property
+    def native_names_used(self) -> int | None:
+        return len(self._value_strings) if self._value64_active else None
+
     def set_key_bits(self, bits: int) -> None:
         self._m.set_key_bits(bits)
 

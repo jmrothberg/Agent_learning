@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from functional_model.jsb_format import ProgramImage, build_artx
 from functional_model.compiler import CompileError, _tokenize
-from hardware_model.js_vm import JsHwVm
+from hardware_model.js_vm import JsHwVm, _NATIVE_NAME_BY_ID
 from tools.check_port import check
 from tools.make_sd_image import audio_files_in_html
 from functional_model.canvas_source import extended_canvas
@@ -25,6 +25,7 @@ from tools.compile_js import (
     encode_html_chunk,
     lower_game_logic,
     _build_title_palette,
+    _extract_data_uri_sprites,
     _harvest_source_colors,
     _quantize_sprites,
 )
@@ -40,9 +41,47 @@ class CanvasSize(HTMLParser):
             self.sizes += ((values.get("width"), values.get("height")),)
 
 
-def check_browser_services(code):
+def check_session_setup(tokens, words, expected_card):
+    diagnostics = []
+    registrations = [i for i in range(len(words) - 2)
+                     if words[i:i+2] == ["tbSessionProgram", "("]]
+    if expected_card and len(registrations) == 1:
+        name = registrations[0] + 2
+        if words[name] == "{":
+            diagnostics.append(f"Game script line {tokens[name][2]}: Game → Restart needs the card filename "
+                               f"{expected_card} as text in tbSessionProgram.")
+        if tokens[name][0] in ("STR", "STR2") and words[name+1:name+2] == [")"]:
+            filename = words[name][1:-1]
+            if filename.upper() != expected_card:
+                diagnostics.append(f"Game script line {tokens[name][2]}: Game → Restart opens {filename}. "
+                                   f"The exported game is {expected_card}. Register that exact filename.")
+    session_properties = [(words[i + 4], words[i + 6], tokens[i][2]) for i in range(len(words) - 7)
+                          if words[i:i + 2] == ["tbSessionProperty", "("] and words[i + 3] == ","
+                          and words[i + 5] == "," and words[i + 7] == ")"]
+    if expected_card and not any(field == "0" and value == "8" for field, value, _ in session_properties):
+        for field, value, line in session_properties:
+            if (field, value) in (("1", "8"), ("0", "0"), ("8", "8")) or (
+                field == "0" and value.startswith(('"', "'"))
+            ):
+                diagnostics.append(f"Game script line {line}: P800 needs role 8 in session property 0 before drawing. "
+                                   "Set viewport 0 in property 1 and the About text in property 2.")
+                break
+    for i, (_, _, line) in enumerate(tokens):
+        if words[i:i+3] == ["tbSessionFrame", "(", ")"]:
+            diagnostics.append(f"Game script line {line}: tbSessionFrame needs the function to run on the next frame.")
+        if (words[i:i+2] == ["tbSessionProperty", "("]
+                and words[i+2:i+4] in (["0", ","], ["1", ","], ["2", ","])):
+            diagnostics.append(f"Game script line {line}: The session property received a property number "
+                               "in place of the canvas drawing context.")
+    if diagnostics:
+        raise ValueError("\n".join(diagnostics))
+
+
+def check_browser_services(code, *, expected_card=None):
     # Match actual tokens, so a comment or a string containing an API name is fine.
     tokens = _tokenize(code)
+    words = [token[1] for token in tokens]
+    check_session_setup(tokens, words, expected_card)
     calls = [
         ("window", ".", "fetch", "("),
         ("new", "AudioContext", "("),
@@ -50,7 +89,6 @@ def check_browser_services(code):
         ("new", "Worker", "("),
         ("new", "Promise", "("),
     ]
-    words = [token[1] for token in tokens]
     # Only flag Canvas methods on receivers created by a 2D getContext call.
     contexts = set()
     # The P800 blitter reads sprite handles. A canvas passed as the source
@@ -72,6 +110,15 @@ def check_browser_services(code):
         "createPattern",
     }
     for i, (_, _, line) in enumerate(tokens):
+        if words[i:i+4] == ["Object", ".", "defineProperty", "("]:
+            raise ValueError(f"Game script line {line}: KU5P does not support property descriptors. "
+                             "Expose the live gameplay state as ordinary fields.")
+        if (i + 4 < len(words) and words[i] in contexts and words[i + 1] == "."
+                and words[i + 2] in ("fillStyle", "strokeStyle") and words[i + 3] == "="
+                and tokens[i + 4][0] in ("STR", "STR2")
+                and re.match(r"hsla?\(", words[i + 4][1:], re.I)):
+            raise ValueError(f"Game script line {line}: The KU5P drawing color uses HSL. "
+                             "Use RGB colors for the visible effect.")
         if (words[i] in contexts and words[i + 1:i + 4] == [".", "drawImage", "("]
                 and i + 5 < len(words) and words[i + 4] in canvases and words[i + 5] == ","):
             raise ValueError(
@@ -115,7 +162,7 @@ def prepare_preview(path, stage, expected_sheets=None):
         if name not in siblings:
             raise ValueError(f"Referenced card sound {name} is missing beside the game HTML.")
         copyfile(siblings[name], stage.parent / name)
-    html = lower_game_logic(html)
+    html = lower_game_logic(html, chrome_float32=True)
     code = _game_source(html)
     declared = read_jmr_spr(html)
     if declared is not None and expected_sheets and declared != expected_sheets:
@@ -126,6 +173,28 @@ def prepare_preview(path, stage, expected_sheets=None):
     literal_handles = set(re.findall(r"""["']jmr:spr:(\d+)["']""", code))
     if "jmr:spr:" in code and not literal_handles:
         raise ValueError('Bind each sprite using a quoted literal such as "jmr:spr:0".')
+    if expected_sheets:
+        expected = {name.casefold(): name for name in expected_sheets}
+        tokens = _tokenize(code)
+        filename_sources = set()
+        for dot, field, equals, value in zip(tokens, tokens[1:], tokens[2:], tokens[3:]):
+            if (dot[1], field[1], equals[1]) == (".", "src", "=") and value[0] in ("STR", "STR2"):
+                if filename := expected.get(value[1][1:-1].casefold()):
+                    filename_sources.add(filename)
+        if filename_sources:
+            raise ValueError("The packed sheets need their assigned card handles in the game artwork: "
+                             + ", ".join(sorted(filename_sources)) + ".")
+        if not literal_handles:
+            png_paths = sorted({value[1:-1] for kind, value, *_ in tokens if kind in ("STR", "STR2")
+                                and re.fullmatch(r"[\w./-]{1,96}\.png", value[1:-1], re.I)})
+            detail = ""
+            if png_paths:
+                detail = " The build contains PNG paths " + ", ".join(png_paths[:4])
+                if len(png_paths) > 4:
+                    detail += f" and {len(png_paths) - 4} more"
+                detail += "."
+            raise ValueError("The supplied PNG artwork has no card handles in the game." + detail
+                             + " Use the supplied card sprite addresses and draw their listed crops.")
     if len(names) > 16 or any(not re.fullmatch(r"[\w-]+\.png", n, re.ASCII | re.I) for n in names):
         raise ValueError("Use up to 16 local numbered PNG sheet filenames.")
     # A previously exported game may have only its packed art beside the HTML.
@@ -166,11 +235,80 @@ def prepare_preview(path, stage, expected_sheets=None):
     return html, art
 
 
-def verify_game(stage, html, art, *, full_model_check=False):
+def resident_session_fault(chunk, detail):
+    """Describe native calls and failures in the resident session code."""
+    from tools.toolbox_linker import WORDS
+
+    native = re.search(r"\bnative ID (\d+) argument error", detail)
+    if native and (name := _NATIVE_NAME_BY_ID.get(int(native[1]))):
+        detail = detail.replace(native[0], f"{name} argument error", 1)
+    address = re.search(r"\bat IP (\d+)\b", detail)
+    if not address or not getattr(chunk, "toolbox_resident", False):
+        return detail
+    ip = int(address[1])
+    if ip >= WORDS:
+        return detail
+    _, function = max(
+        ((entry, name) for name, (entry, _) in (chunk.functions or {}).items() if entry <= ip),
+        default=(-1, ""),
+    )
+    if function == "tbSessionProperty" and (limit := re.search(r"array length \d+ > (\d+)", detail)):
+        return (f"The resident About box exceeded its {limit[1]}-entry limit at IP {ip}. "
+                "Use fewer, shorter lines in the About text.")
+    if function == "_tbSessionList" and "CALL_NATIVE requires a string Value" in detail:
+        return (f"The resident input registration received a non-text event name at IP {ip}. "
+                "It takes only the event name followed by its handler.")
+    method = {"tbSessionTransform": ".setTransform", "tbPortPush": ".save"}.get(function)
+    if method and "unsupported CALL_METHOD" in detail and method in detail:
+        return (f"The resident drawing call has no canvas drawing context at IP {ip}. "
+                "Set the game role using the canvas drawing context before rendering.")
+    return detail
+
+
+def exercise_first_input(model, action):
+    """Dispatch one planned player input on the model's public input surface."""
+    keys = [action] if isinstance(action, str) else action.get("keys", []) if isinstance(action, dict) else []
+    if keys:
+        codes = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40,
+                 "Enter": 13, "Shift": 16, "ShiftLeft": 16, "ShiftRight": 16,
+                 "Space": 32, " ": 32, "/": 191}
+        events = []
+        for key in keys:
+            key = key.removeprefix("Key") if re.fullmatch(r"Key[A-Z]", key) else key
+            code = codes.get(key)
+            if re.fullmatch(r"[A-Za-z0-9]", key):
+                code = ord(key.upper())
+            if code is None:
+                return False
+            events.append((code, " " if code == 32 else key))
+        for code, key in events:
+            model.input.key_event(code, key, True)
+        model.frame_tick()
+        if not model.error:
+            for code, key in reversed(events):
+                model.input.key_event(code, key, False)
+            model.frame_tick()
+        return True
+    if isinstance(action, dict) and action.keys() in ({"click"}, {"drag"}):
+        if "click" in action:
+            points = (action["click"], action["click"])
+        else:
+            start, end = action["drag"]
+            points = (start, end, end)
+        for i, (x, y) in enumerate(points):
+            model.input.set_mouse(int(x), int(y), int(i < len(points) - 1))
+            model.frame_tick()
+            if model.error:
+                break
+        return True
+    return False
+
+
+def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
     original = stage.read_bytes()
     if b"jmr-toolbox: resident-v2" not in original[:1024]:
         raise ValueError("Put the resident-v2 Toolbox marker in the first 1024 bytes.")
-    check_browser_services(_game_source(html))
+    check_browser_services(_game_source(html), expected_card=stage.with_suffix(".HTM").name)
     chunk = compile_html_text(original.decode("utf-8"), source_path=stage, artx=art)
     image = ProgramImage(encode_html_chunk(chunk))
     report = check(stage, compiled=(chunk, image))
@@ -186,7 +324,10 @@ def verify_game(stage, html, art, *, full_model_check=False):
     model.load_image(image)
     for _ in range(3):
         model.frame_tick()
+    if not model.error and first_input is not None and exercise_first_input(model, first_input):
+        report["first_input"] = first_input
     fault = model.checkpoint()["error_code"]
+    report["model_native_names"] = model.native_names_used
     report["model_status"] = "passed"
     detail = str(model.error or "").strip()
     if fault and re.search(r"instruction limit [0-9]+ exceeded", detail):
@@ -195,7 +336,9 @@ def verify_game(stage, html, art, *, full_model_check=False):
                                    "watchdog. The compiled image fits. Full verification can continue "
                                    "with --full-model-check.")
     elif fault:
-        raise ValueError(f"Compiled KU5P game fault {fault} during startup or first frames."
+        detail = resident_session_fault(chunk, detail)
+        phase = f"after player input {first_input!r}" if "first_input" in report else "during startup or first frames"
+        raise ValueError(f"Compiled KU5P game fault {fault} {phase}."
                          + (f" {detail}" if detail else ""))
     # Use the compiled title palette even when its sprite bank is empty.
     if "data:image/" in _game_source(html):
@@ -216,6 +359,11 @@ def make_preview(stage, html, art):
     web = ROOT / "web"
     storage = ROOT / "storage"
     name = stage.with_suffix(".HTM").name
+    code = _game_source(html)
+    if art is None:
+        code, images = _extract_data_uri_sprites(code)
+        palette = _build_title_palette(images, _harvest_source_colors(code))
+        art = build_artx(palette, _quantize_sprites(images, palette))
     files = {
         "SYSTEM.SYS": (storage / "SYSTEM.SYS").read_bytes(),
         "FINDER.HTM": (storage / "FINDER.HTML").read_bytes(),
@@ -227,7 +375,7 @@ def make_preview(stage, html, art):
     for wav in stage.parent.glob("*.WAV"):
         files[wav.name] = wav.read_bytes()
     _, sprites, _ = read_artx(art)
-    code = extended_canvas(_game_source(html), sprites=sprites,
+    code = extended_canvas(code, sprites=sprites,
                            explicit=bool(re.search(r"<script\b[^>]*\bdata-ku5p-canvas\b", html, re.I)),
                            linked="jmr-toolbox: resident-v2" in html)
     words = [token[1] for token in _tokenize(code)]
@@ -273,6 +421,7 @@ def main():
                         help="Supply a Chrome preview to the caller when possible, keeping the failing exit code.")
     parser.add_argument("--full-model-check", action="store_true",
                         help="Run the hardware model until the frames finish or you interrupt it.")
+    parser.add_argument("--first-input", type=json.loads, help="First keyboard or pointer action to check in the KU5P model.")
     parser.add_argument(
         "--sheet", action="append", help="Expected generated sheet, in handle order"
     )
@@ -285,13 +434,11 @@ def main():
             stage = Path(tmp) / (args.stem + ".HTML")
             html, art = prepare_preview(args.source, stage, args.sheet)
             try:
-                html, art, report = verify_game(stage, html, art, full_model_check=args.full_model_check)
+                html, art, report = verify_game(stage, html, art,
+                                                full_model_check=args.full_model_check, first_input=args.first_input)
             except (CompileError, ValueError):
                 if args.preview_on_failure:
                     try:
-                        if art is None:
-                            colors = _harvest_source_colors(_game_source(html))
-                            art = build_artx(_build_title_palette([], colors), [])
                         args.preview.write_text(make_preview(stage, html, art))
                     except (CompileError, ValueError, OSError) as preview_error:
                         print(f"Chrome preview unavailable: {preview_error}", file=sys.stderr)
@@ -314,9 +461,12 @@ def main():
         message = exc.message
         if message.startswith("V1 WALL: "):
             feature = message.split()[2]
-            message = f"{feature} is unavailable here. Use the P800 guide's supported operations."
+            if feature == ".shift()":
+                message = "Array shift is available in the versioned game logic script."
+            else:
+                message = f"{feature} is unavailable here. Use the P800 guide's supported operations."
             if "Image is a live object" in exc.message:
-                message += " Draw the loaded sheet using its known cell dimensions."
+                message = f"{feature} is unavailable on KU5P with the installed compiler."
         print(f"KU5P HTML line {exc.line}: {message}", file=sys.stderr)
         return 1
     except (Exception, SystemExit) as exc:

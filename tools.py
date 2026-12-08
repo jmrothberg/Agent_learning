@@ -3133,10 +3133,15 @@ def _jmr_target_errors(html: str, canvas: dict | None, *, png: bool) -> list[str
 
 def native_canvas_runtime_error(html: str) -> str:
     """Reject browser-renderer dependencies before compiling native builds."""
-    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
-    for attrs, body in _SCRIPT_BLOCK_RE.findall(html):
-        if re.search(r"(?:^|\s)src\s*=", attrs, re.I):
-            return "Use inline native Canvas 2D drawing. External scripts are unavailable on /800png."
+    html = re.sub(r"<!--.*?-->", lambda match: "\n" * match[0].count("\n"), html, flags=re.S)
+    scripts = list(_SCRIPT_BLOCK_RE.finditer(html))
+    external_lines = [str(html.count("\n", 0, script.start()) + 1) for script in scripts
+                      if re.search(r"(?:^|\s)src\s*=", script[1], re.I)]
+    if external_lines:
+        return (f"External scripts on HTML lines {', '.join(external_lines)} are unavailable on /800png. "
+                "Put all game logic and native Canvas 2D drawing inside the HTML file.")
+    for script in scripts:
+        body = script[2]
         code = _JS_NOISE_RE.sub(lambda match: match[0] if match.group("string") else " ", body)
         if re.search(r"\b(?:THREE\s*\.|WebGLRenderer\b)", _strip_js_noise(body)) or re.search(
             r"""\bgetContext\s*\(\s*(['"])(?:experimental-)?webgl2?\1""", code, re.I,

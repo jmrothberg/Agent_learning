@@ -10,7 +10,7 @@ Run `./scripts/setup.sh` once. Start each session from the project folder with `
 
 1. Select `/800png` for KU5P or `/media on` for browser games.
 2. Enter `/games` to choose a saved brief or `/new <description>` to start your own.
-3. Use `/open` to play. With `/wait on`, describe what you tried and what happened after each pass. Use `/wait off` for automatic revisions.
+3. Use `/open` to play. In `/mode wait`, try the build and describe what happened. In `/mode auto`, the harness replays the controls and gives the same model one automatic gameplay repair.
 
 ## Open your games
 
@@ -24,13 +24,13 @@ For regular browser games, open the accepted `*.best.html` with its media alongs
 
 The [bundled runtime](p800_runtime/README.md) includes the compiler, hardware model, Toolbox and player. Both platforms can build and preview games without a separate FPGA checkout.
 
-Keep the [game brief](memory/prompt_library.jsonl) focused on gameplay, controls and visuals. The harness adds platform guidance and a relevant example. The compiler handles large grids, fixed-layout records and extra arguments on direct calls. The exporter wraps About text and supports 16 MiB of artwork with the [matching KU5P bitstream and disk](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/tree/main/build).
+Keep the [game brief](memory/prompt_library.jsonl) focused on gameplay, controls and visuals. The harness adds the platform rules, the live state needed for checks, and the art supplied for the build. The compiler handles large grids, fixed-layout records and extra arguments on direct calls. The exporter wraps About text and supports 16 MiB of artwork with the [matching KU5P bitstream and disk](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/tree/main/build).
 
 ## Build several games in one chat
 
-Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the same local vLLM server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
+Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the selected local model server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
 
-Add `--wait` to review each game yourself. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.
+The batch uses the current WAIT or AUTO setting. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.
 
 ## Publish games and the FPGA disk
 

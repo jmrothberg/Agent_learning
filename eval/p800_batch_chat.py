@@ -1,42 +1,47 @@
 """Chat controls for parallel P800 game builds on one local vLLM server."""
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-from p800_library import history_dir, new_run
+from p800_library import history_dir, new_run, read_case_events
 from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
 USAGE = ("Use /games for game numbers. Try /batch 4 9 21, /batch missing, or /batch all. "
-         "Choose concurrency with --parallel N. Add --wait to review games. "
+         "Use /mode wait to review games or /mode auto for automatic repair. "
          "Use /batch status, /batch feedback N <player note>, or /batch accept N.")
 
 
 def batch_status(folder):
     reviews = sorted(p.parent.name for p in folder.glob("*/review.json"))
-    completed = []
+    ready = []
+    held = []
     errors = []
-    for events in sorted(folder.glob("*/events.jsonl")):
-        with events.open() as stream:
-            last = next((line for line in reversed(stream.readlines()) if line.strip()), "")
-        try:
-            kind = json.loads(last)["kind"]
-        except (ValueError, KeyError):
+    for log in sorted(folder.glob("*/events.jsonl")):
+        events = read_case_events(log)
+        if not events:
             continue
-        if kind in ("error", "exception"):
-            errors.append(events.parent.name)
-        elif kind == "done":
-            completed.append(events.parent.name)
+        last = events[-1]
+        name = log.parent.name
+        if last["kind"] in ("error", "exception"):
+            errors.append(name)
+        elif last["kind"] == "storage_package":
+            (ready if last["data"].get("ready") else held).append(name)
+        elif last["kind"] == "done":
+            report = next((event["data"] for event in reversed(events) if event["kind"] == "test"), None) or {}
+            review = report.get("p800_review", {})
+            passed = (report.get("ok") and not report.get("soft_warnings")
+                      and review.get("board") == "passed" and review.get("exported"))
+            (ready if passed else held).append(name)
     status = "Finished" if (folder / "harness-review.md").is_file() else "Running"
     log = folder / "runner.log"
     if status == "Running" and log.is_file():
         lines = log.read_text(errors="replace").splitlines()
         if any(line.startswith("Traceback (most recent call last)") for line in lines):
             status = "Runner reported an error. See " + str(log)
-    lines = [f"{status}. {len(completed)} completed, {len(errors)} failed."]
+    lines = [f"{status}. {len(ready)} ready for storage, {len(held)} held, {len(errors)} failed."]
     if errors:
         lines.append("Failed games: " + ", ".join(errors))
     if reviews:
@@ -44,7 +49,7 @@ def batch_status(folder):
     return "\n".join(lines)
 
 
-def batch_command(arg, games, endpoint, folder=None):
+def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
     words = arg.split()
     if not words:
         return USAGE, folder
@@ -70,8 +75,8 @@ def batch_command(arg, games, endpoint, folder=None):
         return f"Sent your response for {matches[0].parent.name}.", folder
 
     parallel = 3
-    wait = "--wait" in words
-    if wait:
+    if "--wait" in words:
+        wait = True
         words.remove("--wait")
     if "--parallel" in words:
         index = words.index("--parallel")
@@ -100,10 +105,12 @@ def batch_command(arg, games, endpoint, folder=None):
                "--output", str(output), "--games-dir", str(games)]
     if endpoint:
         command.extend(("--endpoint", endpoint))
+    if model:
+        command.extend(("--model", model))
     if not wait:
         command.append("--auto-finish")
     with (output / "runner.log").open("w") as log:
         subprocess.Popen(command + list(map(str, ids)), cwd=ROOT, stdin=subprocess.DEVNULL,
                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    return (f"Started {len(ids)} games, up to {min(parallel, len(ids))} at a time. "
+    return (f"Started {len(ids)} games in {'WAIT' if wait else 'AUTO'}, up to {min(parallel, len(ids))} at a time. "
             f"Check /batch status. Finished games go in {games}."), output

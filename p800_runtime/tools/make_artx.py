@@ -38,6 +38,7 @@ from tools.compile_js import (  # noqa: E402
     _quantize_sprites,
     compile_html_text,
     encode_html_chunk,
+    game_script_blocks,
 )
 
 STORAGE = ROOT / "storage"
@@ -77,14 +78,8 @@ _JMR_SPR_ASSIGN = re.compile(r"window\.JMR_SPR\s*=\s*\[(.*?)\]", re.S)
 
 
 def _game_source(html: str) -> str:
-    """Joined <script> bodies the mint compiles (chrome blocks stripped)."""
-    bodies = []
-    for m in re.finditer(r"<script([^>]*)>(.*?)</script>", html, re.S | re.I):
-        attrs = m.group(1) or ""
-        if re.search(r'data-host\s*=\s*["\']chrome["\']', attrs, re.I):
-            continue
-        bodies.append(m.group(2))
-    return ";\n".join(bodies)
+    """Join the same game scripts the mint compiles."""
+    return ";\n".join(block[2] for block in game_script_blocks(html))
 
 
 def _source_sheets(html: str):

@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-DIRECTIVE = re.compile(r"""^\s*(?:"use ku5p 1"|'use ku5p 1')\s*;""")
+DIRECTIVE = re.compile(r"""^\s*(?:"use ku5p 1"|'use ku5p 1')(?:\s*;|(?=[^\S\r\n]*(?:\r|\n|$)))""")
 PREFIX = "_ku_"
 
 
@@ -34,7 +34,8 @@ def reachable_helpers(application, declarations):
 
 
 class Lowerer:
-    def __init__(self):
+    def __init__(self, *, chrome_float32=False):
+        self.chrome_float32 = chrome_float32
         self.serial = 0
         self.scopes = [{}]
         self.locals = set()
@@ -426,6 +427,11 @@ class Lowerer:
         ):
             args = [self.capture(a, out) for a in n.arguments]
             return "new " + n.callee.name + "(" + ",".join(args) + ")"
+        if (self.chrome_float32 and t == "NewExpression" and n.callee.type == "Identifier"
+                and n.callee.name == "Float32Array" and self.binding("Float32Array")[1] == "unknown"
+                and len(n.arguments) <= 1):
+            size = self.capture(n.arguments[0], out) if n.arguments else "0"
+            return f"new Float32Array({size})"
         if (
             t == "NewExpression"
             and n.callee.type == "Identifier"
@@ -446,6 +452,8 @@ class Lowerer:
             return f"_ku_newSet({args[0] if args else 'undefined'})"
         if t == "CallExpression":
             callee = n.callee
+            if callee.type in ("FunctionExpression", "ArrowFunctionExpression"):
+                self.fail(n, "KU5P versioned logic cannot immediately invoke a function expression.")
             if callee.type == "Identifier":
                 target = self.binding(callee.name)[0]
                 args = [self.capture(a, out) for a in n.arguments]
@@ -494,7 +502,7 @@ class Lowerer:
                 recv = self.capture(callee.object, out)
                 if meth not in ("map", "filter", "some", "every", "findIndex", "find", "flatMap",
                                 "sort", "fill", "has", "add", "play", "pause", "join", "push",
-                                "at", "includes", "pop", "slice", "splice", "shift", "toFixed", "toLocaleString"):
+                                "at", "includes", "pop", "slice", "splice", "shift", "unshift", "toFixed", "toLocaleString"):
                     return self.call_member(recv, json.dumps(meth), n.arguments, out)
                 args = [self.capture(a, out) for a in n.arguments]
                 if (
@@ -523,6 +531,8 @@ class Lowerer:
                     return f"_ku_slice({recv},{start},{end})"
                 if meth == "shift":
                     return f"_ku_shift({recv})"
+                if meth == "unshift":
+                    return f"_ku_unshift({recv},[{','.join(args)}])"
                 if meth in ("play", "pause"):
                     return recv + "." + meth + "()"
                 if meth == "join":
@@ -538,6 +548,8 @@ class Lowerer:
                     return "_ku_" + meth + "(" + ",".join([recv] + args) + ")"
                 self.fail(n, "Method unavailable in KU5P language version 1: " + meth)
         if t == "NewExpression" and n.callee.type == "Identifier":
+            if n.callee.name == "Image":
+                self.fail(n, "Image loading belongs in the ordinary drawing script")
             self.fail(n, "Unsupported constructor in versioned game logic: new " + n.callee.name)
         self.fail(n, "Unsupported KU5P language construct: " + t)
 
@@ -631,7 +643,7 @@ class Lowerer:
                 + ("else{" + self.statement(n.alternate) + "}" if n.alternate else "")
                 + "}"
             )
-        elif t in ("WhileStatement", "ForStatement"):
+        elif t in ("WhileStatement", "DoWhileStatement", "ForStatement"):
             self.scopes.append({})
             self.loop_refs.append(self.identifiers(n, callbacks_only=True))
             if t == "ForStatement" and n.init:
@@ -648,7 +660,7 @@ class Lowerer:
             )
             out.append(clones)
             body = []
-            if n.test:
+            if n.test and t != "DoWhileStatement":
                 cond = self.capture(n.test, body)
                 body.append(f"if(_ku_pending || !{cond})break;")
             self.loops += 1
@@ -657,6 +669,10 @@ class Lowerer:
             body.append("if(_ku_flow===3)_ku_flow=0;")
             if clones:
                 body.append("if(!_ku_pending && !_ku_flow){" + clones + "}")
+            if t == "DoWhileStatement":
+                test = []
+                cond = self.capture(n.test, test)
+                body.append("if(!_ku_pending && !_ku_flow){" + "".join(test) + f"if(_ku_pending || !{cond})break;}}")
             if t == "ForStatement" and n.update:
                 step = []
                 val = self.expr(n.update, step)
@@ -826,18 +842,27 @@ class Lowerer:
         )
 
 
-def lower_source(source):
-    if not DIRECTIVE.match(source):
+def lower_source(source, *, chrome_float32=False):
+    directive = DIRECTIVE.match(source)
+    if not directive:
         from .game_source import lower_game_source
         return lower_game_source(source)
     import esprima
 
-    tree = esprima.parseScript(source, loc=True)
+    try:
+        tree = esprima.parseScript(source, loc=True)
+    except esprima.Error as error:
+        from .compiler import CompileError
+        line = error.lineNumber or 0
+        raise CompileError(error.message.removeprefix(f"Line {line}: "), line) from error
+    if getattr(tree.body[0], "directive", None) != "use ku5p 1":
+        from .compiler import CompileError
+        raise CompileError("The KU5P version directive must be its own statement", tree.body[0].loc.start.line)
     # A numeric script with only declared vars and native arithmetic already
     # has the requested semantics. Preserve its exact instruction stream.
     if numeric_script(tree.toDict()["body"][1:]):
-        return source[DIRECTIVE.match(source).end() :]
-    return Lowerer().lower(tree)
+        return source[directive.end() :]
+    return Lowerer(chrome_float32=chrome_float32).lower(tree)
 
 
 def numeric_script(statements):
@@ -869,7 +894,7 @@ def numeric_script(statements):
         if kind not in allowed:
             return False
         if kind == "Literal":
-            return type(node["value"]) in (int, float)
+            return type(node.get("value")) in (int, float)
         if kind == "VariableDeclaration" and node["kind"] != "var":
             return False
         if kind == "VariableDeclarator":

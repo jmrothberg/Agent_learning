@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -231,18 +232,54 @@ def _stub_sound_calls(src: str) -> str:
     return re.sub(r"\bsound\s*\(", "_stub(", src)
 
 
-def lower_game_logic(html):
+_SCRIPT_BLOCK = re.compile(r'''(<script\b(?:[^>"']|"[^"]*"|'[^']*')*>)(.*?)</script\s*>''', re.I | re.S)
+
+
+class _ScriptTag(HTMLParser):
+    attrs = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.attrs = dict(attrs)
+
+
+def _script_attributes(block):
+    script = _ScriptTag()
+    script.feed(block[1])
+    return script.attrs
+
+
+def game_script_blocks(html):
+    """Yield code for the resident game, excluding HTML data and Chrome-only scripts."""
+    for block in _SCRIPT_BLOCK.finditer(html):
+        attrs = _script_attributes(block)
+        if (attrs.get("data-host") or "").lower() == "chrome":
+            continue
+        kind = (attrs.get("type") or "").split(";", 1)[0].strip().lower()
+        if kind not in ("application/json", "application/ld+json", "text/plain"):
+            yield block
+
+
+def lower_game_logic(html, *, chrome_float32=False):
     """Prepare an explicitly marked versioned module in a mixed Canvas game."""
+    from functional_model.compiler import CompileError
     from functional_model.modern_source import DIRECTIVE, lower_source
 
     def lower(match):
-        body = match[1]
+        attrs = _script_attributes(match)
+        if "data-ku5p-logic" not in attrs or (attrs.get("data-host") or "").lower() == "chrome":
+            return match[0]
+        body = match[2]
         if not DIRECTIVE.match(body):
             raise ValueError('Start data-ku5p-logic with "use ku5p 1";')
-        return '<script type="text/plain">\n' + lower_source(body) + '\n</script>'
+        try:
+            lowered = lower_source(body, chrome_float32=chrome_float32)
+        except CompileError as error:
+            line = html.count("\n", 0, match.start(2)) + error.line if error.line else 0
+            raise CompileError(error.message, line) from error
+        return '<script>\n' + lowered + '\n</script>'
 
-    return re.sub(r'<script\s+data-ku5p-logic\s*>(.*?)</script>', lower, html,
-                  flags=re.I | re.S)
+    return _SCRIPT_BLOCK.sub(lower, html)
 
 
 def _original_error_line(html, error):
@@ -253,9 +290,7 @@ def _original_error_line(html, error):
         return None
     context, offset = anchor
     locations = []
-    for script in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.I | re.S):
-        if re.search(r'data-host\s*=\s*["\']chrome["\']', script[1], re.I):
-            continue
+    for script in game_script_blocks(html):
         try:
             tokens = _tokenize(script[2])
         except CompileError:
@@ -294,10 +329,7 @@ def compile_html_text(html: str, *, sound: bool = True, source_path=None, artx=N
     # data-host=chrome is a browser-only Web Audio player. Always skip it
     # on mint so AudioContext never lands in the .JSH. Card audio is the
     # sound() native (nid 42), default-on; -soundoff stubs those calls.
-    for m in re.finditer(r"<script([^>]*)>(.*?)</script>", html, re.S | re.I):
-        attrs = m.group(1) or ""
-        if re.search(r'data-host\s*=\s*["\']chrome["\']', attrs, re.I):
-            continue
+    for m in game_script_blocks(html):
         body = m.group(2)
         if not sound:
             body = _stub_sound_calls(body)

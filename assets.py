@@ -418,7 +418,7 @@ def parse_assets_block_with_meta(
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or f"asset_{i + 1}").strip()
-        prompt = str(item.get("prompt") or "").strip()
+        prompt = str(item.get("prompt") or item.get("visual prompt") or "").strip()
         if not name or not prompt:
             continue
         _size_default = _default_size_for_prompt(prompt)
@@ -546,7 +546,10 @@ def prefer_video_seed_assets(
 
 
 def _parse_size(raw: Any) -> tuple[int, int]:
-    """Accept '64', '64x64', '128x96', or int; return (w, h)."""
+    """Read a square size, a WxH string or a JSON width and height pair."""
+    if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(type(value) is int for value in raw):
+        width, height = raw
+        return max(1, min(1024, width)), max(1, min(1024, height))
     if isinstance(raw, int):
         n = max(1, min(1024, raw))
         return (n, n)
@@ -2092,9 +2095,8 @@ def generate_assets(
     # frame's pose clause (keyed by both raw and filesafe name).
     prompt_by_name: dict[str, str] = {}
     for s in specs:
-        subject = s.get("_p800_subject", s["prompt"])
-        prompt_by_name[s["name"]] = subject
-        prompt_by_name[_safe_filename(s["name"])] = subject
+        prompt_by_name[s["name"]] = s["prompt"]
+        prompt_by_name[_safe_filename(s["name"])] = s["prompt"]
 
     out: dict[str, Path] = {}
     # 2.2: per-asset stats accumulated as a side channel. Caller can
@@ -2655,7 +2657,7 @@ def is_repeating_surface(spec: dict) -> bool:
     return (
         not spec.get("from_image")
         and bool(re.search(r"\b(?:tileable|seamless|repeating|edge[- ]to[- ]edge)\b", prompt, re.I))
-        and bool(re.search(r"\b(?:tile|texture|surface|material)\b", prompt, re.I))
+        and bool(re.search(r"\b(?:tile|texture|surface|material|continuous fill)\b", prompt, re.I))
         and not re.search(r"\btransparent background\b", prompt, re.I)
     )
 

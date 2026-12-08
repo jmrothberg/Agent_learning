@@ -429,6 +429,11 @@ function _ku_shift(a) {
     return first;
 }
 
+function _ku_unshift(a, items) {
+    if (items.length) _ku_splice(a,2,0,0,items);
+    return a.length;
+}
+
 function _ku_iter(a, fn, mode) {
     var n = a.length,
         i, v, answer, output = undefined;

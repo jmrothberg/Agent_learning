@@ -2338,15 +2338,13 @@ class MLXServerBackend(Backend):
         if (
             cluster_prefix == "MLX_DEEPSEEK_CLUSTER"
             and opts.get("_p800_mode")
-            and (stage == "p800_plan_retry" or (
-                stage in ("p800_build", "p800_continue") and not opts.get("_p800_retry")
-            ))
+            and stage in ("p800_plan", "p800_plan_retry", "p800_probe", "p800_build", "p800_continue")
+            and not opts.get("_p800_retry")
             and not any(os.environ.get(key) is not None for key in (
                 "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
             ))
         ):
-            # Keep reasoning for the first plan and repairs that need escalation.
-            # Formatting retries and focused first edits use direct output.
+            # A structured plan or focused edit can start with direct output.
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)

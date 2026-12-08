@@ -333,7 +333,7 @@ def test_gameplay_cannot_disappear_from_both_targets_together():
 
     # Independent checks for rules that previously appeared in just one version.
     requirements = {
-        2: ("five-floor", "every 2–3 seconds", "one floor index", "scores once"),
+        2: ("five-floor", "every 2–3 seconds", "lands on the next floor", "scores once"),
         3: ("two live chains", "one fewer segment", "mushroom at the hit tile"),
         4: ("staggered timers", "return through D", "leave through D again", "tile center"),
         6: ("65 and 100 percent", "momentum", "saucer fires back"),
