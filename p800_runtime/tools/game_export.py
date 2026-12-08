@@ -52,13 +52,27 @@ def prepare_game(html, stem, sheets):
             for child in n.values():
                 visit(child)
         visit(tree)
-        for stmt in tree['body']:
-            for decl in stmt.get('declarations', []):
-                init = decl.get('init') or {}
-                if (init.get('callee', {}).get('property', {}).get('name') == 'getContext'
-                        and init.get('arguments') and init['arguments'][0].get('value') == '2d'
-                        and decl['id']['type'] == 'Identifier'):
-                    contexts.append((base+stmt['range'][1], decl['id']['name']))
+
+        def find_startup_contexts(body):
+            for stmt in body:
+                for decl in stmt.get('declarations', []):
+                    init = decl.get('init') or {}
+                    if (init.get('callee', {}).get('property', {}).get('name') == 'getContext'
+                            and init.get('arguments') and init['arguments'][0].get('value') == '2d'
+                            and decl['id']['type'] == 'Identifier'):
+                        contexts.append((base + stmt['range'][1], decl['id']['name']))
+                if stmt['type'] != 'ExpressionStatement':
+                    continue
+                call = stmt['expression']
+                if call['type'] != 'CallExpression':
+                    continue
+                callee = call['callee']
+                if callee['type'] in ('FunctionExpression', 'ArrowFunctionExpression'):
+                    block = callee['body']
+                    if block['type'] == 'BlockStatement':
+                        find_startup_contexts(block['body'])
+
+        find_startup_contexts(tree['body'])
     if len(contexts) == 1:
         pos,ctx = contexts[0]
         setup = []

@@ -1969,8 +1969,8 @@ def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
     assert check_poses({"bg_sky": path}, {}) == {"bg_sky": path}
 
 
-@pytest.mark.parametrize("embedded", [False, True])
-def test_export_binds_image_and_session(tmp_path, embedded):
+@pytest.mark.parametrize("embedded,nested", [(False, False), (True, False), (False, True)])
+def test_export_binds_image_and_session(tmp_path, embedded, nested):
     import base64
     from p800 import validate
     root = machine_root()
@@ -1986,6 +1986,12 @@ var atlas=new Image();atlas.src="{src}";
 var pixels=atlas.complete && atlas.naturalWidth===7 && atlas.naturalHeight===3;
 var positions=new Float32Array(300);positions[275]=-1.25;
 function frame() {{""")
+    if nested:
+        html = html.replace("<script>", "<script>\n(function () {", 1)
+        html = html.replace("</script>", "})();\n</script>", 1)
+        html = html.replace("var pixels=", "window.pixels=")
+        html = html.replace("var atlas=new", "window.atlas=new")
+        html = html.replace("var positions=new", "window.positions=new")
     source = tmp_path / "LOOK.HTML"
     source.write_text(html)
     checks = [{"name":"image", "expr":"pixels && atlas.width===7 && atlas.height===3 && positions[275]===-1.25"}]
@@ -2000,6 +2006,8 @@ def test_unknown_sheet_reports_source_line():
     from p800_runtime.tools.game_export import prepare_game
     with pytest.raises(ValueError, match="line 3.*unknown sheet wrong.png"):
         prepare_game('<script>\nvar a=new Image();\na.src="wrong.png";</script>',"LOOK",["SHEET-0.png"])
+    frame_only = '<script>function frame() { var ctx = canvas.getContext("2d"); }</script>'
+    assert prepare_game(frame_only, "LOOK", []) == frame_only
 
 
 def test_capacity_layout_export(tmp_path):
