@@ -1532,6 +1532,29 @@ assert vm.globals['output'] == 12, vm.globals
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_versioned_packed_buffers_copy_initial_values_on_ku5p():
+    import subprocess
+
+    source = '''from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+
+program = """<script data-ku5p-logic>"use ku5p 1";
+var positions = new Int16Array([150, 640, -300]);
+var copy = new Int16Array(positions);
+positions[0] = 5;
+var heights = new Float32Array([0.25, -6.5]);
+var result = copy[0] + copy[1] + copy[2] + positions[0] + heights[0] + heights[1];
+</script>"""
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
+model.frame_tick()
+assert model.error is None, model.error
+assert model.globals['result'] == 488.75
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
 def test_control_release_precedes_idle_frames():
     from p800 import check_probe
     events = []

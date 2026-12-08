@@ -368,14 +368,18 @@ function _ku_packedWrite(o, key, value) {
 }
 
 function _ku_packed(size, width, signed) {
-    var n = Math.trunc(Number(size)), start = _ku_byteTop;
+    var copy = size !== null && typeof size === "object";
+    var n = Math.trunc(Number(copy ? _ku_get(size, "length") : size)), start = _ku_byteTop;
     if (n !== n) n = 0;
+    if (copy && n < 0) n = 0;
     var words = Math.ceil(n*width/2);
     if (n < 0 || words > 16777216-start) return _ku_fail("RangeError");
     if (words && toolbox(15,start,0,words) !== words) return _ku_fail("RangeError");
     _ku_byteTop = start+words;
-    return {kind:4, base:start, length:n, width:width, signed:signed,
-            byteLength:n*width, BYTES_PER_ELEMENT:width};
+    var buffer = {kind:4, base:start, length:n, width:width, signed:signed,
+                  byteLength:n*width, BYTES_PER_ELEMENT:width};
+    if (copy) for (var i=0; i<n; i++) _ku_packedWrite(buffer, i, _ku_get(size, i));
+    return buffer;
 }
 
 function _ku_spread(a, values) {
