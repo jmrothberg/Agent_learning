@@ -452,6 +452,8 @@ def capacity_feedback(diagnostic):
          "names", "Reuse labels and colors. Draw changing scores directly with fillText."),
         (r"name bytes (\d+) > NAME_BYTES (\d+)", "string bytes",
          "Shorten long strings and avoid retaining changing text."),
+        (r"object heap overflow \((\d+) > (\d+)\)", "live objects",
+         "Reuse records on restart or store repeated numeric fields in typed arrays."),
         (r"object slots (\d+) > (\d+)", "object fields",
          "Group related fields into smaller records."),
         (r"array length (\d+) > (\d+)", "array elements",

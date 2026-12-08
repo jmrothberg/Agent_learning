@@ -2,7 +2,7 @@
 
 The Mac and Linux versions of `/800png` use this folder for the KU5P compiler, hardware model, resident Toolbox, Finder and browser player. Keep it beside `p800.py` when copying Agent_learning. The FPGA project is only needed when you want to transfer a game to the board.
 
-The 255-element ordinary array limit requires the matching KU5P bitstream. Earlier boards support 128. Image properties, PNG binding, session setup and Float32Array use the existing hardware.
+Install the matching KU5P bitstream and disk for the 16 MiB art bank. The bundled compiler handles dense grids, fixed records and extra arguments on direct calls. The exporter wraps About text to five lines and reports overflow before launch.
 
 ## Run a game
 

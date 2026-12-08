@@ -1,0 +1,229 @@
+"""Static layouts for ordinary game code. Leave ambiguous uses to the normal compiler."""
+import re
+
+
+def walk(node, parent=None, owner=None):
+    from esprima.nodes import Node
+    yield node, parent, owner
+    for value in vars(node).values():
+        for child in value if isinstance(value, list) else (value,):
+            if isinstance(child, Node):
+                yield from walk(child, node, parent)
+
+
+def layout(source):
+    # Most small scripts and the resident modules do not need an AST pass.
+    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]",source):
+        return source
+    import esprima
+    try:
+        tree = esprima.parseScript(source, range=True, loc=True)
+    except (esprima.Error, RecursionError):
+        return source
+    refs = list(walk(tree))
+    edits = []
+    def insert(index, text):
+        edits.append((index,index,text))
+
+    # Each invocation owns its overflow vector. Keep direct calls (including
+    # recursion) in evaluation order and initialize locals after directives.
+    for fn, _, _ in refs:
+        if fn.type != 'FunctionDeclaration' or len(fn.params)<=16:
+            continue
+        if any(p.type!='Identifier' for p in fn.params) or len(fn.params)>270:
+            continue
+        name = fn.id.name
+        calls = []
+        for n,p,_ in refs:
+            if n.type!='Identifier' or n.name!=name or n is fn.id:
+                continue
+            if p.type!='CallExpression' or p.callee is not n:
+                break
+            calls.append(p)
+        else:
+            if not calls or any(len(call.arguments)>270 for call in calls) or any(n.type=='Identifier' and n.name=='arguments' for n,_,_ in walk(fn)):
+                continue
+            arg = '_ku_extraArgs'
+            while arg in source:
+                arg += '_'
+            edits.append((fn.params[15].range[0],fn.params[-1].range[1],arg))
+            pos=fn.body.range[0]+1
+            for stmt in fn.body.body:
+                if not stmt.directive:
+                    break
+                pos=stmt.range[1]
+            insert(pos,';var '+','.join(f'{v.name}={arg}[{i}]' for i,v in enumerate(fn.params[15:]))+';')
+            for call in calls:
+                args=call.arguments
+                if len(args)>15:
+                    insert(args[15].range[0],'[')
+                    insert(args[-1].range[1],']')
+                else:
+                    insert(call.range[1]-1,(',' if args else '')+'undefined,'*(15-len(args))+'[]')
+
+    # Use the same field offsets on reset. Follow only named, non-escaping
+    # records so enumeration, method receivers and computed keys keep JS semantics.
+    def path(node):
+        if node.type == 'Identifier':
+            return node.name
+        if node.type == 'MemberExpression' and not node.computed and node.object.type == 'Identifier':
+            return node.object.name + '.' + node.property.name
+        return None
+
+    records = {}
+    for node, parent, owner in refs:
+        if node.type != 'ObjectExpression':
+            continue
+        if parent.type == 'VariableDeclarator':
+            name = path(parent.id)
+        elif parent.type == 'AssignmentExpression' and parent.operator == '=':
+            name = path(parent.left)
+        else:
+            continue
+        if name:
+            records.setdefault(name, []).append(node)
+
+    for name, literals in records.items():
+        if name.startswith('_ku_'):
+            continue
+        props = literals[0].properties
+        if any(p.type!='Property' or p.computed or p.key.type!='Identifier' or p.kind!='init'
+               or p.method or p.shorthand for obj in literals for p in obj.properties):
+            continue
+        keys = [p.key.name for p in props]
+        if any([p.key.name for p in obj.properties] != keys for obj in literals):
+            continue
+        fields = {k:i for i,k in enumerate(keys)}
+        if len(fields) != len(keys):
+            continue
+        uses = []
+        for n,m,o in refs:
+            if path(n) != name:
+                continue
+            if m.type=='VariableDeclarator' and m.id is n and (m.init in literals or m.init is None):
+                continue
+            if m.type=='AssignmentExpression' and m.left is n and m.right in literals:
+                continue
+            if m.type=='MemberExpression' and not m.computed and m.property is n:
+                continue
+            if m.type!='MemberExpression' or m.object is not n or m.computed or o.callee is m or o.operator=='delete':
+                break
+            k=m.property.name
+            fields.setdefault(k,len(fields))
+            uses.append((m,fields[k]))
+        else:
+            if not 32<len(fields)<=255 or 'length' in fields:
+                continue
+            for obj in literals:
+                a,b=obj.range
+                edits.extend([(a,a+1,'['),(b-1,b,']')])
+                for prop in obj.properties:
+                    edits.append((prop.range[0],source.index(':',prop.key.range[1],prop.value.range[0])+1,''))
+            for m,index in uses:
+                edits.append((m.object.range[1],m.range[1],f'[{index}]'))
+
+    compact_rows(source, refs, grid_names(refs), edits)
+    for a,b,text in sorted(edits,reverse=True):
+        source=source[:a]+text+source[b:]
+    return source
+
+
+def compact_rows(source, refs, grids, edits):
+    """Move closed, homogeneous record grids into the separately traced array pool."""
+    for name in grids:
+        if not name:
+            continue
+        literals, aliases, reads = [], set(), []
+        valid = True
+        for n,m,o in refs:
+            if n.type!='Identifier' or n.name!=name:
+                continue
+            if m.type=='VariableDeclarator' and m.id is n and m.init and m.init.type=='ArrayExpression' and not m.init.elements:
+                continue
+            if m.type=='AssignmentExpression' and m.left is n and m.right.type=='ArrayExpression' and not m.right.elements:
+                continue
+            if m.type!='MemberExpression' or m.object is not n:
+                valid=False
+                break
+            if not m.computed:
+                if m.property.name=='length':
+                    continue
+                if m.property.name=='push' and o.type=='CallExpression' and len(o.arguments)==1:
+                    literals.append(o.arguments[0])
+                    continue
+                valid=False
+                break
+            if o.type=='AssignmentExpression' and o.left is m:
+                literals.append(o.right)
+            elif o.type=='VariableDeclarator' and o.id.type=='Identifier':
+                aliases.add(o.id.name)
+            elif o.type=='MemberExpression' and o.object is m and not o.computed:
+                reads.append(o)
+            else:
+                valid=False
+                break
+        if not valid or not literals:
+            continue
+        for n,m,o in refs:
+            if n.type!='Identifier' or n.name not in aliases:
+                continue
+            if (m.type=='VariableDeclarator' and m.id is n and m.init and m.init.type=='MemberExpression'
+                    and m.init.computed and m.init.object.name==name):
+                continue
+            if m.type!='MemberExpression' or m.object is not n or m.computed:
+                valid=False
+                break
+            reads.append(m)
+        if not valid or any(x.type!='ObjectExpression' for x in literals):
+            continue
+        keys = []
+        changes = []
+        for obj in literals:
+            if any(p.type!='Property' or p.key.type!='Identifier' or p.computed or p.shorthand
+                   or p.method or p.kind!='init' for p in obj.properties):
+                valid=False
+                break
+            fields=[p.key.name for p in obj.properties]
+            if not fields or len(set(fields))!=len(fields) or len(fields)>32 or (keys and keys!=fields):
+                valid=False
+                break
+            keys=fields
+            a,b=obj.range
+            changes.extend([(a,a+1,'['),(b-1,b,']')])
+            for prop in obj.properties:
+                changes.append((prop.range[0],source.index(':',prop.key.range[1],prop.value.range[0])+1,''))
+        if valid and all(m.property.name in keys for m in reads):
+            edits.extend(changes)
+            for m in reads:
+                edits.append((m.object.range[1],m.range[1],f'[{keys.index(m.property.name)}]'))
+
+
+def grid_names(refs):
+    constants = {n.id.name:n.init.value for n,_,_ in refs
+                 if n.type=='VariableDeclarator' and n.init and n.init.type=='Literal'
+                 and isinstance(n.init.value,int) and n.id.type=='Identifier'}
+    def size(node):
+        if node.type=='Identifier':
+            return constants.get(node.name,0)
+        if node.type=='Literal' and isinstance(node.value,int):
+            return node.value
+        if node.type=='BinaryExpression' and node.operator=='*':
+            return size(node.left)*size(node.right)
+        return 0
+    names=set()
+    for loop,_,_ in refs:
+        if (loop.type!='ForStatement' or not loop.test or loop.test.operator!='<'
+                or loop.test.left.type!='Identifier' or size(loop.test.right)<=255):
+            continue
+        # Conditional pushes can split a large loop across several small
+        # lists. Only infer a full-size list from an unconditional append.
+        body = loop.body.body if loop.body.type == "BlockStatement" else [loop.body]
+        direct = {id(s.expression) for s in body if s.type == "ExpressionStatement"}
+        for n,_,_ in walk(loop.body):
+            if (n.type=='AssignmentExpression' and n.left.type=='MemberExpression' and n.left.computed
+                    and n.left.property.type=='Identifier' and n.left.property.name==loop.test.left.name):
+                names.add(n.left.object.name)
+            if (id(n) in direct and n.type=='CallExpression' and n.callee.type=='MemberExpression'
+                    and n.callee.property.name=='push' and len(n.arguments)==1):
+                names.add(n.callee.object.name)
+    return names

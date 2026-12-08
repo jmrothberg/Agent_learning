@@ -98,8 +98,8 @@ class Media:
                 if op==23:
                     sx,sy=signed(u+du*dx)>>16,signed(v+dv*dx)>>16
                     addr=base+sy*stride+sx
-                    if not (0<=sx<stride and 0<=sy<height and 768<=addr<6860800):continue
-                    index=m.sram.mem[addr]
+                    if not (0<=sx<stride and 0<=sy<height and 768<=addr<16777216):continue
+                    index=m.sram.mem[16777216+addr]
                     if not index:continue
                 if alpha==255 and not mode:
                     m.canvas.back[out]=index

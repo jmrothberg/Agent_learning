@@ -999,3 +999,27 @@ def test_unknown_sheet_reports_source_line():
     from p800_runtime.tools.game_export import prepare_game
     with pytest.raises(ValueError, match="line 3.*unknown sheet wrong.png"):
         prepare_game('<script>\nvar a=new Image();\na.src="wrong.png";</script>',"LOOK",["SHEET-0.png"])
+
+
+def test_capacity_layout_export(tmp_path):
+    from p800 import validate
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    params = ",".join(f"arg{i}" for i in range(17))
+    args = ",".join(str(i) for i in range(17))
+    props = ",".join(f"k{i}:{i}" for i in range(36))
+    body = f"""
+function wide({params}){{return arg16;}}
+var actor={{{props}}};actor.isJump=true;
+var answer=wide({args})+actor.k35;
+var cells=[];for(var i=0;i<300;i++)cells.push({{x:i,y:i+1}});
+var result=cells[299].y;
+"""
+    label = "Move left and right. " * 7
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("function frame() {",body+"function frame() {")
+                      .replace("Touch the yellow pad. Enter restarts.",label))
+    probes=[{"name":"layout","expr":"answer===51 && actor.isJump && result===300"}]
+    assert not asyncio.run(validate(source,"PADDLE",probes,root))
+    exported = (tmp_path/"for_storage/PADDLE.HTML").read_text()
+    assert "Paddle Run|" in exported and label not in exported

@@ -90,7 +90,8 @@ def split_lookup_tables(source):
 
 def lower_game_source(source):
     """Preserve ordinary scopes and callbacks, including indices reached through aliases."""
-    source = split_lookup_tables(source)
+    from .game_layout import layout
+    source = layout(split_lookup_tables(source))
     packed = CONSTRUCTOR.search(source)
     audio = re.search(r"\bnew\s+Audio\b", source)
     formatting = ".toFixed" in source or ".toLocaleString" in source
@@ -102,7 +103,8 @@ def lower_game_source(source):
     large = ".push" in source and ".pop" in source and any(
         re.search(rf"\b{limit}\s*-\s*[\w.]+\.length\b|\.length\s*<\s*{limit}\b", source)
         for limit in capacities)
-    if not (large or images or packed or formatting or queue or audio and (".currentTime" in source or ".loop" in source)):
+    grid = re.search(r"\bfor\s*\([^;]*;[^;]*<\s*\w+(?:\s*\*\s*\w+)*\s*;",source)
+    if not (grid or large or images or packed or formatting or queue or audio and (".currentTime" in source or ".loop" in source)):
         return source
     import esprima
     from .compiler import CompileError
@@ -110,6 +112,8 @@ def lower_game_source(source):
     try:
         tree = esprima.parseScript(source, loc=True, range=True)
     except esprima.Error as error:
+        if grid and not (large or images or packed or formatting or queue or audio):
+            return source
         raise CompileError(str(error), error.lineNumber) from error
 
     # A local append-only queue may outgrow a single native array.
@@ -129,8 +133,10 @@ def lower_game_source(source):
     writes = {id(n.left if n.type == "AssignmentExpression" else n.argument)
               for n, _, _ in nodes(tree) if n.type in ("AssignmentExpression","UpdateExpression")} if images else set()
     stacks = {}
-    if large:
+    if large or grid:
         refs = list(nodes(tree))
+        from .game_layout import grid_names
+        grids = grid_names(refs)
         candidates = {}
         for stmt in tree.body:
             if stmt.type != "VariableDeclaration":
@@ -152,6 +158,8 @@ def lower_game_source(source):
                 return n.object.name+"."+n.property.name
             return None
         for key, init in candidates.items():
+            if not large and key not in grids:
+                continue
             aliases = {key}
             declarations = set()
             for node, _, _ in refs:
@@ -164,6 +172,10 @@ def lower_game_source(source):
                 if path(node) not in aliases or id(node) in declarations:
                     continue
                 if member.type == "MemberExpression" and member.property is node and not member.computed:
+                    continue
+                if (key in grids and member.type=="AssignmentExpression" and member.left is node
+                        and member.operator=="=" and member.right.type=="ArrayExpression" and not member.right.elements):
+                    uses[id(member.right)]="init"
                     continue
                 if member.type != "MemberExpression" or member.object is not node:
                     break
@@ -185,7 +197,7 @@ def lower_game_source(source):
                 else:
                     break
             else:
-                if {"push","pop"} <= set(uses.values()):
+                if (large and {"push","pop"} <= set(uses.values())) or (key in grids and ("write" in uses.values() or "push" in uses.values())):
                     stacks[id(init)] = "init"
                     stacks.update(uses)
 
@@ -222,6 +234,9 @@ def lower_game_source(source):
                     else:
                         if push and read:
                             queues.update([id(decl.init), *(id(item) for item in refs)])
+
+    if not stacks and not (packed or formatting or images or queues or audio):
+        return source
 
     def render(node):
         kind = node.type

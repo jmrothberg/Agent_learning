@@ -166,11 +166,9 @@ ASET_MAGIC = b"ASET"
 SOURCE_MAP_MAGIC = b"SMAP"
 SOURCE_MAP_VERSION = 1
 ASET_PAL_BYTES = 768  # 256 × RGB888 at asset-SRAM offset 0
-# Shared 8 MiB address window on both models and RTL. The Nexys bridge
-# uses a small part of its DDR3; the future custom card uses HyperRAM.
-# Art occupies the space below the relocated front framebuffer. Heap,
-# code BRAM and sprite descriptor count are separate limits.
-SRAM_BYTES = 8 * 1024 * 1024
+# Host-minted ASET has its own 16 MiB bank at byte addresses 16–32 MiB.
+# The standalone compiler still stages its input below the Finder cache.
+SRAM_BYTES = 16 * 1024 * 1024
 _FB_SRAM_BASE_BYTES = 3_577_856 * 2
 
 # --- V1.5 standalone-compile arena (word addresses; mirror of the RTL
@@ -191,7 +189,7 @@ SYSTEM_CACHE_BASE = 3_430_400  # 288 KiB reserved below the unchanged framebuffe
 FINDER_CACHE_BYTES = 196_608
 FINDER_STATE_BASE = SYSTEM_CACHE_BASE + 98_304
 CART_WORDS = SYSTEM_CACHE_BASE
-CART_MAX_BYTES = CART_WORDS * 2
+CART_MAX_BYTES = SRAM_BYTES
 CSCR_SRAM_BASE = 3_747_840
 CSCR_WORDS = 73_728
 CIMG_SRAM_BASE = 3_887_104
@@ -878,31 +876,8 @@ def build_aset_payload(palette, sprites):
         out += pix[:need]
         if len(pix) < need:
             out += b"\x00" * (need - len(pix))
-    if len(out) > SRAM_BYTES:
-        raise ValueError(
-            f"ASET payload {len(out)} bytes exceeds the 8 MiB asset SRAM bank"
-        )
-    # The 4MB check above is necessary but not sufficient — the
-    # asset SRAM bank is SHARED with fixed runtime regions (framebuffer,
-    # work RAM, legacy sprite RAM, source RAM, ImageData snapshot), all
-    # placed contiguously from FB_SRAM_BASE to the top of the bank (see
-    # rtl/jmr_js_core.sv WORK_SRAM_BASE, rtl/engines/jmr_fb_present.sv
-    # FB_SRAM_BASE, rtl/engines/jmr_js_vm.sv SPR_SRAM_BASE/IMGD_SRAM_BASE,
-    # rtl/engines/jmr_console_engine.sv SRC_SRAM_BASE). Art that reaches
-    # FB_SRAM_BASE silently OVERLAPS live runtime data — every present-
-    # engine frame copy trampled it, corrupting whichever pixels of the
-    # art happened to land past this line (MKPVP/MKCPU/MKBIG/MKBIGCPU all
-    # shipped this way; each was fixed by shrinking the art, not raising
-    # this number). This check must never be silently bypassed again.
-    if asset_sram_bytes() == SRAM_BYTES and len(out) > CART_MAX_BYTES:
-        raise ValueError(
-            f"ASET payload {len(out)} bytes reaches into runtime-reserved "
-            f"SRAM (system cache and runtime regions start at byte "
-            f"{CART_MAX_BYTES}) — art would overwrite resident system "
-            f"data. Shrink the art (dedupe/repack sprite "
-            f"sheets); do not raise this boundary without moving the "
-            f"colliding RTL region."
-        )
+    if len(out) > CART_MAX_BYTES:
+        raise ValueError(f"ASET payload {len(out)} bytes exceeds the {CART_MAX_BYTES}-byte art bank")
     return bytes(out), descs
 
 

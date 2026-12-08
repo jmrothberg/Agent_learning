@@ -27,6 +27,16 @@ def prepare_game(html, stem, sheets):
                     visit(child)
             if not isinstance(n, dict):
                 return
+            if (n.get('type') == 'CallExpression' and n['callee'].get('name') == 'tbSessionProperty'
+                    and len(n['arguments']) == 3 and n['arguments'][1].get('value') == 2):
+                arg = n['arguments'][2]
+                value = arg.get('value')
+                if isinstance(value,str):
+                    line = html.count('\n',0,base) + arg['loc']['start']['line']
+                    wrapped = about_text(value,line)
+                    if value != wrapped:
+                        a,b = arg['range']
+                        edits.append((base+a,base+b,json.dumps(wrapped)))
             if n.get('type') == 'AssignmentExpression' and n['operator'] == '=':
                 left, right = n['left'], n['right']
                 prop = left.get('property', {})
@@ -66,3 +76,35 @@ def prepare_game(html, stem, sheets):
     for a,b,text in sorted(edits, reverse=True):
         html = html[:a]+text+html[b:]
     return html
+
+
+# The resident About dialog has a 324-pixel text area and five body rows.
+# Use the same glyph advances as resources/toolbox/ui.js.
+_ADVANCES = "DFGJGKJCEEGGDGDGHHHHHHHHHHDDFHFHKHHHHGGHHFGIGLIHHHHGFHHLHHHEGEHHFHHGHHFHHDFHDLHHHHFGFHHLHHHEEEH"
+
+
+def about_text(text, line):
+    def width(s):
+        return sum(ord(_ADVANCES[ord(c)-32 if 32<=ord(c)<127 else 31])-64 for c in s)
+    title,*parts=text.split('|')
+    if width(title)>324:
+        raise ValueError(f'HTML line {line}: About title exceeds 324 pixels. Shorten the title.')
+    if len(parts)<=5 and all(width(row)<=324 for row in parts) and len(text.encode())<=400:
+        return text
+    rows=[]
+    for word in ' '.join(parts).split():
+        if rows and width(rows[-1]+' '+word)<=324:
+            rows[-1]+=' '+word
+        else:
+            while width(word)>324:
+                end=1
+                while width(word[:end+1])<=324:
+                    end+=1
+                rows.append(word[:end])
+                word=word[end:]
+            if word:
+                rows.append(word)
+    result='|'.join([title]+rows)
+    if len(rows)>5 or len(result.encode())>400:
+        raise ValueError(f'HTML line {line}: About text needs {len(rows)} rows. Keep the title and five short lines.')
+    return result
