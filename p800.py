@@ -1048,10 +1048,10 @@ def seed_sheets(seed, output, stem):
 
 
 P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
-Give each check a name and a boolean expr that reads state. Put the controls that reach the result on that check. Use a fixed starting value only when the brief specifies it.
-Use controls for key and frame pairs, click or drag for coordinates, and type_from for displayed text.
+Each check needs a name and a boolean expr that reads state. Use a fixed starting value only when the brief specifies it.
+Put actions in controls for key and frame pairs, click or drag for coordinates, and type_from for displayed text.
 Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
-Capture the starting value in before. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
+Give before as a string that reads the starting value. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
 
 P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names and pixel sizes. Design original subjects in the brief's art style and describe each one on its own.
 Cover every requested pose. Give related poses the same size and name prefix. Use from_image to name their shared reference pose. Use bg_ for scenery.
@@ -1064,7 +1064,7 @@ tbSessionListen takes an event name and handler. Track key press and release. Gi
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
 Use ordinary script for startup and drawing. For destructuring, object enumeration or array helpers, put a data-ku5p-logic script first with the quoted use ku5p 1 directive. Read compound data in its own script. Share numbers and booleans through direct calls.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
-Use the supplied PNG filenames and crops. Card sprites expose width, height, naturalWidth, naturalHeight and complete. Use Toolbox sound or local PCM WAV files."""
+Card sprites expose width, height, naturalWidth, naturalHeight and complete. Use Toolbox sound or local PCM WAV files."""
 
 
 def build_game_task(request, probes, layout, *, continuing):
@@ -1083,7 +1083,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"file": sheet["file"], "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Use the listed PNG filenames. Draw the supplied art on the first playable screen.")
+        lines.append("Assign each listed PNG filename directly to its image source. Draw its crops on the first playable screen.")
     return "\n".join(lines) + "\n"
 
 
