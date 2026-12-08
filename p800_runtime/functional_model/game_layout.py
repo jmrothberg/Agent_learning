@@ -122,6 +122,7 @@ def layout(source):
             for m,index in uses:
                 edits.append((m.object.range[1],m.range[1],f'[{index}]'))
 
+    sorted_copies(source, refs, edits)
     compact_rows(source, refs, grid_names(refs), edits)
     for a,b,text in sorted(edits,reverse=True):
         source=source[:a]+text+source[b:]
@@ -227,3 +228,66 @@ def grid_names(refs):
                     and n.callee.property.name=='push' and len(n.arguments)==1):
                 names.add(n.callee.object.name)
     return names
+
+
+def sorted_copies(source, refs, edits):
+    """Specialize adjacent slice(0) and pure field sorts on game record lists."""
+    helpers = {}
+    for block, _, _ in refs:
+        if block.type != 'BlockStatement':
+            continue
+        for decl, stmt in zip(block.body, block.body[1:]):
+            if decl.type != 'VariableDeclaration' or len(decl.declarations)!=1 or stmt.type!='ExpressionStatement':
+                continue
+            var = decl.declarations[0]
+            init, call = var.init, stmt.expression
+            if var.id.type!='Identifier' or not init or init.type!='CallExpression' or call.type!='CallExpression':
+                continue
+            if any(c.callee.type!='MemberExpression' or c.callee.computed or c.callee.property.name!=m
+                   or len(c.arguments)!=1 for c,m in [(init,'slice'),(call,'sort')]):
+                continue
+            if init.arguments[0].type!='Literal' or init.arguments[0].raw!='0' or call.callee.object.type!='Identifier' or call.callee.object.name!=var.id.name:
+                continue
+            fn=call.arguments[0]
+            if fn.type!='FunctionExpression' or len(fn.params)!=2 or any(p.type!='Identifier' for p in fn.params) or len(fn.body.body)!=1:
+                continue
+            ret=fn.body.body[0]
+            expr=ret.argument if ret.type=='ReturnStatement' else None
+            if not expr or expr.type!='BinaryExpression' or expr.operator!='-':
+                continue
+            l,r=expr.left,expr.right
+            if any(x.type!='MemberExpression' or x.computed or x.object.type!='Identifier' for x in (l,r)) or l.property.name!=r.property.name:
+                continue
+            order=[l.object.name,r.object.name]
+            params=[p.name for p in fn.params]
+            if order not in (params,params[::-1]) or params[0]==params[1]:
+                continue
+            key=l.property.name
+            op='>' if order==params else '<'
+            name='_jmr_order_'+('up_' if op=='>' else 'down_')+key
+            if name in source:
+                continue
+            edits.append((*call.range,f'{name}({var.id.name})'))
+            helpers[name]=f"""
+function {name}(a){{
+ var n=a.length,w=1,i,j,k,m,e,b=0,x,y;
+ while(w<n){{
+  for(k=0;k+w<n;k+=2*w){{
+   m=k+w;e=Math.min(m+w,n);
+   if(!(a[m-1].{key}-a[m].{key}{op}0))continue;
+   if(!b)b=a.slice(0);
+   for(i=k;i<m;i++)b[i]=a[i];
+   i=k;j=m;
+   while(i<m){{
+    x=b[i];
+    if(j<e){{y=a[j];if(x.{key}-y.{key}{op}0){{a[k]=y;j++;k++;continue;}}}}
+    a[k]=x;i++;k++;
+   }}
+   k=m-w;
+  }}
+  w*=2;
+ }}
+}}
+"""
+    if helpers:
+        edits.append((len(source),len(source),'\n'.join(helpers.values())))
