@@ -1177,7 +1177,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         options = {"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}
         if retry:
             options["_p800_retry"] = True
-        if stage in ("p800_plan", "p800_plan_retry", "p800_probe") and (limit := agent._plan_stage_max_tokens()):
+        if (stage in ("p800_plan", "p800_plan_retry", "p800_probe")
+                and (limit := agent._plan_stage_max_tokens(use_default=False))):
             options["max_tokens"] = limit
         response = await backend.stream_chat(
             messages, options=options, cancel_event=stop,

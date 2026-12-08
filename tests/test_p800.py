@@ -62,16 +62,21 @@ def test_plan_accepts_expanded_canvas_size_and_preserves_input_check():
     assert other_size[1]["controls"] == ["Space", 3]
 
 
-def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path):
+@pytest.mark.parametrize("plan_limit", [None, "4096"])
+def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path, monkeypatch, plan_limit):
     from p800 import run_game
 
+    if plan_limit is None:
+        monkeypatch.delenv("PLAN_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("PLAN_MAX_TOKENS", plan_limit)
     messages = []
 
     class Backend:
         info = SimpleNamespace(name="ollama", model="fixture")
 
         async def stream_chat(self, prompt, **kwargs):
-            messages.append(prompt[-1]["content"])
+            messages.append((prompt[-1]["content"], kwargs["options"].get("max_tokens")))
             return SimpleNamespace(text=('<plan>Play pinball.</plan><probes>'
                                          '[{"name":"launch","expr":"state.launched","controls":["Space",1]}]'
                                          '</probes>'))
@@ -81,7 +86,8 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path)
         return [event async for event in run_game(agent, "Launch with Space. Game class: pinball.", plan_only=True)]
 
     assert any(event.kind == "plan" for event in asyncio.run(plan()))
-    task, = messages
+    (task, limit), = messages
+    assert limit == (int(plan_limit) if plan_limit else None)
     assert "Launch with Space." in task
     assert task.endswith("Return only the requested planning tags.")
     assert "each flipper check at rest" in task and "verify its flash and score" in task

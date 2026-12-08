@@ -190,11 +190,11 @@ class StreamMaterializeMixin:
     _PLAN_STAGE_MAX_TOKENS_DEFAULT = 12000
 
     @staticmethod
-    def _plan_stage_max_tokens() -> int:
+    def _plan_stage_max_tokens(*, use_default: bool = True) -> int:
         raw = (os.environ.get("PLAN_MAX_TOKENS") or "").strip()
         if raw.isdigit():
             return int(raw)
-        return StreamMaterializeMixin._PLAN_STAGE_MAX_TOKENS_DEFAULT
+        return StreamMaterializeMixin._PLAN_STAGE_MAX_TOKENS_DEFAULT if use_default else 0
 
     def _maybe_report_prefix_cache_status(self) -> None:
         """Once per session: say whether the backend can reuse KV prefixes.
