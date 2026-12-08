@@ -1,10 +1,36 @@
-# Coding Box
+# Agent_learning · Coding Box
 
-**[Play the games on GitHub Pages](https://jmrothberg.github.io/Agent_learning/games/)** · 65 games in the current catalog, plus earlier builds and curated examples.
+Describe a game or choose a saved brief. The selected model writes and revises the game. The harness checks it in Chromium and saves accepted builds. Choose a browser game or an **800 × 600 KU5P game** with a standalone Chrome preview.
 
-**[Play the /800png library or download the FPGA disk](https://jmrothberg.github.io/Agent_learning/800png/)** · **[Regular game library](https://jmrothberg.github.io/Agent_learning/regular/)**
+[Play the catalog](https://jmrothberg.github.io/Agent_learning/games/) · [KU5P games and disk](https://jmrothberg.github.io/Agent_learning/800png/) · [Browser games](https://jmrothberg.github.io/Agent_learning/regular/)
 
-Coding Box builds and revises playable HTML games from plain-English requests. The selected model writes the game. The harness runs it in Chromium, checks what happens during play, and saves the best build it accepts. Use local MLX or Ollama models, or a configured cloud backend.
+## Start on Mac or Linux
+
+Run `./scripts/setup.sh` once. Start each session from the project folder with `.venv/bin/python chat.py`. Use `/list` and `/model` to choose a configured model, including MLX on Mac or vLLM on Linux.
+
+1. Select `/800png` for KU5P or `/media on` for browser games.
+2. Enter `/games` to choose a saved brief or `/new <description>` to start your own.
+3. Use `/open` to play. With `/wait on`, describe what you tried and what happened after each pass. Use `/wait off` for automatic revisions.
+
+## Open your games
+
+Open the local `games/` folder. **Double-click a `.p800.html` file to play in Chrome.** Each preview contains its own player and art. The matching folder holds the KU5P files and original numbered PNG sheets. For example, open `games/doom.p800.html` for Chrome or `games/doom/` for the board.
+
+To copy a game to the FPGA project, drag its uppercase `.HTML`, `.ARTX` (when present), and referenced `.WAV` files together into `storage/`. To send it to the microSD using the host GUI, press **F8**, choose **KU5P microSD over FT2232 JTAG → Host file**, and select the uppercase `.HTML` from the game folder. An empty game folder means the generator has yet to produce a board package.
+
+For regular browser games, open the accepted `*.best.html` with its media alongside it. A failed P800 preview is for diagnosis only and cannot be published as a playable build.
+
+## What /800png handles
+
+The [bundled runtime](p800_runtime/README.md) includes the compiler, hardware model, Toolbox and player. Both platforms can build and preview games without a separate FPGA checkout.
+
+Keep the [game brief](memory/prompt_library.jsonl) focused on gameplay, controls and visuals. The harness adds platform guidance and a relevant example. The compiler handles large grids, fixed-layout records and extra arguments on direct calls. The exporter wraps About text and supports 16 MiB of artwork with the [matching KU5P bitstream and disk](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/tree/main/build).
+
+## Build several games in one chat
+
+Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the same local vLLM server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
+
+Add `--wait` to review each game yourself. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.
 
 ## Publish games and the FPGA disk
 
@@ -22,43 +48,6 @@ Add `--kind 800png` or `--kind regular` to publish one folder. The /800png libra
 
 Run `git pull --ff-only origin main` from the existing Agent_learning folder on each computer. Both systems use the same source and bundled P800 runtime. Generated games and build history stay on the computer that created them. After a dependency change, run `.venv/bin/python -m pip install -r requirements.txt`.
 
-## Open your games
-
-Open the local `games/` folder. **Double-click a `.p800.html` file to play in Chrome.** Each preview contains its own player and art. The matching folder holds the KU5P files and original numbered PNG sheets. For example, open `games/doom.p800.html` for Chrome or `games/doom/` for the board.
-
-To copy a game to the FPGA project, drag its uppercase `.HTML`, `.ARTX` (when present), and referenced `.WAV` files together into `storage/`. To send it to the microSD using the host GUI, press **F8**, choose **KU5P microSD over FT2232 JTAG → Host file**, and select the uppercase `.HTML` from the game folder. An empty game folder means the generator has yet to produce a board package.
-
-## Build several games in one chat
-
-Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the same local vLLM server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
-
-Add `--wait` to review each game yourself. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.
-
-## Run it
-
-```sh
-./scripts/setup.sh
-.venv/bin/python chat.py
-```
-
-Run setup once to install the Python environment and Chromium. In chat, use `/list` and `/model` to select a model, then describe a game or pick a saved brief with `/games`. Use `/wait on` to review each pass or `/wait off` to keep the session moving automatically.
-
-Regular browser builds and `/800png` share one [gameplay brief per catalog entry](memory/prompt_library.jsonl). Edit the controls, rules, level layout and visual cues once in `prompt`. The harness adds the [platform instructions](memory/README.md) for the selected target.
-
-## How a build gets accepted
-
-1. The model plans the game, requests any art or sound it needs, and writes the HTML. Shared libraries supply reusable patterns for controls, mechanics, art, and playtests.
-2. The harness opens the build in Chromium, exercises controls, and records runtime errors, gameplay checks, and screenshots. With a vision-capable model, `/vlm-critique on` adds a review of what players can see during play.
-3. Describe a correction as a player would. Say what you tried, what happened, and what you expected. The coding model makes the change and the harness runs the checks again.
-
-One model plans, builds, and revises the game. `/wait on` is the default and pauses after each pass. `/wait off` keeps the same workflow moving. Your choice carries across model changes and new games.
-
-Chromium checks and before-and-after screenshots are on by default. Unattended runs can use a local vision-capable coding model or an assigned visual reviewer automatically. In WAIT, use `/look` for one review or `/vlm-critique on` for review after each pass. Source review is off by default. Type `/help roles` for optional model assignments or `/help commands` for the full reference.
-
-In unattended CLI runs, a failed or broken gameplay check blocks acceptance. The model can correct that check while preserving the game, then Chromium runs the full suite again.
-
-Open the accepted `*.best.html` copy in the game’s local `games/` folder and keep its media alongside it. A candidate HTML can exist before the harness accepts it. Logs, screenshots, and traces stay with the build for debugging. Run `.venv/bin/python scripts/build_game_index.py` to refresh the searchable local launcher at `games/index.html`. See [AGENTS.md](AGENTS.md) for the rules on shipping, plain-English feedback, and reusable code examples.
-
 ## Build targets
 
 | Command | Output |
@@ -72,39 +61,6 @@ Choose the target before starting a game. For the two JMR V1 targets, use `/help
 
 For 3D browser games, keep the texture and model pack with the HTML and other media. It lets the browser read the game's art and animated models when you double-click the HTML. The harness uses normal browser file security to check that the world loads.
 
-## P800 games on macOS and Linux
+## Models and development
 
-Agent_learning includes the KU5P compiler, hardware model, resident Toolbox and browser player in `p800_runtime/`. You can build and play an 800×600 game on your Mac using this repository alone.
-
-1. From the repository root, run `./scripts/setup.sh` on a fresh install. If Agent_learning is already set up, update the dependencies with `.venv/bin/python -m pip install -r requirements.txt`.
-2. Start `.venv/bin/python chat.py`, enter `/800png` (or `/png800`), then enter `/new <game description>`.
-3. The playable `.p800.html` preview opens after the game compiles and starts. Use `/open` to reopen it. Find the corresponding board files under `games/<title>/`.
-
-If KU5P validation fails and the browser player can be packaged, the build log links a `*-failed.p800.html` file in build history. Open it with `/open` or double-click it in Chrome. The preview shows the failure, and the build stays failed for board export and publishing.
-
-Use the [matching KU5P bitstream and disk](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/tree/main/build) together. The bundled Mac and Linux runtime supports 2,048 names and reuses temporary text in direct score and timer draws. `/800png` provides a starter and a relevant example on the first build. Capacity advice appears only when a build hits a limit.
-
-For the test command and game-writing guide, see the [P800 runtime README](p800_runtime/README.md).
-
-## Two-Mac models
-
-Choose **GLM-5.3-MLX-8bit** or **DeepSeek-V4.1-Flash-1017-Lossless** from the same picker. The main Mac runs chat and Chromium and starts the worker over SSH. Both Macs calculate each response together over Thunderbolt RDMA, using the weights already on each Mac. The first request can take longer while they load. GLM uses two direct links. Lossless DeepSeek uses one for inference. Local single-Mac models use the same picker.
-
-`/list` marks a running model with `*` and labels the two-Mac entries **Two Macs · Thunderbolt**. A new build with no model selected uses the running two-Mac model if one is available. A model you pick explicitly stays selected across builds.
-
-The [two-Mac guide](scripts/GLM_CLUSTER.md) explains the cable settings, private local configuration, startup, and how to shut it off or reset it.
-
-## Repository map
-
-| Location | Contents |
-| --- | --- |
-| [chat.py](chat.py), [coder.py](coder.py) | Interactive terminal app and command-line runner |
-| [agent.py](agent.py), [backend.py](backend.py), [tools.py](tools.py) | Game-building loop, model routing, and Chromium checks |
-| [scripts/](scripts/), [tests/](tests/), [eval/](eval/) | Setup and maintenance, automated checks, and model evaluations |
-| [memory/](memory/) | Saved briefs, reusable components, starter templates, and playtest rules |
-| [goodgame/](goodgame/), [converted_640/](converted_640/) | Playable samples and examples for JMR V1 |
-| [training/](training/) | Optional fine-tuning tools, datasets, and checkpoint guidance |
-| [_asset_cache/](_asset_cache/), [_sound_cache/](_sound_cache/) | Reusable images and sounds |
-| [traces/](traces/) | Selected debugging logs |
-
-See the [development guide](DEV.md) and [testing guide](TEST.md) for contributor commands.
+See the [two-Mac setup](scripts/GLM_CLUSTER.md), [platform guidance](memory/README.md), [development guide](DEV.md) and [testing guide](TEST.md). In chat, use `/help commands` for the full reference.
