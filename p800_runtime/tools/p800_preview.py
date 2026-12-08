@@ -260,8 +260,8 @@ def resident_session_fault(chunk, detail):
     if function == "_tbSessionList" and "CALL_NATIVE requires a string Value" in detail:
         return (f"The resident input registration received a non-text event name at IP {ip}. "
                 "It takes only the event name followed by its handler.")
-    method = {"tbSessionTransform": ".setTransform", "tbPortPush": ".save"}.get(function)
-    if method and "unsupported CALL_METHOD" in detail and method in detail:
+    method = {"tbSessionTransform": "setTransform", "tbPortPush": "save"}.get(function)
+    if method and "unsupported CALL_METHOD" in detail and re.search(rf"\b{method}\b", detail):
         return (f"The resident drawing call has no canvas drawing context at IP {ip}. "
                 "Set the game role using the canvas drawing context before rendering.")
     return detail

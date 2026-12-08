@@ -83,7 +83,7 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path)
     assert any(event.kind == "plan" for event in asyncio.run(plan()))
     task, = messages
     assert "Launch with Space." in task
-    assert "each flipper separately" in task and "reachable bumper" in task
+    assert "each flipper check at rest" in task and "verify its flash and score" in task
     assert "Reach the lift" not in task
     assert "ctx." not in task
 
@@ -1370,6 +1370,7 @@ port = chunk.functions['tbPortPush'][0]
 assert 'About box' in resident_session_fault(chunk, f'array length 129 > 128 at IP {about}')
 assert 'non-text event name' in resident_session_fault(chunk, f'CALL_NATIVE requires a string Value at IP {controls}')
 assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind 1.setTransform at IP {transform}')
+assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD setTransform for Value kind 4 at IP {transform}')
 assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind None.save at IP {port}')
 try:
     check_browser_services('tbSessionProperty(0, 8);')

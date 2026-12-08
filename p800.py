@@ -1053,11 +1053,11 @@ Use controls for key and frame pairs, click or drag for coordinates, and type_fr
 Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
 Capture the starting value in before. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
 
-P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and the brief's art style. Describe each subject on its own.
+P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names and pixel sizes. Design original subjects in the brief's art style and describe each one on its own.
 Cover every requested pose. Give related poses the same size and name prefix. Use from_image to name their shared reference pose. Use bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
-P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Keep its name, rules and art direction.
+P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Keep its name, rules and art direction. Use original characters, stages, artwork and audio.
 Use the resident KU5P Toolbox. Keep play, HUD and original controls in rows 22–599. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Use one named 2D context. The exporter supplies the card name, game role and viewport. Call Toolbox functions directly and keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Expose live window.state and support restart.

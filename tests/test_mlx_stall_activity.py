@@ -18,6 +18,8 @@ model load — we just verify the timer-arithmetic logic.
 
 import time
 
+import pytest
+
 
 def test_stall_check_uses_last_activity_not_start():
     """The stall predicate must compare against `last_activity_at`.
@@ -234,7 +236,8 @@ class _FakeAsyncClient:
         return _FakeStreamCtx(_FakeKeepaliveResponse())
 
 
-def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatch):
+@pytest.mark.parametrize("backend_name", ["mlx", "vllm"])
+def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatch, backend_name):
     import asyncio
     import httpx
     import backend
@@ -251,13 +254,16 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
             return _FakeStreamCtx(CompletedResponse())
 
     model = "DeepSeek-V4.1-Flash-1017-Lossless"
+    served = "DeepSeek-V4.1-Flash-1017-MLX-Serve-Lossless"
     endpoint = "http://127.0.0.1:8082"
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_MODEL", model)
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", served)
     for key in ("REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(httpx, "AsyncClient", CaptureClient)
-    be = backend.MLXServerBackend(backend.BackendInfo("mlx", model, "test", endpoint))
+    selected = served if backend_name == "vllm" else model
+    be = backend.MLXServerBackend(backend.BackendInfo(backend_name, selected, "test", endpoint))
 
     def settings(stage, *, p800=True, retry=False):
         asyncio.run(be._stream_once(
@@ -266,6 +272,7 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
             stall_seconds=2, overall_seconds=2,
         ))
         request = requests[-1]
+        assert request["model"] == served
         return request["enable_thinking"], request.get("reasoning_effort")
 
     assert settings("p800_plan") == (False, None)
@@ -284,6 +291,7 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     monkeypatch.setenv("REASONING_EFFORT", "off")
     assert settings("p800_build", retry=True) == (False, None)
     assert all("reasoning_budget_tokens" not in request for request in requests)
+    assert backend._mlx_cluster_prefix(served, "http://127.0.0.1:9000") is None
 
 
 def _run_server_stream(monkeypatch, *, loaded: bool, overall: float):

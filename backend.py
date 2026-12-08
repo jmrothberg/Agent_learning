@@ -2311,7 +2311,7 @@ class MLXServerBackend(Backend):
         # pass kwargs so effort is medium, not native xhigh. `_stage` (harness
         # turn stage, never sent on the wire) drops fix turns to low.
         stage = opts.get("_stage")
-        cluster_prefix = _mlx_cluster_prefix(self.info.model)
+        cluster_prefix = _mlx_cluster_prefix(self.info.model, self.info.endpoint)
         if cluster_prefix == "MLX_CLUSTER" and stage in ("first_build", "plan", "fix", "patch", "user_correction"):
             # GLM renders this setting before the first message. Preserve the
             # normal configured effort across coding turns for prefix reuse.
@@ -2348,7 +2348,7 @@ class MLXServerBackend(Backend):
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
-            if not is_vllm and "reasoning_effort" in think_kw:
+            if "reasoning_effort" in think_kw and (not is_vllm or cluster_prefix == "MLX_DEEPSEEK_CLUSTER"):
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
             if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
                 body["enable_thinking"] = think_kw["enable_thinking"]
@@ -4441,9 +4441,20 @@ def omlx_default_endpoint() -> str:
 _MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER")
 
 
-def _mlx_cluster_prefix(model: str) -> str | None:
-    return next((prefix for prefix in _MLX_CLUSTER_PREFIXES
-                 if model and model == os.environ.get(f"{prefix}_MODEL", "").strip()), None)
+def _mlx_cluster_prefix(model: str, endpoint: str | None = None) -> str | None:
+    if not model:
+        return None
+    for prefix in _MLX_CLUSTER_PREFIXES:
+        if model == os.environ.get(f"{prefix}_MODEL", "").strip():
+            return prefix
+    # Catalog runs use the ID returned by the running server. Match that ID
+    # only on the configured DeepSeek endpoint so other providers stay distinct.
+    prefix = "MLX_DEEPSEEK_CLUSTER"
+    configured_endpoint = os.environ.get(f"{prefix}_URL", "").strip().rstrip("/")
+    if (configured_endpoint and (endpoint or "").rstrip("/") == configured_endpoint
+            and model == os.environ.get(f"{prefix}_CHECKPOINT", "").strip()):
+        return prefix
+    return None
 
 
 def mlx_cluster_endpoint(model: str) -> str | None:
