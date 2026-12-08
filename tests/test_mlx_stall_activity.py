@@ -275,7 +275,7 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
         assert request["model"] == served
         return request["enable_thinking"], request.get("reasoning_effort")
 
-    assert settings("p800_plan") == (False, None)
+    assert settings("p800_plan") == (True, "low")
     assert settings("p800_plan_retry") == (False, None)
     assert settings("p800_plan_retry", retry=True) == (True, "low")
     assert settings("p800_probe") == (False, None)

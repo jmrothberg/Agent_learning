@@ -1240,6 +1240,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if sheets:
         plan_request += ("\nExisting packed sheets: " + json.dumps(jmr_atlas_layout(sheets, stem))
                          + "\nRequest only new art needed for the player's change. Preserve the existing handles.")
+    plan_request += "\nReturn only the requested planning tags."
     plan = getattr(agent, "_p800_resume_plan", "")
     recheck_source = bool(source and plan)
     native_art = not continuation and "Artwork method: native drawing." in brief
