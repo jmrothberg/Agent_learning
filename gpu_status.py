@@ -747,6 +747,34 @@ _MIN_DIFFUSER_FREE_MIB = 12000
 _OLLAMA_SLOT_GPUS = (1, 2, 3)
 
 
+def managed_ada_media() -> bool:
+    return sys.platform.startswith("linux") and os.getenv("AGENT_MANAGE_ADA_QWEN4") == "1"
+
+
+def run_media_job(fn, *args, **kwargs):
+    """Coordinate batch workers and chat processes without locking the coder."""
+    if not managed_ada_media():
+        return fn(*args, **kwargs)
+    import fcntl
+    from pathlib import Path
+    lock = Path.home() / ".cache" / "agent_learning" / "ada-media.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            for key in ("image_generator", "audio_generator"):
+                gen = kwargs.get(key)
+                if hasattr(gen, "cleanup"):
+                    gen.cleanup()
+            if "image_generator" in kwargs or "audio_generator" in kwargs:
+                import gc
+                gc.collect()
+                if "torch" in sys.modules:
+                    sys.modules["torch"].cuda.empty_cache()
+
+
 def pick_diffuser_cuda_index(
     snapshot: GpuSnapshot | None = None,
     *,
@@ -754,17 +782,22 @@ def pick_diffuser_cuda_index(
 ) -> int | None:
     """Pick a CUDA device for Z-Image / Stable-Audio.
 
-    Managed Ada Qwen4 uses GPUs 0–1 and reserves GPU 2 for diffusion.
+    Managed Ada keeps GPUs 0–1 for Qwen. The pin is a preference among 2–3.
     On other 4×48 GB workstations, prefer GPU 0 so GPUs 1–3 stay for the
     three Ollama slots. ``DIFFUSER_CUDA_DEVICE=N`` overrides. When
     ``reuse_cuda_index`` is set (e.g. image pipeline already on GPU 0),
     reuse that card if it still has room.
     """
     raw = (os.environ.get("DIFFUSER_CUDA_DEVICE") or "").strip()
+    if managed_ada_media():
+        snap = snapshot or snapshot_gpus(force=True)
+        # Leave headroom for activations as well as the model weights.
+        for idx in ((3, 2) if raw == "3" else (2, 3)):
+            if snap and (_gpu_free_mib(snap, idx) or 0) >= 28 * 1024:
+                return idx
+        return None
     if raw.isdigit():
         return int(raw)
-    if sys.platform.startswith("linux") and os.getenv("AGENT_MANAGE_ADA_QWEN4") == "1":
-        return 2
 
     snap = snapshot if snapshot is not None else snapshot_gpus()
     if snap is None or not snap.gpus:
@@ -840,6 +873,19 @@ def pick_least_loaded_cuda_index(snapshot: GpuSnapshot | None = None) -> int | N
     if pick is not None:
         return pick
     return _best(list(snap.gpus))
+
+
+def select_media_device(*, reuse_cuda_index: int | None = None) -> None:
+    pick = pick_diffuser_cuda_index(reuse_cuda_index=reuse_cuda_index)
+    if pick is None:
+        if managed_ada_media():
+            raise RuntimeError("Need 28 GiB free on GPU 2 or 3. Qwen GPUs reserved.")
+        return
+    activate_cuda_device(pick)
+    if managed_ada_media():
+        import torch
+        if torch.cuda.current_device() != pick:
+            raise RuntimeError(f"Cannot select media GPU {pick}")
 
 
 def activate_cuda_device(index: int) -> None:

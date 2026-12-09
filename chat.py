@@ -9040,7 +9040,8 @@ def main() -> int:
     # Audio Open (even when macOS auto-selects FLUX2 klein / mflux for
     # sprites). SKIP_DIFFUSER_PRELOAD=1 opts out for users who never
     # want art/audio and don't want ~15-60s on launch.
-    if os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False"):
+    from gpu_status import managed_ada_media
+    if managed_ada_media() or os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False"):
         pass
     else:
         try:

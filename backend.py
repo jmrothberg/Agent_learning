@@ -2288,6 +2288,8 @@ class MLXServerBackend(Backend):
         # screenshots never left the client (bomberman 20260901 oMLX Flash-Next).
         is_vllm = self.info.name == "vllm"
         wire_messages = _strip_ollama_only_fields(_openai_messages_with_images(messages))
+        if is_vllm and sys.platform.startswith("linux"):
+            wire_messages = _limit_vllm_images(wire_messages)
         cluster = bool(mlx_cluster_endpoint(self.info.model))
         if not cluster and not is_vllm:
             wire_messages = omlx_messages_close_think_prefill(wire_messages, self.info.model)
@@ -2685,6 +2687,25 @@ class MLXServerBackend(Backend):
 # The richer Ollama-specific fields (looped, deliberated, crashed) stay
 # False — those detectors live in ollama_io.py and don't translate.
 # -----------------------------------------------------------------------------
+
+
+def _limit_vllm_images(messages: list[dict]) -> list[dict]:
+    """Keep the newest two screenshots across the entire request, preserving history."""
+    remaining = 2
+    result = []
+    for msg in reversed(messages):
+        parts = msg.get("content")
+        if isinstance(parts, list):
+            kept = []
+            for part in reversed(parts):
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    if not remaining:
+                        continue
+                    remaining -= 1
+                kept.append(part)
+            msg = {**msg, "content": kept[::-1] or "[Earlier screenshot omitted]"}
+        result.append(msg)
+    return result[::-1]
 
 
 def _openai_messages_with_images(messages: list[dict]) -> list[dict]:

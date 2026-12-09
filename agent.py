@@ -5776,6 +5776,8 @@ class GameAgent(
                     media_kinds={"assets"},
                 ):
                     yield ev
+                    if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                        return
 
                 self._pending_media_task = None
                 self._media_paths_pending = False
@@ -6321,6 +6323,8 @@ class GameAgent(
             # per-turn cap on the prior turn (Dragon's Lair trace).
             async for ev in self._maybe_autogen_pending_dropped_assets():
                 yield ev
+                if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                    return
             # Phase 4 (4D.1/4D.2): reset per-iter trace-correlation fields so
             # iter_summary reflects only THIS iter (no stale bleed from a prior
             # iter's patch count / coaching / router-state action).
@@ -6911,6 +6915,8 @@ class GameAgent(
                 reply, trigger="mid_session",
             ):
                 yield ev
+                if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                    return
 
             # ---- coverage-gap probe re-parse ---------------------------
             # If the model emitted a fresh <probes> block alongside
@@ -9898,6 +9904,8 @@ class GameAgent(
                         reply, trigger="mid_session",
                     ):
                         yield ev
+                        if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                            return
                     new_html, materialize_msg = await self._materialize(reply)
                     if new_html is not None:
                         self.out_path.write_text(new_html, encoding="utf-8")

@@ -466,22 +466,19 @@ class StableAudioGenerator:
         if torch.cuda.is_available():
             device = "cuda"
             dtype = torch.float16
+            import gpu_status as _gs
             try:
-                import gpu_status as _gs
-                snap = _gs.snapshot_gpus()
                 reuse = None
                 try:
                     import assets as _assets
                     reuse = _assets.diffuser_cuda_reuse_index()
                 except Exception:
                     pass
-                pick = _gs.pick_diffuser_cuda_index(
-                    snap, reuse_cuda_index=reuse,
-                )
-                if pick is not None:
-                    _gs.activate_cuda_device(pick)
-            except Exception:
-                pass
+                _gs.select_media_device(reuse_cuda_index=reuse)
+            except Exception as exc:
+                if _gs.managed_ada_media():
+                    self._last_error = str(exc)
+                    return False
         elif (
             hasattr(torch.backends, "mps")
             and torch.backends.mps.is_available()

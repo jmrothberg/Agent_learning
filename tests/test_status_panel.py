@@ -622,4 +622,6 @@ def test_ada_sprite_gpu(monkeypatch):
     monkeypatch.delenv("DIFFUSER_CUDA_DEVICE", raising=False)
     assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 2
     monkeypatch.setenv("DIFFUSER_CUDA_DEVICE", "3")
-    assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 3
+    assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 2
+    roomy = _four_gpu_workstation_snap(used=(1000, 2000, 2000, 1000))
+    assert gpu_status.pick_diffuser_cuda_index(roomy) == 3

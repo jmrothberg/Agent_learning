@@ -56,6 +56,40 @@ from agent_helpers import (
     _scan_seed_media,
 )
 from agent import AgentEvent
+from gpu_status import managed_ada_media, run_media_job
+from assets import _safe_filename
+
+
+def _render_art(specs, folder, *, image_generator):
+    if not managed_ada_media():
+        return generate_assets(specs, folder, image_generator=image_generator)
+    if image_generator is None:
+        raise RuntimeError("Image generator unavailable")
+    produced = {}
+    stats = {}
+    pending = specs
+    for attempt in range(2):
+        errors = {}
+        try:
+            files = run_media_job(generate_assets, pending, folder,
+                                  image_generator=image_generator, errors=errors)
+        except Exception as exc:
+            files = {}
+            errors["generation"] = str(exc)
+        produced.update({k: v for k, v in files.items() if v.is_file() and v.stat().st_size})
+        for row in getattr(image_generator, "last_stats", []) or []:
+            stats[row["name"]] = row
+        missing = [spec for spec in specs if _safe_filename(spec["name"]) not in produced]
+        if not missing:
+            if attempt:
+                image_generator.last_stats = list(stats.values())
+            return produced
+        # Pose prompts depend on the parent's description. Reuse cached parents.
+        pending = specs if any(x.get("from_image") for x in missing) else missing
+    reason = next(iter(errors.values()), None) or getattr(image_generator, "_last_error", None)
+    names = ", ".join(x["name"] for x in missing)
+    raise RuntimeError(f"Missing after automatic retry: {names}. {str(reason or 'No PNG produced')[:400]}")
+
 
 
 class AssetGenerationMixin:
@@ -841,6 +875,8 @@ class AssetGenerationMixin:
 
             import gpu_status as _gs
 
+            if _gs.managed_ada_media():
+                return  # Load inside the shared media lock, never during planning.
             snap = _gs.snapshot_gpus()
 
             if not _gs.diffuser_has_dedicated_gpu(snap):
@@ -1324,7 +1360,7 @@ class AssetGenerationMixin:
             self._asset_generator = await asyncio.to_thread(
                 try_load_image_generator,
             )
-        if self._asset_generator is None:
+        if self._asset_generator is None and not managed_ada_media():
             yield self._record(AgentEvent(
                 "info",
                 "autogen skipped: image generator unavailable",
@@ -1333,12 +1369,17 @@ class AssetGenerationMixin:
         session_assets_dir = companion_assets_dir_for_html(self.out_path)
         try:
             produced = await asyncio.to_thread(
-                generate_assets,
+                _render_art,
                 batch,
                 session_assets_dir,
                 image_generator=self._asset_generator,
             )
         except Exception as e:
+            if managed_ada_media():
+                yield self._record(AgentEvent("activity", "idle"))
+                yield self._record(AgentEvent("error", f"Artwork incomplete. Build stopped. {e}",
+                                              {"artwork_failed": True}))
+                return
             yield self._record(AgentEvent(
                 "info",
                 f"autogen failed: {e!r} — model must re-request assets.",
@@ -2176,7 +2217,7 @@ class AssetGenerationMixin:
 
                 )
 
-            if self._asset_generator is None:
+            if self._asset_generator is None and not managed_ada_media():
 
                 yield self._record(AgentEvent("activity", "idle"))
 
@@ -2214,7 +2255,7 @@ class AssetGenerationMixin:
 
                     produced = await asyncio.to_thread(
 
-                        generate_assets,
+                        _render_art,
 
                         asset_specs,
 
@@ -2225,6 +2266,11 @@ class AssetGenerationMixin:
                     )
 
                 except Exception as e:
+                    if managed_ada_media():
+                        yield self._record(AgentEvent("activity", "idle"))
+                        yield self._record(AgentEvent("error", f"Artwork incomplete. Build stopped. {e}",
+                                                      {"artwork_failed": True}))
+                        return
 
                     yield self._record(AgentEvent("activity", "idle"))
 
@@ -2728,7 +2774,7 @@ class AssetGenerationMixin:
 
                     produced = await asyncio.to_thread(
 
-                        generate_sounds,
+                        run_media_job, generate_sounds,
 
                         sound_specs,
 
@@ -2992,7 +3038,7 @@ class AssetGenerationMixin:
 
                     produced = await asyncio.to_thread(
 
-                        generate_videos,
+                        run_media_job, generate_videos,
 
                         video_specs,
 
