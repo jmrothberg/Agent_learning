@@ -24,6 +24,8 @@ Select **DeepSeek-V4.1-Flash-1017-Lossless** and send a message. Chat starts bot
 
 Lossless DeepSeek uses one direct Thunderbolt link for inference and about **512 GB of model files on each Mac**. Some weights on the main Mac share disk space with the existing Flash checkpoint. The **DeepSeek-V4.1-Flash-1017-oQ4e-mtp** picker entry is the single-Mac build.
 
+The DeepSeek launcher uses mlx-serve’s batched decode with `--max-concurrent 6`. A single chat starts immediately. Overlapping requests can share decode steps across the pair. The startup log records the effective setting as `--max-concurrent=6, batched decode on`.
+
 The DeepSeek picker name, local server address, launcher, and startup log are set by `MLX_DEEPSEEK_CLUSTER_*` in the private `.env` file. `MLX_CLUSTER_SWAP_LOCK` lets chat wait for an active request before switching models. The server waits for the worker to confirm it has the same checkpoint. Both Macs load the existing files from disk.
 
 To disable DeepSeek, finish its current request, quit chat, and stop its launcher on the main Mac with `pkill -TERM -f '/deepseek-lossless/launch-deepseek-rdma[.]sh$'`. Remove the `MLX_DEEPSEEK_CLUSTER_*` lines from `.env` to remove its picker entry. The model files remain on disk.

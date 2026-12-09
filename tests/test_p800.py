@@ -117,8 +117,8 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path,
     assert limit == (int(plan_limit) if plan_limit else None)
     assert "Launch with Space." in task
     assert task.endswith("Return only the requested planning tags.")
-    assert "Record both resting angles" in task and "verify its flash and score" in task
-    assert "While holding each labeled key" in task and "separately after release" in task
+    assert "Optional category ideas, when relevant" in task
+    assert "while its own key is held, and after release" in task
     assert "Reach the lift" not in task
     assert "ctx." not in task
 
@@ -191,7 +191,7 @@ def test_category_playtest_with_compact_pointer_steps_needs_one_planning_turn(tm
 
     saved = next(event.text for event in asyncio.run(run()) if event.kind == "plan")
     request, = calls
-    assert "first purchase is affordable" in request and "flipper" not in request
+    assert "the displayed cost is affordable" in request and "flipper" not in request
     earn, buy = plan_probes(GameAgent, saved)
     assert earn["controls"] == [{"click": [400, 520]}, 3] and "state.balance" in earn["before"]
     assert buy["controls"] == [{"tap": [600, 240]}, 2]

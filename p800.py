@@ -1523,7 +1523,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
-            replay_request += "\nReplay the requested behaviors with the brief's original controls. " + replay_goal
+            replay_request += "\nChoose tests from the brief and its original controls. Optional category ideas, when relevant: " + replay_goal
         art_view = outline.item.recipe.get("p800_art_view", "")
     plan_request = replay_request
     if source:
