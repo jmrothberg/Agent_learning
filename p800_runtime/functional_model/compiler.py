@@ -2838,7 +2838,11 @@ class Compiler:
                         self._emit(Op.SET_PROP, self._name(key))
                         self._emit(Op.POP)
                     elif kt[0] == "NUM":
-                        raise CompileError("Numeric object keys are unsupported in this script", kt[2])
+                        raise CompileError(
+                            f"Numeric object key {kt[1]} in the ordinary script. Use an indexed list for "
+                            "numeric lookups, or use text keys for both record entries and lookups.",
+                            kt[2],
+                        )
                     else:
                         raise CompileError("EXPECTED OBJECT KEY", kt[2])
                     if not self._match(","):

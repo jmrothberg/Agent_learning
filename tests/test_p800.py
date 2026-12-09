@@ -1936,6 +1936,10 @@ def test_p800_passes_checked_state_labels_with_the_live_field_names():
                "wait_until": "state.phase === 'aiming'"},
               {"expr": "typeof state.objective === 'string' && state.objective.includes('aim')"}]
     assert probe_state_contract(checks) == "state.objective, state.phase (aiming/lost/won), state.shots"
+    aliased = {"expr": "(()=>{const s=state;return s.direction.x===1 && s.direction.y===0;})()"}
+    assert probe_state_contract([aliased]) == "state.direction.x, state.direction.y"
+    assert "const s=state" in aliased["expr"]
+
 
 
 def test_missing_probe_field_is_reported_before_input():

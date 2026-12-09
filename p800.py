@@ -271,9 +271,9 @@ def join_continuation(partial, reply):
     raise ValueError("Continuation must repeat the last saved line and extend it.")
 
 
-def canonical_probe_state(expression):
+def canonical_probe_state(expression, *, state_alias="game"):
     """Use the fresh game's state object for the planner's alternate spelling."""
-    if "game" not in expression and "window.__" not in expression and not re.search(r"\bstate\s*\(", expression):
+    if state_alias not in expression and "window.__" not in expression and not re.search(r"\bstate\s*\(", expression):
         return expression
     import esprima
 
@@ -289,7 +289,7 @@ def canonical_probe_state(expression):
                 and (tokens[i + 2].value == "game" or re.fullmatch(r"__\w+State", tokens[i + 2].value))):
             edits.append((token.range[0], tokens[i + 2].range[1], "state"))
             continue
-        if token.type != "Identifier" or token.value not in ("game", "state"):
+        if token.type != "Identifier" or token.value not in (state_alias, "state"):
             continue
         if i and tokens[i - 1].value == ".":
             continue
@@ -298,7 +298,7 @@ def canonical_probe_state(expression):
                 edits.append((token.range[1], tokens[i+2].range[1], ""))
             continue
         # A bare root in an existence guard is also a state read.
-        if i + 1 == len(tokens) or tokens[i + 1].value not in (".", "&&", "||"):
+        if i + 1 == len(tokens) or tokens[i + 1].value not in (".", "[", "&&", "||"):
             return expression
         edits.append((*token.range, "state"))
     for start, end, replacement in reversed(edits):
@@ -598,6 +598,17 @@ def repair_observation(event):
     return f"The browser check did not confirm {label}."
 
 
+def _state_contract_expression(expression):
+    # A short probe may name the state once, then read its fields through that alias.
+    alias = re.fullmatch(
+        r"\s*\(\s*\(\s*\)\s*=>\s*\{\s*const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?state"
+        r"\s*;\s*return\s+([^{};]+?)\s*;?\s*\}\s*\)\s*\(\s*\)\s*;?\s*", expression,
+    )
+    if not alias or "=>" in alias[2]:
+        return expression
+    return canonical_probe_state(alias[2], state_alias=alias[1])
+
+
 def probe_state_contract(probes):
     fields = {}
     read_methods = {"includes", "startsWith", "endsWith", "indexOf", "some", "every", "find", "filter", "slice"}
@@ -605,7 +616,7 @@ def probe_state_contract(probes):
         if probe.get("input_error"):
             continue
         for key in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
-            expression = probe.get(key, "")
+            expression = _state_contract_expression(probe.get(key, ""))
             for match in re.finditer(r"\bstate(?:\.\w+|\[\d+\])+", expression):
                 path = match[0]
                 parent, _, member = path.rpartition(".")
