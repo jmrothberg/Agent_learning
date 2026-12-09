@@ -381,6 +381,7 @@ async def run_probe(page, game, expr, evidence=None):
         try:
             if evidence is not None:
                 evidence["input_sent"] = True
+                evidence.setdefault("sent_actions", []).append("ArrowRight")
             moved = await game.evaluate(sample)
         finally:
             await page.keyboard.up("ArrowRight")
@@ -462,9 +463,12 @@ async def check_probe(page, game, probe, evidence=None):
     if evidence is not None and "before" in probe:
         evidence["before_value"] = before
 
-    def input_sent():
+    def input_sent(label):
         if evidence is not None:
             evidence["input_sent"] = True
+            actions = evidence.setdefault("sent_actions", [])
+            if label not in actions:
+                actions.append(label)
 
     async def send_pointer(action):
         screen = page.locator("#screen")
@@ -477,17 +481,18 @@ async def check_probe(page, game, probe, evidence=None):
                     box["y"] + point[1] * box["height"] / 600)
         if "click" in action:
             await page.mouse.click(*screen_xy(action["click"]))
-            input_sent()
+            input_sent(f"click at {tuple(action['click'])}")
         if "tap" in action:
             await page.touchscreen.tap(*screen_xy(action["tap"]))
-            input_sent()
+            input_sent(f"tap at {tuple(action['tap'])}")
         if "drag" in action:
             start, end = action["drag"]
             await page.mouse.move(*screen_xy(start))
             await page.mouse.down()
             try:
-                input_sent()
+                input_sent(f"press at {tuple(start)}")
                 await page.mouse.move(*screen_xy(end), steps=8)
+                input_sent(f"drag to {tuple(end)}")
             finally:
                 await page.mouse.up()
 
@@ -499,7 +504,7 @@ async def check_probe(page, game, probe, evidence=None):
             raise ValueError("The displayed text for the typing action is empty or unavailable.")
         for char in word:
             await page.keyboard.press("Space" if char == " " else char)
-            input_sent()
+            input_sent("typing")
         if evidence is not None:
             evidence["typed_text"] = word
     held = []
@@ -527,7 +532,7 @@ async def check_probe(page, game, probe, evidence=None):
                     key = "Key" + key.upper()
                 await page.keyboard.down(key)
                 held.append(key)
-                input_sent()
+                input_sent("Space" if key == " " else key.removeprefix("Key"))
             await wait_frames(frames)
         if probe.get("wait_frames") or probe.get("wait_after_input"):
             await release_keys()
@@ -576,7 +581,7 @@ def repair_observation(event):
             keys.append("Space" if key == " " else key.removeprefix("Key"))
     if probe["expr"] == "p800.moveRight":
         keys.append("ArrowRight")
-    action = ", ".join(dict.fromkeys(keys))
+    action = ", ".join(event.get("sent_actions", dict.fromkeys(keys)))
     if "after_value" in event:
         field = re.sub(r"([a-z])([A-Z])", r"\1 \2", probe["before"].rsplit(".", 1)[-1]).replace("_", " ")
         return f"Replayed {action} for {label}. The {field} reading was {event['before_value']:.5g} before and {event['after_value']:.5g} after. The check did not confirm the result."
@@ -585,6 +590,8 @@ def repair_observation(event):
     if "waiting_for" in event:
         return f"The replay never reached the starting condition for {label}. This behavior is unverified."
     if event.get("error"):
+        if event.get("sent_actions"):
+            return f"Chrome replayed {action}. The browser check could not verify {label}."
         return f"The browser check could not verify {label}."
     if event.get("input_sent") and action:
         return f"Chrome replayed {action}. The check did not confirm {label}."
@@ -1201,9 +1208,18 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         )
         if stop.is_set():
             raise asyncio.CancelledError
-        if (getattr(response, "connection_failed", False) or getattr(response, "crashed", False)
-                or getattr(response, "stalled", False)):
-            raise P800ModelStreamError(getattr(response, "error_message", None) or "P800 model stream stopped.")
+        failure = next((flag for flag in ("connection_failed", "crashed", "looped", "stalled")
+                        if getattr(response, flag, False)), None)
+        if failure:
+            detail = getattr(response, "error_message", None) or getattr(response, "loop_kind", None)
+            agent._trace({
+                "kind": "p800_stream_diagnostic", "stage": stage, "reason": failure, "detail": detail,
+                "duration_s": getattr(response, "duration_s", None),
+                "content_chunks": getattr(response, "tokens", None),
+                "thinking_chunks": getattr(response, "thinking_tokens", None),
+            })
+            reason = failure.replace("_", " ")
+            raise P800ModelStreamError(f"{stage} {reason}" + (f": {detail}" if detail else "."))
         agent._trace({
             "kind": "assistant_reply", "stage": stage, "content": response.text,
             "prompt_chars": len(instructions) + len(task),

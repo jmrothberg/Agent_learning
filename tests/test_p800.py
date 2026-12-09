@@ -48,6 +48,33 @@ def test_stream_passes_p800_mode_to_backend(tmp_path, p800_mode):
     assert requests[0].get("_p800_mode", False) is p800_mode
 
 
+@pytest.mark.parametrize("reason", ["looped", "stalled"])
+def test_p800_reports_the_stage_and_backend_stop_signal(tmp_path, reason):
+    from ollama_io import StreamResult
+
+    class Backend:
+        info = SimpleNamespace(name="mlx-server", model="fixture", endpoint="http://fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            return StreamResult("", 0, 37.5, stalled=True, looped=reason == "looped",
+                                thinking_tokens=2)
+
+    agent = GameAgent(backend=Backend(), out_path=tmp_path / "CHECK.html")
+    agent._p800_mode = True
+    trace = []
+    agent._trace = trace.append
+
+    async def run():
+        return [event async for event in agent.run("Test movement", plan_only=True)]
+
+    events = asyncio.run(run())
+    assert events[-1].kind == "error" and f"p800_plan {reason}" in events[-1].text
+    assert next(row for row in trace if row["kind"] == "p800_stream_diagnostic") == {
+        "kind": "p800_stream_diagnostic", "stage": "p800_plan", "reason": reason, "detail": None,
+        "duration_s": 37.5, "content_chunks": 0, "thinking_chunks": 2,
+    }
+
+
 def test_plan_accepts_expanded_canvas_size_and_preserves_input_check():
     plan = """<probes>[
       {"name":"size","expr":"p800.canvas.width === 800 && p800.canvas.height === 600"},
@@ -1013,9 +1040,20 @@ def test_p800_repair_reports_the_sample_at_the_actual_input():
     evidence = {"probe": probe}
     assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keyboard()), Realm(), probe, evidence)) is False
     assert calls == [("wait", 5), "sample", ("down", "KeyR"), ("wait", 2), "sample", ("up", "KeyR")]
+    assert evidence["sent_actions"] == ["R"]
     assert "Replayed R" in repair_observation(evidence)
     assert "lap reading was 1 before and 1 after" in repair_observation(evidence)
     assert "state.lap" not in repair_observation(evidence)
+
+
+def test_failed_sequence_reports_only_the_delivered_click():
+    from p800 import repair_observation
+    event = {"probe": {"name": "buy then restart", "expr": "state.ready",
+                       "controls": [{"click": [300, 300]}, 1, "KeyR", 1]},
+             "input_sent": True, "sent_actions": ["click at (300, 300)"], "error": "frame stopped"}
+    assert repair_observation(event) == (
+        "Chrome replayed click at (300, 300). The browser check could not verify buy then restart."
+    )
 
 
 def test_p800_replays_the_displayed_letter_as_a_key():
