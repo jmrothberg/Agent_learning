@@ -370,7 +370,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert accepted.read_text() == "previous accepted revision"
     assert published_preview.read_text() == "previous accepted preview"
 
-def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wait", [True, False])
+def test_partial_source_and_player_feedback(tmp_path, monkeypatch, wait):
     import p800
 
     guide = (machine_root() / "P800.md").read_text()
@@ -402,9 +403,9 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
             return SimpleNamespace(text=next(replies))
 
     async def play():
-        agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=1)
+        agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "PADDLE.HTML", max_iters=1 if wait else 2)
         agent._p800_mode = True
-        agent.set_step_mode(True)
+        agent.set_step_mode(wait)
         events = []
         async for event in agent.run_with_restarts("Paddle game"):
             events.append(event.kind)
@@ -413,10 +414,12 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
                     agent.add_user_feedback("I would like the score to be easier to read.")
                 else:
                     agent.signal_step_continue()
+            if not wait and event.kind == "test" and events.count("test") == 1:
+                agent.add_user_feedback("I would like the score to be easier to read.")
         return events
 
     events = asyncio.run(play())
-    assert events.count("await_user") == 2 and events[-1] == "done"
+    assert events.count("await_user") == (2 if wait else 0) and events[-1] == "done"
     assert len(saved) == 2 and saved[0] == saved[1]
     assert "var state = " in calls[2][1]["content"]
     assert "I would like the score to be easier to read." in calls[3][1]["content"]

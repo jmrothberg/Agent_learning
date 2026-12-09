@@ -1870,21 +1870,22 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             if agent._user_force_done and errors:
                 yield AgentEvent("error", "Stopped before this build passed startup.")
                 return
-            if agent.has_pending_user_input() and not agent._user_force_done:
-                notes = list(agent._pending_feedback)
-                if agent._pending_answer:
-                    notes.append(agent._pending_answer)
-                agent._pending_feedback.clear()
-                agent._pending_answer = None
-                player_notes.extend(notes)
+        player_review = agent.has_pending_user_input() and not agent._user_force_done
+        if player_review and (agent._step_mode or attempt < attempts_available):
+            player_notes.extend(agent._pending_feedback)
+            if agent._pending_answer:
+                player_notes.append(agent._pending_answer)
+            agent._pending_feedback.clear()
+            agent._pending_answer = None
+            if agent._step_mode:
                 attempts_available = max(attempts_available, attempt + 1)
                 continue
         if not errors:
             if (not agent._step_mode and not agent._user_force_done and not gameplay_repair_used
-                    and attempt < attempts_available and (missed_checks or screen_findings)):
+                    and attempt < attempts_available and (missed_checks or screen_findings or player_review)):
                 gameplay_repair_used = True
                 passive_review_only = (review["board"] == "passed" and review.get("browser_ready")
-                                       and not screen_findings and all(
+                                       and not player_review and not screen_findings and all(
                                            not (check.get("input_sent") or check.get("error"))
                                            for check in missed_checks))
                 observed = list(dict.fromkeys(screen_findings + [repair_observation(check) for check in missed_checks]))
