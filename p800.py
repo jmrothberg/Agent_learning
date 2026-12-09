@@ -141,11 +141,29 @@ _MODEL_JSON_DOCUMENT = re.compile(
 )
 
 
-def extract_p800_edits(reply):
+def extract_p800_edits(reply, *, stem=None):
     """Also accept complete tagged edits emitted by the local model."""
+    if re.search(r"<patch>\s*<filename>", reply, re.I):
+        if not stem:
+            return []
+        # Named edits all belong to the current card. The reply never selects a path.
+        header = rf"<patch>\s*<filename>{re.escape(stem)}\.html?</filename>\s*(?=<<<<<<< SEARCH)"
+        reply, named = re.subn(header, "<patch>\n", reply, flags=re.I)
+        if (not named or re.search(r"<filename>", reply, re.I)
+                or named != reply.lower().count("<patch>") or named != reply.lower().count("</patch>")):
+            return []
+        edits = extract_patches(reply)
+        return edits if len(edits) == named else []
     edits = extract_patches(reply)
     if edits:
         return edits
+    if reply.count("<patches>") == reply.count("</patches>") == 1:
+        prefix, _, tail = reply.partition("<patches>")
+        body, closing, suffix = tail.partition("</patches>")
+        if closing and body.lstrip().startswith("<<<<<<< SEARCH") and not re.search(
+            r"(?m)^[ \t]*(?:<<<<<<< SEARCH|>>>>>>> REPLACE)", prefix + "\n" + suffix
+        ):
+            reply = body
     if envelope := _MODEL_PATCH_ENVELOPE.search(reply):
         # The local model emitted edits inside its text protocol. Read the
         # complete payload as patch text without invoking any tools.
@@ -182,10 +200,10 @@ def extract_p800_edits(reply):
     return edits
 
 
-def candidate(reply, source):
+def candidate(reply, source, *, stem=None):
     from agent_stream import StreamMaterializeMixin
 
-    edits = extract_p800_edits(reply)
+    edits = extract_p800_edits(reply, stem=stem)
     document_reply = complete_document_wrapper(reply)
     html = None
     if not edits or not source or "<html_file>" in document_reply:
@@ -489,8 +507,10 @@ def probe_writes_game(expression):
     try:
         tree = esprima.parseScript(f"({expression})").toDict()
     except (esprima.Error, RecursionError):
-        # Let Chrome handle expressions outside esprima's syntax coverage.
-        return False
+        try:
+            tree = esprima.parseScript(expression).toDict()
+        except (esprima.Error, RecursionError):
+            return False
     nodes = [tree]
     while nodes:
         node = nodes.pop()
@@ -501,7 +521,7 @@ def probe_writes_game(expression):
             target = node.get("left") if kind == "AssignmentExpression" else None
             if kind == "UpdateExpression" or (kind == "UnaryExpression" and node.get("operator") == "delete"):
                 target = node.get("argument")
-            if target and target.get("type") == "MemberExpression":
+            if target and (target.get("type") == "MemberExpression" or target.get("name") == "state"):
                 return True
             nodes.extend(value for value in node.values() if isinstance(value, (dict, list)))
     return False
@@ -518,6 +538,9 @@ async def check_probe(page, game, probe, evidence=None):
     for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
         if field in probe:
             expression = _normalize_probe_expr(unescape(probe[field]))
+            if field == "before" and re.fullmatch(r"state\s*=\s*snapshot\(\s*\)\s*;?", expression):
+                # Playwright returns the pre-input state by value. Never assign it to the game.
+                expression = "state"
             if field == "before" and (sample := re.fullmatch(
                 r"\(\s*function\s*\(\s*\)\s*\{\s*((?:window\.)?state(?:\.\w+|\[\d+\])+)\s*;\s*\}\s*\)\s*\(\s*\)",
                 expression,
@@ -1523,33 +1546,43 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     yield agent._activity_idle_event()
     probes = plan_probes(agent, plan, fresh=not source or recheck_source)
     has_actions = any(player_action(probe) for probe in probes)
-    invalid = {probe["name"]: probe["input_error"] for probe in probes if probe.get("input_error")}
+    invalid = {probe["name"] for probe in probes if probe.get("input_error")}
     if not has_actions or invalid:
-        if probes:
-            needed = [probe for probe in probes if probe.get("input_error")] if has_actions else probes
-            request = game_request + "\nRepair only the replay inputs below. Keep each name and success condition. Return <probes>.\n"
-            request += json.dumps(needed, ensure_ascii=False)
-        else:
-            request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
-        actions = []
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Correcting player checks"})
         for deliberate in (True,) if has_actions else (False, True):
+            if probes:
+                needed = [probe for probe in probes if probe.get("input_error")] if has_actions else probes
+                request = game_request + "\nRepair only the replay inputs below. Keep each name and success condition. Return <probes>.\n"
+                request += json.dumps(needed, ensure_ascii=False)
+            else:
+                request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
             try:
                 extra = await ask(request, P800_PROBE_RULES, stream=True, stage="p800_probe", retry=deliberate)
             except P800ModelStreamError as exc:
                 agent._trace({"kind": "p800_probe_recovery_failed", "error": str(exc)})
                 break
+            proposed = plan_probes(agent, extra, fresh=not source or recheck_source)
+            if not probes:
+                # This is the entire recovered plan. Opening checks and unusable
+                # actions must still reach the gate alongside the working inputs.
+                probes = proposed
+                has_actions = any(player_action(probe) for probe in probes)
+                invalid = {probe["name"] for probe in probes if probe.get("input_error")}
+                if has_actions and not invalid:
+                    break
+                continue
             previous = {probe["name"]: probe for probe in probes}
-            actions = [fixed for probe in plan_probes(agent, extra, fresh=not source or recheck_source)
+            actions = [fixed for probe in proposed
                        if (not has_actions or probe["name"] in invalid)
                        and (fixed := corrected_player_check(previous.get(probe["name"]), probe, has_actions))]
             if actions:
+                by_name = {probe["name"]: probe for probe in actions}
+                probes = [by_name.pop(probe["name"], probe) for probe in probes] + list(by_name.values())
                 break
         yield agent._activity_idle_event()
-        if actions:
-            by_name = {probe["name"]: probe for probe in actions}
-            probes = [by_name.pop(probe["name"], probe) for probe in probes] + list(by_name.values())
-            plan = re.sub(r"<probes>.*?</probes>", "", plan, flags=re.I | re.S)
+        if probes:
+            plan = re.sub(r"<probes>.*?(?:</probes>|(?=<(?:assets|art_reference|controls|plan)>)|\Z)",
+                          "", plan, flags=re.I | re.S)
             plan += "\n<probes>" + json.dumps(probes) + "</probes>"
     plan_warnings = []
     if not probes:
@@ -1717,7 +1750,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 needs_reasoning = attempt > 2 or (attempt > 1 and bool(player_notes))
                 if not partial:
                     reply = await ask(prompt, board_rules, stream=True, stage="p800_build", retry=needs_reasoning)
-                    partial = unfinished_document(reply) if not extract_p800_edits(reply) else ""
+                    partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""
                 while partial:
                     yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
                     # Keep the saved prefix intact and send only the current function and index.
@@ -1736,7 +1769,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 
                 yield agent._activity_idle_event()
                 try:
-                    source = candidate(reply, draft if draft is not None else source)
+                    source = candidate(reply, draft if draft is not None else source, stem=stem)
                 except UnmatchedModelEdits as exc:
                     draft = exc.draft
                     raise

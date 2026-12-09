@@ -124,14 +124,15 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path,
 
 
 @pytest.mark.parametrize("resume", [False, True])
-def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(tmp_path, resume):
+@pytest.mark.parametrize("closing", ["</probes>", ""])
+def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(tmp_path, resume, closing):
     from p800 import run_game
 
     stages = []
     saved_plan = (
         '<probes>[{"name":"start","expr":"state.started","controls":["Space",1]},'
         '{"name":"restart","expr":"state.score === 0",'
-        '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]</probes>'
+        '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]' + closing
     )
     replies = iter(([] if resume else [saved_plan]) + [
         '<probes>[{"name":"restart","expr":"state.ready","before":{"state.score":0},"controls":["R",2]},'
@@ -160,6 +161,7 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
 
     plan = next(event.text for event in asyncio.run(plan()) if event.kind == "plan")
     checks = plan_probes(GameAgent, plan)
+    assert plan.count("<probes>") == 1
     assert stages == (["p800_probe"] if resume else ["p800_plan", "p800_probe"])
     assert [(check["name"], check["controls"]) for check in checks] == [
         ("start", ["Space", 1]), ("restart", ["R", 2]),
@@ -649,12 +651,36 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     plan = next(e.text for e in events if e.kind == "plan")
     assert "Maze and controls" in plan and "yellow hero, prompt: unchanged" in plan and "unrequested" not in plan
     assert "ArrowLeft" in plan and "Return only the missing player checks" in current[3][1]["content"]
+    assert [p["name"] for p in plan_probes(GameAgent, plan)] == ["idle", "move"]
     assert "Return only the missing sprite roster" in current[2][0]["content"]
     assert "<probes>" not in current[2][0]["content"]
     assert options[3]["_stage"] == options[4]["_stage"] == "p800_probe"
     assert not options[3].get("_p800_retry") and options[4]["_p800_retry"]
     assert get_prompt(4)["p800_art_reference"] in current[2][1]["content"]
     assert all(get_prompt(4)["prompt"] in call[1]["content"] for call in current)
+
+
+def test_recovered_p800_plan_keeps_opening_checks_and_unresolved_controls(tmp_path):
+    from p800 import run_game
+
+    recovered = ('<probes>[{"name":"opening","expr":"state.score === 0"},'
+                 '{"name":"left","controls":["ArrowLeft",4],"expr":"state.x < 120"},'
+                 '{"name":"right","controls":["ArrowRight",4],"before":{"x":120},'
+                 '"expr":"state.x > before.x"}]</probes>')
+    replies = iter(["<plan>Move across the screen.</plan>", recovered, "<probes>[]</probes>"])
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            return SimpleNamespace(text=next(replies))
+
+    async def plan():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html")
+        return [e async for e in run_game(agent, "Move left and right.", plan_only=True)]
+
+    saved = next(e.text for e in asyncio.run(plan()) if e.kind == "plan")
+    assert plan_probes(GameAgent, saved) == plan_probes(GameAgent, recovered)
 
 
 def test_p800_reports_a_disconnected_planner_without_crashing(tmp_path):
@@ -1194,6 +1220,8 @@ def test_p800_keeps_chord_keys_held_for_the_same_frames():
 @pytest.mark.parametrize("field,value", [
     ("expr", "(()=>{state.timeLeft = 0; return state.phase === 'results';})()"),
     ("before", "state.player.x++"),
+    ("expr", "state = {}"),
+    ("before", "state = snapshot(); before.exit = state.exit"),
     ("wait_until", "(window.state.combo += 1, state.ready)"),
 ])
 def test_p800_rejects_game_state_writes_before_any_player_input(field, value):
@@ -1479,6 +1507,14 @@ def test_p800_reads_complete_tagged_edits_without_applying_an_incomplete_reply()
     assert (edit.search, edit.replace) == ("Before", "After")
     assert extract_p800_edits(loose + "\n>>>>>>> REPLACE") == [edit]
     raw = loose.replace("<SEARCH>", "<<<<<<< SEARCH")
+    group = "Two edits.\n<patches>\n" + raw + "\n" + raw.replace("Before", "Earlier") + "\n</patches>\nDone."
+    assert [p.search for p in extract_p800_edits(group)] == ["Before", "Earlier"]
+    assert extract_p800_edits(group.replace("</patches>", "<<<<<<< SEARCH\nincomplete\n</patches>")) == []
+    assert extract_p800_edits(group + "\n<<<<<<< SEARCH\nincomplete") == []
+    named = "<patch>\n<filename>GAME.HTM</filename>\n" + raw + "\n</patch>"
+    assert extract_p800_edits(named, stem="GAME") == [edit]
+    assert extract_p800_edits(named + named.replace("GAME.HTM", "OTHER.HTM"), stem="GAME") == []
+    assert extract_p800_edits(named + named.removesuffix("</patch>"), stem="GAME") == []
     assert extract_p800_edits(raw + "\n" + raw.replace("Before", "Earlier") + "\n</patch>") == [
         edit, type(edit)("Earlier", "After"),
     ]
