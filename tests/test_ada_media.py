@@ -92,3 +92,24 @@ def test_adaptive_recovery(ada, monkeypatch, tmp_path):
     assert placements == [2, 3, 2]
     assert waits == [5, 5]
     assert gen._art_placement is None
+
+
+def test_terminal_artwork_error_ends_the_run_before_finalization(tmp_path, monkeypatch):
+    import asyncio
+
+    runner = agent.GameAgent(model="stub", out_path=tmp_path / "game.html", max_iters=1)
+
+    async def prepared(*args, **kwargs):
+        yield agent.AgentEvent("phase", "Prepared")
+
+    async def failed_artwork():
+        yield agent.AgentEvent("error", "Missing sprite", {"artwork_failed": True})
+
+    monkeypatch.setattr(runner, "_run_phase_a_and_first_build", prepared)
+    monkeypatch.setattr(runner, "_maybe_autogen_pending_dropped_assets", failed_artwork)
+    monkeypatch.setattr(runner, "_run_exit_and_finalize", lambda: pytest.fail("Finalized after missing artwork"))
+
+    async def collect():
+        return [event.kind async for event in runner.run("Start")]
+
+    assert asyncio.run(collect())[-1] == "error"

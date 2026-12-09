@@ -24,6 +24,7 @@ from assets import (
     materialize_jmr_png_sheets,
     parse_assets_block,
 )
+from gpu_status import run_media_job
 from p800_sprites import backdrop_warnings, check_poses
 from patches import Patch, apply_patches, extract_patches
 
@@ -284,7 +285,8 @@ def canonical_probe_state(expression):
     for i, token in enumerate(tokens):
         if (token.type == "Identifier" and token.value == "window" and (i == 0 or tokens[i - 1].value != ".")
                 and i + 2 < len(tokens) and tokens[i + 1].value == "."
-                and tokens[i + 2].type == "Identifier" and re.fullmatch(r"__\w+State", tokens[i + 2].value)):
+                and tokens[i + 2].type == "Identifier"
+                and (tokens[i + 2].value == "game" or re.fullmatch(r"__\w+State", tokens[i + 2].value))):
             edits.append((token.range[0], tokens[i + 2].range[1], "state"))
             continue
         if token.type != "Identifier" or token.value not in ("game", "state"):
@@ -334,6 +336,10 @@ def plan_probes(agent, reply, *, fresh=False):
             probe["expr"],
         )):
             probe["before"] = comparison[1]
+        # A read-only opening check has no baseline to sample unless its result
+        # compares one. An unused planner label can otherwise prevent the check.
+        if "before" in probe and not player_action(probe) and not re.search(r"\bbefore\b", probe["expr"]):
+            probe.pop("before")
         if fresh:
             for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
                 if field in probe:
@@ -1057,10 +1063,10 @@ def seed_sheets(seed, output, stem):
 
 
 P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
-Each check needs a name and a boolean expr that reads state. Use a fixed starting value only when the brief specifies it.
+Each check needs a name and a boolean expr that reads state. Use the same field for the same game value throughout. Only assume starting values specified in the brief.
 Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
 Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
-Give before as a string that reads the starting value. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
+Use before only for a starting value the check compares. Use wait_frames for delays. If an input causes the result, send it first. Use wait_after_input for its delayed result and wait_until only for an independent prerequisite."""
 
 P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and original subjects in the brief's art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
@@ -1348,24 +1354,30 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             "role": "coder", "label": f"Generating {len(specs)} P800 sprite poses",
         })
         render_errors = {}
-        poses = await asyncio.to_thread(generate_assets, specs, path.parent / "p800_poses", errors=render_errors)
-        rejected = set(poses)
-        poses = await asyncio.to_thread(check_poses, poses, render_errors, opaque_surfaces=opaque_surfaces)
-        rejected.difference_update(poses)
-        missing_poses = [spec for spec in specs if spec["name"] not in poses]
-        if missing_poses:
-            names = [spec["name"] for spec in missing_poses]
-            agent._trace({"kind": "p800_art_retry", "missing": names, "causes": render_errors.copy()})
-            yield AgentEvent("info", "Retrying missing sprite poses: " + ", ".join(names))
-            # Derived frames need the original parent descriptions. Successful
-            # poses are exact cache hits when resubmitting that dependency list.
-            retry_specs = specs if any(spec.get("from_image") for spec in missing_poses) else missing_poses
-            retry_specs = [dict(spec, _p800_retry_art=True)
-                           if spec["name"] in rejected else spec for spec in retry_specs]
-            recovered = await asyncio.to_thread(generate_assets, retry_specs, path.parent / "p800_poses",
-                                                errors=render_errors)
-            poses.update(await asyncio.to_thread(check_poses, recovered, render_errors, opaque_surfaces=opaque_surfaces))
-            poses = {spec["name"]: poses[spec["name"]] for spec in specs if spec["name"] in poses}
+        try:
+            poses = await asyncio.to_thread(run_media_job, generate_assets, specs, path.parent / "p800_poses",
+                                            errors=render_errors)
+            rejected = set(poses)
+            poses = await asyncio.to_thread(check_poses, poses, render_errors, opaque_surfaces=opaque_surfaces)
+            rejected.difference_update(poses)
+            missing_poses = [spec for spec in specs if spec["name"] not in poses]
+            if missing_poses:
+                names = [spec["name"] for spec in missing_poses]
+                agent._trace({"kind": "p800_art_retry", "missing": names, "causes": render_errors.copy()})
+                yield AgentEvent("info", "Retrying missing sprite poses: " + ", ".join(names))
+                # Derived frames need the original parent descriptions. Successful
+                # poses are exact cache hits when resubmitting that dependency list.
+                retry_specs = specs if any(spec.get("from_image") for spec in missing_poses) else missing_poses
+                retry_specs = [dict(spec, _p800_retry_art=True)
+                               if spec["name"] in rejected else spec for spec in retry_specs]
+                recovered = await asyncio.to_thread(run_media_job, generate_assets, retry_specs, path.parent / "p800_poses",
+                                                    errors=render_errors)
+                poses.update(await asyncio.to_thread(check_poses, recovered, render_errors, opaque_surfaces=opaque_surfaces))
+                poses = {spec["name"]: poses[spec["name"]] for spec in specs if spec["name"] in poses}
+        except TimeoutError as exc:
+            yield agent._activity_idle_event()
+            yield AgentEvent("error", f"P800 artwork timed out. {exc}")
+            return
         # A continuation keeps the indices of every previously published sheet.
         if sheets:
             with tempfile.TemporaryDirectory(dir=path.parent) as tmp:

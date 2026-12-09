@@ -5777,6 +5777,7 @@ class GameAgent(
                 ):
                     yield ev
                     if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                        self._run_session_complete = True
                         return
 
                 self._pending_media_task = None
@@ -6324,6 +6325,7 @@ class GameAgent(
             async for ev in self._maybe_autogen_pending_dropped_assets():
                 yield ev
                 if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                    self._run_session_complete = True
                     return
             # Phase 4 (4D.1/4D.2): reset per-iter trace-correlation fields so
             # iter_summary reflects only THIS iter (no stale bleed from a prior
@@ -6916,6 +6918,7 @@ class GameAgent(
             ):
                 yield ev
                 if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                    self._run_session_complete = True
                     return
 
             # ---- coverage-gap probe re-parse ---------------------------
@@ -9905,6 +9908,7 @@ class GameAgent(
                     ):
                         yield ev
                         if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
+                            self._run_session_complete = True
                             return
                     new_html, materialize_msg = await self._materialize(reply)
                     if new_html is not None:

@@ -215,6 +215,13 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         sprite.save(pose)
         return {specs[0]["name"]: pose}
 
+    media_calls = []
+
+    def run_media_job(fn, *args, **kwargs):
+        media_calls.append(fn)
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr("p800.run_media_job", run_media_job)
     monkeypatch.setattr("p800.generate_assets", generate)
     probes = [
         {"name": "input", "expr": "p800.moveRight"},
@@ -284,6 +291,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
             assert image.size == (800, 600)
             assert image.convert("RGB").getbbox()
     assert "returned a value instead of true or false" in checks[-1].text
+    assert media_calls == [generate, generate]
     assert len(art_calls) == 2 and art_calls[0] == art_calls[1]
     assert any(e.kind == "info" and "Retrying missing sprite" in e.text for e in events)
     assert "createPattern" in calls[2][1]["content"]
@@ -1733,7 +1741,22 @@ def test_p800_fresh_probes_use_the_state_object_across_all_samples():
     function_spelling = plan.replace("game.heading", "state().heading").replace("game.ready", "state().ready")
     updated, = plan_probes(GameAgent, function_spelling, fresh=True)
     assert updated == fresh
+    scoped = plan.replace("game && game.heading", "window.game && window.game.heading")
+    assert plan_probes(GameAgent, scoped, fresh=True) == [fresh]
+    assert "window.game.heading" in plan_probes(GameAgent, scoped)[0]["expr"]
     assert plan_probes(GameAgent, function_spelling)[0]["before"] == "state().heading"
+
+
+def test_opening_check_only_samples_a_baseline_for_a_comparison():
+    plan = """<probes>[
+      {"name":"opening","before":"idle","expr":"state.move === 'idle'"},
+      {"name":"progress","before":"state.frames","wait_frames":2,"expr":"state.frames > before"},
+      {"name":"input","before":"state.x","controls":["ArrowLeft",2],"expr":"state.ready"}
+    ]</probes>"""
+    opening, progress, action = plan_probes(GameAgent, plan)
+    assert opening == {"name": "opening", "expr": "state.move === 'idle'"}
+    assert progress["before"] == "state.frames"
+    assert action["before"] == "state.x"
 
 
 def test_p800_recovers_a_starting_sample_from_a_repeated_expression_field():
