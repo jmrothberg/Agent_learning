@@ -58,7 +58,7 @@ CANVAS_CALLS = {
     "translate": "translate", "scale": "scale", "rotate": "rotate", "save": "save", "restore": "restore",
     "fillRect": "fillRect", "strokeRect": "strokeBox", "clearRect": "clearRect",
     "beginPath": "begin", "moveTo": "move", "lineTo": "line", "closePath": "close",
-    "rect": "pathRect", "arc": "arc", "ellipse": "ellipse", "quadraticCurveTo": "quad",
+    "rect": "pathRect", "arc": "arc", "arcTo": "arcTo", "ellipse": "ellipse", "quadraticCurveTo": "quad",
     "bezierCurveTo": "bezier", "stroke": "stroke", "fill": "fill", "drawImage": "image",
     "fillText": "textPaint", "createLinearGradient": "gradient", "createRadialGradient": "radial",
 }
@@ -102,7 +102,7 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
 
     from .game_source import game_input
     source = game_input(source, linked)
-    triggers = ("rotate", "scale", "ellipse", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
+    triggers = ("rotate", "scale", "ellipse", "arcTo", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
     if not explicit and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
         return source
     tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]

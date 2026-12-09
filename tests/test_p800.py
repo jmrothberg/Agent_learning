@@ -744,6 +744,31 @@ def test_standard_p800_replays_and_exports_long_lists(tmp_path):
     assert source.read_text() == html
 
 
+def test_native_canvas_arc_to_draws_a_rounded_corner_in_chrome(tmp_path):
+    from p800 import validate
+
+    root = machine_root()
+    html = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    html = html.replace('  ctx.fillStyle = "#FFFF00";', '''  ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(100, 150); ctx.arcTo(150, 150, 150, 210, 30);
+  ctx.lineTo(150, 220); ctx.stroke();
+  ctx.fillStyle = "#FFFF00";''')
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(html)
+    evidence = []
+
+    assert asyncio.run(validate(source, "PADDLE", [{"name": "screen", "expr": "p800.canvas"}],
+                                root, observe=evidence.append)) == []
+    assert next(e for e in evidence if e["kind"] == "p800_board_check")["model_status"] == "passed"
+    with Image.open(next(tmp_path.glob("play-*/00-*.png"))) as screen:
+        rgb = screen.convert("RGB")
+        assert rgb.getpixel((110, 150)) == (255, 255, 255)
+        assert rgb.getpixel((141, 159)) == (255, 255, 255)
+        assert rgb.getpixel((150, 190)) == (255, 255, 255)
+        assert rgb.getpixel((150, 150)) == (0, 0, 0)
+    assert source.read_text() == html
+
+
 def test_p800_partial_model_edits_can_be_reanchored_as_one_transaction():
     from p800 import candidate, UnmatchedModelEdits
     original = "<html>\nbase\nrepeat\nnext\nrepeat\n</html>"

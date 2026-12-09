@@ -118,6 +118,35 @@ function _ku_ellipse(c,x,y,rx,ry,rotation,start,end,ccw){
     }
 }
 function _ku_arc(c,x,y,r,start,end,ccw){_ku_ellipse(c,x,y,r,r,0,start,end,ccw);}
+function _ku_currentUserPoint(s){
+    var m=s.m, v=_ku_view(), p=s.sub.tail;
+    var det=m[0]*m[3]-m[1]*m[2];
+    if(!det || !v[0] || !v[1])return null;
+    var x=(p.x-v[2])/v[0]-m[4], y=(p.y-v[3])/v[1]-m[5];
+    return [(m[3]*x-m[2]*y)/det,(m[0]*y-m[1]*x)/det];
+}
+function _ku_arcTo(c,x,y,ex,ey,r){
+    x=Number(x);y=Number(y);ex=Number(ex);ey=Number(ey);r=Number(r);
+    if(r<0){runtimeFault(4);return;}
+    if(!isFinite(x)||!isFinite(y)||!isFinite(ex)||!isFinite(ey)||!isFinite(r))return;
+    var s=_ku_canvas(c);
+    if(s.oval)_ku_expandOval(s);
+    if(!s.sub){_ku_move(c,x,y);return;}
+    var p=_ku_currentUserPoint(s);
+    if(!p || !r){_ku_line(c,x,y);return;}
+    var ux=p[0]-x, uy=p[1]-y, vx=ex-x, vy=ey-y;
+    var ul=Math.sqrt(ux*ux+uy*uy), vl=Math.sqrt(vx*vx+vy*vy);
+    if(!ul || !vl){_ku_line(c,x,y);return;}
+    ux/=ul;uy/=ul;vx/=vl;vy/=vl;
+    var cross=ux*vy-uy*vx;
+    if(!cross){_ku_line(c,x,y);return;}
+    // The circle touches both legs at the same distance from the corner.
+    var tangent=r*(1+ux*vx+uy*vy)/Math.abs(cross);
+    var offset=cross>0?r:-r;
+    var cx=x+ux*tangent-uy*offset, cy=y+uy*tangent+ux*offset;
+    _ku_arc(c,cx,cy,r,Math.atan2(y+uy*tangent-cy,x+ux*tangent-cx),
+        Math.atan2(y+vy*tangent-cy,x+vx*tangent-cx),cross>0);
+}
 function _ku_curve(c,p,q,r,cubic){
     var s=_ku_canvas(c);
     if(s.oval)_ku_expandOval(s);
