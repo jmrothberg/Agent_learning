@@ -110,6 +110,7 @@ from tools import (
     format_micro_probes_for_model,
     format_report_for_model,
     run_micro_probes,
+    browser_script_error,
     missing_browser_runtime,
     score_test_report,
 )
@@ -6272,7 +6273,8 @@ class GameAgent(
         # bonus iter on a revert having actually happened.
         self._iter_budget_bonus = 0
         revert_bonus_cap = max(1, self.max_iters // 2)
-        hard_max = end_iter + revert_bonus_cap
+        syntax_retries = 2
+        hard_max = end_iter + revert_bonus_cap + syntax_retries
 
         for iteration in range(start_iter, hard_max + 1):
             if iteration > end_iter + self._iter_budget_bonus:
@@ -8034,6 +8036,10 @@ class GameAgent(
                 res = apply_patches(self._current_file, patches_in_reply)
                 partial_failed = res.failed
 
+            syntax = None
+            if not self._simulator_mode and not self._jmr_png_mode:
+                syntax = await asyncio.to_thread(browser_script_error, new_html)
+
             # Probe-sanity lint pass 2: now that we have the on-disk
             # HTML, check whether any probe reads `obj.prop` for a
             # property the game never assigns. Surfaces a soft warning
@@ -8041,7 +8047,7 @@ class GameAgent(
             # diagnose-then-fix prompt via the test report. Donkey-kong
             # trace 20260516_124628 `barrels_move` is the canonical case
             # — gated on `b.x0` which no iter ever assigned.
-            if self._probes:
+            if not syntax and self._probes:
                 unassigned = GameAgent._probes_referencing_unassigned_props(
                     self._probes, new_html,
                 )
@@ -8156,6 +8162,31 @@ class GameAgent(
                     "patches_failed": len(partial_failed),
                 },
             ))
+
+            if syntax:
+                # A parser failure prevents all gameplay. Repair the saved
+                # candidate before spending a review turn or testing controls.
+                report = {"ok": False, "errors": [syntax], "warnings": [], "soft_warnings": [],
+                          "probes": [], "test_skipped": "javascript_syntax"}
+                self._last_test_report = self._previous_report = report
+                self._previous_report_ok = False
+                self._last_report_summary = syntax
+                self._trace({"kind": "browser_test_skipped", "reason": "javascript_syntax",
+                             "iteration": iteration, "error": syntax})
+                yield self._record(AgentEvent("test", syntax, report))
+                if syntax_retries:
+                    syntax_retries -= 1
+                    end_iter += 1
+                    self._auto_retry_pending = self._step_mode
+                    yield self._record(AgentEvent("info", "Repairing JavaScript syntax automatically."))
+                self._fix_mode = True
+                request = (
+                    f"{syntax}\nThe browser has not run. Return a minimal <patch> against "
+                    "the current HTML to fix the syntax. Preserve gameplay, assets and checks.\n"
+                    f"<current_file>\n{new_html}\n</current_file>"
+                )
+                self._messages.append({"role": "user", "content": self._flush_user_injections(request)})
+                continue
 
             # ---- code critic sidecar (Sept 2026) ------------------------
             # Spawn the text review of THIS file now so it overlaps the

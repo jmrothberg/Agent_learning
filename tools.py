@@ -3077,37 +3077,74 @@ def _is_benign_script_repeat_identifier(tok: str) -> bool:
     return False
 
 
-def _inline_script_syntax_error(js: str) -> str | None:
-    """Return a short SyntaxError message if `js` does not parse, else None.
-
-    Used by micro-probes when bracket balance is suspicious (±1). Prefer
-    node (same path as probe lint); if node is missing, return None and
-    leave the soft WARNING in place.
-    """
+def browser_script_error(html: str) -> str | None:
+    """Parse executable inline scripts without running or importing game code."""
     import json
     import subprocess
+    from html.parser import HTMLParser
+    from playwright._impl._driver import compute_driver_executable
 
-    if not (js or "").strip():
-        return None
-    # Cap payload so a huge file doesn't stall the preflight.
-    payload = js if len(js) <= 200_000 else js[:200_000]
-    check = (
-        "try { new Function(" + json.dumps(payload) + "); } "
-        "catch (e) { console.error(String(e.message || e)); process.exit(1); }"
-    )
+    blocks = []
+
+    class Scripts(HTMLParser):
+        kind = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag != "script":
+                return
+            attrs = dict(attrs)
+            mime = (attrs.get("type") or "").lower().strip()
+            self.kind = None
+            if "src" not in attrs and mime in (
+                "", "module", "text/javascript", "application/javascript",
+                "text/ecmascript", "application/ecmascript",
+            ):
+                self.kind = mime or "classic"
+
+        def handle_endtag(self, tag):
+            if tag == "script":
+                self.kind = None
+
+        def handle_data(self, data):
+            if self.kind and data.strip():
+                blocks.append((self.getpos()[0], self.kind, data))
+
+    parser = Scripts()
     try:
-        r = subprocess.run(
-            ["node", "-e", check],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        parser.feed(html)
+        parser.close()
+    except (AssertionError, ValueError):
+        return None  # Leave malformed HTML to the browser.
+    if not blocks:
         return None
-    if r.returncode == 0:
+    # Playwright ships Node on every supported platform. Use stdin so long
+    # scripts are never truncated or passed through the shell.
+    check = r"""
+const vm = require('node:vm');
+for (const [line, kind, source] of JSON.parse(require('node:fs').readFileSync(0, 'utf8'))) {
+  try {
+    if (kind === 'module') new vm.SourceTextModule(source);
+    else new vm.Script(source, {filename:'game.html', lineOffset:line-1});
+  } catch (e) {
+    if (e instanceof SyntaxError) {
+      const where = e.stack.match(/^game[.]html:(\d+)/);
+      console.log(JSON.stringify([where ? Number(where[1]) : null, line, e.message]));
+      break;
+    }
+  }
+}
+"""
+    try:
+        node, _ = compute_driver_executable()
+        result = subprocess.run([node, "--experimental-vm-modules", "-e", check],
+                                input=json.dumps(blocks), text=True, capture_output=True, timeout=5)
+        if result.returncode or not result.stdout.strip():
+            return None
+        line, start, message = json.loads(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    err = (r.stderr or r.stdout or "SyntaxError").strip().splitlines()
-    return (err[0] if err else "SyntaxError")[:160]
+    where = f"HTML line {line}" if line else f"module starting at HTML line {start}"
+    return f"JavaScript syntax error at {where}: {message[:200]}"
 
 
 def _jmr_target_errors(html: str, canvas: dict | None, *, png: bool) -> list[str]:
@@ -3282,20 +3319,9 @@ def run_micro_probes(
                 "will confirm)."
             )
 
-    # When bracket balance is suspicious (±1), confirm with node — catches
-    # real extra `)` / missing `(` without treating every regex as ERROR.
-    if any(v != 0 for v in total_imbalance.values()):
-        for (_attrs, body) in scripts:
-            if not body.strip():
-                continue
-            syn_err = _inline_script_syntax_error(body)
-            if syn_err:
-                errors.append(
-                    f"inline <script> has a JavaScript syntax error: {syn_err} "
-                    "— fix the parse error before anything else; RAF/input/"
-                    "probe failures are cascading symptoms."
-                )
-                break
+    if any(total_imbalance.values()):
+        if syntax := browser_script_error(html):
+            errors.append(syntax)
 
     # --- duplicate top-level declarations -----------------------------
     # Catches the "concatenated two drafts" failure mode where the model
