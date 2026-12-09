@@ -92,6 +92,7 @@ def check_browser_services(code, *, expected_card=None):
         ("new", "AudioContext", "("),
         ("window", ".", "AudioContext"),
         ("window", ".", "webkitAudioContext"),
+        ("URL", ".", "createObjectURL", "("),
         ("new", "WebSocket", "("),
         ("new", "Worker", "("),
         ("new", "Promise", "("),
@@ -117,6 +118,9 @@ def check_browser_services(code, *, expected_card=None):
         "createPattern",
     }
     for i, (_, _, line) in enumerate(tokens):
+        if words[i:i+4] == ["Object", ".", "create", "("]:
+            raise ValueError(f"Game script line {line}: KU5P does not support Object.create. "
+                             "Use an ordinary record for the game's fields.")
         if words[i:i+4] == ["Object", ".", "defineProperty", "("]:
             raise ValueError(f"Game script line {line}: KU5P does not support property descriptors. "
                              "Expose the live gameplay state as ordinary fields.")

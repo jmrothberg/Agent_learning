@@ -1429,6 +1429,8 @@ for declaration, diagnostic in (
     ('tbSessionProperty(ctx, 0, "Asteroids");', 'role 8 in session property 0'),
     ('var audio = new (window.AudioContext || window.webkitAudioContext)();',
      'window.AudioContext is a browser API'),
+    ('var clip = URL.createObjectURL(new Blob([bytes]));', 'URL.createObjectURL is a browser API'),
+    ('var inputKeys = Object.create(null);', 'KU5P does not support Object.create'),
     ("img.src = sheetCanvas.toDataURL('image/png');", 'cannot turn a canvas into a PNG'),
 ):
     try:
