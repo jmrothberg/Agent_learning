@@ -23,6 +23,7 @@ from functional_model.jsb_format import read_artx
 from tools.compile_js import (
     compile_html_text,
     encode_html_chunk,
+    game_script_blocks,
     lower_game_logic,
     _build_title_palette,
     _extract_data_uri_sprites,
@@ -81,6 +82,37 @@ def session_setup_diagnostics(tokens, words, expected_card):
     return diagnostics
 
 
+def browser_api_diagnostics(tokens):
+    """Browser-only services are unavailable in both KU5P script modes."""
+    calls = [
+        ("window", ".", "fetch", "("),
+        ("new", "AudioContext", "("),
+        ("window", ".", "AudioContext"),
+        ("window", ".", "webkitAudioContext"),
+        ("URL", ".", "createObjectURL", "("),
+        ("new", "WebSocket", "("),
+        ("new", "Worker", "("),
+        ("new", "Promise", "("),
+    ]
+    words = [value for _, value, _ in tokens]
+    seen = set()
+    for i, (_, _, line) in enumerate(tokens):
+        if words[i] not in ("window", "URL", "new"):
+            continue
+        for call in calls:
+            if words[i:i + len(call)] != list(call):
+                continue
+            name = "new " + call[1] if call[0] == "new" else "".join(call).removesuffix("(")
+            if name in ("new AudioContext", "window.AudioContext", "window.webkitAudioContext"):
+                name = "window.AudioContext"
+                advice = "Use the board's sound primitive for tones or a supplied PCM WAV file."
+            else:
+                advice = "Use game frames, card assets or a Chrome-only block."
+            if name not in seen:
+                seen.add(name)
+                yield line, f"{name} is a browser API. {advice}"
+
+
 def check_browser_services(code, *, expected_card=None, artwork_errors=()):
     # Match actual tokens, so a comment or a string containing an API name is fine.
     tokens = _tokenize(code)
@@ -93,16 +125,6 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
             diagnostics.append(f"Game script line {line}: {message}")
             seen.add(message)
 
-    calls = [
-        ("window", ".", "fetch", "("),
-        ("new", "AudioContext", "("),
-        ("window", ".", "AudioContext"),
-        ("window", ".", "webkitAudioContext"),
-        ("URL", ".", "createObjectURL", "("),
-        ("new", "WebSocket", "("),
-        ("new", "Worker", "("),
-        ("new", "Promise", "("),
-    ]
     # Only flag Canvas methods on receivers created by a 2D getContext call.
     contexts = set()
     # The P800 blitter reads sprite handles. A canvas passed as the source
@@ -158,16 +180,8 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
                 line, f"Canvas {words[i + 2]}() has no KU5P drawing path. "
                 "Use supported paths, rectangles, sprites or tbSessionTransform()."
             )
-        for call in calls:
-            if words[i : i + len(call)] == list(call):
-                if "AudioContext" in call or "webkitAudioContext" in call:
-                    report(line, "window.AudioContext is a browser API. Use the board's sound primitive for tones "
-                           "or a supplied PCM WAV file.")
-                else:
-                    name = "".join(call).removesuffix("(")
-                    if call[0] == "new":
-                        name = "new " + call[1]
-                    report(line, f"{name} is a browser API. Use game frames, card assets or a Chrome-only block.")
+    for line, message in browser_api_diagnostics(tokens):
+        report(line, message)
     if diagnostics:
         raise ValueError("\n".join(diagnostics))
 
@@ -189,7 +203,24 @@ def prepare_preview(path, stage, expected_sheets=None):
         if name not in siblings:
             raise ValueError(f"Referenced card sound {name} is missing beside the game HTML.")
         copyfile(siblings[name], stage.parent / name)
-    html = lower_game_logic(html, chrome_float32=True)
+    try:
+        html = lower_game_logic(html, chrome_float32=True)
+    except CompileError as error:
+        # A versioned script can stop lowering before the normal preflight sees
+        # independent browser calls. Point to those in the unmodified author file.
+        source = path.read_text(encoding="utf-8")
+        extra = {}
+        for block in game_script_blocks(source):
+            try:
+                tokens = _tokenize(block[2])
+            except CompileError:
+                continue
+            offset = source.count("\n", 0, block.start(2))
+            for line, message in browser_api_diagnostics(tokens):
+                extra.setdefault(message, f"Source HTML line {offset + line}: {message}")
+        if extra:
+            raise CompileError("\n".join([error.message, *extra.values()]), error.line) from error
+        raise
     code = _game_source(html)
     declared = read_jmr_spr(html)
     if declared is not None and expected_sheets and declared != expected_sheets:
@@ -491,7 +522,7 @@ def main():
                         copyfile(sound, args.export_dir / sound.name.upper())
             print(json.dumps(report))
     except CompileError as exc:
-        message = exc.message
+        message, newline, details = exc.message.partition("\n")
         if message.startswith("V1 WALL: "):
             feature = message.split()[2]
             if feature == ".shift()":
@@ -500,7 +531,7 @@ def main():
                 message = f"{feature} is unavailable here. Use the P800 guide's supported operations."
             if "Image is a live object" in exc.message:
                 message = f"{feature} is unavailable on KU5P with the installed compiler."
-        print(f"KU5P HTML line {exc.line}: {message}", file=sys.stderr)
+        print(f"KU5P HTML line {exc.line}: {message}{newline}{details}", file=sys.stderr)
         return 1
     except (Exception, SystemExit) as exc:
         print(str(exc), file=sys.stderr)

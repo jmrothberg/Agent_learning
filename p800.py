@@ -1140,11 +1140,11 @@ Request a separate image for every pose. The exporter packs the sheets. Give rel
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Keep its name, rules and art direction. Use original characters, stages and artwork.
-Use the resident KU5P Toolbox. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
-Use one named 2D context. The exporter supplies the card name, game role and viewport. Call Toolbox functions directly and keep the About title short.
+The resident KU5P Toolbox already handles input registration and frame scheduling. Call its existing services directly. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
+Use one named 2D context. The exporter supplies the card name, game role and viewport. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Expose live window.state and support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup and drawing. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Read compound data in its own script. Share numbers and booleans through direct calls.
+Use ordinary script for startup and drawing. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 

@@ -724,6 +724,25 @@ else:
     subprocess.run([sys.executable, "-c", program, str(tmp_path)], cwd=machine_root(), check=True)
 
 
+def test_failed_versioned_script_reports_independent_card_errors(tmp_path):
+    import subprocess
+
+    game = tmp_path / "GAME.html"
+    game.write_text("""<canvas width="800" height="600"></canvas>
+<script data-ku5p-logic>
+"use ku5p 1";
+(function(){ return 1; })();
+var AC = window.AudioContext || window.webkitAudioContext;
+</script>
+<script data-host="chrome">var worker = new Worker('player.js');</script>""")
+    result = subprocess.run([sys.executable, "tools/p800_preview.py", str(game), str(tmp_path / "preview.html"),
+                             "--stem", "GAME"], cwd=machine_root(), capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "cannot immediately invoke" in result.stderr
+    assert "Source HTML line 5: window.AudioContext" in result.stderr
+    assert result.stderr.count("is a browser API") == 1 and "Worker" not in result.stderr
+
+
 @pytest.mark.parametrize("versioned", [False, True])
 def test_standard_p800_exports_float32_and_sprite_metadata(tmp_path, versioned):
     from p800 import P800_BUILD_RULES, validate
