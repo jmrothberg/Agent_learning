@@ -2858,6 +2858,24 @@ def test_unknown_sheet_reports_source_line():
     assert prepare_game(frame_only, "LOOK", []) == frame_only
 
 
+@pytest.mark.parametrize("lookup", ["getElementById('display')", "querySelector('canvas')"])
+def test_export_registers_the_visible_canvas_when_art_uses_another_context(lookup):
+    from p800_runtime.tools.game_export import prepare_game
+
+    html = f"""<canvas id="display"></canvas><script>
+    const surface = document.{lookup};
+    const screen = surface ? surface.getContext('2d') : null;
+    (function() {{
+        const tile = document.createElement('canvas');
+        const paint = tile.getContext('2d');
+    }})();
+    </script>"""
+    exported = prepare_game(html, 'DISPLAY', [])
+    assert 'if (screen) {' in exported
+    assert 'tbSessionProperty(screen,0,8)' in exported
+    assert 'tbSessionProperty(paint' not in exported
+
+
 def test_capacity_layout_export(tmp_path):
     from p800 import validate
     root = machine_root()

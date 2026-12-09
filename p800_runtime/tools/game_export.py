@@ -139,14 +139,37 @@ def prepare_game(html, stem, sheets):
                     a, b = key['range']
                     edits.append((base+a, base+b, str(field)))
 
-        def find_startup_contexts(body):
+        def from_screen(expr):
+            member = expr.get('callee', {})
+            args = expr.get('arguments', [])
+            if member.get('object', {}).get('name') != 'document' or len(args) != 1:
+                return False
+            method = member.get('property', {}).get('name')
+            selector = args[0].get('value')
+            return ((method == 'getElementById' and canvas_id and selector == canvas_id[2])
+                    or (method == 'querySelector' and len(canvas_tags) == 1 and
+                        (selector == 'canvas' or (canvas_id and selector == '#' + canvas_id[2]))))
+
+        def find_startup_contexts(body, screen_names):
+            screen_names = set(screen_names)
             for stmt in body:
                 for decl in stmt.get('declarations', []):
                     init = decl.get('init') or {}
+                    name = decl['id'].get('name')
+                    screen_names.discard(name)
+                    if from_screen(init):
+                        screen_names.add(name)
+                    guarded = (init.get('type') == 'ConditionalExpression'
+                               and init['alternate'].get('type') == 'Literal'
+                               and init['alternate'].get('value') is None)
+                    if guarded:
+                        init = init['consequent']
                     if (init.get('callee', {}).get('property', {}).get('name') == 'getContext'
                             and init.get('arguments') and init['arguments'][0].get('value') == '2d'
                             and decl['id']['type'] == 'Identifier'):
-                        contexts.append((base + stmt['range'][1], decl['id']['name']))
+                        receiver = init['callee']['object']
+                        visible = receiver.get('name') in screen_names or from_screen(receiver)
+                        contexts.append((base + stmt['range'][1], name, guarded, visible))
                 if stmt['type'] != 'ExpressionStatement':
                     continue
                 call = stmt['expression']
@@ -156,12 +179,13 @@ def prepare_game(html, stem, sheets):
                 if callee['type'] in ('FunctionExpression', 'ArrowFunctionExpression'):
                     block = callee['body']
                     if block['type'] == 'BlockStatement':
-                        find_startup_contexts(block['body'])
+                        find_startup_contexts(block['body'], screen_names - {p.get('name') for p in callee['params']})
 
         if not versioned:
-            find_startup_contexts(tree['body'])
+            find_startup_contexts(tree['body'], set())
+    contexts = [c for c in contexts if c[3]] or contexts
     if len(contexts) == 1:
-        pos,ctx = contexts[0]
+        pos,ctx,guarded,_ = contexts[0]
         setup = []
         if "jmr-toolbox:" not in html:
             edits.append((0,0,"<!-- jmr-toolbox: resident-v2 -->\n"))
@@ -174,7 +198,10 @@ def prepare_game(html, stem, sheets):
                 or renamed_startup):
             setup.append(f'tbSessionProgram("{stem}.HTM");')
         if setup:
-            edits.append((pos,pos,';\n'+'\n'.join(setup)+'\n'))
+            registration = '\n'.join(setup)
+            if guarded:
+                registration = f'if ({ctx}) {{\n{registration}\n}}'
+            edits.append((pos,pos,';\n'+registration+'\n'))
     for a,b,text in sorted(edits, reverse=True):
         html = html[:a]+text+html[b:]
     return html
