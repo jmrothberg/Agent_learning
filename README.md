@@ -4,13 +4,20 @@ Describe a game or choose a saved brief. The selected model writes and revises t
 
 [Play the catalog](https://jmrothberg.github.io/Agent_learning/games/) · [KU5P games and disk](https://jmrothberg.github.io/Agent_learning/800png/) · [Browser games](https://jmrothberg.github.io/Agent_learning/regular/)
 
-## Start on Mac or Linux
+## Start on Mac or Ubuntu
 
-Run `./scripts/setup.sh` once. Start each session from the project folder with `.venv/bin/python chat.py`. Use `/list` and `/model` to choose a configured model, including MLX on Mac or vLLM on Linux.
+Run `./scripts/setup.sh` once. Start each session from the project folder with `.venv/bin/python chat.py`. Use `/list` to see available models and `/model` to choose **MLX on Mac** or **vLLM on Ubuntu**.
 
 1. Select `/800png` for KU5P or `/media on` for browser games.
 2. Enter `/games` to choose a saved brief or `/new <description>` to start your own.
-3. Use `/open` to play. In `/mode wait`, try the build and describe what happened. In `/mode auto`, the harness replays the controls and gives the same model one automatic gameplay repair.
+3. Use `/open` to play the current build.
+
+## When to give feedback
+
+On both systems, the harness checks inline JavaScript in regular browser games before running gameplay probes. If parsing fails, it skips the probes and sends the syntax error back to the model. **Up to two syntax repairs per build loop run automatically, even in WAIT mode. No Enter needed.** If the error persists, the draft remains unaccepted. The `/800png` workflow has its own checks.
+
+- **`/mode wait`** — When chat pauses for feedback, play the build and describe what happened, or press Enter to continue without adding feedback.
+- **`/mode auto`** — The harness replays controls and gives the model one automatic gameplay repair. Syntax repairs are separate.
 
 ## Open your games
 
@@ -55,9 +62,9 @@ In `chat.py`, type `/publish` for both libraries, `/publish 800png` for the nati
 
 Add `--kind 800png` or `--kind regular` to publish one folder. The /800png library includes per-game storage ZIPs and the full FPGA disk. [Package layout and local preview](scripts/README.md#publish-games)
 
-## Update a Mac or Linux checkout
+## Update a Mac or Ubuntu checkout
 
-Run `git pull --ff-only origin main` from the existing Agent_learning folder on each computer. Both systems use the same source and bundled P800 runtime. Generated games and build history stay on the computer that created them. After a dependency change, run `.venv/bin/python -m pip install -r requirements.txt`.
+Run `git pull --ff-only origin main` from the existing Agent_learning folder on each computer. Restart `chat.py` to load the updated harness. Both systems use the same source and bundled P800 runtime. Generated games and build history stay on the computer that created them. After a dependency change, run `.venv/bin/python -m pip install -r requirements.txt`.
 
 ## Build targets
 
