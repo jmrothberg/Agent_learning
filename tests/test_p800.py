@@ -425,7 +425,7 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("failure", "resume"), [
-    ("movement", False), ("state", False), ("movement", True), ("sample", True), ("opening", True),
+    ("movement", False), ("state", False), ("movement", True), ("sample", True), ("opening", True), ("hold", True),
 ])
 def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume):
     guide = (machine_root() / "P800.md").read_text()
@@ -440,7 +440,7 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume)
         broken = re.sub(r"\bstate\b", "gameState", fixed)
         plan = ('<probes>[{"name":"opening","expr":"state.score === 0"},'
                 '{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>')
-    elif failure == "opening":
+    elif failure in ("opening", "hold"):
         broken = fixed.replace("state.score = 0", "state.score = 9")
         plan = ('<probes>[{"name":"Opening score is zero","expr":"state.score === 0"},'
                 '{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>')
@@ -448,7 +448,7 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume)
         broken = fixed.replace("8 * (state.right - state.left)", "8 * (0 - state.left)")
     assert fixed != broken
     replies = iter(([] if resume else [plan, "<html_file>" + broken + "</html_file>"])
-                   + ["<html_file>" + fixed + "</html_file>"])
+                   + ["<hold/>" if failure == "hold" else "<html_file>" + fixed + "</html_file>"])
     seed = tmp_path / "prior.html" if resume else None
     if seed:
         seed.write_text(broken)
@@ -474,6 +474,14 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume)
     events = asyncio.run(run())
     reports = [event.data for event in events if event.kind == "test"]
     assert all(row["ok"] for row in reports)
+    if failure == "hold":
+        assert len(reports) == len(requests) == 1
+        assert reports[0]["soft_warnings"] and reports[0]["p800_review"]["unconfirmed"] == 1
+        assert "Preserve starting values" in requests[0]
+        assert events[-1].kind == "done" and "Held for review" in events[-1].text
+        assert (tmp_path / "PADDLE.HTML").read_text() == seed.read_text()
+        assert not (destination / "PADDLE.HTML").exists()
+        return
     failed, recovered = [row["p800_review"] for row in reports]
     assert recovered["inputs_passed"] == 1
     assert "Address the findings with exact <patch> edits" in requests[-1]
@@ -1502,6 +1510,11 @@ def test_p800_reads_complete_tagged_edits_without_applying_an_incomplete_reply()
     ]
     assert extract_p800_edits(wrapped + "\n<patch><SEARCH>Incomplete") == []
     assert extract_p800_edits("<search>Before</search><replace>After</search>") == []
+    body = "<<<<<<< SEARCH\nBefore\n=======\nAfter\n>>>>>>> REPLACE"
+    fenced = f"One change.\n```html\n{body}\n```\nEnd of reply."
+    assert extract_p800_edits(fenced) == extract_p800_edits(body)
+    assert extract_p800_edits(fenced + "\n<<<<<<< SEARCH\nUnfinished") == []
+    assert extract_p800_edits(fenced + "\n" + fenced) == []
     loose = "<SEARCH>\nBefore\n=======\nAfter\n>>>>>>> REPLACE"
     edit, = extract_p800_edits(loose)
     assert (edit.search, edit.replace) == ("Before", "After")

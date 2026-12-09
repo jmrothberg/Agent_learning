@@ -157,6 +157,13 @@ def extract_p800_edits(reply, *, stem=None):
     edits = extract_patches(reply)
     if edits:
         return edits
+    if reply.count("```") == 2:
+        prefix, fenced, suffix = reply.split("```")
+        language, _, body = fenced.partition("\n")
+        if (language.strip().lower() in ("", "html", "diff", "patch")
+                and body.startswith("<<<<<<< SEARCH") and body.rstrip().endswith(">>>>>>> REPLACE")
+                and not re.search(r"<<<<<<< SEARCH|>>>>>>> REPLACE|</?(?:patch|html_file)>", prefix + suffix, re.I)):
+            reply = body
     if reply.count("<patches>") == reply.count("</patches>") == 1:
         prefix, _, tail = reply.partition("<patches>")
         body, closing, suffix = tail.partition("</patches>")
@@ -1681,6 +1688,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     attempts_available = agent.max_iters
     player_notes = []
     gameplay_repair_used = False
+    passive_review_only = False
     while attempt < attempts_available:
         attempt += 1
         replay_seed = recheck_source and attempt == 1
@@ -1708,6 +1716,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                            + " Return a complete corrected document in <html_file> for broad or overlapping edits.")
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
+        if passive_review_only:
+            prompt += ("\nThe reported checks sampled the game without input. Preserve starting values the brief leaves open. "
+                       "If you find no gameplay defect, return <hold/> to keep this build for review.")
         if not replay_seed:
             yield AgentEvent("activity", "streaming", {"role": "coder", "label": f"P800 build {attempt}"})
         warnings = plan_warnings.copy()
@@ -1756,6 +1767,13 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 needs_reasoning = attempt > 2 or (attempt > 1 and bool(player_notes))
                 if not partial:
                     reply = await ask(prompt, board_rules, stream=True, stage="p800_build", retry=needs_reasoning)
+                    if passive_review_only:
+                        passive_review_only = False
+                        if reply.strip() == "<hold/>":
+                            agent._trace({"kind": "p800_auto_hold", "tested_iteration": attempt - 1})
+                            yield agent._activity_idle_event()
+                            yield AgentEvent("done", "Held for review. The previous build and its failed checks are available.")
+                            return
                     partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""
                 while partial:
                     yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
@@ -1845,6 +1863,10 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             if (not agent._step_mode and not agent._user_force_done and not gameplay_repair_used
                     and attempt < attempts_available and (missed_checks or screen_findings)):
                 gameplay_repair_used = True
+                passive_review_only = (review["board"] == "passed" and review.get("browser_ready")
+                                       and not screen_findings and all(
+                                           not (check.get("input_sent") or check.get("error"))
+                                           for check in missed_checks))
                 observed = list(dict.fromkeys(screen_findings + [repair_observation(check) for check in missed_checks]))
                 source_diagnostic = "\n".join([
                     "Use the player's brief to resolve the following observations. Unverified checks need confirmation in play.",
