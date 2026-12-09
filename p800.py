@@ -306,6 +306,23 @@ def canonical_probe_state(expression, *, state_alias="game"):
     return expression
 
 
+def reads_probe_baseline(expression):
+    """Identify the replay's before binding, excluding quoted labels and game properties."""
+    import esprima
+
+    if "before" not in expression:
+        return False
+    try:
+        tokens = esprima.tokenize(expression)
+    except esprima.Error:
+        return False
+    return any(token.type == "Identifier" and token.value == "before"
+               and (i == 0 or tokens[i - 1].value != ".")
+               and not (i > 0 and tokens[i - 1].value in ("{", ",")
+                        and i + 1 < len(tokens) and tokens[i + 1].value == ":")
+               for i, token in enumerate(tokens))
+
+
 def plan_probes(agent, reply, *, fresh=False):
     probes = agent._extract_probes(reply, include_controls=True)
     if not probes:
@@ -338,7 +355,8 @@ def plan_probes(agent, reply, *, fresh=False):
             probe["before"] = comparison[1]
         # A read-only opening check has no baseline to sample unless its result
         # compares one. An unused planner label can otherwise prevent the check.
-        if "before" in probe and not player_action(probe) and not re.search(r"\bbefore\b", probe["expr"]):
+        if "before" in probe and not player_action(probe) and not any(
+                reads_probe_baseline(probe.get(key, "")) for key in ("expr", "wait_until", "wait_after_input")):
             probe.pop("before")
         if fresh:
             for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
@@ -453,12 +471,24 @@ async def check_probe(page, game, probe, evidence=None):
                 raise ValueError("The planned check must read gameplay. Change it only with the player controls.")
             expressions[field] = expression
     expr = require_observed_branch(expressions["expr"])
-    if wait_until := expressions.get("wait_until"):
+    async def wait_for_condition(field, marker, sample=None):
+        condition = expressions.get(field)
+        if not condition:
+            return
         if evidence is not None:
-            evidence["waiting_for"] = wait_until
-        await game.wait_for_function(wait_until)
+            evidence[marker] = condition
+        if reads_probe_baseline(condition):
+            if "before" not in expressions:
+                raise ValueError("The planned wait compares a starting value without specifying a sample.")
+            await game.wait_for_function("before => (" + condition + ")", arg=sample)
+        else:
+            await game.wait_for_function(condition)
         if evidence is not None:
-            evidence.pop("waiting_for", None)
+            evidence.pop(marker, None)
+
+    wait_needs_sample = reads_probe_baseline(expressions.get("wait_until", ""))
+    if not wait_needs_sample:
+        await wait_for_condition("wait_until", "waiting_for")
 
     async def wait_frames(count):
         await game.evaluate("""async n => {
@@ -466,7 +496,7 @@ async def check_probe(page, game, probe, evidence=None):
         }""", count)
 
     controls = probe.get("controls", ())
-    if "before" in probe and not any(key in probe for key in (*P800_POINTER_ACTIONS, "type_from")):
+    if not wait_needs_sample and "before" in probe and not any(key in probe for key in (*P800_POINTER_ACTIONS, "type_from")):
         # The starting sample belongs to the action, after any planned idle time.
         while len(controls) >= 2 and controls[0] is None and any(key is not None for key in controls[::2]):
             await wait_frames(controls[1])
@@ -482,6 +512,8 @@ async def check_probe(page, game, probe, evidence=None):
             raise ValueError(f"Missing starting value for {field} before input.")
     if evidence is not None and "before" in probe:
         evidence["before_value"] = before
+    if wait_needs_sample:
+        await wait_for_condition("wait_until", "waiting_for", before)
 
     def input_sent(label):
         if evidence is not None:
@@ -556,12 +588,7 @@ async def check_probe(page, game, probe, evidence=None):
             await wait_frames(frames)
         if probe.get("wait_frames") or probe.get("wait_after_input"):
             await release_keys()
-        if outcome := expressions.get("wait_after_input"):
-            if evidence is not None:
-                evidence["waiting_after_input"] = outcome
-            await game.wait_for_function(outcome)
-            if evidence is not None:
-                evidence.pop("waiting_after_input", None)
+        await wait_for_condition("wait_after_input", "waiting_after_input", before)
         if probe.get("wait_frames"):
             await wait_frames(probe["wait_frames"])
         if "before" in probe:

@@ -1943,6 +1943,24 @@ def test_p800_samples_an_explicit_before_map_from_live_fields():
     assert "before" not in start and "input_error" not in start
 
 
+def test_p800_samples_named_fields_together_before_moving():
+    import json
+    import subprocess
+
+    item = {"name": "hop", "before": {"row": "state.frog.row", "col": "state.frog.col"},
+            "controls": [["ArrowUp", 3]], "expr": "state.frog.row === before.row - 1 && state.frog.col === before.col"}
+    def parse():
+        return plan_probes(GameAgent, "<probes>" + json.dumps([item]) + "</probes>")[0]
+
+    check = parse()
+    assert check["controls"] == ["ArrowUp", 3] and check["expr"] == item["expr"]
+    js = "const state={frog:{row:3,col:0}}; console.log(JSON.stringify(" + check["before"] + "));"
+    assert json.loads(subprocess.check_output(["node", "-e", js])) == {"row": 3, "col": 0}
+    assert subprocess.check_output(["node", "-e", js.replace("row:3,col:0", "row:3")]).strip() == b"undefined"
+    item["before"]["col"] = "state.frog.reset()"
+    assert "input_error" in parse()
+
+
 def test_p800_passes_checked_state_labels_with_the_live_field_names():
     from p800 import probe_state_contract
 
@@ -2123,6 +2141,42 @@ def test_start_action_precedes_its_own_outcome_and_preserves_later_prerequisites
     assert events == ["press", "release", "wait", "verify"]
     independent = plan.replace("state.phase === 'race'", "state.phase === 'ready'", 1)
     assert "wait_until" in plan_probes(GameAgent, independent)[1]
+
+
+@pytest.mark.parametrize("prerequisite,expected_start", [
+    ("state.turn > before", ["sample", "baseline wait"]),
+    ("state.phase === 'before'", ["independent wait", "sample"]),
+    ("state.before === 2", ["independent wait", "sample"]),
+])
+def test_p800_waits_share_the_original_observation(prerequisite, expected_start):
+    import json
+    from p800 import check_probe
+
+    source = {"name": "turn", "before": "state.turn", "wait_until": prerequisite,
+              "wait_after_input": "state.turn > before", "expr": "state.finished"}
+    probe, = plan_probes(GameAgent, "<probes>" + json.dumps([source]) + "</probes>")
+    assert probe["before"] == "state.turn"
+    calls = []
+
+    class Realm:
+        async def evaluate(self, expression, *args):
+            if expression == "state.turn":
+                calls.append("sample")
+                return 0
+            assert args == (0,)
+            calls.append("result")
+            return True
+
+        async def wait_for_function(self, expression, **kwargs):
+            if kwargs:
+                assert expression == "before => (state.turn > before)" and kwargs == {"arg": 0}
+                calls.append("baseline wait")
+            else:
+                assert expression == prerequisite
+                calls.append("independent wait")
+
+    assert asyncio.run(check_probe(None, Realm(), probe))
+    assert calls == [*expected_start, "baseline wait", "result"]
 
 
 def test_p800_render_prompt_and_alpha_survive_cache_and_packing(tmp_path):

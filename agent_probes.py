@@ -664,6 +664,18 @@ class ProbeHandlingMixin:
                             for field in before
                         ):
                             before = "({" + ", ".join(f"{json.dumps(field)}: {field}" for field in before) + "})"
+                        elif isinstance(before, dict) and before and all(
+                            re.fullmatch(r"[A-Za-z_$][\w$]*", label) and label != "__proto__"
+                            and isinstance(field, str)
+                            and re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[\d+\])*", field)
+                            for label, field in before.items()
+                        ):
+                            checks = " ".join(str(item.get(k, "")) for k in ("expr", "wait_until", "wait_after_input"))
+                            if any(re.search(rf"\bbefore\s*\.\s*{re.escape(label)}(?![\w$])", checks)
+                                   for label in before):
+                                fields = ", ".join(f"{json.dumps(label)}: {field}" for label, field in before.items())
+                                # Missing fields must stop the replay before it sends the player's input.
+                                before = "((s) => Object.values(s).includes(undefined) ? undefined : s)({" + fields + "})"
                         if isinstance(before, str) and before.strip():
                             out[-1]["before"] = before
                         def screen_point(point):
