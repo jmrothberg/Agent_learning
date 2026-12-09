@@ -734,8 +734,8 @@ class ProbeHandlingMixin:
                                 else:
                                     controls = [controls["key"], 1]
                         if isinstance(controls, list) and controls:
-                            if all(isinstance(pair, list) and len(pair) == 2 for pair in controls):
-                                controls = [part for pair in controls for part in pair]
+                            if all(isinstance(group, list) and group and len(group) % 2 == 0 for group in controls):
+                                controls = [part for group in controls for part in group]
                             elif all(isinstance(step, dict) and "key" in step and "frames" in step
                                      for step in controls):
                                 controls = [part for step in controls for part in (step["key"], step["frames"])]
@@ -744,6 +744,11 @@ class ProbeHandlingMixin:
                                 for step in controls:
                                     if pointer := compound_step(step):
                                         steps.extend((pointer, 1))
+                                    elif (step.keys() == {"type", "x", "y", "frames"}
+                                          and step["type"] in ("click", "tap")):
+                                        if not (pointer := compound_step({step["type"]: [step["x"], step["y"]]})):
+                                            break
+                                        steps.extend((pointer, step["frames"]))
                                     elif step.keys() == {"keys", "frames"}:
                                         steps.extend(({"keys": step["keys"]}, step["frames"]))
                                     elif step.keys() == {"wait_frames"}:

@@ -1737,15 +1737,17 @@ def test_p800_replays_nested_keyboard_actions_and_reads_fresh_game_state():
         {"name":"focus","input":{"keys":["Shift","ArrowLeft"],"frames":12},
          "wait_after_input":"window.__bossState.ready",
          "expr":"window.__bossState.focused && state.title !== 'window.__bossState'"},
-        {"name":"recover","input":{"keys":[],"frames":1},"wait_frames":40,"expr":"state.move === 'idle'"}
+        {"name":"recover","input":{"keys":[],"frames":1},"wait_frames":40,"expr":"state.move === 'idle'"},
+        {"name":"advance and fire","controls":[["ArrowUp",10,null,3],["Space",4,null,2]],"expr":"state.fired"}
     ]</probes>'''
-    steer, focus, recover = plan_probes(GameAgent, plan, fresh=True)
+    steer, focus, recover, fire = plan_probes(GameAgent, plan, fresh=True)
     assert steer["controls"] == ["ArrowLeft", 1]
     assert steer["expr"] == "(()=>{const s=state;return s.direction.x===-1;})()"
     assert focus["controls"] == [{"keys": ["Shift", "ArrowLeft"]}, 12]
     assert focus["wait_after_input"] == "state.ready"
     assert focus["expr"] == "state.focused && state.title !== 'window.__bossState'"
     assert recover["controls"] == [None, 1] and recover["wait_frames"] == 40
+    assert fire["controls"] == ["ArrowUp", 10, None, 3, "Space", 4, None, 2] and player_action(fire)
     assert not player_action(recover)
     assert "window.__snakeState" in plan_probes(GameAgent, plan)[0]["expr"]
 
@@ -1755,20 +1757,22 @@ def test_p800_preserves_ordered_pointer_actions_and_waits():
 
     plan = """<probes>[
         {"name":"move cards","expr":"state.moves === 2","controls":[
-            {"tap":{"x":80,"y":120}}, {"wait_frames":10},
+            {"tap":{"x":80,"y":120}}, {"wait_frames":10}, {"type":"click","x":300,"y":520,"frames":2},
             {"drag":{"from":[200,180],"to":[280,180]}},
             {"key":"R","frames":2}]},
         {"name":"press start","expr":"state.started","tap":[89,100]},
         {"name":"wait","expr":"state.ready","controls":[{"wait_frames":20}]}]
         </probes>"""
     move, start, idle = plan_probes(GameAgent, plan)
-    assert move["controls"] == [{"tap": [80, 120]}, 1, None, 10,
+    assert move["controls"] == [{"tap": [80, 120]}, 1, None, 10, {"click": [300, 520]}, 2,
                                 {"drag": [[200, 180], [280, 180]]}, 1, "R", 2]
     assert player_action(move) and player_action(start) and not player_action(idle)
     assert opening_input([move]) == {"click": [80, 120]}
     assert opening_input([start]) == {"click": [89, 100]}
     bad = plan_probes(GameAgent, plan.replace('"x":80', '"x":800'))[0]
     assert not player_action(bad) and "input_error" in bad
+    bad_click = plan_probes(GameAgent, plan.replace('"y":520', '"y":600'))[0]
+    assert not player_action(bad_click) and "input_error" in bad_click
 
 
 def test_p800_preserves_the_keys_and_waits_in_recorded_tap_and_pointer_formats():
