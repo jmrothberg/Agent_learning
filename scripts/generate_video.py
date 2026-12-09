@@ -41,7 +41,7 @@ Env overrides:
     VIDEO_LTX_MODEL      LTX weights dir or HF id
     VIDEO_LTX_BIN        path to ltx-2-mlx CLI
     VIDEO_VENV           venv holding mlxgen (default <repo>/.venv-video; macOS only)
-    DIFFUSER_CUDA_DEVICE pin the CUDA index on Linux (same var assets.py uses)
+    VIDEO_CUDA_DEVICE    Linux video GPU, defaults to DIFFUSER_CUDA_DEVICE
 """
 
 from __future__ import annotations
@@ -140,8 +140,11 @@ def _run_diffusers(args: argparse.Namespace, out: Path) -> int:
         )
     if not torch.cuda.is_available():
         sys.exit("no CUDA device — Wan2.2 on CPU is impractical; aborting.")
-    # Respect the same GPU pin the sprite/sound diffusers use.
-    pin = (os.environ.get("DIFFUSER_CUDA_DEVICE") or "").strip()
+    pin = (os.getenv("VIDEO_CUDA_DEVICE") or os.getenv("DIFFUSER_CUDA_DEVICE") or "").strip()
+    if pin:
+        if not pin.isdigit() or int(pin) >= torch.cuda.device_count():
+            sys.exit(f"Video GPU {pin!r} is unavailable")
+        torch.cuda.set_device(int(pin))
     device = f"cuda:{pin}" if pin.isdigit() else "cuda"
 
     model = os.environ.get("VIDEO_MODEL", DIFFUSERS_DEFAULT_MODEL)
@@ -188,6 +191,9 @@ def _run_diffusers(args: argparse.Namespace, out: Path) -> int:
 def main() -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
+    if sys.platform.startswith("linux"):
+        from dotenv import load_dotenv
+        load_dotenv(REPO / ".env")
     import videos as _videos  # noqa: E402
 
     engine = _videos.resolve_video_engine()

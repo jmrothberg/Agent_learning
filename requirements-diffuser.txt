@@ -47,6 +47,7 @@ torchsde>=0.2.5
 # writes MP4 itself; the wheels are harmless there and keep one shared file.
 imageio>=2.34.0
 imageio-ffmpeg>=0.5.0
+ftfy>=6.3.1; sys_platform == "linux"
 # torch and diffusers — install via scripts/install_diffuser.sh
 # (cu130 nightly + diffusers git HEAD).
 #
