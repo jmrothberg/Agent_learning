@@ -1210,7 +1210,13 @@ class ZImageTurboGenerator:
             dtype = torch.bfloat16   # Blackwell-class GPU sweet spot
             import gpu_status as _gs
             try:
-                _gs.select_media_device()
+                placement = getattr(self, "_art_placement", None)
+                if placement is None:
+                    _gs.select_media_device()
+                else:
+                    _gs.activate_cuda_device(placement[0])
+                    if torch.cuda.current_device() != placement[0]:
+                        raise RuntimeError(f"Cannot select artwork GPU {placement[0]}")
             except Exception as exc:
                 if _gs.managed_ada_media():
                     self._last_error = str(exc)
@@ -1242,7 +1248,14 @@ class ZImageTurboGenerator:
                 low_cpu_mem_usage=False,
                 **_pretrained_local_kwargs(self.model_path),
             )
-            self._pipeline.to(device)
+            if device == "cuda" and placement and placement[1] != "resident":
+                # Keep the same weights, seed, steps and output resolution.
+                if placement[1] == "model":
+                    self._pipeline.enable_model_cpu_offload(gpu_id=placement[0], device="cuda")
+                else:
+                    self._pipeline.enable_sequential_cpu_offload(gpu_id=placement[0], device="cuda")
+            else:
+                self._pipeline.to(device)
             self._cuda_device_index = (
                 int(torch.cuda.current_device())
                 if device == "cuda" else None

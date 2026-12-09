@@ -59,3 +59,36 @@ def test_missing_art_retry(ada, tmp_path, monkeypatch, recover):
             run()
     assert attempts == [["car", "tree"], ["tree"]]
     assert len(cleaned) == 2
+
+
+def test_adaptive_recovery(ada, monkeypatch, tmp_path):
+    import time
+    from assets import ZImageTurboGenerator
+    gen = ZImageTurboGenerator.__new__(ZImageTurboGenerator)
+    gen.cleanup = lambda: None
+    placements = []
+    waits = []
+    snapshots = iter([(40, 40), (3, 4), (40, 40), (12, 15)])
+
+    def snapshot(**kwargs):
+        free = next(snapshots)
+        return gs.GpuSnapshot(gpus=[
+            gs.GpuInfo(i, "Ada", (48 - gib) * 1024, 48 * 1024)
+            for i, gib in enumerate(free, 2)
+        ], processes=[])
+
+    def render(specs, folder, **kwargs):
+        placements.append(gen._art_placement)
+        if len(placements) < 3:
+            return {}
+        path = folder / "car.png"
+        path.write_bytes(b"image")
+        return {"car": path}
+
+    monkeypatch.setattr(gs, "snapshot_gpus", snapshot)
+    monkeypatch.setattr(time, "sleep", waits.append)
+    monkeypatch.setattr(agent_assets, "generate_assets", render)
+    assert "car" in agent_assets._render_art([{"name": "car"}], tmp_path, image_generator=gen)
+    assert placements == [(2, "resident"), (3, "resident"), (3, "sequential")]
+    assert waits == [5]
+    assert gen._art_placement is None

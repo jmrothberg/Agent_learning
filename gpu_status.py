@@ -875,6 +875,27 @@ def pick_least_loaded_cuda_index(snapshot: GpuSnapshot | None = None) -> int | N
     return _best(list(snap.gpus))
 
 
+def artwork_placement(attempt: int, previous: int | None) -> tuple[int, str] | None:
+    """Choose a fresh placement after contention. Never borrow Qwen's cards."""
+    snap = snapshot_gpus(force=True)
+    if not snap:
+        return None
+    preferred = pick_diffuser_cuda_index(snap)
+    free = {i: (_gpu_free_mib(snap, i) or 0) for i in (2, 3)}
+    if attempt == 0 and preferred is not None:
+        return preferred, "resident"
+    if attempt == 1:
+        for i in (2, 3):
+            if i != previous and free[i] >= 28 * 1024:
+                return i, "resident"
+    best = max(free, key=free.get)
+    if attempt < 2 and free[best] >= 20 * 1024:
+        return best, "model"
+    if free[best] >= 8 * 1024:
+        return best, "sequential"
+    return None
+
+
 def select_media_device(*, reuse_cuda_index: int | None = None) -> None:
     pick = pick_diffuser_cuda_index(reuse_cuda_index=reuse_cuda_index)
     if pick is None:

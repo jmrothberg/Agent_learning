@@ -57,7 +57,20 @@ from agent_helpers import (
 )
 from agent import AgentEvent
 from gpu_status import managed_ada_media, run_media_job
-from assets import _safe_filename
+from assets import ZImageTurboGenerator, _safe_filename
+
+
+def _art_pass(specs, folder, *, image_generator, errors, attempt, previous):
+    import gpu_status
+    placement = gpu_status.artwork_placement(attempt, previous)
+    if placement is None and attempt:
+        return None  # First pass can still satisfy cache hits without a GPU.
+    image_generator._art_placement = placement
+    try:
+        files = generate_assets(specs, folder, image_generator=image_generator, errors=errors)
+        return files, placement[0] if placement else None
+    finally:
+        image_generator._art_placement = None
 
 
 def _render_art(specs, folder, *, image_generator):
@@ -68,11 +81,29 @@ def _render_art(specs, folder, *, image_generator):
     produced = {}
     stats = {}
     pending = specs
-    for attempt in range(2):
+    import time
+    adaptive = isinstance(image_generator, ZImageTurboGenerator)
+    previous = None
+    for attempt in range(3 if adaptive else 2):
         errors = {}
         try:
-            files = run_media_job(generate_assets, pending, folder,
-                                  image_generator=image_generator, errors=errors)
+            if adaptive:
+                # Release the process lock between checks so other jobs can finish.
+                deadline = time.monotonic() + 300
+                while True:
+                    result = run_media_job(_art_pass, pending, folder, image_generator=image_generator,
+                                          errors=errors, attempt=attempt, previous=previous)
+                    if result is not None:
+                        files, previous = result
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Neither media GPU has 8 GiB free after five minutes")
+                    time.sleep(5)
+            else:
+                files = run_media_job(generate_assets, pending, folder,
+                                      image_generator=image_generator, errors=errors)
+        except TimeoutError:
+            raise
         except Exception as exc:
             files = {}
             errors["generation"] = str(exc)
@@ -88,7 +119,7 @@ def _render_art(specs, folder, *, image_generator):
         pending = specs if any(x.get("from_image") for x in missing) else missing
     reason = next(iter(errors.values()), None) or getattr(image_generator, "_last_error", None)
     names = ", ".join(x["name"] for x in missing)
-    raise RuntimeError(f"Missing after automatic retry: {names}. {str(reason or 'No PNG produced')[:400]}")
+    raise RuntimeError(f"Missing after automatic recovery: {names}. {str(reason or 'No PNG produced')[:400]}")
 
 
 
