@@ -433,6 +433,7 @@ def _baseline_structurally_broken(html: str) -> str | None:
 # not a shape problem. Only these qualify a first build for salvage.
 _SALVAGEABLE_BROKEN_PREFIXES = (
     "inline <script> has a JavaScript syntax error",
+    "JavaScript syntax error at ",
     "unbalanced ",
 )
 
