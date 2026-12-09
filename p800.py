@@ -1426,8 +1426,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
         if source or draft is not None:
             prompt += (
-                "\nReturn a complete corrected document in <html_file>, or exact <patch> edits with "
-                "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE. Use a complete document when edits overlap."
+                "\nFor focused fixes, return exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE. "
+                "Return a complete corrected document in <html_file> for broad or overlapping edits."
             )
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."

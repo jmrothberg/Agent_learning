@@ -304,6 +304,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<probes>" in calls[0][0]["content"]
     assert "<!DOCTYPE html>" not in calls[1][1]["content"]
     assert "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE" in calls[2][1]["content"]
+    assert "For focused fixes, return exact <patch> edits" in calls[2][1]["content"]
     assert "complete corrected document in <html_file>" in calls[2][1]["content"]
     assert "\n<<<<<<< SEARCH\n" not in calls[2][1]["content"]
     for messages in calls:
