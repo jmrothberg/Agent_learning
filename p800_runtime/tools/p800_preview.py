@@ -557,6 +557,7 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch("[A-Z0-9]{1,8}", args.stem) or args.stem == "FINDER":
         parser.error("Choose a unique 1–8 character uppercase card stem.")
+    entries_location = ""
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / (args.stem + ".HTML")
@@ -564,7 +565,10 @@ def main():
             try:
                 html, art, report = verify_game(stage, html, art,
                                                 full_model_check=args.full_model_check, first_input=args.first_input)
-            except (CompileError, ValueError):
+            except (CompileError, ValueError) as failure:
+                if (isinstance(failure, CompileError) and failure.message.startswith("V1 WALL: .entries()")
+                        and enumeration_diagnostic(stage.read_text(), "entries", failed_line=failure.line)):
+                    entries_location = enumeration_diagnostic(args.source.read_text(), "entries")
                 if args.preview_on_failure:
                     try:
                         args.preview.write_text(make_preview(stage, html, art))
@@ -592,8 +596,10 @@ def main():
             if feature == ".shift()":
                 message = "Array shift is available in the versioned game logic script."
             elif feature == ".entries()":
-                message = (enumeration_diagnostic(args.source.read_text(), "entries", failed_line=exc.line)
-                           or "This entries() call is unavailable in the ordinary script.")
+                if entries_location:
+                    print(f"KU5P: {entries_location}{newline}{details}", file=sys.stderr)
+                    return 1
+                message = "This entries() call is unavailable in the ordinary script."
             else:
                 message = f"{feature} is unavailable here. Use the P800 guide's supported operations."
             if "Image is a live object" in exc.message:

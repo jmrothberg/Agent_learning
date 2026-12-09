@@ -821,8 +821,14 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             async def require_running_game(fault_type=GameplayFault):
                 if await status.evaluate("el => el.classList.contains('error')"):
                     raise fault_type(await status.inner_text())
-                fault = await game.evaluate("""() => window._ku_pending === true
-                    ? (window._ku_error?.name || 'runtime error') : null""")
+                fault = await game.evaluate("""() => {
+                    if (window._ku_pending !== true) return null;
+                    const error = window._ku_error;
+                    const read = document.querySelector('canvas')?.getContext('2d')?._unboundReads?.get(error);
+                    const name = error?.name || 'runtime error';
+                    return read ? name + ': versioned script line ' + read.line + ' read "' +
+                        read.name + '" without a binding' : name;
+                }""")
                 if fault:
                     raise fault_type(f"KU5P game logic stopped in Chrome with {fault}.")
 
@@ -1307,7 +1313,7 @@ Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
 The resident KU5P Toolbox already handles input registration and frame scheduling. Call its existing services directly. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
-Use one named 2D context. The exporter supplies the card name, game role and viewport. Keep the About title short.
+Draw with one named 2D context. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
 Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.

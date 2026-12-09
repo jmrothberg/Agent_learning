@@ -1597,8 +1597,8 @@ def test_vm_startup_fault_keeps_board_and_browser_diagnostics(tmp_path):
                    for event in events)
 
 
-@pytest.mark.parametrize("startup_only", [False, True])
-def test_pending_startup_fault_precedes_browser_ready(tmp_path, startup_only):
+@pytest.mark.parametrize(("startup_only", "unbound"), [(False, False), (True, False), (False, True)])
+def test_pending_startup_fault_precedes_browser_ready(tmp_path, startup_only, unbound):
     from p800 import PlayerStartupFault, playtest
 
     preview = tmp_path / "preview.html"
@@ -1615,11 +1615,15 @@ def test_pending_startup_fault_precedes_browser_ready(tmp_path, startup_only):
     realm.document.body.appendChild(canvas);
     realm._ku_error = {name: 'TypeError'};
     realm._ku_pending = true;
-    </script>""")
+    </script>""" + ("""<script>
+    realm._ku_error = {name: 'ReferenceError'};
+    canvas.getContext('2d')._unboundReads = new WeakMap([[realm._ku_error, {name: 'COLS', line: 5}]]);
+    </script>""" if unbound else ""))
     async def ready():
         pytest.fail("The failed preview was reported ready")
 
-    with pytest.raises(PlayerStartupFault, match="stopped in Chrome with TypeError"):
+    expected = 'ReferenceError: versioned script line 5 read "COLS"' if unbound else 'TypeError'
+    with pytest.raises(PlayerStartupFault, match=f"stopped in Chrome with {expected}"):
         asyncio.run(playtest(preview, [], "PADDLE", ready, [], startup_only=startup_only))
 
 

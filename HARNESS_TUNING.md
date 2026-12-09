@@ -199,6 +199,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 **P800 card artwork and controls**
 
+- Breakout passed the board model and then stopped in Chrome with a card label as its drawing context. Tetris passed the board model with the window in that slot. Chrome reports the observed value on these faults. When precise source locations are available, repair feedback should refer to the author's file because the exporter can insert setup lines.
 - When an absent plan is recovered, keep its opening checks and failed inputs. Joust originally staged after five successful input checks; six more checks in the same reply never reached Chrome. Replaying the full eleven held the same build. The original arrow, flap and restart controls separately reached wave two.
 - Inspect the opening frame for a pending VM exception before reporting Chrome ready. Donkey Kong and Monkey Island each passed the KU5P model, drew an opening frame and stopped before the first player check. Their failed previews should report both outcomes.
 - Check direction labels at play size. Tetris and Mobile Snake accepted original inputs while four different arrows drew as question marks. The Chrome replay reports this when distinct unsupported arrow labels persist at separate visible positions.

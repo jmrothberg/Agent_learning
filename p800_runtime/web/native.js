@@ -941,7 +941,7 @@ class Program {
     const natives = { stgRead, stgWrite, toolbox, strByte, srcLen, srcByte, srcWrite, srcSetLen, sysDocument,
       fsList, fsRead, fsWrite, fsRemove, fsRename, sound, stringFromBytes, runtimeFault,
       _ku_noteUnbound: (value, error, name, line) => {
-        (self.unboundReads ??= new WeakMap()).set(error, {name, line});
+        (self.ctx._unboundReads ??= new WeakMap()).set(error, {name, line});
         return value;
       },
       sysRun: (off, how) => sysRun(self, off, how),
@@ -1052,8 +1052,14 @@ function fault(prog, e) {
   const where = calls.length ? " in " + calls.join(" called by ") : "";
   let detail = e && e.message ? e.message : e;
   const win = prog.frame?.contentWindow;
+  if (/^_tbC\.(?:save|setTransform) is not a function$/.test(detail)) {
+    const ctx = win?._tbC;
+    const received = ctx === win ? 'the window' : typeof ctx === 'string' ? JSON.stringify(ctx.slice(0, 80))
+      : typeof ctx === 'number' ? String(ctx) : null;
+    if (received !== null) detail += `. The resident drawing context is ${received}. Session property setup needs the game's 2D canvas context.`;
+  }
   if (m?.[1] === '3' && win?._ku_pending === true) {
-    const error = win._ku_error, read = prog.unboundReads?.get(error);
+    const error = win._ku_error, read = prog.ctx._unboundReads?.get(error);
     if (read) detail += `. Versioned script line ${read.line} read "${read.name}" without a binding.`;
     else if (['ReferenceError', 'TypeError', 'RangeError'].includes(error?.name)) detail += ` (${error.name})`;
   }
