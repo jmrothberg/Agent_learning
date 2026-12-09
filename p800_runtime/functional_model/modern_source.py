@@ -717,6 +717,8 @@ class Lowerer:
                 out.append(
                     f"if(!_ku_pending && !_ku_flow){{_ku_pending={p};_ku_error={e};_ku_flow={f};}}"
                 )
+        elif t == "ForInStatement":
+            self.fail(n, "Enumerate versioned records with Object.keys or Object.entries.")
         else:
             self.fail(n, "Unsupported KU5P statement: " + t)
         return "".join(out)

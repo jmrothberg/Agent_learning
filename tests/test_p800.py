@@ -1356,6 +1356,15 @@ for tag in ('<script data-ku5p-logic>', '<script id="logic" data-ku5p-logic>'):
     else:
         raise AssertionError("The unsupported call passed")
 
+enumeration = '<html>\n<script data-ku5p-logic>\n"use ku5p 1";\nfor (var field in {x: 1}) {}\n</script></html>'
+try:
+    lower_game_logic(enumeration)
+except CompileError as error:
+    assert error.line == 4, error.line
+    assert 'Object.keys or Object.entries' in error.message
+else:
+    raise AssertionError('The unsupported versioned enumeration passed')
+
 for tag in ('<script title="data-ku5p-logic">', '<script data-host="chrome" data-ku5p-logic>'):
     html = tag + 'window.init();</script>'
     assert lower_game_logic(html) == html

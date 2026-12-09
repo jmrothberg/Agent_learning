@@ -1062,8 +1062,8 @@ Put key and frame pairs in controls. Use click or drag for a mouse, tap for touc
 Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
 Give before as a string that reads the starting value. Use wait_frames for delays, wait_until for prerequisites that can happen without input and wait_after_input for delayed outcomes."""
 
-P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names and pixel sizes. Design original subjects in the brief's art style and describe each one on its own.
-Cover every requested pose. Give related poses the same size and name prefix. Use from_image to name their shared reference pose. Use bg_ for scenery.
+P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and original subjects in the brief's art style.
+Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 Ã— 600 canvas. Keep its name, rules and art direction. Use original characters, stages, artwork and audio.
@@ -1071,7 +1071,7 @@ Use the resident KU5P Toolbox. Keep play, HUD and original controls in rows 22â€
 Use one named 2D context. The exporter supplies the card name, game role and viewport. Call Toolbox functions directly and keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Expose live window.state and support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup and drawing. Put destructuring, object enumeration and array helpers in named functions in the first script, marked data-ku5p-logic with the quoted use ku5p 1 directive. Read compound data in its own script. Share numbers and booleans through direct calls.
+Use ordinary script for startup and drawing. Put destructuring and array helpers in named functions in the first script, marked data-ku5p-logic with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Read compound data in its own script. Share numbers and booleans through direct calls.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. Use Toolbox sound or local PCM WAV files."""
 
