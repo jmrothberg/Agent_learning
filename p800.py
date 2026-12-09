@@ -1087,12 +1087,12 @@ def build_game_task(request, probes, layout, *, continuing):
         lines.append("The movement check reads state.player.x.")
     if layout:
         sheets = []
-        for sheet in layout:
+        for index, sheet in enumerate(layout):
             width, height = sheet["cell_w"], sheet["cell_h"]
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
-            sheets.append({"file": sheet["file"], "crops": crops})
+            sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Assign each listed PNG filename directly to its image source. Draw its crops on the first playable screen.")
+        lines.append("Use the listed image sources and draw the crops on the first playable screen.")
     return "\n".join(lines) + "\n"
 
 

@@ -298,7 +298,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert [options.get("_p800_retry", False) for options in request_options] == [False, False, False]
     packed = next(line.split(": ", 1)[1] for line in calls[1][1]["content"].splitlines()
                   if line.startswith("Packed sprites"))
-    assert json.loads(packed) == [{"file": "PADDLE-0.png", "crops": {"ship_idle_png": [0, 0, 4, 4]}}]
+    assert json.loads(packed) == [{"src": "jmr:spr:0", "crops": {"ship_idle_png": [0, 0, 4, 4]}}]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
