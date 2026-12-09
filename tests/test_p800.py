@@ -134,7 +134,7 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
         '"input":{"before_keys":["R"],"wait_until":"state.score === 0","frames":300}}]</probes>'
     )
     replies = iter(([] if resume else [saved_plan]) + [
-        '<probes>[{"name":"restart","expr":"state.score === 0","controls":["R",2]},'
+        '<probes>[{"name":"restart","expr":"state.ready","before":{"state.score":0},"controls":["R",2]},'
         '{"name":"unplanned","expr":"state.alive","controls":["J",1]}]</probes>',
     ])
     seed = tmp_path / "prior.html" if resume else None
@@ -146,6 +146,10 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
 
         async def stream_chat(self, prompt, **kwargs):
             stages.append(kwargs["options"]["_stage"])
+            if stages[-1] == "p800_probe":
+                task = prompt[-1]["content"]
+                assert "state.score === 0" in task and "Space starts. R restarts." in task
+                assert '"name": "start"' not in task and "<canvas>" not in task
             return SimpleNamespace(text=next(replies))
 
     async def plan():
@@ -160,6 +164,7 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
     assert [(check["name"], check["controls"]) for check in checks] == [
         ("start", ["Space", 1]), ("restart", ["R", 2]),
     ]
+    assert checks[1]["expr"] == "state.score === 0"
 
 
 def test_select_and_leave_target():
@@ -1170,7 +1175,6 @@ def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
     (export / "GAME.ARTX").write_bytes(b"art")
     (case / "request.txt").write_text("working file")
     shelf = tmp_path / "ready"
-    shelf.mkdir()
     destination = shelf / "quake"
 
     assert not stage_storage_package(case, destination, {"ok": True, "soft_warnings": ["startup unverified"]})
@@ -1186,7 +1190,7 @@ def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
     rejected = {"ok": True, "p800_review": {"board": "rejected", "exported": False}}
     assert not stage_storage_package(case, destination, {**passing, "soft_warnings": [excess]})
     assert not stage_storage_package(case, destination, rejected)
-    assert not destination.exists()
+    assert not shelf.exists()
     assert stage_storage_package(case, destination, passing)
     assert sorted(path.name for path in destination.iterdir()) == ["GAME.ARTX", "GAME.HTML"]
     assert (export / "GAME.HTML").is_file()
@@ -2071,6 +2075,22 @@ def test_p800_preserves_ordered_pointer_actions_and_waits():
     assert not player_action(bad) and "input_error" in bad
     bad_click = plan_probes(GameAgent, plan.replace('"y":520', '"y":600'))[0]
     assert not player_action(bad_click) and "input_error" in bad_click
+
+
+def test_mixed_replay_steps_keep_the_original_click_and_simultaneous_keys():
+    import json
+    from p800 import player_action
+
+    def parse(controls):
+        plan = [{"name": "advance", "expr": "state.scene === 'playing'", "controls": controls}]
+        return plan_probes(GameAgent, "<probes>" + json.dumps(plan) + "</probes>")[0]
+
+    click = {"click": [712, 566]}
+    chord = {"keys": ["ArrowRight", "Space"]}
+    assert parse([click, [None, 12]])["controls"] == [click, 1, None, 12]
+    assert parse([{**chord, "frames": 14}, [None, 46]])["controls"] == [chord, 14, None, 46]
+    invalid = parse([[None, 12], {"click": [800, 566]}, ["R", 2]])
+    assert invalid["input_error"] and not player_action(invalid)
 
 
 def test_p800_preserves_the_keys_and_waits_in_recorded_tap_and_pointer_formats():

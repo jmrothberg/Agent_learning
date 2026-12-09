@@ -30,6 +30,7 @@ from agent_helpers import _PROBES_RE, _strip_thinking
 
 
 P800_POINTER_ACTIONS = ("click", "tap", "drag")
+P800_INVALID_SAMPLE = "The planned starting sample must be a non-empty string."
 
 
 class ProbeHandlingMixin:
@@ -745,32 +746,29 @@ class ProbeHandlingMixin:
                                     controls = None
                                 else:
                                     controls = [controls["key"], 1]
-                        if isinstance(controls, list) and controls:
-                            if all(isinstance(group, list) and group and len(group) % 2 == 0 for group in controls):
-                                controls = [part for group in controls for part in group]
-                            elif all(isinstance(step, dict) and "key" in step and "frames" in step
-                                     for step in controls):
-                                controls = [part for step in controls for part in (step["key"], step["frames"])]
-                            elif all(isinstance(step, dict) for step in controls):
-                                steps = []
-                                for step in controls:
-                                    if pointer := compound_step(step):
-                                        steps.extend((pointer, 1))
-                                    elif (step.keys() == {"type", "x", "y", "frames"}
-                                          and step["type"] in ("click", "tap")):
-                                        if not (pointer := compound_step({step["type"]: [step["x"], step["y"]]})):
-                                            break
-                                        steps.extend((pointer, step["frames"]))
-                                    elif step.keys() == {"keys", "frames"}:
-                                        steps.extend(({"keys": step["keys"]}, step["frames"]))
-                                    elif step.keys() == {"wait_frames"}:
-                                        steps.extend((None, step["wait_frames"]))
-                                    elif step.keys() == {"key", "frames"}:
-                                        steps.extend((step["key"], step["frames"]))
-                                    else:
+                        if isinstance(controls, list) and controls and all(isinstance(s, (list, dict)) for s in controls):
+                            # Each step may use its own spelling. Validate the whole sequence
+                            # before replacing it, so a bad step never drops later input.
+                            steps = []
+                            for step in controls:
+                                if isinstance(step, list):
+                                    if not step or len(step) % 2:
                                         break
+                                    steps.extend(step)
+                                elif action := compound_step(step):
+                                    steps.extend((action, 1))
+                                elif step.keys() == {"type", "x", "y", "frames"} and step["type"] in ("click", "tap"):
+                                    steps.extend(({step["type"]: [step["x"], step["y"]]}, step["frames"]))
+                                elif step.keys() == {"keys", "frames"}:
+                                    steps.extend(({"keys": step["keys"]}, step["frames"]))
+                                elif step.keys() == {"wait_frames"}:
+                                    steps.extend((None, step["wait_frames"]))
+                                elif step.keys() == {"key", "frames"}:
+                                    steps.extend((step["key"], step["frames"]))
                                 else:
-                                    controls = steps
+                                    break
+                            else:
+                                controls = steps
                         # Local planners also put pointer coordinates in the action list.
                         if isinstance(controls, list) and controls[:1] == ["click"]:
                             point = controls[1] if len(controls) == 2 else controls[1:]
@@ -840,7 +838,7 @@ class ProbeHandlingMixin:
                         if malformed:
                             out[-1]["input_error"] = "Invalid " + ", ".join(malformed) + " in the planned player action."
                         elif before is not None and "before" not in out[-1]:
-                            out[-1]["input_error"] = "The planned starting sample must be a non-empty string."
+                            out[-1]["input_error"] = P800_INVALID_SAMPLE
                         elif isinstance(item.get("input_error"), str) and item["input_error"].strip():
                             out[-1]["input_error"] = item["input_error"]
                 elif isinstance(item, str):

@@ -14,7 +14,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
-from agent_probes import P800_POINTER_ACTIONS
+from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS
 from assets import (
     _safe_filename,
     generate_assets,
@@ -354,19 +354,32 @@ def needs_replay_step(probe):
 
 
 def corrected_player_check(previous, proposed, has_actions):
+    if (previous and previous.get("input_error") and previous["input_error"] != P800_INVALID_SAMPLE
+            and proposed.get("input_error") == P800_INVALID_SAMPLE):
+        # Only the proposed input is needed. The original comparison and sample stay in force.
+        proposed = {k: v for k, v in proposed.items() if k != "input_error"}
     if proposed.get("input_error"):
         return None
-    if previous and previous.get("input_error") == _MISSING_REPLAY_STEP:
-        # Keep the original success criterion. Only its missing replay step needs repair.
-        fixed = previous.copy()
-        del fixed["input_error"]
-        for key in (*P800_POINTER_ACTIONS, "type_from", "controls", "wait_frames", "wait_until", "wait_after_input"):
-            if key in proposed and not fixed.get(key):
-                fixed[key] = proposed[key]
-        if needs_replay_step(fixed):
+    if not previous or not previous.get("input_error"):
+        return proposed if player_action(proposed) else None
+
+    # Fix the malformed part, retaining the original success condition and valid inputs.
+    fixed = previous.copy()
+    reason = fixed.pop("input_error")
+    if reason == P800_INVALID_SAMPLE:
+        if "before" not in proposed:
             return None
-        return fixed if has_actions or player_action(fixed) else None
-    return proposed if player_action(proposed) else None
+        fixed["before"] = proposed["before"]
+    else:
+        if reason != _MISSING_REPLAY_STEP and not player_action(proposed):
+            return None
+        for key in ("before", *P800_POINTER_ACTIONS, "type_from", "controls", "wait_frames", "wait_until", "wait_after_input"):
+            if key in proposed and (key not in fixed or (key == "wait_frames" and fixed[key] == 0)):
+                fixed[key] = proposed[key]
+    if (needs_replay_step(fixed) or ("before" not in fixed and any(
+            reads_probe_baseline(fixed.get(key, "")) for key in ("expr", "wait_until", "wait_after_input")))):
+        return None
+    return fixed if has_actions or player_action(fixed) else None
 
 
 def plan_probes(agent, reply, *, fresh=False):
@@ -1476,13 +1489,13 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     has_actions = any(player_action(probe) for probe in probes)
     invalid = {probe["name"]: probe["input_error"] for probe in probes if probe.get("input_error")}
     if not has_actions or invalid:
-        request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
         if has_actions:
-            request += "\nRepair these input descriptions:\n" + "\n".join(
-                f"- {name}. {error}" for name, error in invalid.items()
-            )
-        elif probes:
-            request += "\nReuse these names for the corresponding checks: " + ", ".join(probe["name"] for probe in probes)
+            request = game_request + "\nRepair only the replay inputs below. Keep each name and success condition. Return <probes>.\n"
+            request += json.dumps([probe for probe in probes if probe.get("input_error")], ensure_ascii=False)
+        else:
+            request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
+            if probes:
+                request += "\nReuse these names for the corresponding checks: " + ", ".join(probe["name"] for probe in probes)
         actions = []
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Correcting player checks"})
         for deliberate in (True,) if has_actions else (False, True):

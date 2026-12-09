@@ -137,6 +137,7 @@ def stage_storage_package(case, destination, report):
     if (not report.get("ok") or report.get("soft_warnings") or review.get("board") != "passed"
             or not review.get("exported") or not any(export.glob("*.HTML"))):
         return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         package = Path(scratch) / "package"
         shutil.copytree(export, package)
