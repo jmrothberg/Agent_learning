@@ -1525,6 +1525,9 @@ assert 'non-text event name' in resident_session_fault(chunk, f'CALL_NATIVE requ
 assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind 1.setTransform at IP {transform}')
 assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD setTransform for Value kind 4 at IP {transform}')
 assert 'canvas drawing context' in resident_session_fault(chunk, f'unsupported CALL_METHOD kind None.save at IP {port}')
+gradient = f'unsupported CALL_METHOD kind 1.addColorStop at IP {WORDS + 50}'
+assert gradient in resident_session_fault(chunk, gradient)
+assert 'named 2D screen context' in resident_session_fault(chunk, gradient)
 try:
     check_browser_services('tbSessionProperty(0, 8);')
 except ValueError as error:
@@ -1550,6 +1553,18 @@ except ValueError as error:
 else:
     raise AssertionError('The card name mismatch should be reported before execution')
 check_browser_services('tbSessionProgram("STACKING.HTM");', expected_card='STACKING.HTM')
+canvas = "var ctx = canvas.getContext('2d');"
+for draw in ["ctx.drawImage('jmr:spr:2', 0, 0);",
+             "var sky = 'jmr:spr:2'; ctx.drawImage(sky, 0, 0);"]:
+    try:
+        check_browser_services(canvas + draw)
+    except ValueError as error:
+        assert "sheet name as text" in str(error)
+    else:
+        raise AssertionError("The sprite source was text")
+check_browser_services(canvas + "var sky = 'jmr:spr:2'; sky = load(sky); ctx.drawImage(sky, 0, 0);")
+check_browser_services(canvas + "var sky = 'jmr:spr:2'; function paint(sky){ ctx.drawImage(sky, 0, 0); }")
+check_browser_services(canvas + "var sky = new Image(); sky.src = 'jmr:spr:2'; ctx.drawImage(sky, 0, 0);")
 try:
     check_browser_services('var p = new Promise(done); img.src = sheet.toDataURL("image/png");')
 except ValueError as error:

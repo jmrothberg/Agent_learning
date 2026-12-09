@@ -113,6 +113,24 @@ def browser_api_diagnostics(tokens):
                 yield line, f"{name} is a browser API. {advice}"
 
 
+def sheet_string_draws(words, contexts):
+    """Flag literal sheet names, including bindings used exclusively as drawImage sources."""
+    bindings = {}
+    draws = {}
+    sheet = re.compile(r"""['"]jmr:spr:\d+['"]""")
+    for i, word in enumerate(words):
+        if word in ("var", "let", "const") and i + 3 < len(words) and words[i + 2] == "=":
+            if sheet.fullmatch(words[i + 3]) and words[i + 4:i + 5] in ([";"], [","]):
+                bindings[words[i + 1]] = i + 1
+        if word in contexts and words[i + 1:i + 4] == [".", "drawImage", "("] and words[i + 5:i + 6] == [","]:
+            draws[i + 4] = words[i + 4]
+    # Any other use can introduce a new value or shadow the original binding.
+    for i, word in enumerate(words):
+        if word in bindings and i != bindings[word] and i not in draws:
+            del bindings[word]
+    return [i for i, word in draws.items() if word in bindings or sheet.fullmatch(word)]
+
+
 def check_browser_services(code, *, expected_card=None, artwork_errors=()):
     # Match actual tokens, so a comment or a string containing an API name is fine.
     tokens = _tokenize(code)
@@ -145,6 +163,9 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
     unsupported = {
         "createPattern",
     }
+    for index in sheet_string_draws(words, contexts):
+        report(tokens[index][2], "drawImage received a card sheet name as text. "
+               "Load the sheet as an image, then draw crops from that image.")
     for i, (_, _, line) in enumerate(tokens):
         if words[i:i+4] == ["Object", ".", "create", "("]:
             report(line, "KU5P does not support Object.create. "
@@ -300,6 +321,9 @@ def resident_session_fault(chunk, detail):
     """Describe native calls and failures in the resident session code."""
     from tools.toolbox_linker import WORDS
 
+    if re.search(r"unsupported CALL_METHOD kind 1\.addColorStop\b", detail):
+        return (detail + ". The gradient was unavailable. Create it on the named 2D screen context "
+                "where it was acquired, or draw the background from the packed art.")
     native = re.search(r"\bnative ID (\d+) argument error", detail)
     if native and (name := _NATIVE_NAME_BY_ID.get(int(native[1]))):
         detail = detail.replace(native[0], f"{name} argument error", 1)

@@ -1230,7 +1230,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Use the listed image sources and draw the crops on the first playable screen.")
+        lines.append("Load each listed source as an image. Draw crops from those images on the first playable screen.")
     return "\n".join(lines) + "\n"
 
 
