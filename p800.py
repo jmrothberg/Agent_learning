@@ -1583,7 +1583,10 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         for deliberate in (True,) if has_actions else (False, True):
             if probes:
                 needed = [probe for probe in probes if probe.get("input_error")] if has_actions else probes
-                request = game_request + "\nRepair only the replay inputs below. Keep each name and success condition. Return <probes>.\n"
+                request = game_request + "\nCorrect the reported replay errors. Keep each name, original controls and success condition."
+                if any(probe.get("input_error") == P800_INVALID_SAMPLE for probe in needed):
+                    request += " Supply the missing starting sample for each check that requests one."
+                request += " Return <probes>.\n"
                 request += json.dumps(needed, ensure_ascii=False)
             else:
                 request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."

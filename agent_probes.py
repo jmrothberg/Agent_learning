@@ -706,6 +706,16 @@ class ProbeHandlingMixin:
                                 item = {**item, "click": [int(click[1]), int(click[2])]}
                                 out[-1]["expr"] = click[3]
                         before = item.get("before")
+                        if isinstance(before, dict) and len(before) == 1 and "wait_until" not in item:
+                            label, start = next(iter(before.items()))
+                            comparison = re.fullmatch(
+                                r"((?:window\.)?state(?:\.\w+)+)\s*[<>]=?\s*-?\d+(?:\.\d+)?",
+                                out[-1]["expr"].strip(),
+                            )
+                            if comparison and comparison[1].rsplit(".", 1)[-1] == label and type(start) is int:
+                                # A literal opening coordinate is a prerequisite for this movement check.
+                                item = {**item, "wait_until": f"{comparison[1]} === {start}"}
+                                before = None
                         if isinstance(before, dict) and before and all(
                             re.fullmatch(r"(?:window\.)?state(?:\.\w+|\[\d+\])+", field)
                             and re.search(rf"\bbefore\[\s*(['\"]){re.escape(field)}\1\s*\]", out[-1]["expr"])

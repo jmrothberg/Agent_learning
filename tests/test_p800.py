@@ -2117,6 +2117,19 @@ def test_passive_timing_and_invalid_starting_samples_are_not_player_actions():
     assert not player_action(timing) and not player_action(malformed)
 
 
+def test_literal_opening_position_is_required_before_replaying_movement():
+    plan = """<probes>[
+      {"name":"move","expr":"state.player.x > 130","before":{"x":120},"controls":["ArrowRight",20]},
+      {"name":"flap","expr":"state.player.vy < 0","before":{"vy":0},"controls":["Space",2]},
+      {"name":"other","expr":"state.player.x > 130","before":{"y":120},"controls":["ArrowRight",20]}
+    ]</probes>"""
+    move, flap, other = plan_probes(GameAgent, plan, fresh=True)
+    assert (move["wait_until"], move["controls"], move["expr"]) == (
+        "state.player.x === 120", ["ArrowRight", 20], "state.player.x > 130")
+    assert flap["wait_until"] == "state.player.vy === 0" and flap["expr"] == "state.player.vy < 0"
+    assert "input_error" in other
+
+
 def test_replay_keeps_compact_pointer_positions_and_timed_pauses():
     from p800 import player_action
 
