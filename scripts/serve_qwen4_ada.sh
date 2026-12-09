@@ -32,7 +32,7 @@ export PATH="$runtime/bin:$CUDA_HOME/bin:$PATH"
 exec "$runtime/bin/vllm" serve "$model" \
     --host 127.0.0.1 --port "${QWEN4_PORT:-8014}" \
     --served-model-name Qwen4-35B-A3B-FP8 --trust-remote-code \
-    --disable-custom-all-reduce --tensor-parallel-size "$tp" --max-num-seqs "${QWEN4_MAX_SEQS:-64}" --max-model-len 32768 \
+    --disable-custom-all-reduce --tensor-parallel-size "$tp" --max-num-seqs "${QWEN4_MAX_SEQS:-8}" --max-model-len 382976 \
     --max-num-batched-tokens 4096 --gpu-memory-utilization "${QWEN4_GPU_MEMORY:-0.94}" \
     --enable-prefix-caching --disable-flashinfer-autotune \
     --limit-mm-per-prompt '{"image":{"count":2,"width":1024,"height":1024},"video":0}' \

@@ -3267,7 +3267,7 @@ def list_vllm_inventory() -> list[BackendInfo]:
         for row in rows if isinstance(row, dict) and row.get("id")
     ]
     if managed_ada_model(_ADA_MODEL, endpoint) and not any(row.model == _ADA_MODEL for row in available):
-        available.append(BackendInfo("vllm", _ADA_MODEL, "installed on Ada", endpoint, 32768))
+        available.append(BackendInfo("vllm", _ADA_MODEL, "installed on Ada", endpoint, 382976))
     return available
 
 

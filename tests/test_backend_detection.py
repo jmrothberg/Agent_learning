@@ -1783,3 +1783,18 @@ def test_vllm_is_opt_in_and_discovers_server_context(monkeypatch):
     assert backend.classify_model_modality(info.model) == "vlm"
     assert backend.map_think_level_for_model(info.model, "medium") == "high"
     assert backend.map_think_level_for_model(info.model, "max") == "xhigh"
+
+
+def test_managed_ada_context_matches_launcher(monkeypatch):
+    import re
+    from pathlib import Path
+
+    monkeypatch.setattr(backend.sys, "platform", "linux")
+    monkeypatch.setenv("AGENT_MANAGE_ADA_QWEN4", "1")
+    monkeypatch.setenv("VLLM_SERVER_URL", backend._ADA_ENDPOINT)
+    monkeypatch.setattr(backend, "_http_get_json", lambda *args, **kwargs: None)
+    launcher = (Path(backend.__file__).parent / "scripts/serve_qwen4_ada.sh").read_text()
+    window = int(re.search(r"--max-model-len (\d+)", launcher)[1])
+    assert backend.list_vllm_inventory()[0].context_length == window
+    assert window > 32768
+    assert "QWEN4_MAX_SEQS:-8" in launcher
