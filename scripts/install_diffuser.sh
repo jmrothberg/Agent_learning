@@ -10,8 +10,7 @@
 # after creating `.venv`.
 #
 # Model weights: run `./scripts/setup.sh` — auto-detects FLUX2-klein (macOS)
-# and Z-Image-Turbo, writes DIFFUSION_MODELS_DIR to .env. Stable Audio still
-# downloads on first <sounds> unless cached.
+# and Z-Image-Turbo, and downloads missing media weights before launching chat.
 
 set -euo pipefail
 

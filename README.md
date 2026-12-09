@@ -19,7 +19,7 @@ Type `/list` to see the models on this machine and `/model` to select one.
 
 ## Graphics, sprites, sound and video
 
-Run `./scripts/setup.sh` from the project folder on either machine. It detects the platform, installs Chromium and the media tools, and prompts for local sprite weights. Once configured, start `chat.py` as usual. It calls the helpers when a game requests media.
+Run `./scripts/setup.sh` from the project folder on either machine. It detects the platform, installs Chromium and the media tools, reuses local model weights, and downloads missing sprite, sound and video weights. Once configured, start `chat.py` as usual. It calls the helpers when a game requests media.
 
 | Task | Apple Silicon Mac | Ubuntu with NVIDIA GPUs |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Run `./scripts/setup.sh` from the project folder on either machine. It detects t
 | Generate sound effects | Stable Audio Open through PyTorch on the Apple GPU (MPS). | Stable Audio Open through PyTorch on CUDA. |
 | Generate video clips | Wan 2.2 through mlx-gen in the separate `.venv-video` environment. | Wan 2.2 through Diffusers on GPU 3 on the Ada rig. ImageIO and FFmpeg export the MP4. |
 
-Model weights are separate from the tools. On the Ada workstation, `VIDEO_MODEL` in the local `.env` points to the Wan weights under `Video_Models` on the data drive. To reinstall just the sprite and audio dependencies on either machine, run `./scripts/install_diffuser.sh`. [Full setup script](scripts/setup.sh) · [Sprite and audio installer](scripts/install_diffuser.sh)
+On a fresh Mac, setup downloads FLUX2-klein for sprites. On Ubuntu it downloads Z-Image-Turbo. Both install Stable Audio Open and the platform’s Wan model. Stable Audio may require accepting the license on Hugging Face and entering a read token during setup. [Stable Audio access](https://huggingface.co/stabilityai/stable-audio-open-1.0). On the Ada workstation, `VIDEO_MODEL` in the local `.env` points to the Wan weights under `Video_Models` on the data drive. To reinstall just the sprite and audio dependencies on either machine, run `./scripts/install_diffuser.sh`. [Full setup script](scripts/setup.sh) · [Sprite and audio installer](scripts/install_diffuser.sh)
 
 ## Make and play a game
 

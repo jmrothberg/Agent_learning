@@ -13,39 +13,10 @@
 #                                        #   interpreter shim is now stale)
 #   ./scripts/setup.sh --skip-playwright # skip `playwright install chromium`
 #   ./scripts/setup.sh --skip-tests      # skip the pytest verification step
-#   ./scripts/setup.sh --non-interactive # no prompts; auto-detect weights only
+#   ./scripts/setup.sh --non-interactive # no prompts; use existing Hugging Face credentials
 #   ./scripts/setup.sh --no-mlx-tools    # Apple Silicon: skip mlx-lm pip install
 #   ./scripts/setup.sh -h | --help
 #
-# What this script does, in order:
-#   1. Verify Python 3.10+ is on PATH (as `python3`).
-#   2. Create or reuse `.venv/` in the repo root.
-#   3. `pip install -r requirements.txt` (core: ollama client, playwright,
-#      textual, pytest, etc).
-#   4. On macOS arm64 (unless --no-mlx-tools): `pip install -r requirements-mlx.txt`
-#      so `mlx_lm.server` is available for the MLX backend.
-#   5. `env -u PLAYWRIGHT_BROWSERS_PATH playwright install chromium` — browser
-#      cache goes to ~/Library/Caches/ms-playwright (Mac) or ~/.cache/ms-playwright.
-#   6. GPU stack — `./scripts/install_diffuser.sh` installs torch + diffusers git +
-#      transformers AND layers `requirements-diffuser.txt` (soundfile, torchsde,
-#      mflux on macOS) in one script — Z-Image / FLUX2-klein sprites + Stable
-#      Audio Open pip deps together.
-#      Omit with `--no-gpu`. Then prompts for local sprite weights (macOS:
-#      FLUX2-klein-9B-mlx-8bit preferred; Z-Image-Turbo fallback) or downloads
-#      Z-Image from HuggingFace when you press Enter with no local copy) and
-#      writes DIFFUSION_MODELS_DIR into `.env` for chat.py / coder.py.
-#   7. Video cutscenes (<videos> tag, Wan2.2-TI2V-5B) — on macOS arm64 creates
-#      the dedicated `.venv-video/` and pip-installs mlx-gen (weights ~17 GB
-#      lazy-download to the HF cache on first clip). On Ubuntu/Linux the
-#      diffusers stack from step 6 already covers Wan (~25 GB lazy-download on
-#      first <videos>). Omit with `--no-video` (auto-off under `--no-gpu`).
-#   8. Run the pytest suite end-to-end as a sanity check (~190 tests, < 20 s).
-#   9. Print MLX / Ollama next-steps + HF download recovery (only if 403/401).
-#
-# Idempotent: re-running on a healthy install is a no-op (~5 seconds).
-# Cross-platform: tested on macOS (Apple Silicon + MPS) and Ubuntu Linux
-# (with NVIDIA + CUDA; Apple Silicon + MPS; use --no-gpu only when neither applies).
-
 set -euo pipefail
 
 # --- locate repo root ------------------------------------------------------
@@ -121,221 +92,6 @@ with sync_playwright() as p:
     if not os.path.isfile(exe):
         sys.exit(1)
 PY
-}
-
-# Upsert one KEY=VALUE line in repo-root .env (gitignored; chat.py loads it).
-write_env_var() {
-    local key="$1"
-    local val="$2"
-    "$VENV_PY" - "$key" "$val" "$ROOT/.env" <<'PY'
-import sys
-from pathlib import Path
-key, val, path = sys.argv[1], sys.argv[2], Path(sys.argv[3])
-lines = path.read_text().splitlines() if path.exists() else []
-out = [ln for ln in lines if not ln.startswith(key + "=")]
-out.append(f"{key}={val}")
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text("\n".join(out) + "\n")
-PY
-}
-
-# Print candidate DIFFUSION_MODELS_DIR roots (shared search bases).
-_diffusion_search_bases() {
-    # Linux only. Each path is used only if that directory exists, so a
-    # missing mount does not change Mac or another Linux box.
-    if [ "$PLATFORM" = "linux" ] && [ -d "/run/media/jm-rothberg/data/Diffusion_Models" ]; then
-        printf '%s\n' "/run/media/jm-rothberg/data/Diffusion_Models"
-    fi
-    if [ "$PLATFORM" = "linux" ] && [ -d "/data/Diffusion_Models" ]; then
-        printf '%s\n' "/data/Diffusion_Models"
-    fi
-    if [ "$PLATFORM" = "macos" ]; then
-        printf '%s\n' \
-            "$HOME/Diffusion_Models" \
-            "$HOME/.Diffusion_Models" \
-            "$HOME/Models_Diffusers" \
-            "$HOME/.Models_Diffusers"
-    else
-        printf '%s\n' \
-            "$HOME/.Models_Diffusers" \
-            "$HOME/Models_Diffusers" \
-            "$HOME/.Diffusion_Models" \
-            "$HOME/Diffusion_Models"
-    fi
-}
-
-# Return 0 when a diffusion root contains usable sprite weights.
-diffusion_root_has_weights() {
-    local base="${1:-}"
-    base="${base/#\~/$HOME}"
-    base="${base%/}"
-    [ -n "$base" ] || return 1
-    if [ -f "$base/Z-Image-Turbo/model_index.json" ]; then
-        return 0
-    fi
-    if [ -d "$base/FLUX2-klein-9B-mlx-8bit" ]; then
-        return 0
-    fi
-    return 1
-}
-
-# Print candidate DIFFUSION_MODELS_DIR roots that already contain Z-Image-Turbo.
-find_zimage_roots() {
-    local base
-    while IFS= read -r base; do
-        [ -n "$base" ] || continue
-        if [ -f "$base/Z-Image-Turbo/model_index.json" ]; then
-            printf '%s\n' "$base"
-        fi
-    done < <(_diffusion_search_bases)
-}
-
-# Print candidate DIFFUSION_MODELS_DIR roots that already contain FLUX2-klein.
-find_flux2_roots() {
-    local base
-    while IFS= read -r base; do
-        [ -n "$base" ] || continue
-        if [ -d "$base/FLUX2-klein-9B-mlx-8bit" ]; then
-            printf '%s\n' "$base"
-        fi
-    done < <(_diffusion_search_bases)
-}
-
-# Resolve a user-entered path to the parent dir for DIFFUSION_MODELS_DIR.
-# Accepts .../Z-Image-Turbo, .../FLUX2-klein-9B-mlx-8bit, or the parent dir.
-resolve_diffusion_models_dir() {
-    local raw="${1:-}"
-    raw="${raw/#\~/$HOME}"
-    raw="${raw%/}"
-    if [ -z "$raw" ]; then
-        return 1
-    fi
-    if [ -f "$raw/model_index.json" ]; then
-        dirname "$raw"
-        return 0
-    fi
-    if [ -f "$raw/Z-Image-Turbo/model_index.json" ]; then
-        printf '%s\n' "$raw"
-        return 0
-    fi
-    if [ -d "$raw/FLUX2-klein-9B-mlx-8bit" ]; then
-        printf '%s\n' "$raw"
-        return 0
-    fi
-    case "$raw" in
-        */FLUX2-klein-9B-mlx-8bit)
-            if [ -d "$raw" ]; then
-                dirname "$raw"
-                return 0
-            fi
-            ;;
-    esac
-    return 1
-}
-
-download_zimage_turbo() {
-    local parent="$1"
-    mkdir -p "$parent"
-    warn "Downloading Z-Image-Turbo from HuggingFace (~32 GB one-time) …"
-    DIFFUSION_DOWNLOAD_ROOT="$parent" "$VENV_PY" - <<'PY'
-from huggingface_hub import snapshot_download
-import os
-root = os.path.expanduser(os.environ["DIFFUSION_DOWNLOAD_ROOT"])
-path = snapshot_download(
-    "Tongyi-MAI/Z-Image-Turbo",
-    local_dir=os.path.join(root, "Z-Image-Turbo"),
-)
-print(path)
-PY
-}
-
-configure_diffusion_weights() {
-    if [ "$WITH_GPU" != "on" ]; then
-        return 0
-    fi
-
-    local zimage_root=""
-    local flux2_root=""
-    zimage_root="$(find_zimage_roots | head -1 || true)"
-    flux2_root="$(find_flux2_roots | head -1 || true)"
-
-    # Respect an existing .env unless we are interactive and user picks anew.
-    if [ -f "$ROOT/.env" ] && grep -q '^DIFFUSION_MODELS_DIR=' "$ROOT/.env" 2>/dev/null; then
-        local existing
-        existing="$(grep '^DIFFUSION_MODELS_DIR=' "$ROOT/.env" | tail -1 | cut -d= -f2-)"
-        if diffusion_root_has_weights "$existing"; then
-            ok "DIFFUSION_MODELS_DIR already in .env → ${existing}"
-            return 0
-        fi
-    fi
-
-    if [ "$NONINTERACTIVE" -eq 1 ]; then
-        local auto_root=""
-        # macOS: prefer FLUX2-klein when present (assets.py auto-selects mflux).
-        if [ "$PLATFORM" = "macos" ] && [ -n "$flux2_root" ]; then
-            auto_root="$flux2_root"
-        elif [ -n "$zimage_root" ]; then
-            auto_root="$zimage_root"
-        elif [ -n "$flux2_root" ]; then
-            auto_root="$flux2_root"
-        fi
-        if [ -n "$auto_root" ]; then
-            write_env_var "DIFFUSION_MODELS_DIR" "$auto_root"
-            ok "DIFFUSION_MODELS_DIR=$auto_root (auto-detected → .env)"
-        else
-            warn "no local FLUX2-klein or Z-Image-Turbo found (re-run interactively to download)"
-        fi
-        return 0
-    fi
-
-    printf '\n'
-    echo "   Sprite weights (DIFFUSION_MODELS_DIR parent directory)"
-    echo "   Stable Audio Open uses the same root (or HuggingFace on first <sounds>)."
-    if [ "$PLATFORM" = "macos" ]; then
-        echo "   macOS: FLUX2-klein-9B-mlx-8bit is preferred when present (fast mflux CLI)."
-    fi
-    if [ -n "$flux2_root" ]; then
-        echo "   Local FLUX2-klein: $flux2_root/FLUX2-klein-9B-mlx-8bit"
-    fi
-    if [ -n "$zimage_root" ]; then
-        echo "   Local Z-Image-Turbo: $zimage_root/Z-Image-Turbo"
-    fi
-    if [ -n "$flux2_root" ] || [ -n "$zimage_root" ]; then
-        printf '   Path to weights directory [Enter = use local copy above]: '
-    else
-        echo "   No local copy found on this machine."
-        printf '   Path to Z-Image-Turbo directory [Enter = download from HuggingFace]: '
-    fi
-    local zpath=""
-    read -r zpath || zpath=""
-    zpath="${zpath/#\~/$HOME}"
-
-    local models_dir=""
-    if [ -z "$zpath" ]; then
-        if [ "$PLATFORM" = "macos" ] && [ -n "$flux2_root" ]; then
-            models_dir="$flux2_root"
-        elif [ -n "$zimage_root" ]; then
-            models_dir="$zimage_root"
-        elif [ -n "$flux2_root" ]; then
-            models_dir="$flux2_root"
-        else
-            local dl_root="$HOME/Models_Diffusers"
-            if [ "$PLATFORM" = "macos" ]; then
-                dl_root="$HOME/Diffusion_Models"
-            fi
-            download_zimage_turbo "$dl_root"
-            models_dir="$dl_root"
-        fi
-    else
-        if ! models_dir="$(resolve_diffusion_models_dir "$zpath")"; then
-            warn "not a Z-Image-Turbo or FLUX2-klein tree — skipping .env"
-            warn "chat.py will download from HuggingFace on first <assets> instead."
-            return 0
-        fi
-    fi
-
-    write_env_var "DIFFUSION_MODELS_DIR" "$models_dir"
-    ok "DIFFUSION_MODELS_DIR=$models_dir → .env (chat.py will use local weights)"
 }
 
 # --- platform detect -------------------------------------------------------
@@ -514,7 +270,6 @@ else
     # (soundfile, torchsde) — sprites AND Stable Audio Open deps together.
     bash ./scripts/install_diffuser.sh
     ok "GPU stack installed (sprites + sound pip deps)"
-    configure_diffusion_weights
 fi
 
 # --- 7. video cutscenes (Wan2.2) -------------------------------------------
@@ -533,16 +288,21 @@ elif [ "$PLATFORM" = "macos" ] && [ "$(uname -m)" = "arm64" ]; then
     fi
     "$VIDEO_VENV/bin/pip" install -q -U pip mlx-gen
     if [ -x "$VIDEO_VENV/bin/mlxgen" ]; then
-        ok "mlx-gen installed — model AbstractFramework/wan2.2-ti2v-5b-diffusers-8bit (~17 GB) lazy-downloads on first clip"
+        ok "mlx-gen installed"
     else
-        warn "mlx-gen install did not produce .venv-video/bin/mlxgen — <videos> will be a no-op until fixed"
+        die "mlx-gen installation is missing .venv-video/bin/mlxgen"
     fi
 elif [ "$PLATFORM" = "linux" ]; then
-    # Nothing extra to install: the diffusers stack from step 6 covers
-    # Wan2.2 (WanPipeline). Weights lazy-download on first use.
-    ok "Linux uses the step-6 diffusers stack — Wan-AI/Wan2.2-TI2V-5B-Diffusers (~25 GB) lazy-downloads to the HF cache on first <videos>"
+    ok "Wan uses the installed CUDA diffusers stack"
 else
     warn "no supported video backend on this platform — <videos> will be a silent no-op."
+fi
+
+if [ "$WITH_GPU" = "on" ]; then
+    set -- "$VENV_PY" scripts/setup_media_weights.py
+    if [ "$WITH_VIDEO" = "off" ]; then set -- "$@" --no-video; fi
+    if [ "$NONINTERACTIVE" -eq 1 ]; then set -- "$@" --non-interactive; fi
+    "$@"
 fi
 
 # --- 8. tests --------------------------------------------------------------
@@ -560,65 +320,7 @@ fi
 
 step "9/9" "Next steps"
 
-cat <<EOF
-
-   Activate the venv (or use the absolute path to its python):
-     source .venv/bin/activate
-     # or just: .venv/bin/python chat.py
-
-   Make sure Ollama is running with at least one model:
-     ollama serve &        # in a separate terminal
-     ollama list           # confirm a usable tag is available
-     # optional: warm a model at the default 32K context
-     ollama run --ctx-size 32768 qwen3.6:35b
-
-   Or use MLX on Apple Silicon (often faster than Ollama):
-     mlx_lm.server --model /Users/jonathanrothberg_1/MLX_Models/Qwen3.6-27B-mxfp8 --port 8080
-
-   Want to run DeepSeek-V4 Flash / Pro? mlx-lm 0.31.3 ships a broken stub.
-   Patch your existing mlx_lm install (auto-detects which Python owns it):
-     ./scripts/install_mlx_v4_fix.sh
-   See README §"DeepSeek-V4 on MLX" for details + rollback.
-
-   Run it:
-     .venv/bin/python chat.py                        # TUI (recommended)
-     .venv/bin/python coder.py "build snake"          # one-shot CLI
-
-EOF
-
-if [ "$WITH_GPU" = "on" ]; then
-    cat <<'EOF'
-   SPRITE WEIGHTS — macOS prefers FLUX2-klein-9B-mlx-8bit (mflux CLI):
-     setup.sh writes DIFFUSION_MODELS_DIR to .env when a local tree exists
-     (Linux: /data/Diffusion_Models, Mac: ~/Diffusion_Models, etc.).
-     macOS: put FLUX2-klein-9B-mlx-8bit under that root; mflux is installed
-     by install_diffuser.sh. Fallback / Linux: Z-Image-Turbo (re-run setup
-     interactively to pick a path or download ~32 GB).
-       .venv/bin/python scripts/_smoke_doom.py
-
-   GENERATED SOUNDS — Stable Audio Open 1.0 (~9 GB cache typical):
-     Downloads on first <sounds> or smoke unless cached under DIFFUSION_MODELS_DIR.
-       .venv/bin/python scripts/_smoke_audio.py
-     Only if download fails with 403/401:
-       • https://huggingface.co/stabilityai/stable-audio-open-1.0 — agree if prompted
-       • .venv/bin/python -m huggingface_hub.commands.huggingface_cli login
-         (or export HF_TOKEN=hf_…)
-
-EOF
-fi
-
-if [ "$WITH_VIDEO" = "on" ]; then
-    cat <<'EOF'
-   VIDEO CUTSCENES — Wan2.2-TI2V-5B (<videos> tag, ~3 min per 4s clip):
-     Weights lazy-download to the HF cache on the first clip.
-     Try it standalone (T2V; add --image <png> for image-to-video):
-       .venv/bin/python scripts/generate_video.py \
-           --prompt "a knight runs across a collapsing drawbridge, cinematic" \
-           --out /tmp/test_clip.mp4
-
-EOF
-fi
-
+echo "Start Agent_learning with .venv/bin/python chat.py"
 # --- macOS / Apple Silicon: MLX wired-memory hint --------------------------
 # `mlx_lm.server`'s default Metal allocator cap (`iogpu.wired_limit_mb`) is
 # typically ~75% of physical RAM. On big models with long context the
