@@ -2061,7 +2061,7 @@ def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
 
 @pytest.mark.parametrize("binding,nested", [
     ("literal", False), ("embedded", False), ("literal", True), ("image_record", False), ("atlas_record", False),
-    ("versioned_atlas", False),
+    ("versioned_atlas", False), ("crop_record", False),
 ])
 def test_export_binds_image_and_session(tmp_path, binding, nested):
     import base64
@@ -2075,8 +2075,9 @@ def test_export_binds_image_and_session(tmp_path, binding, nested):
     load = f'var atlas=new Image();atlas.src="{src}";'
     if binding == "image_record":
         load = f'var sheet={{src:"{src}",img:new Image()}};var atlas=sheet.img;atlas.src=sheet.src;'
-    if binding == "atlas_record":
-        load = f'var sheet={{file:"{src}",crops:{{idle:[0,0,7,3]}}}};var atlas=new Image();atlas.src=sheet.file;'
+    if binding in ("atlas_record", "crop_record"):
+        crop = "crops:{idle:[0,0,7,3]}" if binding == "atlas_record" else "crop:[0,0,7,3]"
+        load = f'var sheet={{file:"{src}",{crop}}};var atlas=new Image();atlas.src=sheet.file;'
     html = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
     html = "\n".join(line for line in html.splitlines() if not line.startswith(
         ("<!-- jmr-", "tbSessionProgram(", "tbSessionProperty(ctx, 0,", "tbSessionProperty(ctx, 1,")))

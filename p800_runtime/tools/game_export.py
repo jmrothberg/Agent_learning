@@ -59,7 +59,9 @@ def prepare_game(html, stem, sheets):
                 img = fields.get('img', {})
                 if img.get('type') == 'NewExpression' and img['callee'].get('name') == 'Image':
                     bind_sheet(fields.get('src', {}))
-                if fields.get('crops', {}).get('type') == 'ObjectExpression':
+                crop = fields.get('crop', {})
+                if (fields.get('crops', {}).get('type') == 'ObjectExpression' or
+                        (crop.get('type') == 'ArrayExpression' and len(crop['elements']) == 4)):
                     bind_sheet(fields.get('file', {}))
             for child in n.values():
                 visit(child)
