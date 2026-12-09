@@ -72,6 +72,8 @@ Trace → fix loop: **§4** below. Batch commands: **`eval/OPERATIONS.md`**.
 
 **Memory vs test prompts (always):** see **[`HARNESS_TUNING.md`](HARNESS_TUNING.md) §2 “Standing rule — game titles vs game classes”** (canonical). Short form: game-specific wording only in `prompt_library` / eval goals; memory pins and harness teach **classes** (fixed-shooter, pinball, …), never a single title.
 
+Use the current numbered catalog title verbatim in game requests and reports. Keep the catalog number when two entries share a title. An older build made from a different brief may be reported as historical evidence under its number.
+
 Do **not** patch random `games/*.html` to fix the agent — change harness/memory and re-run.
 
 ---
