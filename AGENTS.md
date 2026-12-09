@@ -28,7 +28,6 @@ For playable games, review the art at normal play size and capture movement in t
 | `AGENTS.md` | yes | **no** | Router, edit vs artifacts, mixin map |
 | `DEV.md` | yes | **no** | Commands, env vars, architecture |
 | `HARNESS_TUNING.md` | yes | no | **New-agent start** — traps, onboarding, titles vs classes |
-| `FOR_NEXT_LLM.md` | yes | no | Legacy redirect → `HARNESS_TUNING.md` |
 | `HARNESS_DEBUG.md` | yes | no | Gates, `failure_class`, enrich_trace |
 | `eval/OPERATIONS.md` | yes | no | **Canonical overnight HARD RULES** + NL→shell |
 | `eval/PARALLEL_MLX_TESTING.md` | yes | no | Parallel oMLX / mlx-server lab only (not serial overnight) |

@@ -2,7 +2,6 @@ AGENTS.md
 CLAUDE.md
 DEV.md
 PROJECT_DETAILS.md
-FOR_NEXT_LLM.md
 HARNESS_DEBUG.md
 HARNESS_TUNING.md
 TEST.md
@@ -23,7 +22,6 @@ agent_stream.py
 asset_library.py
 assets.py
 backend.py
-claudereadme.me
 coder.py
 converted_640
 eval
