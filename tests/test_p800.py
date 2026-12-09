@@ -995,6 +995,21 @@ def test_opaque_tiling_material_can_pack_without_exempting_foreground(tmp_path):
     assert "opaque backdrop" in errors[pickup["name"]]
 
 
+def test_conditional_check_needs_to_observe_the_behavior():
+    import subprocess
+    from p800 import require_observed_branch
+
+    expr = require_observed_branch("state.dead ? (state.finalScore >= 0) : true")
+    # Reuse the exact check across a missed precondition, a failure and a pass.
+    js = f"""for (const state of [{{dead:false}}, {{dead:true,finalScore:-1}}, {{dead:true,finalScore:0}}]) {{
+        try {{ console.log({expr}); }} catch (e) {{ console.log(e.message); }}
+    }}"""
+    assert subprocess.check_output(["node", "-e", js], text=True).splitlines() == [
+        "The replay did not reach the condition for this check.", "false", "true"]
+    for ordinary in ("state.active ? false : true", "state.phase === ':true'", "state.x > 0"):
+        assert require_observed_branch(ordinary) == ordinary
+
+
 def test_native_probe_recovers_escaped_comparison_and_trailing_semicolon():
     from p800 import check_probe
 

@@ -413,6 +413,26 @@ def probe_writes_game(expression):
     return False
 
 
+def require_observed_branch(expression):
+    """A conditional assertion supplies evidence only when its guarded check runs."""
+    import esprima
+
+    if not re.search(r":\s*true\s*\)*\s*$", expression):
+        return expression
+    try:
+        result = esprima.parseScript(f"({expression})", {"range": True}).body[0].expression
+    except (esprima.Error, RecursionError):
+        return expression
+    if (result.type != "ConditionalExpression" or result.alternate.type != "Literal"
+            or result.alternate.value is not True or result.consequent.type == "Literal"):
+        return expression
+    start, end = result.alternate.range
+    # Only replace the unconditional success arm. Chrome evaluates the original
+    # condition once at the original observation time, including after input.
+    unavailable = '(() => { throw new Error("The replay did not reach the condition for this check."); })()'
+    return expression[:start - 1] + unavailable + expression[end - 1:]
+
+
 async def check_probe(page, game, probe, evidence=None):
     from tools import _normalize_probe_expr, _probe_has_side_effects
 
@@ -432,7 +452,7 @@ async def check_probe(page, game, probe, evidence=None):
             if _probe_has_side_effects(expression) or probe_writes_game(expression):
                 raise ValueError("The planned check must read gameplay. Change it only with the player controls.")
             expressions[field] = expression
-    expr = expressions["expr"]
+    expr = require_observed_branch(expressions["expr"])
     if wait_until := expressions.get("wait_until"):
         if evidence is not None:
             evidence["waiting_for"] = wait_until
@@ -589,6 +609,8 @@ def repair_observation(event):
         return f"Chrome could not read the starting values for {label}. The input was not replayed."
     if "waiting_for" in event:
         return f"The replay never reached the starting condition for {label}. This behavior is unverified."
+    if "The replay did not reach the condition for this check." in event.get("error", ""):
+        return f"The replay did not reach the condition for {label}. This behavior is unverified."
     if event.get("error"):
         if event.get("sent_actions"):
             return f"Chrome replayed {action}. The browser check could not verify {label}."
@@ -1081,9 +1103,9 @@ def seed_sheets(seed, output, stem):
 
 
 P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
-Each check needs a name and a boolean expr that reads state. Use the same field for the same game value throughout. Only assume starting values specified in the brief.
+Each check needs a name and a boolean expr that confirms the behavior occurred. Use the same field for the same game value throughout. Only assume starting values specified in the brief.
 Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
-Example controls: ["ArrowRight",12,null,4]. Use {"keys":["Shift","ArrowLeft"],"frames":12} to hold keys together.
+For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
 Use before only for a starting value the check compares. Use wait_frames for delays. If an input causes the result, send it first. Use wait_after_input for its delayed result and wait_until only for an independent prerequisite."""
 
 P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and original subjects in the brief's art style.
