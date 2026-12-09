@@ -674,23 +674,7 @@ class Ctx {
     if (this._align === 'center') px -= (s.length * cw) >> 1;
     else if (this._align === 'right' || this._align === 'end') px -= s.length * cw;
     py -= this._base === 1 ? 0 : this._base === 2 ? 4 * k : 8 * k;
-    if (this._controlLabelReview && py >= 22 && py + cw <= this._h &&
-        (px < 0 || px + s.length * cw > this._w) &&
-        /\b(press|restart|controls?|flippers?|steer|brake|accelerate|jump|help|arrows?|space)\b/i.test(s)) {
-      const left = Math.max(0, Math.floor(-px / cw));
-      const right = Math.max(0, Math.ceil((this._w - px) / cw));
-      // Count only whole nonblank characters outside the physical screen.
-      if (s.slice(left, right).trim() && (s.slice(0, left).trim() || s.slice(right).trim())) {
-        const frame = M.prog?.frameNumber;
-        const previous = this._controlLabelReview.get(s);
-        if (previous && previous.x === px && previous.y === py && previous.last === frame - 1) {
-          previous.last = frame;
-          if (frame - previous.first >= 7) previous.confirmed = true;
-        } else if (!previous?.confirmed && previous?.last !== frame) {
-          this._controlLabelReview.set(s, {x: px, y: py, first: frame, last: frame});
-        }
-      }
-    }
+    if (this._controlLabelReview) this._reviewText(s, px, py, k);
     for (let i = 0; i < s.length; i++) {
       let g = s.charCodeAt(i);
       g = (g < 32 || g > 126 ? 63 : g) - 32;
@@ -701,6 +685,41 @@ class Ctx {
         for (let dx = 0; dx < 8; dx++) if (bits & (128 >> dx))
           for (let ry = 0; ry < k; ry++) for (let rx = 0; rx < k; rx++) this._put(x0 + dx * k + rx, py + dy * k + ry, c);
       }
+    }
+  }
+  _reviewText(s, x, y, scale) {
+    const cw = 8 * scale, end = x + s.length * cw;
+    if (end <= 0 || x >= this._w || y + cw <= 22 || y + cw > this._h) return;
+    let issue;
+    if (y < 22 && y >= 0 && x >= 0 && end <= this._w && /[a-z]{2}/i.test(s)) {
+      // Blank font rows can cross the menu boundary without hiding any lettering.
+      let above = false, below = false;
+      for (let i = 0; i < s.length && !(above && below); i++) {
+        const code = s.charCodeAt(i);
+        if (code < 32 || code > 126) continue;
+        for (let row = 0; row < 8; row++) {
+          if (!FONT[(code - 32) * 8 + row]) continue;
+          const top = y + row * scale;
+          if (top < 22) above = true;
+          if (top + scale > 22) below = true;
+        }
+      }
+      if (above && below) issue = 'menu';
+    } else if (y >= 22) {
+      if ((x < 0 || end > this._w) &&
+          /\b(press|restart|controls?|flippers?|steer|brake|accelerate|jump|help|arrows?|space)\b/i.test(s)) {
+        const left = Math.max(0, Math.floor(-x / cw));
+        const right = Math.max(0, Math.ceil((this._w - x) / cw));
+        if (s.slice(left, right).trim() && (s.slice(0, left).trim() || s.slice(right).trim())) issue = 'edge';
+      }
+    }
+    if (!issue) return;
+    const frame = M.prog?.frameNumber, prev = this._controlLabelReview.get(s);
+    if (prev && prev.issue === issue && prev.x === x && prev.y === y && prev.last === frame - 1) {
+      prev.last = frame;
+      if (frame - prev.first >= 7) prev.confirmed = true;
+    } else if (!prev?.confirmed && prev?.last !== frame) {
+      this._controlLabelReview.set(s, {x, y, issue, first: frame, last: frame});
     }
   }
   fillText(t, x, y) { this._text(t, x, y, this._fi); }

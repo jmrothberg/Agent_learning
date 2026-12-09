@@ -360,12 +360,13 @@ def corrected_player_check(previous, proposed, has_actions):
         proposed = {k: v for k, v in proposed.items() if k != "input_error"}
     if proposed.get("input_error"):
         return None
-    if not previous or not previous.get("input_error"):
+    if not previous:
         return proposed if player_action(proposed) else None
 
-    # Fix the malformed part, retaining the original success condition and valid inputs.
+    # A missing action on a read-only plan needs the proposed controls, too.
+    # Keep the original outcome in both forms of recovery.
     fixed = previous.copy()
-    reason = fixed.pop("input_error")
+    reason = fixed.pop("input_error", None)
     if reason == P800_INVALID_SAMPLE:
         if "before" not in proposed:
             return None
@@ -376,6 +377,9 @@ def corrected_player_check(previous, proposed, has_actions):
         for key in ("before", *P800_POINTER_ACTIONS, "type_from", "controls", "wait_frames", "wait_until", "wait_after_input"):
             if key in proposed and (key not in fixed or (key == "wait_frames" and fixed[key] == 0)):
                 fixed[key] = proposed[key]
+        if "before" not in previous and "before" in fixed and not any(
+                reads_probe_baseline(fixed.get(k, "")) for k in ("expr", "wait_until", "wait_after_input")):
+            del fixed["before"]
     if (needs_replay_step(fixed) or ("before" not in fixed and any(
             reads_probe_baseline(fixed.get(key, "")) for key in ("expr", "wait_until", "wait_after_input")))):
         return None
@@ -909,14 +913,24 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_screen_static", "observation": warning})
-            clipped = await game.evaluate("""() => Array.from(
+            labels = await game.evaluate("""() => Array.from(
                 document.querySelector('canvas').getContext('2d')._controlLabelReview || []
-            ).filter(([, reading]) => reading.confirmed).map(([label]) => label)""")
-            for label in clipped:
-                warning = f'Part of the control label "{label}" was outside the screen.'
+            ).filter(([, reading]) => reading.confirmed)
+              .map(([label, reading]) => [label, reading.issue, reading.x, reading.y])""")
+            menu_labels = set()
+            for label, issue, x, y in labels:
+                if issue == "menu":
+                    position_and_caption = (x, y, re.sub(r"\d+", "#", label))
+                    if position_and_caption in menu_labels:
+                        continue
+                    menu_labels.add(position_and_caption)
+                    warning = f'The label "{label}" crosses into the menu bar.'
+                else:
+                    warning = f'Part of the control label "{label}" was outside the screen.'
                 warnings.append(warning)
                 if observe is not None:
-                    observe({"kind": "p800_clipped_control", "observation": warning})
+                    kind = "p800_hud_label" if issue == "menu" else "p800_clipped_control"
+                    observe({"kind": kind, "observation": warning})
             missing_png = await game.evaluate("""() => {
                 const ctx = document.querySelector('canvas').getContext('2d');
                 return ctx._packedImageLoaded ? null : ctx._missingPng;
@@ -969,8 +983,9 @@ def named_array_locations(html, length):
 def capacity_feedback(diagnostic):
     """Send precise resource failures back through the local agent's repair loop."""
     limits = (
-        (r"name count (\d+) > NAME_CAP (\d+)|string table overflow \((\d+) > (\d+)\)",
-         "names", "Reuse labels and colors. Draw changing scores directly with fillText."),
+        (r"name count (\d+) > NAME_CAP (\d+)", "compiled names", "Reuse names and constant labels."),
+        (r"string table overflow \((\d+) > (\d+)\)", "native name-table entries",
+         "Reuse a fixed palette." if "part of an RGB color" in diagnostic else "Reuse text values generated during play."),
         (r"name bytes (\d+) > NAME_BYTES (\d+)", "string bytes",
          "Shorten long strings and avoid retaining changing text."),
         (r"object heap overflow \((\d+) > (\d+)\)", "live objects",
@@ -982,7 +997,7 @@ def capacity_feedback(diagnostic):
     )
     for pattern, unit, advice in limits:
         if match := re.search(pattern, diagnostic):
-            used, limit = (int(v) for v in match.groups() if v is not None)
+            used, limit = map(int, match.groups())
             if unit == "object fields" and re.search(r"writing key ['\"]\d+['\"]", diagnostic):
                 advice = ("An indexed collection filled this record. Keep large numeric collections packed "
                           "and expose only the live fields needed for playback.")
@@ -1478,13 +1493,12 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     has_actions = any(player_action(probe) for probe in probes)
     invalid = {probe["name"]: probe["input_error"] for probe in probes if probe.get("input_error")}
     if not has_actions or invalid:
-        if has_actions:
+        if probes:
+            needed = [probe for probe in probes if probe.get("input_error")] if has_actions else probes
             request = game_request + "\nRepair only the replay inputs below. Keep each name and success condition. Return <probes>.\n"
-            request += json.dumps([probe for probe in probes if probe.get("input_error")], ensure_ascii=False)
+            request += json.dumps(needed, ensure_ascii=False)
         else:
             request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
-            if probes:
-                request += "\nReuse these names for the corresponding checks: " + ", ".join(probe["name"] for probe in probes)
         actions = []
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Correcting player checks"})
         for deliberate in (True,) if has_actions else (False, True):
@@ -1613,10 +1627,14 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         if player_notes:
             prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
         if source or draft is not None:
-            prompt += (
-                "\nFor focused fixes, return exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE. "
-                "Return a complete corrected document in <html_file> for broad or overlapping edits."
-            )
+            previous = agent._last_test_report if attempt > 1 else None
+            checked = (previous or {}).get("p800_review", {})
+            edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
+            if previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
+                prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
+            else:
+                prompt += ("\nFor focused fixes, return " + edits
+                           + " Return a complete corrected document in <html_file> for broad or overlapping edits.")
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
         if not replay_seed:
@@ -1648,7 +1666,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 review["exported"] = True
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
-            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_missing_art"):
+            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_hud_label", "p800_missing_art"):
                 screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"

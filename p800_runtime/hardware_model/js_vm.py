@@ -1579,9 +1579,12 @@ class JsHwVm:
             index = self._value_strings.index(text)
         except ValueError:
             if len(self._value_strings) >= PROGRAM_MAX_NAMES:
+                static_count = len(self.program_image.names) if self.program_image else 0
+                added = len(self._value_strings) - static_count
+                color = " The next string was part of an RGB color." if text.startswith(("rgb(", "rgba(")) else ""
                 self._value64_fault(
-                    f"string table overflow ({len(self._value_strings) + 1} > "
-                    f"{PROGRAM_MAX_NAMES}) at IP {ip}"
+                    f"string table overflow ({len(self._value_strings) + 1} > {PROGRAM_MAX_NAMES}) at IP {ip}. "
+                    f"The image supplied {static_count} names and execution added {added} distinct strings.{color}"
                 )
                 return None
             used = sum(len(getattr(v, "_jmr_bytes", None) or v.encode("utf-8", "surrogatepass"))

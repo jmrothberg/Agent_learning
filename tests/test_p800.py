@@ -380,6 +380,8 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
 
     async def validate(source, *args, **kwargs):
         saved.append(source.read_text())
+        kwargs["observe"]({"kind": "p800_board_check", "model_status": "passed"})
+        kwargs["observe"]({"kind": "p800_browser_ready"})
         return []
 
     monkeypatch.setattr(p800, "validate", validate)
@@ -416,6 +418,8 @@ def test_partial_source_and_wait_feedback(tmp_path, monkeypatch):
     assert len(saved) == 2 and saved[0] == saved[1]
     assert "var state = " in calls[2][1]["content"]
     assert "I would like the score to be easier to read." in calls[3][1]["content"]
+    assert "This revision passed KU5P and opened in Chrome" in calls[3][1]["content"]
+    assert "broad or overlapping edits" not in calls[3][1]["content"]
 
 
 @pytest.mark.parametrize(("failure", "resume"), [
@@ -470,6 +474,8 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume)
     assert all(row["ok"] for row in reports)
     failed, recovered = [row["p800_review"] for row in reports]
     assert recovered["inputs_passed"] == 1
+    assert "Address the findings with exact <patch> edits" in requests[-1]
+    assert "broad or overlapping edits" not in requests[-1]
     if failure == "state":
         assert failed["state_unavailable"] and not failed["inputs_replayed"]
         assert requests[-1].count("could not read the global gameplay state") == 1
@@ -1557,13 +1563,17 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
         ctx.fillText("R RESTART", 760, 50);
         ctx.fillText("SPACE JUMP", 720, 70);
         ctx.fillText("PRESS R", -12 - scroll, 90);
-        ctx.fillText("MARKER", 780, 110);"""))
+        ctx.fillText("MARKER", 780, 110);
+        ctx.fillText("SHARDS " + Math.floor(scroll / 12), 100, 27);
+        ctx.fillText("oo", 200, 28);"""))
     probe = {"name": "move", "before": "state.player.x", "controls": ["ArrowLeft", 24],
              "expr": "state.player.x < before"}
     events = []
     warnings = asyncio.run(validate(source, "PADDLE", [probe], root, observe=events.append))
-    assert warnings == ['Part of the control label "R RESTART" was outside the screen.']
-    assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings
+    assert len(warnings) == 2 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
+    assert re.fullmatch(r'The label "SHARDS \d" crosses into the menu bar\.', warnings[1])
+    assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings[:1]
+    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:]
 
 
 def test_capacity_feedback_distinguishes_resources():
@@ -1571,6 +1581,9 @@ def test_capacity_feedback_distinguishes_resources():
 
     feedback = capacity_feedback("name count 2083 > NAME_CAP 2048")
     assert "35 over" in feedback and "2048" in feedback
+    assert "compiled names" in feedback
+    dynamic = capacity_feedback("string table overflow (2049 > 2048) at IP 10477. The next string was part of an RGB color.")
+    assert "1 over" in dynamic and "fixed palette" in dynamic and "compiled names" not in dynamic
     assert "string bytes" in capacity_feedback("name bytes 61441 > NAME_BYTES 61440")
     assert "object fields" in capacity_feedback("object slots 33 > 32 writing key 'status'")
     assert "indexed collection" in capacity_feedback("object slots 33 > 32 writing key '32'")
@@ -2060,6 +2073,10 @@ def test_change_checks_need_a_step_between_the_samples():
     corrected = corrected_player_check(original, proposal, True)
     assert corrected == parse(start, "state().screen", controls=["Space", 2])
     assert corrected_player_check(original, {"name": "change", "expr": "state.ready"}, True) is None
+    opening_plan = {"name": "place", "expr": "state.grid[3][4].type === 'commercial'"}
+    added_click = {"name": "place", "expr": "state.buildings.length > before",
+                   "before": "state.buildings.length", "click": [192, 226]}
+    assert corrected_player_check(opening_plan, added_click, False) == {**opening_plan, "click": [192, 226]}
 
 
 def test_p800_recovers_a_starting_sample_from_a_repeated_expression_field():
@@ -2142,6 +2159,9 @@ def test_mixed_replay_steps_keep_the_original_click_and_simultaneous_keys():
     chord = {"keys": ["ArrowRight", "Space"]}
     assert parse([click, [None, 12]])["controls"] == [click, 1, None, 12]
     assert parse([{**chord, "frames": 14}, [None, 46]])["controls"] == [chord, 14, None, 46]
+    assert parse([{"controls": ["Space", 120]}, {"controls": ["KeyR", 2]}, {"wait_frames": 30}])["controls"] == [
+        "Space", 120, "KeyR", 2, None, 30]
+    assert parse([{"controls": ["R", 2], "other": 1}])["input_error"]
     invalid = parse([[None, 12], {"click": [800, 566]}, ["R", 2]])
     assert invalid["input_error"] and not player_action(invalid)
 

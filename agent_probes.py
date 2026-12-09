@@ -797,6 +797,8 @@ class ProbeHandlingMixin:
                             # before replacing it, so a bad step never drops later input.
                             steps = []
                             for step in controls:
+                                if isinstance(step, dict) and step.keys() == {"controls"} and isinstance(step["controls"], list):
+                                    step = step["controls"]
                                 if isinstance(step, list):
                                     if not step or len(step) % 2:
                                         break
