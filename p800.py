@@ -793,15 +793,24 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if role is not None:
                     detail += f". Resident role remained {role}."
                 raise ValueError(f"P800 startup did not reach game role 8. Player reported: {detail}") from exc
+            game = page.frames[-1]
+
+            async def require_running_game(fault_type=GameplayFault):
+                if await status.evaluate("el => el.classList.contains('error')"):
+                    raise fault_type(await status.inner_text())
+                fault = await game.evaluate("""() => window._ku_pending === true
+                    ? (window._ku_error?.name || 'runtime error') : null""")
+                if fault:
+                    raise fault_type(f"KU5P game logic stopped in Chrome with {fault}.")
+
             if startup_only:
                 await page.evaluate("""async () => {
                     for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
                 }""")
+                await require_running_game(PlayerStartupFault)
+                return
             if await status.evaluate("el => el.classList.contains('error')"):
                 raise PlayerStartupFault(await status.inner_text())
-            if startup_only:
-                return
-            game = page.frames[-1]
             ready = await game.evaluate("""() => {
                 const c = document.querySelector('canvas');
                 return c.width === 800 && c.height === 600 && _tbSViewport === 0 &&
@@ -847,14 +856,6 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     observe({"kind": "p800_frame", "label": label, "path": str(path)})
                 return pixels
 
-            async def require_running_game():
-                if await status.evaluate("el => el.classList.contains('error')"):
-                    raise GameplayFault(await status.inner_text())
-                fault = await game.evaluate("""() => window._ku_pending === true
-                    ? (window._ku_error?.name || 'runtime error') : null""")
-                if fault:
-                    raise GameplayFault(f"KU5P game logic stopped in Chrome with {fault}.")
-
             if capture_root is not None:
                 await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             opening = await capture("Opening")
@@ -862,8 +863,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             blank_inputs = 0
             invisible_moves = 0
             all_input_frames_match = opening is not None
+            await require_running_game(PlayerStartupFault)
             await on_ready()
-            await require_running_game()
             for probe in probes:
                 evidence = {"kind": "p800_player_check", "probe": probe, "passed": False}
                 before_move = await screen_png() if capture_root is not None and checks_visible_movement(probe) else None
@@ -935,7 +936,11 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             ).filter(([, reading]) => reading.confirmed)
               .map(([label, reading]) => [label, reading.issue, reading.x, reading.y])""")
             menu_labels = set()
+            direction_positions = set()
             for label, issue, x, y in labels:
+                if issue == "direction":
+                    direction_positions.add((x, y))
+                    continue
                 if issue == "menu":
                     position_and_caption = (x, y, re.sub(r"\d+", "#", label))
                     if position_and_caption in menu_labels:
@@ -948,6 +953,12 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if observe is not None:
                     kind = "p800_hud_label" if issue == "menu" else "p800_clipped_control"
                     observe({"kind": kind, "observation": warning})
+            # Each reading has a distinct label. Ignore a single animated indicator.
+            if len(direction_positions) >= 2:
+                warning = "Different direction arrows rendered as identical question marks."
+                warnings.append(warning)
+                if observe is not None:
+                    observe({"kind": "p800_control_glyphs", "observation": warning})
             missing_png = await game.evaluate("""() => {
                 const ctx = document.querySelector('canvas').getContext('2d');
                 return ctx._packedImageLoaded ? null : ctx._missingPng;
@@ -1084,12 +1095,12 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
         export = Path(tmp) / "for_storage"
         first_input = opening_input(probes)
 
-        def save_failed_preview(error, candidate):
+        def save_failed_preview(error, candidate, heading):
             if not candidate.is_file():
                 return
             banner = (
                 '<aside role="status" style="padding:6px 12px;background:#632b13;color:#fff">'
-                '<strong>Chrome only · KU5P validation failed</strong> · '
+                f'<strong>{escape(heading)}</strong> · '
                 f'{escape(str(error).splitlines()[0])}</aside>'
             )
             marked = Path(tmp) / "failed.html"
@@ -1159,7 +1170,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                         observe({"kind": "p800_diagnostic_unavailable", "detail": str(exc)})
             board_error = P800ValidationError("KU5P compile/model: " + diagnostic)
             board_error.stage = "board"
-            save_failed_preview(board_error, preview)
+            save_failed_preview(board_error, preview, "Chrome only · KU5P validation failed")
             if not board_error.preview or not pending_feature:
                 raise board_error
             certification = {"model_status": "rejected", "diagnostic": diagnostic}
@@ -1190,6 +1201,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 await browser.open_url(target.resolve().as_uri())
 
         warnings = [certification["model_warning"]] if "model_warning" in certification else []
+        browser_failure_heading = f"KU5P model {certification['model_status']} · Chrome check failed"
         if not board_error and (release_warning := release_name_check(certification, board_capabilities)):
             warnings.append(release_warning)
         try:
@@ -1200,7 +1212,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 exc.preview = target
             else:
                 candidate = target if published else preview
-                save_failed_preview(exc, candidate)
+                save_failed_preview(exc, candidate, browser_failure_heading)
                 if published and exc.preview:
                     candidate.unlink()
             raise
@@ -1210,7 +1222,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 if board_error:
                     error.preview = target
                 else:
-                    save_failed_preview(error, preview)
+                    save_failed_preview(error, preview, browser_failure_heading)
                 raise error from exc
             warnings.append(f"Gameplay checks incomplete: {exc or 'timed out'}")
         destination = source.parent / "for_storage"
@@ -1263,16 +1275,16 @@ Put key and frame pairs in controls. Use click or drag for a mouse, tap for touc
 For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
 Use before only for a starting value the check compares. Send the displayed start control to leave an opening screen. Check restart against the intended starting values. Use wait_frames for delays, wait_after_input for a delayed result and wait_until for an independent prerequisite."""
 
-P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and original subjects in the brief's art style.
+P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and the brief's subjects and art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
-P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Keep its name, rules and art direction. Use original characters, stages and artwork.
+P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
 The resident KU5P Toolbox already handles input registration and frame scheduling. Call its existing services directly. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Use one named 2D context. The exporter supplies the card name, game role and viewport. Keep the About title short.
-tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Expose live window.state and support restart.
+tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup and drawing. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
+Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 
@@ -1683,7 +1695,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 review["exported"] = True
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
-            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_hud_label", "p800_missing_art"):
+            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_hud_label", "p800_control_glyphs", "p800_missing_art"):
                 screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"

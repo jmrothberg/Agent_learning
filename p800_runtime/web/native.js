@@ -706,7 +706,10 @@ class Ctx {
       }
       if (above && below) issue = 'menu';
     } else if (y >= 22) {
-      if ((x < 0 || end > this._w) &&
+      if (/^[←↑→↓◀▲▶▼]$/.test(s)) {
+        const [left, top, right, bottom] = this._clip();
+        if (x >= left && end <= right && y >= top && y + cw <= bottom) issue = 'direction';
+      } else if ((x < 0 || end > this._w) &&
           /\b(press|restart|controls?|flippers?|steer|brake|accelerate|jump|help|arrows?|space)\b/i.test(s)) {
         const left = Math.max(0, Math.floor(-x / cw));
         const right = Math.max(0, Math.ceil((this._w - x) / cw));

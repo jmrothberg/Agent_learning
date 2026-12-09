@@ -197,6 +197,8 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 **P800 card artwork and controls**
 
+- Inspect the opening frame for a pending VM exception before reporting Chrome ready. Donkey Kong and Monkey Island each passed the KU5P model, drew an opening frame and stopped before the first player check. Their failed previews should report both outcomes.
+- Check direction labels at play size. Tetris and Mobile Snake accepted original inputs while four different arrows drew as question marks. The Chrome replay reports this when distinct unsupported arrow labels persist at separate visible positions.
 - When the board stops with software fault 3, read the Chrome startup detail before changing the brief. For an unbound read in versioned logic, the diagnostic preview names the identifier and its line within the versioned script. SimCity Lite, Kung Fu Master and Battlezone all produced fault 3 on the board, with different failing reads in Chrome.
 - Read the measured result before sending a failed control check back for repair. In Typing Race the first correct letter advanced the typed length to 1, while the check expected 0. Pinball sampled the flipper after releasing Z. For simple numeric comparisons the trace records the sampled value and the expected comparison together.
 - A KU5P model pass can coexist with missing artwork in Chrome. The December 9 Ridge Racer replay showed a moving road and a car shadow. The game converted every packed sprite address to a nonexistent PNG filename. Look for `p800_missing_art` and inspect the player at normal size during movement. A successful image load alone does not establish that the sprite appears.

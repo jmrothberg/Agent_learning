@@ -1557,6 +1557,32 @@ def test_vm_startup_fault_keeps_board_and_browser_diagnostics(tmp_path):
                    for event in events)
 
 
+@pytest.mark.parametrize("startup_only", [False, True])
+def test_pending_startup_fault_precedes_browser_ready(tmp_path, startup_only):
+    from p800 import PlayerStartupFault, playtest
+
+    preview = tmp_path / "preview.html"
+    preview.write_text("""<div id="status">Running</div><iframe></iframe><script>
+    const realm = document.querySelector('iframe').contentWindow;
+    realm._tbSRole = 8;
+    realm._tbSViewport = 0;
+    realm._tbSProgram = "PADDLE.HTM";
+    realm.tbCopyBits = () => {};
+    realm.toolbox = () => 0x17fff;
+    const canvas = realm.document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 600;
+    realm.document.body.appendChild(canvas);
+    realm._ku_error = {name: 'TypeError'};
+    realm._ku_pending = true;
+    </script>""")
+    async def ready():
+        pytest.fail("The failed preview was reported ready")
+
+    with pytest.raises(PlayerStartupFault, match="stopped in Chrome with TypeError"):
+        asyncio.run(playtest(preview, [], "PADDLE", ready, [], startup_only=startup_only))
+
+
 def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
     from p800 import validate
 
@@ -1572,15 +1598,20 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
         ctx.fillText("PRESS R", -12 - scroll, 90);
         ctx.fillText("MARKER", 780, 110);
         ctx.fillText("SHARDS " + Math.floor(scroll / 12), 100, 27);
+        ctx.fillText("\\u25C0", 80, 360);
+        ctx.fillText("\\u25B6", 120, 360);
         ctx.fillText("oo", 200, 28);"""))
     probe = {"name": "move", "before": "state.player.x", "controls": ["ArrowLeft", 24],
              "expr": "state.player.x < before"}
     events = []
     warnings = asyncio.run(validate(source, "PADDLE", [probe], root, observe=events.append))
-    assert len(warnings) == 2 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
+    assert len(warnings) == 3 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
     assert re.fullmatch(r'The label "SHARDS \d" crosses into the menu bar\.', warnings[1])
     assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings[:1]
-    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:]
+    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:2]
+    assert [e["observation"] for e in events if e["kind"] == "p800_control_glyphs"] == [
+        "Different direction arrows rendered as identical question marks."
+    ]
 
 
 def test_capacity_feedback_distinguishes_resources():
