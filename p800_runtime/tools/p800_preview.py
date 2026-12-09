@@ -41,7 +41,7 @@ class CanvasSize(HTMLParser):
             self.sizes += ((values.get("width"), values.get("height")),)
 
 
-def check_session_setup(tokens, words, expected_card):
+def session_setup_diagnostics(tokens, words, expected_card):
     diagnostics = []
     registrations = [i for i in range(len(words) - 2)
                      if words[i:i+2] == ["tbSessionProgram", "("]]
@@ -78,15 +78,21 @@ def check_session_setup(tokens, words, expected_card):
                 and words[i+2:i+4] in (["0", ","], ["1", ","], ["2", ","])):
             diagnostics.append(f"Game script line {line}: The session property received a property number "
                                "in place of the canvas drawing context.")
-    if diagnostics:
-        raise ValueError("\n".join(diagnostics))
+    return diagnostics
 
 
-def check_browser_services(code, *, expected_card=None):
+def check_browser_services(code, *, expected_card=None, artwork_errors=()):
     # Match actual tokens, so a comment or a string containing an API name is fine.
     tokens = _tokenize(code)
     words = [token[1] for token in tokens]
-    check_session_setup(tokens, words, expected_card)
+    diagnostics = [*artwork_errors, *session_setup_diagnostics(tokens, words, expected_card)]
+    seen = set()
+
+    def report(line, message):
+        if message not in seen:
+            diagnostics.append(f"Game script line {line}: {message}")
+            seen.add(message)
+
     calls = [
         ("window", ".", "fetch", "("),
         ("new", "AudioContext", "("),
@@ -119,28 +125,28 @@ def check_browser_services(code, *, expected_card=None):
     }
     for i, (_, _, line) in enumerate(tokens):
         if words[i:i+4] == ["Object", ".", "create", "("]:
-            raise ValueError(f"Game script line {line}: KU5P does not support Object.create. "
-                             "Use an ordinary record for the game's fields.")
+            report(line, "KU5P does not support Object.create. "
+                   "Use an ordinary record for the game's fields.")
         if words[i:i+4] == ["Object", ".", "defineProperty", "("]:
-            raise ValueError(f"Game script line {line}: KU5P does not support property descriptors. "
-                             "Expose the live gameplay state as ordinary fields.")
+            report(line, "KU5P does not support property descriptors. "
+                   "Expose the live gameplay state as ordinary fields.")
         if (i + 4 < len(words) and words[i] in contexts and words[i + 1] == "."
                 and words[i + 2] in ("fillStyle", "strokeStyle") and words[i + 3] == "="
                 and tokens[i + 4][0] in ("STR", "STR2")
                 and re.match(r"hsla?\(", words[i + 4][1:], re.I)):
-            raise ValueError(f"Game script line {line}: The KU5P drawing color uses HSL. "
-                             "Use RGB colors for the visible effect.")
+            report(line, "The KU5P drawing color uses HSL. "
+                   "Use RGB colors for the visible effect.")
         if (words[i] in contexts and words[i + 1:i + 4] == [".", "drawImage", "("]
                 and i + 5 < len(words) and words[i + 4] in canvases and words[i + 5] == ","):
-            raise ValueError(
-                f"Game script line {line}: P800 cannot copy the canvas {words[i + 4]} with drawImage. "
+            report(
+                line, f"P800 cannot copy the canvas {words[i + 4]} with drawImage. "
                 "Old graphics will remain visible. Repaint the background directly on the game "
                 "screen before drawing the next view, or use a packed sprite sheet."
             )
         if (words[i:i + 3] == [".", "toDataURL", "("] and i >= 4 and words[i - 4:i - 1] == [".", "src", "="]
                 and words[i + 3:i + 4] in (["'image/png'"], ['"image/png"'])):
-            raise ValueError(f"Game script line {line}: KU5P cannot turn a canvas into a PNG. "
-                             "Draw the supplied packed sprite crops directly.")
+            report(line, "KU5P cannot turn a canvas into a PNG. "
+                   "Draw the supplied packed sprite crops directly.")
         if (
             words[i] in contexts
             and words[i + 1 : i + 2] == ["."]
@@ -148,16 +154,22 @@ def check_browser_services(code, *, expected_card=None):
             and words[i + 2] in unsupported
             and words[i + 3] == "("
         ):
-            raise ValueError(
-                f"Game script line {line}: Canvas {words[i + 2]}() has no KU5P drawing path. "
+            report(
+                line, f"Canvas {words[i + 2]}() has no KU5P drawing path. "
                 "Use supported paths, rectangles, sprites or tbSessionTransform()."
             )
         for call in calls:
             if words[i : i + len(call)] == list(call):
-                raise ValueError(
-                    f"Game script line {line}: {''.join(call).removesuffix('(')} is a browser API. "
-                    "Use game frames, card assets or a Chrome-only block."
-                )
+                if "AudioContext" in call or "webkitAudioContext" in call:
+                    report(line, "window.AudioContext is a browser API. Use the board's sound primitive for tones "
+                           "or a supplied PCM WAV file.")
+                else:
+                    name = "".join(call).removesuffix("(")
+                    if call[0] == "new":
+                        name = "new " + call[1]
+                    report(line, f"{name} is a browser API. Use game frames, card assets or a Chrome-only block.")
+    if diagnostics:
+        raise ValueError("\n".join(diagnostics))
 
 
 def prepare_preview(path, stage, expected_sheets=None):
@@ -185,31 +197,34 @@ def prepare_preview(path, stage, expected_sheets=None):
     # The packer already knows its generated sheet order. Card HTML uses handles
     # and a sibling ARTX, so a second copy of the list in the source is optional.
     names = expected_sheets or declared or []
-    literal_handles = set(re.findall(r"""["']jmr:spr:(\d+)["']""", code))
-    if "jmr:spr:" in code and not literal_handles:
-        raise ValueError('Bind each sprite using a quoted literal such as "jmr:spr:0".')
+    tokens = _tokenize(code) if expected_sheets or "jmr:spr:" in code else []
+    strings = {value[1:-1] for kind, value, *_ in tokens if kind in ("STR", "STR2")}
+    literal_handles = {m[1] for text in strings if (m := re.fullmatch(r"jmr:spr:(\d+)", text))}
+    artwork_errors = []
+    if any("jmr:spr:" in text for text in strings) and not literal_handles:
+        artwork_errors.append('Bind each sprite using a quoted literal such as "jmr:spr:0".')
     if expected_sheets:
         expected = {name.casefold(): name for name in expected_sheets}
-        tokens = _tokenize(code)
         filename_sources = set()
         for dot, field, equals, value in zip(tokens, tokens[1:], tokens[2:], tokens[3:]):
             if (dot[1], field[1], equals[1]) == (".", "src", "=") and value[0] in ("STR", "STR2"):
                 if filename := expected.get(value[1][1:-1].casefold()):
                     filename_sources.add(filename)
         if filename_sources:
-            raise ValueError("The packed sheets need their assigned card handles in the game artwork: "
+            artwork_errors.append("The packed sheets need their assigned card handles in the game artwork: "
                              + ", ".join(sorted(filename_sources)) + ".")
-        if not literal_handles:
-            png_paths = sorted({value[1:-1] for kind, value, *_ in tokens if kind in ("STR", "STR2")
-                                and re.fullmatch(r"[\w./-]{1,96}\.png", value[1:-1], re.I)})
+        if not literal_handles and not artwork_errors:
+            png_paths = sorted(text for text in strings if re.fullmatch(r"[\w./-]{1,96}\.png", text, re.I))
             detail = ""
             if png_paths:
                 detail = " The build contains PNG paths " + ", ".join(png_paths[:4])
                 if len(png_paths) > 4:
                     detail += f" and {len(png_paths) - 4} more"
                 detail += "."
-            raise ValueError("The supplied PNG artwork has no card handles in the game." + detail
+            artwork_errors.append("The supplied PNG artwork has no card handles in the game." + detail
                              + " Use the supplied card sprite addresses and draw their listed crops.")
+    if artwork_errors:
+        check_browser_services(code, expected_card=stage.with_suffix(".HTM").name, artwork_errors=artwork_errors)
     if len(names) > 16 or any(not re.fullmatch(r"[\w-]+\.png", n, re.ASCII | re.I) for n in names):
         raise ValueError("Use up to 16 local numbered PNG sheet filenames.")
     # A previously exported game may have only its packed art beside the HTML.

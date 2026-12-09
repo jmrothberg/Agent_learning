@@ -710,12 +710,14 @@ assert '"jmr:spr:0"' in (root / "GAME.HTML").read_text()
 assert '"GAME-0.png"' in source.read_text()
 
 source.write_text('<canvas width="800" height="600"></canvas><script>'
+                  '/* The supplied handle is "jmr:spr:0". */ var AC = window.AudioContext || window.webkitAudioContext;'
                   'function load(path) { var atlas = new Image(); atlas.src = path; return atlas; }'
                   'var atlas = load("assets/jmr_spr_0.png");</script>')
 try:
     prepare_preview(source, root / "GAME.HTML", ["GAME-0.png"])
 except ValueError as error:
     assert "no card handles" in str(error) and "assets/jmr_spr_0.png" in str(error)
+    assert str(error).count("is a browser API") == 1 and "window.AudioContext" in str(error)
 else:
     raise AssertionError("An invented PNG path passed for a card sprite handle")
 '''
@@ -1509,6 +1511,12 @@ except ValueError as error:
 else:
     raise AssertionError('The card name mismatch should be reported before execution')
 check_browser_services('tbSessionProgram("STACKING.HTM");', expected_card='STACKING.HTM')
+try:
+    check_browser_services('var p = new Promise(done); img.src = sheet.toDataURL("image/png");')
+except ValueError as error:
+    assert 'new Promise' in str(error) and 'cannot turn a canvas into a PNG' in str(error)
+else:
+    raise AssertionError('The two independent board incompatibilities should be reported together')
 for declaration, diagnostic in (
     ('window.tbSessionProgram({filename:"STACKING.HTM"});', 'card filename STACKING.HTM as text'),
     ('window.tbSessionProperty(ctx, 1, 8);', 'role 8 in session property 0'),
