@@ -116,6 +116,7 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path,
     (task, limit), = messages
     assert limit == (int(plan_limit) if plan_limit else None)
     assert "Launch with Space." in task
+    assert "Game class: pinball" not in task
     assert task.endswith("Return only the requested planning tags.")
     assert "Optional category ideas, when relevant" in task
     assert "while its own key is held, and after release" in task
@@ -376,6 +377,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     packed = next(line.split(": ", 1)[1] for line in calls[1][1]["content"].splitlines()
                   if line.startswith("Packed sprites"))
     assert json.loads(packed) == [{"src": "jmr:spr:0", "crops": {"ship_idle_png": [0, 0, 4, 4]}}]
+    assert "named pose or scene" in calls[1][1]["content"]
+    assert "first playable screen" not in calls[1][1]["content"]
     assert not any("turn then reverse" in note for note in checks[-1].data["soft_warnings"])
     assert any("holding left" in note for note in checks[-1].data["soft_warnings"])
     assert "<probes>" in calls[0][0]["content"]
@@ -1759,6 +1762,9 @@ def test_capacity_feedback_distinguishes_resources():
     assert "1 over" in dynamic and "fixed palette" in dynamic and "compiled names" not in dynamic
     assert "string bytes" in capacity_feedback("name bytes 61441 > NAME_BYTES 61440")
     assert "object fields" in capacity_feedback("object slots 33 > 32 writing key 'status'")
+    heap = capacity_feedback("object heap overflow (961 > 960)")
+    assert "full at 960" in heap and "961 was the first to fail" in heap
+    assert "1 over" not in heap
     assert "indexed collection" in capacity_feedback("object slots 33 > 32 writing key '32'")
     assert "array elements" in capacity_feedback("array length 136 > 128")
     assert not capacity_feedback("Compilation succeeded")

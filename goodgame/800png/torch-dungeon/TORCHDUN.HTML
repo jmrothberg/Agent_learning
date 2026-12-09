@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Torch Dungeon</title>
+<!-- jmr-toolbox: resident-v2 -->
+<!-- jmr-clean-ui: session-v3-explicit -->
+<style>
+  html,body{margin:0;padding:0;background:#0b0a0e;color:#cdbfae;font-family:system-ui,sans-serif;}
+  #wrap{width:800px;margin:0 auto;}
+  canvas{display:block;width:800px;height:600px;background:#0b0a0e;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="800" height="600"></canvas></div>
+<script data-ku5p-logic>
+"use ku5p 1";
+var gridState = { solid: new Uint8Array(0), w: 0, h: 0 };
+var guardRecords = [];
+function ku5pInitMap(cols, rows, data) {
+  gridState.w = cols;
+  gridState.h = rows;
+  gridState.solid = new Uint8Array(cols * rows);
+  for (var i = 0; i < cols * rows; i++) {
+    gridState.solid[i] = data[i];
+  }
+  return true;
+}
+function ku5pSolidAt(cx, cy) {
+  if (cx < 0 || cy < 0 || cx >= gridState.w || cy >= gridState.h) {
+    return true;
+  }
+  return gridState.solid[cy * gridState.w + cx] === 1;
+}
+function ku5pSetGuards(list) {
+  guardRecords = [];
+  for (var i = 0; i < list.length; i++) {
+    guardRecords.push({
+      x: list[i][0],
+      y: list[i][1],
+      minX: list[i][2],
+      maxX: list[i][3],
+      dir: 1,
+      visible: false
+    });
+  }
+  return guardRecords.length;
+}
+function ku5pUpdateGuards(px, py, radius) {
+  var r2 = radius * radius;
+  for (var i = 0; i < guardRecords.length; i++) {
+    var g = guardRecords[i];
+    g.x += g.dir * 0.030;
+    if (g.x > g.maxX) {
+      g.x = g.maxX;
+      g.dir = -1;
+    }
+    if (g.x < g.minX) {
+      g.x = g.minX;
+      g.dir = 1;
+    }
+    var dx = g.x - px;
+    var dy = g.y - py;
+    g.visible = (dx * dx + dy * dy) <= r2;
+  }
+  return guardRecords.length;
+}
+function ku5pGuardX(i) {
+  return guardRecords[i].x;
+}
+function ku5pGuardY(i) {
+  return guardRecords[i].y;
+}
+function ku5pGuardVisible(i) {
+  return guardRecords[i].visible;
+}
+function ku5pGuardMinX(i) {
+  return guardRecords[i].minX;
+}
+function ku5pGuardMaxX(i) {
+  return guardRecords[i].maxX;
+}
+function ku5pGuardDir(i) {
+  return guardRecords[i].dir;
+}
+function ku5pGuardCount() {
+  return guardRecords.length;
+}
+</script>
+<script data-ku5p-canvas>
+(function () {
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+
+  var SHEET_BG = new Image();
+  var SHEET_SPR = new Image();
+  var SHEET_EXIT = new Image();
+  SHEET_BG.src = 'jmr:spr:0';
+  SHEET_SPR.src = 'jmr:spr:1';
+  SHEET_EXIT.src = 'jmr:spr:2';
+
+  var TILE = 32;
+  var MAP_W = 25;
+  var MAP_H = 18;
+  var VIEW_TOP = 70;
+  var VIEW_H = 600 - VIEW_TOP;
+
+  var mapRows = [
+    "1111111111111111111111111",
+    "1000000000000000000000001",
+    "1011111011111111101111101",
+    "1010000000000000001000001",
+    "1010111110111110101011101",
+    "1000100000100000101010001",
+    "1111101111101111101010111",
+    "1000001000001000001010001",
+    "1011111011111011111011101",
+    "1010000010000010000010001",
+    "1010111110111110111110101",
+    "1000100000100000100000101",
+    "1110101111101111101111101",
+    "1000101000001000001000001",
+    "1011101011111011111011111",
+    "1000001010000010000000001",
+    "1011111110111110111111101",
+    "1000000000000000000000001",
+    "1111111111111111111111111"
+  ];
+  var mapData = new Uint8Array(MAP_W * MAP_H);
+  for (var r = 0; r < MAP_H; r++) {
+    var row = mapRows[r] || "";
+    for (var c = 0; c < MAP_W; c++) {
+      mapData[r * MAP_W + c] = row.charAt(c) === '1' ? 1 : 0;
+    }
+  }
+  ku5pInitMap(MAP_W, MAP_H, mapData);
+
+  var guardsSpec = [
+    [6, 3, 4, 12],
+    [13, 5, 11, 15],
+    [7, 11, 5, 9],
+    [18, 15, 15, 23]
+  ];
+  ku5pSetGuards(guardsSpec);
+
+  var spawn = { x: 1.6, y: 1.6 };
+  var exitPos = { x: 22.5, y: 17.5 };
+  var torchRadius = 4.2;
+
+  var state = {
+    initial: true,
+    running: true,
+    win: false,
+    lossReason: null,
+    status: 'playing',
+    spawn: spawn,
+    exit: exitPos,
+    torch: { x: spawn.x, y: spawn.y, radius: torchRadius },
+    player: { x: spawn.x, y: spawn.y, caught: false, visible: true },
+    guards: [],
+    hud: { visible: true },
+    keys: {}
+  };
+  window.state = state;
+
+  function refreshGuards() {
+    ku5pUpdateGuards(state.player.x, state.player.y, torchRadius);
+    var gs = [];
+    var n = ku5pGuardCount();
+    for (var i = 0; i < n; i++) {
+      gs.push({
+        x: ku5pGuardX(i),
+        y: ku5pGuardY(i),
+        minX: ku5pGuardMinX(i),
+        maxX: ku5pGuardMaxX(i),
+        dir: ku5pGuardDir(i),
+        visible: ku5pGuardVisible(i) === true
+      });
+    }
+    state.guards = gs;
+  }
+
+  function resetGame() {
+    state.player.x = spawn.x;
+    state.player.y = spawn.y;
+    state.player.caught = false;
+    state.player.visible = true;
+    state.torch.x = spawn.x;
+    state.torch.y = spawn.y;
+    state.torch.radius = torchRadius;
+    state.win = false;
+    state.lossReason = null;
+    state.status = 'playing';
+    state.running = true;
+    state.initial = true;
+    state.keys = {};
+    ku5pSetGuards(guardsSpec);
+    refreshGuards();
+  }
+  refreshGuards();
+
+  function isSolid(gx, gy) {
+    var cx = Math.floor(gx);
+    var cy = Math.floor(gy);
+    if (cx < 0 || cy < 0 || cx >= MAP_W || cy >= MAP_H) {
+      return true;
+    }
+    return ku5pSolidAt(cx, cy);
+  }
+
+  function canMove(nx, ny) {
+    var pad = 0.22;
+    if (isSolid(nx - pad, ny - pad)) return false;
+    if (isSolid(nx + pad, ny - pad)) return false;
+    if (isSolid(nx - pad, ny + pad)) return false;
+    if (isSolid(nx + pad, ny + pad)) return false;
+    return true;
+  }
+
+  function update(dt) {
+    if (!state.running) return;
+    var k = state.keys;
+    var speed = 2.6;
+    var dx = 0;
+    var dy = 0;
+    if (k['ArrowLeft']) dx -= 1;
+    if (k['ArrowRight']) dx += 1;
+    if (k['ArrowUp']) dy -= 1;
+    if (k['ArrowDown']) dy += 1;
+    if (dx !== 0 || dy !== 0) {
+      var len = Math.sqrt(dx * dx + dy * dy);
+      dx = dx / len * speed * dt;
+      dy = dy / len * speed * dt;
+      var nx = state.player.x + dx;
+      if (canMove(nx, state.player.y)) state.player.x = nx;
+      var ny = state.player.y + dy;
+      if (canMove(state.player.x, ny)) state.player.y = ny;
+      state.initial = false;
+    }
+    state.torch.x = state.player.x;
+    state.torch.y = state.player.y;
+
+    refreshGuards();
+
+    for (var i = 0; i < state.guards.length; i++) {
+      var g = state.guards[i];
+      var ddx = g.x - state.player.x;
+      var ddy = g.y - state.player.y;
+      if (ddx * ddx + ddy * ddy < 0.55 * 0.55) {
+        state.player.caught = true;
+        state.lossReason = 'guard';
+        state.status = 'lost';
+        state.running = false;
+        return;
+      }
+    }
+
+    var ex = exitPos.x - state.player.x;
+    var ey = exitPos.y - state.player.y;
+    if (ex * ex + ey * ey < 0.6 * 0.6) {
+      state.win = true;
+      state.status = 'won';
+      state.running = false;
+    }
+  }
+
+  var BAND_COLORS = ['#f7e6b0', '#f2c879', '#e59a4a', '#b9642c', '#6e3418'];
+
+  function hash2(x, y) {
+    var n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return n - Math.floor(n);
+  }
+
+  function tileRange(viewX, viewY) {
+    return {
+      x0: Math.floor(viewX / TILE) - 1,
+      y0: Math.floor(viewY / TILE) - 1,
+      x1: Math.floor((viewX + 800) / TILE) + 1,
+      y1: Math.floor((viewY + VIEW_H) / TILE) + 1
+    };
+  }
+
+  function drawFloor(viewX, viewY) {
+    var tr = tileRange(viewX, viewY);
+    for (var gy = tr.y0; gy <= tr.y1; gy++) {
+      for (var gx = tr.x0; gx <= tr.x1; gx++) {
+        if (gx < 0 || gy < 0 || gx >= MAP_W || gy >= MAP_H) continue;
+        if (ku5pSolidAt(gx, gy)) continue;
+        var sx = gx * TILE - viewX;
+        var sy = gy * TILE - viewY;
+        var h = hash2(gx, gy);
+        var shade = 0.32 + h * 0.16;
+        var rr = Math.floor(90 * shade + 20);
+        var gg = Math.floor(78 * shade + 16);
+        var bb = Math.floor(64 * shade + 12);
+        ctx.fillStyle = 'rgb(' + rr + ',' + gg + ',' + bb + ')';
+        ctx.fillRect(sx, sy, TILE, TILE);
+        ctx.fillStyle = 'rgba(255,230,190,0.06)';
+        ctx.fillRect(sx + 5 + Math.floor(h * 14), sy + 7 + Math.floor(h * 10), 3, 2);
+        ctx.fillRect(sx + 18, sy + 20 + Math.floor(h * 6), 2, 2);
+      }
+    }
+  }
+
+  function drawTiles(viewX, viewY) {
+    var tr = tileRange(viewX, viewY);
+    for (var gy = tr.y0; gy <= tr.y1; gy++) {
+      for (var gx = tr.x0; gx <= tr.x1; gx++) {
+        if (gx < 0 || gy < 0 || gx >= MAP_W || gy >= MAP_H) continue;
+        if (!ku5pSolidAt(gx, gy)) continue;
+        var sx = gx * TILE - viewX;
+        var sy = gy * TILE - viewY;
+        ctx.drawImage(SHEET_BG, 0, 0, 256, 256, sx, sy, TILE, TILE);
+      }
+    }
+  }
+
+  function drawLitWalls(viewX, viewY) {
+    var x0 = Math.floor(state.player.x - torchRadius - 2);
+    var y0 = Math.floor(state.player.y - torchRadius - 2);
+    var span = Math.ceil(torchRadius * 2) + 4;
+    for (var gy = y0; gy <= y0 + span; gy++) {
+      for (var gx = x0; gx <= x0 + span; gx++) {
+        if (gx < 0 || gy < 0 || gx >= MAP_W || gy >= MAP_H) continue;
+        if (!ku5pSolidAt(gx, gy)) continue;
+        var sx = gx * TILE - viewX;
+        var sy = gy * TILE - viewY;
+        var dcx = (gx + 0.5) - state.player.x;
+        var dcy = (gy + 0.5) - state.player.y;
+        var d = Math.sqrt(dcx * dcx + dcy * dcy);
+        var f = Math.max(0, 1 - d / torchRadius);
+        if (f <= 0) continue;
+        ctx.globalAlpha = f * 0.75;
+        ctx.fillStyle = '#c9a06a';
+        ctx.fillRect(sx, sy, TILE, TILE);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(255,225,160,' + (f * 0.5) + ')';
+        if (!ku5pSolidAt(gx - 1, gy)) ctx.fillRect(sx, sy, 2, TILE);
+        if (!ku5pSolidAt(gx, gy - 1)) ctx.fillRect(sx, sy, TILE, 2);
+      }
+    }
+  }
+
+  function drawTorchBands(viewX, viewY) {
+    var px = state.player.x * TILE - viewX + TILE / 2;
+    var py = state.player.y * TILE - viewY + TILE / 2;
+    var rad = torchRadius * TILE;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i = BAND_COLORS.length - 1; i >= 0; i--) {
+      var rr = rad * (0.20 + (i / BAND_COLORS.length) * 0.80);
+      var g = ctx.createRadialGradient(px, py, 0, px, py, rr);
+      g.addColorStop(0, BAND_COLORS[i] + '22');
+      g.addColorStop(0.72, BAND_COLORS[i] + '18');
+      g.addColorStop(1, BAND_COLORS[i] + '00');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, rr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = BAND_COLORS[i] + '1a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(px, py, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    var core = ctx.createRadialGradient(px, py, 0, px, py, rad * 0.42);
+    core.addColorStop(0, 'rgba(255,246,210,0.40)');
+    core.addColorStop(0.6, 'rgba(245,200,120,0.16)');
+    core.addColorStop(1, 'rgba(245,200,120,0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(px, py, rad * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawGuards(viewX, viewY) {
+    for (var i = 0; i < state.guards.length; i++) {
+      var g = state.guards[i];
+      if (!g.visible) continue;
+      var gsx = g.x * TILE - viewX + TILE / 2;
+      var gsy = g.y * TILE - viewY + TILE / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(4,3,7,0.5)';
+      ctx.beginPath();
+      ctx.ellipse(gsx, gsy + 16, 15, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      var crop = (g.dir > 0) ? [256, 0, 64, 64] : [320, 0, 64, 64];
+      ctx.drawImage(SHEET_SPR, crop[0], crop[1], crop[2], crop[3], gsx - 24, gsy - 24, 48, 48);
+      ctx.strokeStyle = 'rgba(255,120,90,0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(gsx, gsy, 23, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawExit(viewX, viewY, now) {
+    var exs = exitPos.x * TILE - viewX + TILE / 2;
+    var eys = exitPos.y * TILE - viewY + TILE / 2;
+    var epulse = 0.55 + 0.45 * Math.sin(now * 0.004);
+    ctx.save();
+    ctx.globalAlpha = epulse;
+    ctx.drawImage(SHEET_EXIT, 0, 0, 96, 96, exs - 40, eys - 40, 80, 80);
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = 'rgba(150,255,215,0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(exs, eys, 26 + epulse * 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPlayer(viewX, viewY) {
+    if (!state.player.visible) return;
+    var px = state.player.x * TILE - viewX + TILE / 2;
+    var py = state.player.y * TILE - viewY + TILE / 2;
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,3,7,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(px, py + 18, 17, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    var halo = ctx.createRadialGradient(px, py, 8, px, py, 36);
+    halo.addColorStop(0, 'rgba(8,6,11,0.80)');
+    halo.addColorStop(0.70, 'rgba(8,6,11,0.55)');
+    halo.addColorStop(1, 'rgba(8,6,11,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(px, py, 36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.92;
+    ctx.drawImage(SHEET_SPR, 64, 0, 64, 64, px - 30, py - 30, 60, 60);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(SHEET_SPR, 0, 0, 64, 64, px - 26, py - 26, 52, 52);
+    ctx.strokeStyle = 'rgba(255,226,170,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(px, py, 25, -Math.PI * 0.92, -Math.PI * 0.08);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawShadowMask(viewX, viewY) {
+    var px = state.player.x * TILE - viewX + TILE / 2;
+    var py = state.player.y * TILE - viewY + TILE / 2;
+    var rad = torchRadius * TILE;
+    var m = ctx.createRadialGradient(px, py, rad * 0.58, px, py, rad * 1.06);
+    m.addColorStop(0, 'rgba(6,5,9,0)');
+    m.addColorStop(1, 'rgba(6,5,9,0.985)');
+    ctx.save();
+    ctx.fillStyle = m;
+    ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+    ctx.fillStyle = 'rgba(6,5,9,0.985)';
+    ctx.fillRect(0, VIEW_TOP, 800, 1);
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    if (!state.hud.visible) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(12,10,15,0.97)';
+    ctx.fillRect(0, 22, 800, 46);
+    ctx.strokeStyle = 'rgba(200,160,90,0.60)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, 68.5);
+    ctx.lineTo(800, 68.5);
+    ctx.stroke();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillStyle = '#f2d79a';
+    ctx.fillText('TORCH DUNGEON', 12, 46);
+    var titleW = ctx.measureText('TORCH DUNGEON').width;
+    ctx.font = '16px monospace';
+    ctx.fillStyle = '#c9b89c';
+    ctx.fillText('ARROWS MOVE   R RESTART   REACH EXIT', 12 + titleW + 28, 46);
+    var statusTxt = state.status.toUpperCase();
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 16px monospace';
+    if (state.status === 'won') {
+      ctx.fillStyle = '#8ff2c8';
+    } else if (state.status === 'lost') {
+      ctx.fillStyle = '#ff8577';
+    } else {
+      ctx.fillStyle = '#e6c88a';
+    }
+    ctx.fillText(statusTxt, 788, 46);
+    ctx.restore();
+  }
+
+  function drawBanner() {
+    if (state.status === 'playing') return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(10,8,12,0.92)';
+    ctx.fillRect(200, 250, 400, 110);
+    ctx.strokeStyle = state.status === 'won' ? '#8ff2c8' : '#ff8577';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(200, 250, 400, 110);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = state.status === 'won' ? '#8ff2c8' : '#ff8577';
+    ctx.font = 'bold 32px monospace';
+    ctx.fillText(state.status === 'won' ? 'ESCAPED!' : 'CAUGHT', 400, 292);
+    ctx.fillStyle = '#e6d6b6';
+    ctx.font = '16px monospace';
+    ctx.fillText(state.status === 'won' ? 'YOU FOUND THE EXIT' : 'A GUARD SPOTTED YOU', 400, 322);
+    ctx.fillText('PRESS R TO RESTART', 400, 344);
+    ctx.restore();
+  }
+
+  var now = 0;
+
+  function render() {
+    var tilesViewW = 800 / TILE;
+    var tilesViewH = VIEW_H / TILE;
+    var camX = state.player.x - tilesViewW / 2;
+    var camY = state.player.y - tilesViewH / 2;
+    var maxCX = MAP_W - tilesViewW;
+    var maxCY = MAP_H - tilesViewH;
+    if (camX < 0) camX = 0;
+    if (camY < 0) camY = 0;
+    if (camX > maxCX) camX = maxCX;
+    if (camY > maxCY) camY = maxCY;
+    if (camX < 0) camX = 0;
+    if (camY < 0) camY = 0;
+    var viewX = Math.round(camX * TILE);
+    var viewY = Math.round(camY * TILE);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, VIEW_TOP, 800, VIEW_H);
+    ctx.clip();
+    ctx.fillStyle = '#08070b';
+    ctx.fillRect(0, VIEW_TOP, 800, VIEW_H);
+    drawFloor(viewX, viewY);
+    drawTiles(viewX, viewY);
+    drawLitWalls(viewX, viewY);
+    drawTorchBands(viewX, viewY);
+    drawExit(viewX, viewY, now);
+    drawGuards(viewX, viewY);
+    drawPlayer(viewX, viewY);
+    drawShadowMask(viewX, viewY);
+    ctx.restore();
+
+    drawHUD();
+    drawBanner();
+  }
+
+  var last = 0;
+  function frame(ts) {
+    if (!last) last = ts;
+    var dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts;
+    now = ts;
+    update(dt);
+    render();
+    if (window.tbSessionFrame) window.tbSessionFrame(frame);
+  }
+
+  function onKeyDown(e) {
+    var key = e.key;
+    if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown' || key === ' ') {
+      e.preventDefault();
+    }
+    if (key === 'r' || key === 'R') {
+      resetGame();
+      return;
+    }
+    if (!state.running) return;
+    state.keys[key] = true;
+    if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown') {
+      state.initial = false;
+    }
+  }
+
+  function onKeyUp(e) {
+    state.keys[e.key] = false;
+  }
+
+  if (window.tbSessionListen) {
+    window.tbSessionListen('keydown', onKeyDown);
+    window.tbSessionListen('keyup', onKeyUp);
+  } else {
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+  }
+
+  if (window.tbSessionProperty) {
+    window.tbSessionProperty(ctx, 0, 8);
+    window.tbSessionProperty(ctx, 1, 0);
+    window.tbSessionProperty(ctx, 2, 'Torch Dungeon');
+  }
+  if (window.tbSessionProgram) {
+    window.tbSessionProgram('TORCHDUN.HTM');
+  }
+
+  window.__reset = resetGame;
+
+  if (window.tbSessionFrame) {
+    window.tbSessionFrame(frame);
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+</body>
+</html>

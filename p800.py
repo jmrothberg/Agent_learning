@@ -1089,13 +1089,14 @@ def capacity_feedback(diagnostic):
          "Reuse a fixed palette." if "part of an RGB color" in diagnostic else "Reuse text values generated during play."),
         (r"name bytes (\d+) > NAME_BYTES (\d+)", "string bytes",
          "Shorten long strings and avoid retaining changing text."),
-        (r"object heap overflow \((\d+) > (\d+)\)", "live objects",
-         "Reuse records on restart or store repeated numeric fields in typed arrays."),
         (r"object slots (\d+) > (\d+)", "object fields",
          "Group related fields into smaller records."),
         (r"array length (\d+) > (\d+)", "array elements",
          "Use a packed numeric buffer for large grids or split the collection."),
     )
+    if heap := re.search(r"object heap overflow \((\d+) > (\d+)\)", diagnostic):
+        return (f"\nThe live-object pool was full at {heap[2]}. Allocation {heap[1]} was the first to fail. "
+                "The run stopped before the total demand could be measured.")
     for pattern, unit, advice in limits:
         if match := re.search(pattern, diagnostic):
             used, limit = map(int, match.groups())
@@ -1381,7 +1382,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Set each sheet image's source to its listed card address. Draw the listed crops on the first playable screen.")
+        lines.append("Load sheets at their listed card addresses. Use each crop for its named pose or scene.")
     return "\n".join(lines) + "\n"
 
 
@@ -1551,14 +1552,14 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     # Catalog labels are display metadata. The model receives the authored game brief.
     request = re.sub(r"(?m)^Reference game:[^\n]*?(?= Artwork method:| Art reference:| Game class:|$)",
                      "", brief).strip()
-    game_request = "Game request: " + request
+    game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
+    game_request = "Game request: " + (request[:game_class.start()].rstrip() if game_class else request)
     if continuation:
         game_request += "\nRequested change: " + goal
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", request)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
     replay_request = game_request
     art_view = ""
-    game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
