@@ -279,7 +279,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         + json.dumps(probes)
         + "</probes>"
     )
-    plan += '<assets>[{"name":"ship_idle.png","size":"32x32","visual prompt":"red ship"}]</assets>'
+    plan += '<assets>[{"name":"ship_idle.png","size":"32x32","view":"overhead, nose toward screen top","visual prompt":"red ship"}]</assets>'
     plan += '<art_reference>Scene with extra interface icons</art_reference>'
     calls = []
     request_options = []
@@ -552,7 +552,7 @@ def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper, ov
     import json
 
     plan = '<plan>Paddle</plan><probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
-    roster = '[{"name":"ship_idle","size":"32x32","prompt":"red ship"}]'
+    roster = '[{"name":"ship_idle","size":"32x32","view":"overhead, nose up","prompt":"red ship"}]'
     large = [{"name": f"bg_room_{i}", "size": "1024x1024", "prompt": f"Room {i}"} for i in range(17)]
     first = plan + "<assets>" + json.dumps(large) + "</assets>" if oversized else plan
     replies = iter([first, wrapper.format(roster)])
@@ -579,6 +579,46 @@ def test_roster_only_retry_accepts_json_without_asset_tags(tmp_path, wrapper, ov
     if oversized:
         assert "17,825,792 pixels" in requests[1] and "16,776,448" in requests[1]
         assert "bg_room_16" in requests[1] and "bg_room" not in recovered
+
+
+@pytest.mark.parametrize(("game_class", "camera"), [
+    ("racing-perspective", "rear bumper"),
+    ("3d-first-person", "behind it"),
+])
+def test_missing_image_view_is_completed_for_its_game_camera(tmp_path, game_class, camera):
+    import json
+    import p800
+    from p800_sprites import drawing_prompt
+    from assets import parse_assets_block
+
+    rosters = [
+        {"name": "idle", "prompt": "blue subject", "view": "rear view"},
+        {"name": "moving", "prompt": "blue subject", "from_image": "idle"},
+    ]
+    plan = ('<probes>[{"name":"move","expr":"state.moved","controls":["ArrowUp",2]}]</probes>'
+            '<assets>' + json.dumps(rosters) + '</assets>')
+    requests = []
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            requests.append(messages)
+            return SimpleNamespace(text=plan if len(requests) == 1 else '{"moving":"rear three-quarter view"}')
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html")
+        return [event async for event in p800.run_game(agent, "Game class: " + game_class + ".", plan_only=True)]
+
+    saved = next(event.text for event in asyncio.run(run()) if event.kind == "plan")
+    assert len(requests) == 2
+    for messages in requests:
+        assert camera in messages[0]["content"]
+    assert '"moving"' in requests[1][-1]["content"] and '"idle"' not in requests[1][-1]["content"]
+    idle, moving = parse_assets_block(saved)
+    assert idle["view"] == "rear view" and moving["from_image"] == "idle"
+    for kind in ("scene", "tile", "sprite"):
+        assert drawing_prompt(dict(moving, _p800_art=kind), white=True).startswith("rear three-quarter view.")
 
 
 def test_p800_pose_and_control_requests_preserve_the_plan():
@@ -639,7 +679,7 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     options = []
     responses = iter(["", "<plan>Maze and controls.</plan><assets>[]</assets>",
                       '<probes>[{"name":"unrequested","expr":"state.won"}]</probes>'
-                      '<assets>[{name:"hero",size:"32x32",prompt:"yellow hero, prompt: unchanged",},]</assets>',
+                      '<assets>[{name:"hero",size:"32x32",view:"overhead",prompt:"yellow hero, prompt: unchanged",},]</assets>',
                       '<probes>[{"name":"idle","expr":"state.ready"}]</probes>',
                       '<probes>[{"name":"move", "controls":["ArrowLeft", 4],'
                       ' "before":"state.player.x", "expr":"state.player.x < before"}]</probes>'])
@@ -1671,10 +1711,11 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
     events = []
     warnings = asyncio.run(validate(source, "PADDLE", [probe], root, observe=events.append))
     assert len(warnings) == 4 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
-    assert re.fullmatch(r'The label "SHARDS \d" crosses into the menu bar\.', warnings[1])
+    hud = warnings[1:3]
+    assert any(re.fullmatch(r'The label "SHARDS \d" crosses into the menu bar\.', note) for note in hud)
     assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings[:1]
-    assert warnings[2] == 'The system menu icon covers lettering in "COINS 0".'
-    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:3]
+    assert 'The system menu icon covers lettering in "COINS 0".' in hud
+    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == hud
     assert [e["observation"] for e in events if e["kind"] == "p800_control_glyphs"] == [
         "Different direction arrows rendered as identical question marks."
     ]

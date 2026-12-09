@@ -1332,7 +1332,7 @@ Put key and frame pairs in controls. Use click or drag for a mouse, tap for touc
 For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
 Use before only for a starting value the check compares. Send the displayed start control to leave an opening screen. Check restart against the intended starting values. Use wait_frames for delays, wait_after_input for a delayed result and wait_until for an independent prerequisite."""
 
-P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and the brief's subjects and art style.
+P800_ASSET_RULES = """Return <assets> with name, size, view and prompt for each image. In view, state where the camera is and which surface the player sees. For a moving subject, say where its front points on screen. Repeat the view on every pose, scenery image and tile. Use prompt for the subject, action and art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
@@ -1390,7 +1390,7 @@ def clean_asset_roster(reply):
     if body.startswith("{") and body.endswith("}"):
         body = "[" + body + "]"
     token = re.compile(
-        r'"(?:[^"\\]|\\.)*"|(?P<key>\b(?:name|size|prompt|from_image)\b)(?=\s*:)'
+        r'"(?:[^"\\]|\\.)*"|(?P<key>\b(?:name|size|view|prompt|from_image)\b)(?=\s*:)'
         r'|(?P<extra>,)(?=\s*[}\]])|(?P<missing>})(?=\s*{)'
     )
 
@@ -1518,11 +1518,13 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", request)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
     plan_request = game_request
+    art_view = ""
     game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
             plan_request += "\nReplay coverage for this game class: " + replay_goal
+        art_view = outline.item.recipe.get("p800_art_view", "")
     if source:
         plan_request += ("\nTest the existing controls and state fields. Preserve the actual opening. "
                          "Only dismiss an intro if the current game has one.\nCurrent game source for designing the probes:\n" + source)
@@ -1534,6 +1536,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     recheck_source = bool(source and plan)
     native_art = not continuation and "Artwork method: native drawing." in brief
     planning_rules = P800_PROBE_RULES if native_art else P800_PROBE_RULES + "\n" + P800_ASSET_RULES
+    if art_view and not native_art:
+        planning_rules += "\n" + art_view
     if not plan:
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "P800 controls and art"})
         plan = await ask(plan_request, planning_rules, stream=True, stage="p800_plan")
@@ -1560,7 +1564,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                             + json.dumps(specs, ensure_ascii=False))
         roster_request = "Return only the revised sprite roster. " if oversized else "Return only the missing sprite roster. "
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Checking sprite roster"})
-        roster = await ask(roster_task, roster_request + P800_ASSET_RULES,
+        roster = await ask(roster_task, roster_request + P800_ASSET_RULES + ("\n" + art_view if art_view else ""),
                            stream=True, stage="p800_plan_retry")
         block = re.search(r"<assets>.*?(?:</assets>|$)", roster, re.I | re.S)
         roster = block[0] if block else f"<assets>{roster.strip()}</assets>"
@@ -1574,6 +1578,29 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             yield AgentEvent("error", f"The revised sprite roster needs {planned_pixels:,} pixels. KU5P holds {P800_ART_PIXELS:,}.")
             return
         plan = re.sub(r"<assets>.*?(?:</assets>|$)", "", plan, flags=re.I | re.S) + "\n" + roster
+    missing_views = [spec for spec in specs if _safe_filename(spec["name"]) not in sheets and not spec.get("view")]
+    if missing_views:
+        descriptions = {spec["name"]: spec["prompt"] for spec in missing_views}
+        yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Completing image views"})
+        reply = await ask(game_request + "\n" + json.dumps(descriptions, ensure_ascii=False),
+                          "Return one JSON object mapping each supplied image name to its camera view. "
+                          "State the visible surface and the direction a moving subject points. " + art_view,
+                          stream=True, stage="p800_plan_retry")
+        body = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", reply, re.S | re.I)
+        try:
+            supplied = json.loads(body[1] if body else reply)
+        except ValueError:
+            supplied = {}
+        for spec in missing_views:
+            view = supplied.get(spec["name"]) if isinstance(supplied, dict) else None
+            if isinstance(view, str) and view.strip():
+                spec["view"] = view.strip()
+        absent = [spec["name"] for spec in missing_views if not spec.get("view")]
+        if absent:
+            yield AgentEvent("error", "Missing camera view for requested artwork: " + ", ".join(absent))
+            return
+        plan = re.sub(r"<assets>.*?(?:</assets>|$)", lambda _: "<assets>" + json.dumps(specs, ensure_ascii=False) + "</assets>",
+                      plan, count=1, flags=re.I | re.S)
     yield agent._activity_idle_event()
     probes = plan_probes(agent, plan, fresh=not source or recheck_source)
     has_actions = any(player_action(probe) for probe in probes)
@@ -1694,6 +1721,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     sheet_names = [item["file"] for item in layout]
     plan_warnings.extend(backdrop_warnings(layout, path.parent, opaque_surfaces=opaque_surfaces))
     task = build_game_task(game_request, probes, layout, continuing=bool(source))
+    if layout and art_view:
+        task += art_view + "\n"
     missing = [item["name"] for item in specs if item["name"] not in sheets]
     if missing:
         yield AgentEvent(

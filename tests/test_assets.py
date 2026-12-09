@@ -1303,3 +1303,25 @@ def test_explicit_art_reference_renders_distinct_requests_and_reuses_exact_cache
     generate_assets(specs, tmp_path / "poses")
     assert len(gen.calls) == 2
     library.retrieve.assert_not_called()
+
+
+def test_camera_views_reach_the_renderer_and_have_distinct_cache_entries(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+    import asset_library
+
+    generator = StubGenerator()
+    library = MagicMock()
+    monkeypatch.setattr(assets, "try_load_image_generator", lambda *args: generator)
+    monkeypatch.setattr(asset_library, "AssetLibrary", lambda: library)
+    roster = [
+        {"name": "away", "view": "chase camera behind the rear bumper", "prompt": "red coupe"},
+        {"name": "oncoming", "view": "front grille toward the viewer", "prompt": "red coupe"},
+    ]
+    specs = assets.parse_assets_block("<assets>" + json.dumps(roster) + "</assets>")
+    assert len(specs) == 2
+    generate_assets(specs, tmp_path / "poses")
+    assert all(call.startswith(spec["view"]) for call, spec in zip(generator.calls, specs, strict=True))
+    generate_assets(specs, tmp_path / "poses")
+    assert len(generator.calls) == 2
+    library.retrieve.assert_not_called()

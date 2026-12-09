@@ -25,6 +25,8 @@ def drawing_prompt(spec, parent="", *, white):
     """Give the renderer one subject and one background instruction."""
     kind = spec["_p800_art"]
     prompt = spec["prompt"].strip(" ,.")
+    if view := spec.get("view"):
+        prompt = f"{view.rstrip('.')}. {prompt}"
     if kind == "scene":
         return prompt
     if kind == "tile":

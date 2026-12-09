@@ -413,7 +413,7 @@ def parse_assets_block_with_meta(
     # `{"name":"minimap_compiler<N>", "prompt":"green computer","size":"16x16"}`.
     # Without this, `generate_assets` would burn 200 GPU calls (or hit
     # _MAX_ASSETS_PER_TURN and silently truncate, masking the bug).
-    seen_keys: set[tuple[str, tuple[int, int]]] = set()
+    seen_keys: set[tuple[str, str, tuple[int, int]]] = set()
     for i, item in enumerate(obj):
         if not isinstance(item, dict):
             continue
@@ -430,11 +430,14 @@ def parse_assets_block_with_meta(
         # whitespace / case differences don't create duplicate entries
         # that would all map to the same cached PNG anyway.
         norm_prompt = " ".join(prompt.lower().split())
-        key = (norm_prompt, size)
+        view = item["view"].strip() if isinstance(item.get("view"), str) else ""
+        key = (norm_prompt, " ".join(view.casefold().split()), size)
         if key in seen_keys:
             continue
         seen_keys.add(key)
         spec: dict[str, Any] = {"name": name, "prompt": prompt, "size": size}
+        if view:
+            spec["view"] = view
         # B2: optional img2img chaining. `from_image` names another asset
         # already declared in this same <assets> block (or generated in a
         # prior turn — the generator falls back to txt2img when the
@@ -2129,6 +2132,8 @@ def generate_assets(
         t0 = time.time()
         name = _safe_filename(spec["name"])
         prompt = spec["prompt"]
+        if view := spec.get("view"):
+            prompt = f"{view.rstrip('.')}. {prompt}"
         # Defensive: harness-built specs (seed declared-roster coerce) may
         # omit size; parse_assets_block always injects it. Never KeyError a
         # whole batch (trace 20260720_135103: 0/15 sprites, sounds OK).
@@ -2165,7 +2170,8 @@ def generate_assets(
         # regenerating a parent invalidates downstream frames.
         # A legacy semantic hit could have cached the wrong pose or color under
         # an exact key. Explicit art briefs use a separate, exact-render cache.
-        cache_model = model_id + "|exact-art-v1" if spec.get("art_reference") else model_id
+        exact_art = bool(spec.get("art_reference") or view)
+        cache_model = model_id + "|exact-art-v1" if exact_art else model_id
         if p800_art:
             # Cache the actual renderer input, including the pose, matte and backend.
             key = _cache_key(f"{model_id}|{type(image_generator).__name__}|p800-{p800_art}-v2", gen_prompt, size)
@@ -2237,7 +2243,7 @@ def generate_assets(
         # Cross-session library lookup — only for root assets (img2img
         # children depend on session-local parents). Returns the path
         # of a semantically-similar prior-session asset, or None.
-        if library is not None and not p800_art and not from_image and not repeating_surface and not spec.get("art_reference"):
+        if library is not None and not p800_art and not from_image and not repeating_surface and not exact_art:
             try:
                 hit = library.retrieve(
                     prompt=prompt,

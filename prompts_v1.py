@@ -249,7 +249,7 @@ VIDEOS_FORMAT = FormatSpec(
 ASSETS_FORMAT = FormatSpec(
     name="<assets>",
     snippet=(
-        "<assets>[{name,prompt,size?}, ...]</assets>  Request generated "
+        "<assets>[{name,view,prompt,size?}, ...]</assets>  Give each image its camera position, visible side and direction of travel or aim. Request generated "
         "PNG sprites. Phase A for first build; ALSO mid-session — same "
         "`name` as an existing asset re-renders that PNG in place, no "
         "code edit."
@@ -918,7 +918,7 @@ CRITERIA-PROBE BINDING: every Basic: line MUST share a word with a probe.
 
 <assets>
 [
-  {"name": "hero_idle", "prompt": "pixel-art <entity>, transparent bg", "size": "40x40"}
+  {"name": "hero_idle", "view": "<camera position and visible side>", "prompt": "pixel-art <entity>, transparent bg", "size": "40x40"}
 ]
 </assets>
 
@@ -2392,8 +2392,8 @@ the player will see (sprites, characters, projectiles, terrain).
 
 <assets>
 [
-  {"name": "ship",     "prompt": "pixel-art retro arcade spaceship facing right, white outline, transparent background"},
-  {"name": "asteroid", "prompt": "pixel-art irregular grey rocky asteroid, transparent bg", "size": "64x64"}
+  {"name": "ship", "view": "overhead, nose toward screen right", "prompt": "pixel-art retro arcade spaceship, white outline, transparent background"},
+  {"name": "asteroid", "view": "overhead", "prompt": "pixel-art irregular grey rocky asteroid, transparent bg", "size": "64x64"}
 ]
 </assets>
 
