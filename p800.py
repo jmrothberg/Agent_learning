@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 from html import escape, unescape
 from html.parser import HTMLParser
 from io import BytesIO
@@ -224,6 +225,17 @@ def candidate(reply, source, *, stem=None):
         # coder's final complete document. Keep that document as emitted.
         html = recover_restarted_document(html)
     elif edits and source:
+        # Recover a repeated wrapper after unchanged script context. Outside a
+        # script, the same closing tag can be part of the requested markup.
+        for edit in edits:
+            body, newline, tag = edit.replace.rpartition("\n")
+            if newline and tag.strip().lower() == "</patch>" and "</patch>" not in source.lower():
+                prefix, found, trailing = source.partition(edit.search)
+                if (found and edit.search not in trailing and body.strip() and edit.search.strip()
+                        and prefix.lower().rfind("<script") > prefix.lower().rfind("</script>")
+                        and "<patch" not in body.lower() and "</patch>" not in body.lower()
+                        and body.splitlines()[-1] == edit.search.splitlines()[-1]):
+                    edit.replace = body
         unique_edits = {(edit.search, edit.replace): edit for edit in edits if edit.search != edit.replace}
         if not unique_edits:
             raise ValueError("The repair reply contained no source changes.")
@@ -1410,8 +1422,24 @@ def clean_asset_roster(reply):
 
 
 async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_only=False):
+    from contextlib import aclosing
+
+    tasks = []
+    try:
+        async with aclosing(_run_game(agent, goal, continuation, plan_only, patch_only, tasks)) as events:
+            async for event in events:
+                yield event
+    finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks):
     from agent import AgentEvent
-    from backend import managed_ada_model
+    from backend import _mlx_cluster_prefix, managed_ada_model
+    from player_review import p800_player_retest, saved_p800_retest
 
     root = machine_root()
     path = agent.out_path
@@ -1422,6 +1450,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     board_rules = f"{P800_BUILD_RULES}\nUse {stem}.HTM on the card and the game's requested name on screen."
     backend = agent.get_backend("coder")
     info = backend.info
+    parallel_review = _mlx_cluster_prefix(info.model, getattr(info, "endpoint", None)) == "MLX_DEEPSEEK_CLUSTER"
     ada_qwen = info.name == "vllm" and managed_ada_model(info.model, info.endpoint)
     retry_empty_build = False
     stop = agent._ensure_stop_event()
@@ -1496,10 +1525,13 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         agent._p800_sheets = {}
         agent._p800_poses = {}
     source = ""
+    seed_retest = ""
     sheets = dict(getattr(agent, "_p800_sheets", {}))
     if continuation or patch_only or agent.seed_file:
         seed = path if continuation else (agent.seed_file or path)
         source = seed.read_text()
+        if parallel_review and not plan_only:
+            seed_retest = saved_p800_retest(seed)
         if not sheets:
             seed_assets = getattr(agent, "_p800_seed_assets", seed)
             sheets = seed_sheets(seed_assets, path.parent, stem)
@@ -1784,7 +1816,11 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         missed_checks = []
         screen_findings = []
 
+        review_task = None
+        sent_actions = []
+
         def record_check(event):
+            nonlocal review_task, sent_actions
             agent._trace(event)
             kind = event["kind"]
             if kind == "p800_board_check":
@@ -1801,9 +1837,20 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 review["exported"] = True
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
+                frames = review["frames"]
+                if parallel_review and not review_tasks and sent_actions and len(frames) >= 2:
+                    paths = [Path(frame["path"]) for frame in frames[-2:]]
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    review_task = asyncio.create_task(
+                        p800_player_retest(backend, brief, paths, sent_actions, digest, stop)
+                    )
+                    review_tasks.append(review_task)
+                sent_actions = []
             elif kind in ("p800_screen_static", "p800_clipped_control", "p800_hud_label", "p800_control_glyphs", "p800_missing_art"):
                 screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
+                sent_actions = (list(event.get("sent_actions") or [])
+                                if event.get("input_sent") and not event["passed"] else [])
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"
                 review[outcome] += 1
                 if "ReferenceError: state is not defined" in event.get("error", ""):
@@ -1922,9 +1969,16 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                                            not (check.get("input_sent") or check.get("error"))
                                            for check in missed_checks))
                 observed = list(dict.fromkeys(screen_findings + [repair_observation(check) for check in missed_checks]))
+                retest = seed_retest if replay_seed else ""
+                if review_task is not None and review_task.done() and not review_task.cancelled():
+                    if review_task.exception() is None:
+                        retest = review_task.result() or retest
+                        if retest:
+                            review["suggested_retest"] = retest
                 source_diagnostic = "\n".join([
                     "Use the brief and visible play to judge each finding. Preserve starting values the brief leaves open.",
                     *[f"- {line}" for line in observed],
+                    *([f"Suggested player retest: {retest}"] if retest else []),
                     "Preserve working controls. Fix the observed defect.",
                 ])
                 agent._trace({"kind": "p800_auto_gameplay_repair", "iteration": attempt,

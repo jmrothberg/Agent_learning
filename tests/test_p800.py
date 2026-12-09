@@ -2939,3 +2939,63 @@ def test_batch_status_reports_active_games(tmp_path):
     (case / "review.json").write_text("{}")
     assert "Waiting for you: 01-racer" in batch_status(tmp_path)
     assert "Writing" not in batch_status(tmp_path)
+
+
+def test_parallel_retest_uses_only_spare_batch_and_exact_revision(tmp_path, monkeypatch):
+    import hashlib
+    from player_review import p800_player_retest, saved_p800_retest
+
+    seed = tmp_path / "snapshots" / "run" / "iter_01.html"
+    seed.parent.mkdir(parents=True)
+    seed.write_text("saved first revision")
+    digest = hashlib.sha256(seed.read_bytes()).hexdigest()
+    folder = tmp_path / "play-example"
+    folder.mkdir()
+    frames = [folder / "earlier.png", folder / "after-input.png"]
+    for path in frames:
+        Image.new("RGB", (16, 16)).save(path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Backend:
+        info = SimpleNamespace(endpoint="http://localhost")
+
+        async def stream_chat(self, messages, **kwargs):
+            assert "ArrowRight" in messages[0]["content"]
+            assert len(messages[0]["images"]) == 2
+            entered.set()
+            await release.wait()
+            return SimpleNamespace(text="Tap Right and watch where the player lands.")
+
+    monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_STARTUP_LOG", str(tmp_path / "startup.log"))
+    props = {"batching": {"supported": True}, "settings": {"max_concurrent": 1}}
+    monkeypatch.setattr("backend._http_get_json", lambda *args: props)
+
+    async def run():
+        async def review():
+            return await p800_player_retest(Backend(), "Move right.", frames, ["ArrowRight"], digest, None)
+
+        assert await review() == ""
+        props["settings"]["max_concurrent"] = 6
+        active = asyncio.create_task(review())
+        await asyncio.wait_for(entered.wait(), 2)
+        try:
+            assert await review() == ""
+        finally:
+            release.set()
+        return await active
+
+    note = asyncio.run(run())
+    assert note and saved_p800_retest(seed) == note
+    seed.write_text("new revision")
+    assert saved_p800_retest(seed) == ""
+
+
+def test_p800_duplicate_wrapper_in_script_keeps_literal_html():
+    from p800 import candidate
+
+    reply = "<patch>\n<<<<<<< SEARCH\nBefore\nContext\n=======\nAfter\nContext\n</patch>\n>>>>>>> REPLACE\n</patch>"
+    script = "<script>\nBefore\nContext\n</script>"
+    assert candidate(reply, script).endswith("<script>\nAfter\nContext\n</script>")
+    markup = "<patch>\nBefore\nContext\n"
+    assert candidate(reply, markup).endswith("<patch>\nAfter\nContext\n</patch>\n")

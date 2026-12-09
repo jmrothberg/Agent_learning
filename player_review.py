@@ -1,4 +1,6 @@
 """Answer an unattended coding-agent question from browser play evidence."""
+import hashlib
+import json
 from pathlib import Path
 
 
@@ -59,3 +61,59 @@ async def answer_from_play(backend, browser, folder: Path, build: Path | None,
     if not answer or len(answer) > 800 or any(mark in answer for mark in ("`", "<", "{", "=>")):
         return fallback
     return answer
+
+
+def saved_p800_retest(seed):
+    """Reuse a player's suggestion only for the exact revision seen in Chrome."""
+    folder = seed.parents[2] if seed.parent.parent.name == "snapshots" else seed.parent
+    receipts = sorted(folder.glob("play-*/player-retest.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if receipts:
+        digest = hashlib.sha256(seed.read_bytes()).hexdigest()
+        for receipt in receipts:
+            try:
+                data = json.loads(receipt.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("source_sha256") == digest:
+                return data.get("suggested_retest") or ""
+    return ""
+
+
+async def p800_player_retest(backend, brief, frames, actions, digest, stop):
+    """Use one available review slot to choose the next physical player input."""
+    import asyncio
+    import fcntl
+    import os
+
+    from backend import _http_get_json
+
+    # All game workers share this server. One supplementary request is enough.
+    launcher_log = os.environ.get("MLX_DEEPSEEK_CLUSTER_STARTUP_LOG")
+    if not launcher_log:
+        return ""
+    with Path(launcher_log).with_suffix(".player-review.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return ""
+        props = await asyncio.to_thread(_http_get_json, backend.info.endpoint.rstrip("/") + "/props", 1)
+        if not (props and props.get("batching", {}).get("supported")
+                and props.get("settings", {}).get("max_concurrent", 1) > 1):
+            return ""
+        prompt = (
+            f"{brief}\nChrome captured the earlier frame and the frame after {', '.join(actions)}. "
+            "Choose one original control to try next and the visible result to look for. "
+            "Reply with one player instruction in plain English."
+        )
+        result = await backend.stream_chat(
+            [{"role": "user", "content": prompt, "images": [p.read_bytes() for p in frames]}],
+            options={"_stage": "p800_player_review", "_p800_mode": True}, cancel_event=stop,
+        )
+        text = result.text.strip()
+        if not text or any(mark in text for mark in ("`", "<", "{", "=>")):
+            return ""
+        (frames[-1].parent / "player-retest.json").write_text(json.dumps({
+            "source_sha256": digest, "frames": [p.name for p in frames],
+            "inputs_sent": actions, "suggested_retest": text,
+        }, indent=2))
+        return text
