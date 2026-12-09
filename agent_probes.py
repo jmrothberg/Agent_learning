@@ -737,6 +737,21 @@ class ProbeHandlingMixin:
                         key_names = {"left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp",
                                      "down": "ArrowDown", "space": "Space", "spacebar": "Space", "null": None}
 
+                        def replay_step(step):
+                            if not isinstance(step, str):
+                                return step
+                            if step == "wait_frames":
+                                return None
+                            action, separator, path = step.partition("@")
+                            if separator and action in ("click", "drag"):
+                                points = path.split("->")
+                                if (len(points) != (2 if action == "drag" else 1)
+                                        or not all(re.fullmatch(r"[0-9]{1,3},[0-9]{1,3}", p) for p in points)):
+                                    return ""
+                                coordinates = [list(map(int, p.split(","))) for p in points]
+                                return {action: coordinates if action == "drag" else coordinates[0]}
+                            return key_names.get(step.casefold(), step or None)
+
                         def compound_step(step):
                             if not isinstance(step, dict):
                                 return None
@@ -871,12 +886,9 @@ class ProbeHandlingMixin:
                                     break
                             if index == len(controls):
                                 controls = steps
-                        if (isinstance(controls, list) and len(controls) % 2 == 0
-                                and all(key is None or isinstance(key, str) or compound_step(key)
-                                        for key in controls[::2])):
+                        if isinstance(controls, list) and len(controls) % 2 == 0:
                             controls = controls.copy()
-                            controls[::2] = [key_names.get(key.casefold(), key or None) if isinstance(key, str) else key
-                                             for key in controls[::2]]
+                            controls[::2] = [replay_step(step) for step in controls[::2]]
                         if (isinstance(controls, list) and controls and len(controls) % 2 == 0
                                 and all(k is None or (isinstance(k, str) and k and k.casefold() not in P800_POINTER_ACTIONS)
                                         or compound_step(k)

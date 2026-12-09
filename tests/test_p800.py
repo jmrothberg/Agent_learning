@@ -2091,6 +2091,21 @@ def test_passive_timing_and_invalid_starting_samples_are_not_player_actions():
     assert not player_action(timing) and not player_action(malformed)
 
 
+def test_replay_keeps_compact_pointer_positions_and_timed_pauses():
+    from p800 import player_action
+
+    plan = """<probes>[
+      {"name":"move","expr":"state.moved","controls":["click@400,300",4,"R",4,"drag@680,220->580,220",10]},
+      {"name":"pause","expr":"state.ready","controls":["wait_frames",60]},
+      {"name":"outside","expr":"state.ready","controls":["click@800,0",2]},
+      {"name":"incomplete","expr":"state.ready","controls":["drag@400,300",4,"R",2]}
+    ]</probes>"""
+    move, pause, outside, incomplete = plan_probes(GameAgent, plan)
+    assert move["controls"] == [{"click":[400,300]},4,"R",4,{"drag":[[680,220],[580,220]]},10]
+    assert pause["controls"] == [None, 60] and not player_action(pause)
+    assert "input_error" in outside and "input_error" in incomplete
+
+
 def test_p800_replays_explicit_input_lists_and_single_key_presses():
     from p800 import player_action
 

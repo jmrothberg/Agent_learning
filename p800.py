@@ -1302,7 +1302,7 @@ def seed_sheets(seed, output, stem):
 
 
 P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
-Each check needs a name and a boolean expr that confirms the behavior occurred. Use the same field for the same game value throughout. Only assume starting values specified in the brief.
+Each check needs a name and a boolean expr that confirms the behavior occurred. Read each gameplay value from its live field on window.state. Only assume starting values specified in the brief.
 Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
 For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
 Use before only for a starting value the check compares. Send the displayed start control to leave an opening screen. Check restart against the intended starting values. Use wait_frames for delays, wait_after_input for a delayed result and wait_until for an independent prerequisite."""

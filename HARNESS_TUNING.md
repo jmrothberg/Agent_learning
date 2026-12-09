@@ -199,6 +199,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 **P800 card artwork and controls**
 
+- When a Chrome check fails, distinguish an unrecognized key from a failed game action. The Solitaire plan wrote a click with its screen coordinates in a single string. Bomberman wrote a timed pause inside the control list. The replay should send the click, wait the specified frames and record only the real inputs.
 - Breakout passed the board model and then stopped in Chrome with a card label as its drawing context. Tetris passed the board model with the window in that slot. Chrome reports the observed value on these faults. When precise source locations are available, repair feedback should refer to the author's file because the exporter can insert setup lines.
 - When an absent plan is recovered, keep its opening checks and failed inputs. Joust originally staged after five successful input checks; six more checks in the same reply never reached Chrome. Replaying the full eleven held the same build. The original arrow, flap and restart controls separately reached wave two.
 - Inspect the opening frame for a pending VM exception before reporting Chrome ready. Donkey Kong and Monkey Island each passed the KU5P model, drew an opening frame and stopped before the first player check. Their failed previews should report both outcomes.
