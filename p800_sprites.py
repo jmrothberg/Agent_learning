@@ -7,6 +7,20 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageChops, ImageDraw
 
 
+def scene_frames(specs):
+    """Follow stage references for artwork explicitly requested as a cinematic frame."""
+    from assets import _is_full_bleed_asset_name
+
+    scenes = {s["name"] for s in specs if _is_full_bleed_asset_name(s["name"])}
+    frames = {s["name"]: s["from_image"] for s in specs if s.get("from_image")
+              and re.match(r"(?:cinematic|cutscene)\s+(?:[\w-]+\s+){0,3}frame\b", s["prompt"], re.I)
+              and not re.search(r"\b(?:cutout|isolated|transparent background)\b", s["prompt"], re.I)}
+    while additions := {name for name, parent in frames.items()
+                        if parent in scenes or _is_full_bleed_asset_name(parent)} - scenes:
+        scenes.update(additions)
+    return scenes
+
+
 def drawing_prompt(spec, parent="", *, white):
     """Give the renderer one subject and one background instruction."""
     kind = spec["_p800_art"]
@@ -156,7 +170,7 @@ def _possible_backdrop(cell):
     return max(edges.values(), default=0) >= .20 * h
 
 
-def backdrop_warnings(layout, directory):
+def backdrop_warnings(layout, directory, *, opaque_surfaces=()):
     """Flag repeated suspicious poses for visual review. Never rewrite art."""
     for sheet in layout:
         names = sheet["names"]
@@ -165,7 +179,7 @@ def backdrop_warnings(layout, directory):
         w, h = sheet["cell_w"], sheet["cell_h"]
         with Image.open(directory / sheet["file"]) as image:
             rgba = image.convert("RGBA")
-            suspect = [name for i, name in enumerate(names) if not name.startswith("bg_")
+            suspect = [name for i, name in enumerate(names) if not name.startswith("bg_") and name not in opaque_surfaces
                        and _possible_backdrop(rgba.crop((i*w, 0, (i+1)*w, h)))]
         if len(suspect) >= 2:
             yield ("Visual check: look for a rectangle of scenery moving with these sprites: "

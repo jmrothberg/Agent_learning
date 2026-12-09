@@ -25,7 +25,7 @@ from assets import (
     parse_assets_block,
 )
 from gpu_status import run_media_job
-from p800_sprites import backdrop_warnings, check_poses
+from p800_sprites import backdrop_warnings, check_poses, scene_frames
 from patches import Patch, apply_patches, extract_patches
 
 
@@ -1142,9 +1142,9 @@ def build_game_task(request, probes, layout, *, continuing):
     return "\n".join(lines) + "\n"
 
 
-def describe_asset(spec, art_reference, *, surface):
+def describe_asset(spec, art_reference, *, surface, scene=False):
     """Select the right art pipeline without copying scene props into every pose."""
-    spec["_p800_art"] = "tile" if surface else "scene" if spec["name"].startswith("bg_") else "sprite"
+    spec["_p800_art"] = "tile" if surface else "scene" if scene or spec["name"].startswith("bg_") else "sprite"
     if art_reference:
         spec["art_reference"] = art_reference
 
@@ -1394,10 +1394,12 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         spec["name"] = _safe_filename(spec["name"])
         if spec.get("from_image"):
             spec["from_image"] = _safe_filename(spec["from_image"])
+    scenes = scene_frames(specs)
+    tiles = {spec["name"] for spec in specs if is_repeating_surface(spec)}
+    opaque_surfaces = scenes | tiles
     specs = [spec for spec in specs if spec["name"] not in sheets]
-    opaque_surfaces = {spec["name"] for spec in specs if is_repeating_surface(spec)}
     for spec in specs:
-        describe_asset(spec, art_reference, surface=spec["name"] in opaque_surfaces)
+        describe_asset(spec, art_reference, surface=spec["name"] in tiles, scene=spec["name"] in scenes)
     if specs:
         yield AgentEvent("activity", "generating_assets", {
             "role": "coder", "label": f"Generating {len(specs)} P800 sprite poses",
@@ -1452,7 +1454,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
     if layout or path.with_suffix(".p800-atlas.json").exists():
         path.with_suffix(".p800-atlas.json").write_text(json.dumps(layout, indent=2))
     sheet_names = [item["file"] for item in layout]
-    plan_warnings.extend(backdrop_warnings(layout, path.parent))
+    plan_warnings.extend(backdrop_warnings(layout, path.parent, opaque_surfaces=opaque_surfaces))
     task = build_game_task(game_request, probes, layout, continuing=bool(source))
     missing = [item["name"] for item in specs if item["name"] not in sheets]
     if missing:

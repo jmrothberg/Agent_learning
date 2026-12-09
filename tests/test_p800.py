@@ -2045,6 +2045,33 @@ def test_p800_assets_keep_the_scene_out_of_repeating_materials_and_cutouts():
         assert spec["art_reference"] == scene
 
 
+def test_p800_keeps_stage_frames_opaque_and_checks_character_cutouts(tmp_path):
+    from p800 import describe_asset
+    from p800_sprites import check_poses, drawing_prompt, scene_frames
+
+    specs = [
+        dict(name="sequence_end", from_image="sequence_start", prompt="Cinematic aftermath frame on the shore"),
+        dict(name="sequence_start", from_image="bg_shore", prompt="Cutscene frame on a moonlit stage"),
+        dict(name="pilot", from_image="bg_shore", prompt="Cinematic figure, running left"),
+        dict(name="spark", from_image="sequence_start", prompt="Cutscene frame with a transparent background"),
+        dict(name="pilot_hit", from_image="pilot", prompt="Cinematic reaction frame"),
+    ]
+    scenes = scene_frames(specs)
+    assert scenes == {"sequence_start", "sequence_end"}
+    image = tmp_path / "painting.png"
+    Image.new("RGB", (32, 32), "navy").save(image)
+    errors = {}
+    for spec in specs:
+        name = spec["name"]
+        describe_asset(spec, "", surface=False, scene=name in scenes)
+        if name in scenes:
+            assert drawing_prompt(spec, white=True) == spec["prompt"]
+        else:
+            assert "isolated" in drawing_prompt(spec, white=True)
+    assert set(check_poses({spec["name"]: image for spec in specs}, errors, opaque_surfaces=scenes)) == scenes
+    assert set(errors) == {"pilot", "spark", "pilot_hit"}
+
+
 def test_guarded_canvas_probe_keeps_other_conditions():
     import json
     def plan(expr):
