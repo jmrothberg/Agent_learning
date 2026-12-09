@@ -326,8 +326,9 @@ def resident_session_fault(chunk, detail):
     return detail
 
 
-def exercise_first_input(model, action):
+def exercise_first_input(model, action, *, tick=None):
     """Dispatch one planned player input on the model's public input surface."""
+    tick = tick or model.frame_tick
     keys = [action] if isinstance(action, str) else action.get("keys", []) if isinstance(action, dict) else []
     if keys:
         codes = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40,
@@ -347,11 +348,11 @@ def exercise_first_input(model, action):
             shifted = shifted or code == 16
         for code, key in events:
             model.input.key_event(code, key, True)
-        model.frame_tick()
+        tick()
         if not model.error:
             for code, key in reversed(events):
                 model.input.key_event(code, key, False)
-            model.frame_tick()
+            tick()
         return True
     if isinstance(action, dict) and action.keys() in ({"click"}, {"drag"}):
         if "click" in action:
@@ -361,7 +362,7 @@ def exercise_first_input(model, action):
             points = (start, end, end)
         for i, (x, y) in enumerate(points):
             model.input.set_mouse(int(x), int(y), int(i < len(points) - 1))
-            model.frame_tick()
+            tick()
             if model.error:
                 break
         return True
@@ -386,9 +387,17 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
     if full_model_check:
         model.step_budget = float("inf")
     model.load_image(image)
-    for _ in range(3):
+    if full_model_check:
+        print("KU5P model loaded the image.", file=sys.stderr, flush=True)
+
+    def tick():
         model.frame_tick()
-    if not model.error and first_input is not None and exercise_first_input(model, first_input):
+        if full_model_check and not model.error:
+            print("KU5P model completed a frame.", file=sys.stderr, flush=True)
+
+    for _ in range(3):
+        tick()
+    if not model.error and first_input is not None and exercise_first_input(model, first_input, tick=tick):
         report["first_input"] = first_input
     fault = model.checkpoint()["error_code"]
     report["model_native_names"] = model.native_names_used

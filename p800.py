@@ -1001,6 +1001,21 @@ def opening_input(probes):
     return {"click": action["tap"]} if isinstance(action, dict) and "tap" in action else action
 
 
+async def full_model_output(proc, *, idle_seconds=120):
+    """Give each completed KU5P frame its own time to run on the host CPU."""
+    async def read_diagnostics():
+        chunks = []
+        while chunk := await asyncio.wait_for(proc.stderr.read(8192), timeout=idle_seconds):
+            chunks.append(chunk)
+        await asyncio.wait_for(proc.wait(), timeout=idle_seconds)
+        return b"".join(chunks)
+
+    output, error = await asyncio.gather(proc.stdout.read(), read_diagnostics())
+    return output, b"\n".join(line for line in error.splitlines() if line not in {
+        b"KU5P model loaded the image.", b"KU5P model completed a frame."
+    })
+
+
 async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, board_capabilities=None):
     """Open the portable game on startup. Run gameplay probes in a separate browser."""
     from tools import native_canvas_runtime_error
@@ -1039,7 +1054,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=120 if full else None)
+                out, err = await full_model_output(proc) if full else await proc.communicate()
                 return proc.returncode, out, err
             finally:
                 if proc.returncode is None:
@@ -1047,11 +1062,13 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                     await proc.wait()
 
         code, out, err = await run_board_check(preview)
+        full_check_stalled = False
         if not code and json.loads(out)["model_status"] == "inconclusive":
             full_preview = Path(tmp) / "full-preview.html"
             try:
                 code, out, err = await run_board_check(full_preview, full=True)
             except TimeoutError:
+                full_check_stalled = True
                 if observe is not None:
                     observe({"kind": "p800_full_model_check", "result": "timed_out"})
             else:
@@ -1085,6 +1102,10 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             certification = {"model_status": "rejected", "diagnostic": diagnostic}
         else:
             certification = json.loads(out.decode())
+            if full_check_stalled:
+                certification["model_warning"] = (
+                    "KU5P startup unverified: full verification made no reported progress for 120 seconds."
+                )
         if observe is not None:
             observe({"kind": "p800_board_check", "model_status": certification["model_status"],
                      "usage": certification.get("usage", {}),

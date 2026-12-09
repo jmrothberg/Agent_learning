@@ -1773,6 +1773,31 @@ assert keys == [(82, 'r', True), (82, 'r', False), (16, 'Shift', True),
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_full_board_check_waits_for_each_frame_and_stops_on_stall():
+    from p800 import full_model_output
+
+    async def run():
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        proc = SimpleNamespace(stdout=stdout, stderr=stderr, wait=lambda: asyncio.sleep(0))
+        stdout.feed_data(b"board report")
+        stdout.feed_eof()
+
+        async def frames():
+            for _ in range(5):
+                await asyncio.sleep(0.06)
+                stderr.feed_data(b"KU5P model completed a frame.\n")
+            stderr.feed_data(b"actual diagnostic\n")
+            stderr.feed_eof()
+
+        result, _ = await asyncio.gather(full_model_output(proc, idle_seconds=0.2), frames())
+        assert result == (b"board report", b"actual diagnostic")
+        proc.stderr = asyncio.StreamReader()
+        with pytest.raises(asyncio.TimeoutError):
+            await full_model_output(proc, idle_seconds=0.01)
+
+    asyncio.run(run())
+
+
 def test_plan_normalizes_nested_actions_and_excludes_constant_checks():
     plan = """<probes>[
       {"name":"placeholder","expr":"true"},
