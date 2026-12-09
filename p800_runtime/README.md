@@ -4,6 +4,8 @@ The Mac and Linux versions of `/800png` use this folder for the KU5P compiler, h
 
 Install the matching KU5P bitstream and disk for the 16 MiB art bank. The bundled compiler handles dense grids, fixed records and extra arguments on direct calls. The exporter wraps About text to five lines and reports overflow before launch.
 
+The default model assumes the next heap build with 1,024 elements per ordinary array and 64 fields per ordinary object. The published bitstream still has 255 and 32. [FPGA build instructions](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/P800_HEAP_BUILD.md)
+
 ## Run a game
 
 From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On an existing install, run `.venv/bin/python -m pip install -r requirements.txt` to pick up the JavaScript parser. Then start `.venv/bin/python chat.py`.

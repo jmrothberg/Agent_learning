@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- jmr-toolbox: resident-v2 -->
+<!-- jmr-clean-ui: session-v3-explicit -->
+<title>Match Three</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a0714; height: 100%; overflow: hidden; }
+  canvas { display: block; margin: 0 auto; background: #0a0714; }
+  #wrap { display: flex; justify-content: center; align-items: center; height: 100vh; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="800" height="600"></canvas></div>
+
+<script data-ku5p-logic>
+"use ku5p 1";
+
+/* ------------------------------------------------------------------
+   Match Three logic core. Board buffers are fixed-size typed arrays.
+   Only numbers and booleans ever leave this script.
+   ------------------------------------------------------------------ */
+
+var BoardCols = 8;
+var BoardRows = 8;
+var GemTypes = 6;
+var EmptyTile = 255;
+
+var boardBuf = new Uint8Array(BoardCols * BoardRows);
+var matchBuf = new Uint8Array(BoardCols * BoardRows);
+var scratchBuf = new Uint8Array(BoardCols * BoardRows);
+
+var rngState = 1;
+
+function logicSeed(s) {
+  var v = s >>> 0;
+  if (v === 0) v = 2463534242;
+  rngState = v;
+}
+
+function logicRand() {
+  rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+  return (rngState >>> 8) & 0xffff;
+}
+
+function logicIndex(row, col) {
+  return row * BoardCols + col;
+}
+
+function logicGetTile(row, col) {
+  if (row < 0 || row >= BoardRows || col < 0 || col >= BoardCols) return -1;
+  return boardBuf[logicIndex(row, col)];
+}
+
+function logicSetTile(row, col, value) {
+  if (row < 0 || row >= BoardRows || col < 0 || col >= BoardCols) return 0;
+  boardBuf[logicIndex(row, col)] = value & 0xff;
+  return 1;
+}
+
+function logicSwapTiles(r1, c1, r2, c2) {
+  var a = logicGetTile(r1, c1);
+  var b = logicGetTile(r2, c2);
+  if (a < 0 || b < 0) return 0;
+  logicSetTile(r1, c1, b);
+  logicSetTile(r2, c2, a);
+  return 1;
+}
+
+function logicHasMatchAt(row, col) {
+  var t = logicGetTile(row, col);
+  if (t < 0 || t >= GemTypes) return 0;
+  var run = 1, i;
+  for (i = col - 1; i >= 0 && logicGetTile(row, i) === t; i--) run++;
+  for (i = col + 1; i < BoardCols && logicGetTile(row, i) === t; i++) run++;
+  if (run >= 3) return 1;
+  run = 1;
+  for (i = row - 1; i >= 0 && logicGetTile(i, col) === t; i--) run++;
+  for (i = row + 1; i < BoardRows && logicGetTile(i, col) === t; i++) run++;
+  if (run >= 3) return 1;
+  return 0;
+}
+
+function logicAnyMatch() {
+  var r, c, run, v, prev;
+  for (r = 0; r < BoardRows; r++) {
+    run = 1;
+    prev = logicGetTile(r, 0);
+    for (c = 1; c < BoardCols; c++) {
+      v = logicGetTile(r, c);
+      if (v === prev && v < GemTypes) run++;
+      else { run = 1; prev = v; }
+      if (run >= 3) return 1;
+    }
+  }
+  for (c = 0; c < BoardCols; c++) {
+    run = 1;
+    prev = logicGetTile(0, c);
+    for (r = 1; r < BoardRows; r++) {
+      v = logicGetTile(r, c);
+      if (v === prev && v < GemTypes) run++;
+      else { run = 1; prev = v; }
+      if (run >= 3) return 1;
+    }
+  }
+  return 0;
+}
+
+function logicMarkMatches() {
+  var n = 0, r, c, f;
+  for (r = 0; r < BoardRows; r++) {
+    for (c = 0; c < BoardCols; c++) {
+      f = logicHasMatchAt(r, c);
+      matchBuf[logicIndex(r, c)] = f;
+      if (f) n++;
+    }
+  }
+  return n;
+}
+
+function logicMatchFlag(row, col) {
+  if (row < 0 || row >= BoardRows || col < 0 || col >= BoardCols) return 0;
+  return matchBuf[logicIndex(row, col)];
+}
+
+function logicClearMarked() {
+  var n = 0, i;
+  for (i = 0; i < matchBuf.length; i++) {
+    if (matchBuf[i]) {
+      boardBuf[i] = EmptyTile;
+      n++;
+    }
+  }
+  return n;
+}
+
+function logicGravity() {
+  var moved = 0, c, r, write, v;
+  for (c = 0; c < BoardCols; c++) {
+    write = BoardRows - 1;
+    for (r = BoardRows - 1; r >= 0; r--) {
+      v = boardBuf[logicIndex(r, c)];
+      if (v < GemTypes) {
+        if (write !== r) {
+          boardBuf[logicIndex(write, c)] = v;
+          boardBuf[logicIndex(r, c)] = EmptyTile;
+          moved++;
+        }
+        write--;
+      }
+    }
+    for (r = write; r >= 0; r--) boardBuf[logicIndex(r, c)] = EmptyTile;
+  }
+  return moved;
+}
+
+function logicRefill() {
+  var added = 0, r, c;
+  for (c = 0; c < BoardCols; c++) {
+    for (r = 0; r < BoardRows; r++) {
+      if (boardBuf[logicIndex(r, c)] >= GemTypes) {
+        boardBuf[logicIndex(r, c)] = logicRand() % GemTypes;
+        added++;
+      }
+    }
+  }
+  return added;
+}
+
+function logicHasMoves() {
+  var r, c, ok;
+  for (r = 0; r < BoardRows; r++) {
+    for (c = 0; c < BoardCols; c++) {
+      if (c + 1 < BoardCols) {
+        logicSwapTiles(r, c, r, c + 1);
+        ok = logicHasMatchAt(r, c) || logicHasMatchAt(r, c + 1);
+        logicSwapTiles(r, c, r, c + 1);
+        if (ok) return 1;
+      }
+      if (r + 1 < BoardRows) {
+        logicSwapTiles(r, c, r + 1, c);
+        ok = logicHasMatchAt(r, c) || logicHasMatchAt(r + 1, c);
+        logicSwapTiles(r, c, r + 1, c);
+        if (ok) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Fill the board so that no row/column run of three exists yet. */
+function logicGenerateBoard(seed) {
+  logicSeed(seed);
+  var r, c, k, v, start, chosen;
+  for (r = 0; r < BoardRows; r++) {
+    for (c = 0; c < BoardCols; c++) {
+      start = logicRand() % GemTypes;
+      chosen = -1;
+      for (k = 0; k < GemTypes; k++) {
+        v = (start + k) % GemTypes;
+        if (c >= 2 && logicGetTile(r, c - 1) === v && logicGetTile(r, c - 2) === v) continue;
+        if (r >= 2 && logicGetTile(r - 1, c) === v && logicGetTile(r - 2, c) === v) continue;
+        chosen = v;
+        break;
+      }
+      if (chosen < 0) chosen = start;
+      logicSetTile(r, c, chosen);
+    }
+  }
+  return logicAnyMatch();
+}
+
+/* Settled, varied board that always contains at least one legal move. */
+function logicNewBoard(seed) {
+  var base = seed >>> 0, t;
+  for (t = 0; t < 48; t++) {
+    logicGenerateBoard((base + t * 7919) >>> 0);
+    if (logicAnyMatch() === 0 && logicHasMoves() === 1) return 1;
+  }
+  return 0;
+}
+
+/* Reshuffle the existing gems; fall back to a fresh board if hopeless. */
+function logicShuffleBoard(seed) {
+  logicSeed(seed);
+  var i, j, k, t, tmp;
+  for (i = 0; i < scratchBuf.length; i++) scratchBuf[i] = boardBuf[i];
+  for (t = 0; t < 48; t++) {
+    for (j = scratchBuf.length - 1; j > 0; j--) {
+      k = logicRand() % (j + 1);
+      tmp = scratchBuf[j];
+      scratchBuf[j] = scratchBuf[k];
+      scratchBuf[k] = tmp;
+    }
+    for (i = 0; i < scratchBuf.length; i++) boardBuf[i] = scratchBuf[i];
+    if (logicAnyMatch() === 0 && logicHasMoves() === 1) return 1;
+    for (i = 0; i < scratchBuf.length; i++) scratchBuf[i] = boardBuf[i];
+  }
+  logicNewBoard((seed + 7717) >>> 0);
+  return 0;
+}
+</script>
+
+<script data-ku5p-canvas>
+(function () {
+  "use strict";
+
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var W = 800;
+  var H = 600;
+
+  /* ---------------- session ---------------- */
+  if (typeof tbSessionProgram === "function") {
+    tbSessionProgram("MATCHTHR.HTM");
+  }
+  if (typeof tbSessionProperty === "function") {
+    tbSessionProperty(ctx, 0, 8);         // game role
+    tbSessionProperty(ctx, 1, 0);         // viewport
+    tbSessionProperty(ctx, 2, "Match 3"); // short About title
+  }
+
+  /* ---------------- assets ---------------- */
+  var sheet0 = new Image();
+  var sheet1 = new Image();
+  sheet0.src = "jmr:spr:0";
+  sheet1.src = "jmr:spr:1";
+
+  var GEM_ORDER = ["gem_ruby", "gem_sapphire", "gem_emerald",
+                   "gem_topaz", "gem_amethyst", "gem_peridot"];
+  var GEM_CROPS = {
+    gem_ruby:     [0,    0, 512, 512],
+    gem_sapphire: [512,  0, 512, 512],
+    gem_emerald:  [1024, 0, 512, 512],
+    gem_topaz:    [1536, 0, 512, 512],
+    gem_amethyst: [2048, 0, 512, 512],
+    gem_peridot:  [2560, 0, 512, 512]
+  };
+  var GEM_COLORS = ["#ff3355", "#3d8bff", "#2fdc8c", "#ffcc33", "#b76bff", "#3fe0e0"];
+
+  function imageReady(img) {
+    if (!img) return false;
+    var w = img.naturalWidth || img.width || 0;
+    return img.complete === true && w > 0;
+  }
+
+  /* ---------------- layout ---------------- */
+  var COLS = 8;
+  var ROWS = 8;
+  var CELL = 52;
+  var BOARD_X = 192;
+  var BOARD_Y = 150;
+  var BOARD_W = COLS * CELL;
+  var BOARD_H = ROWS * CELL;
+  var HUD_TOP = 22;
+  var HUD_BOTTOM = 110;
+
+  /* ---------------- state ---------------- */
+  var state = {
+    board: [],
+    highlightedPair: null,
+    hud: { score: 0, moves: 30 },
+    phase: "idle",                  // "idle" | "selected" | "resolving"
+    screen: "title",                // "title" | "playing" | "gameover"
+    selection: { row: -1, col: -1 },
+    combo: 0
+  };
+  window.state = state;
+
+  var board = new Uint8Array(COLS * ROWS);
+  var markBuf = new Uint8Array(COLS * ROWS);
+
+  var selected = null;
+  var resolving = false;
+  var animPhase = "none";           // "none" | "removal" | "falling"
+  var animTimer = 0;
+  var combo = 0;
+  var pulse = 0;
+  var dragStart = null;
+  var keysDown = {};
+  var gameSeed = 1;
+
+  /* ---------------- board mirror ---------------- */
+  function loadBoardFromLogic() {
+    var r, c, row, v;
+    state.board = [];
+    for (r = 0; r < ROWS; r++) {
+      row = [];
+      for (c = 0; c < COLS; c++) {
+        v = logicGetTile(r, c);
+        board[r * COLS + c] = v;
+        row.push(v);
+      }
+      state.board.push(row);
+    }
+  }
+
+  function copyMarks() {
+    var r, c;
+    for (r = 0; r < ROWS; r++) {
+      for (c = 0; c < COLS; c++) {
+        markBuf[r * COLS + c] = logicMatchFlag(r, c);
+      }
+    }
+  }
+
+  function clearMarks() {
+    for (var i = 0; i < markBuf.length; i++) markBuf[i] = 0;
+  }
+
+  /* ---------------- game flow ---------------- */
+  function startGame() {
+    var stamp = Date.now ? Date.now() : 1000;
+    var salt = Math.floor(Math.random() * 200000);
+    gameSeed = ((stamp + salt) & 0x7fffffff) >>> 0;
+
+    logicNewBoard(gameSeed);
+    loadBoardFromLogic();
+
+    selected = null;
+    dragStart = null;
+    resolving = false;
+    animPhase = "none";
+    animTimer = 0;
+    combo = 0;
+
+    state.selection = { row: -1, col: -1 };
+    state.highlightedPair = null;
+    state.hud.score = 0;
+    state.hud.moves = 30;
+    state.combo = 0;
+    state.phase = "idle";
+    state.screen = "playing";
+
+    clearMarks();
+  }
+
+  function beginRemoval() {
+    var n = logicMarkMatches();
+    copyMarks();
+    if (n === 0) return 0;
+    combo++;
+    state.combo = combo;
+    state.hud.score += n * 10 * combo;
+    animPhase = "removal";
+    animTimer = 0;
+    return 1;
+  }
+
+  function finishResolve() {
+    resolving = false;
+    animPhase = "none";
+    animTimer = 0;
+    combo = 0;
+    state.combo = 0;
+    state.phase = "idle";
+    state.highlightedPair = null;
+    clearMarks();
+
+    if (logicHasMoves() === 0) {
+      gameSeed = (Math.imul(gameSeed, 1103515245) + 12345) >>> 0;
+      logicShuffleBoard(gameSeed);
+      loadBoardFromLogic();
+    }
+
+    if (state.hud.moves <= 0) {
+      state.screen = "gameover";
+    }
+  }
+
+  function stepResolve(dt) {
+    animTimer += dt;
+    if (animPhase === "removal") {
+      if (animTimer >= 210) {
+        logicClearMarked();
+        logicGravity();
+        logicRefill();
+        loadBoardFromLogic();
+        clearMarks();
+        animPhase = "falling";
+        animTimer = 0;
+      }
+    } else if (animPhase === "falling") {
+      if (animTimer >= 220) {
+        animTimer = 0;
+        if (!beginRemoval()) finishResolve();
+      }
+    }
+  }
+
+  function trySwap(a, b) {
+    if (resolving) return;
+    if (state.hud.moves <= 0) return;
+    if (Math.abs(a.row - b.row) + Math.abs(a.col - b.col) !== 1) return;
+
+    logicSwapTiles(a.row, a.col, b.row, b.col);
+    var valid = (logicHasMatchAt(a.row, a.col) || logicHasMatchAt(b.row, b.col)) ? 1 : 0;
+
+    if (!valid) {
+      logicSwapTiles(a.row, a.col, b.row, b.col);
+      loadBoardFromLogic();
+      state.highlightedPair = [
+        { row: a.row, col: a.col },
+        { row: b.row, col: b.col }
+      ];
+      state.phase = "idle";
+      pulse = 0;
+      return;
+    }
+
+    loadBoardFromLogic();
+    state.highlightedPair = [
+      { row: a.row, col: a.col },
+      { row: b.row, col: b.col }
+    ];
+    state.hud.moves--;
+    state.phase = "resolving";
+    resolving = true;
+    combo = 0;
+    state.combo = 0;
+
+    if (!beginRemoval()) finishResolve();
+  }
+
+  /* ---------------- selection ---------------- */
+  function setSelection(cell) {
+    selected = { row: cell.row, col: cell.col };
+    state.selection = { row: cell.row, col: cell.col };
+    state.highlightedPair = null;
+    state.phase = "selected";
+  }
+
+  function clearSelection() {
+    selected = null;
+    state.selection = { row: -1, col: -1 };
+    if (!resolving) state.phase = "idle";
+  }
+
+  /* ---------------- drawing helpers ---------------- */
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawGemVector(type, cx, cy, size) {
+    var half = size / 2;
+    var i, a, px, py, rad;
+    var col = GEM_COLORS[type] || "#ffffff";
+
+    ctx.beginPath();
+    if (type === 0) {
+      /* ruby: tall kite */
+      ctx.moveTo(0, -half);
+      ctx.lineTo(half, 0);
+      ctx.lineTo(0, half);
+      ctx.lineTo(-half, 0);
+    } else if (type === 1) {
+      /* sapphire: octagon */
+      for (i = 0; i < 8; i++) {
+        a = (Math.PI / 4) * i - Math.PI / 8;
+        px = Math.cos(a) * half;
+        py = Math.sin(a) * half;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+    } else if (type === 2) {
+      /* emerald: hexagon */
+      for (i = 0; i < 6; i++) {
+        a = (Math.PI / 3) * i - Math.PI / 2;
+        px = Math.cos(a) * half;
+        py = Math.sin(a) * half;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+    } else if (type === 3) {
+      /* topaz: triangle */
+      ctx.moveTo(0, -half);
+      ctx.lineTo(half * 0.94, half * 0.72);
+      ctx.lineTo(-half * 0.94, half * 0.72);
+    } else if (type === 4) {
+      /* amethyst: pentagon */
+      for (i = 0; i < 5; i++) {
+        a = (Math.PI * 2 / 5) * i - Math.PI / 2;
+        px = Math.cos(a) * half;
+        py = Math.sin(a) * half;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+    } else {
+      /* peridot: eight point star */
+      for (i = 0; i < 16; i++) {
+        rad = (i % 2 === 0) ? half : half * 0.5;
+        a = (Math.PI / 8) * i - Math.PI / 2;
+        px = Math.cos(a) * rad;
+        py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+    }
+    ctx.closePath();
+
+    var grad = ctx.createLinearGradient(-half, -half, half, half);
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(0.28, col);
+    grad.addColorStop(0.78, col);
+    grad.addColorStop(1, "#221133");
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#1a0f2a";
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-half * 0.6, -half * 0.4);
+    ctx.lineTo(half * 0.5, -half * 0.6);
+    ctx.moveTo(-half * 0.4, half * 0.5);
+    ctx.lineTo(half * 0.6, half * 0.3);
+    ctx.stroke();
+  }
+
+  function drawGem(type, cx, cy, size, alpha, scale) {
+    var s = size * (scale || 1);
+    var crop = GEM_CROPS[GEM_ORDER[type]];
+    ctx.save();
+    ctx.globalAlpha = (alpha === undefined) ? 1 : alpha;
+    if (crop && imageReady(sheet0)) {
+      ctx.drawImage(sheet0, crop[0], crop[1], crop[2], crop[3],
+                    cx - s / 2, cy - s / 2, s, s);
+    } else {
+      ctx.translate(cx, cy);
+      drawGemVector(type, 0, 0, s);
+    }
+    ctx.restore();
+  }
+
+  /* ---------------- HUD ---------------- */
+  function drawHudBackdrop() {
+    var g = ctx.createLinearGradient(0, 0, 0, HUD_BOTTOM + 8);
+    g.addColorStop(0, "#241442");
+    g.addColorStop(1, "#0f0820");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, HUD_BOTTOM + 8);
+
+    if (imageReady(sheet1)) {
+      ctx.save();
+      ctx.globalAlpha = 0.8;
+      ctx.drawImage(sheet1, 512, 0, 512, 512, 0, 0, W, HUD_BOTTOM + 8);
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = "#5f45a8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, HUD_BOTTOM + 8);
+    ctx.lineTo(W, HUD_BOTTOM + 8);
+    ctx.stroke();
+  }
+
+  function drawHud() {
+    drawHudBackdrop();
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#e8e0ff";
+    ctx.font = "bold 16px monospace";
+    ctx.fillText("SCORE", 48, 54);
+    ctx.fillStyle = "#ffe066";
+    ctx.font = "bold 32px monospace";
+    ctx.fillText(String(state.hud.score), 48, 90);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#e8e0ff";
+    ctx.font = "bold 16px monospace";
+    ctx.fillText("MOVES", W - 48, 54);
+    ctx.fillStyle = "#8ef5ff";
+    ctx.font = "bold 32px monospace";
+    ctx.fillText(String(state.hud.moves), W - 48, 90);
+
+    ctx.textAlign = "left";
+  }
+
+  /* ---------------- board ---------------- */
+  function drawBoardBackdrop() {
+    roundRect(BOARD_X - 12, BOARD_Y - 12, BOARD_W + 24, BOARD_H + 24, 14);
+    ctx.fillStyle = "#241442";
+    ctx.fill();
+
+    if (imageReady(sheet1)) {
+      ctx.save();
+      roundRect(BOARD_X - 12, BOARD_Y - 12, BOARD_W + 24, BOARD_H + 24, 14);
+      ctx.clip();
+      ctx.globalAlpha = 0.75;
+      ctx.drawImage(sheet1, 0, 0, 512, 512,
+                    BOARD_X - 12, BOARD_Y - 12, BOARD_W + 24, BOARD_H + 24);
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = "#7a5cc0";
+    ctx.lineWidth = 2;
+    roundRect(BOARD_X - 12, BOARD_Y - 12, BOARD_W + 24, BOARD_H + 24, 14);
+    ctx.stroke();
+  }
+
+  function drawGrid() {
+    var r, c, x, y;
+    for (r = 0; r < ROWS; r++) {
+      for (c = 0; c < COLS; c++) {
+        x = BOARD_X + c * CELL;
+        y = BOARD_Y + r * CELL;
+        ctx.fillStyle = ((r + c) % 2 === 0)
+          ? "rgba(40,20,70,0.55)"
+          : "rgba(28,14,54,0.55)";
+        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+      }
+    }
+  }
+
+  function drawHighlights() {
+    var i, hp, hx, hy, glow;
+
+    if (state.highlightedPair) {
+      glow = 0.5 + 0.5 * Math.sin(pulse * 0.14);
+      for (i = 0; i < state.highlightedPair.length; i++) {
+        hp = state.highlightedPair[i];
+        if (!hp || hp.row < 0 || hp.col < 0) continue;
+        hx = BOARD_X + hp.col * CELL;
+        hy = BOARD_Y + hp.row * CELL;
+        ctx.strokeStyle = "rgba(255,240,120," + (0.4 + glow * 0.6) + ")";
+        ctx.lineWidth = 3;
+        roundRect(hx + 2, hy + 2, CELL - 4, CELL - 4, 8);
+        ctx.stroke();
+      }
+    }
+
+    if (selected && state.phase === "selected") {
+      var sx = BOARD_X + selected.col * CELL;
+      var sy = BOARD_Y + selected.row * CELL;
+      ctx.strokeStyle = "#8ef5ff";
+      ctx.lineWidth = 3;
+      roundRect(sx + 2, sy + 2, CELL - 4, CELL - 4, 8);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(120,220,255,0.5)";
+      ctx.lineWidth = 1;
+      roundRect(sx + 6, sy + 6, CELL - 12, CELL - 12, 6);
+      ctx.stroke();
+    }
+  }
+
+  function drawGems() {
+    var sz = CELL * 0.82;
+    var fall = 0;
+    if (animPhase === "falling") fall = Math.min(1, animTimer / 220);
+
+    for (var r = 0; r < ROWS; r++) {
+      for (var c = 0; c < COLS; c++) {
+        var v = board[r * COLS + c];
+        if (v < 0 || v >= GemTypes) continue;
+
+        var gx = BOARD_X + c * CELL + CELL / 2;
+        var gy = BOARD_Y + r * CELL + CELL / 2;
+        var alpha = 1;
+        var scale = 1;
+
+        if (animPhase === "removal" && markBuf[r * COLS + c]) {
+          var k = Math.min(1, animTimer / 210);
+          alpha = 1 - k * 0.85;
+          scale = 1 + k * 0.35;
+        } else if (animPhase === "falling") {
+          gy -= (1 - fall) * CELL * 0.9;
+          alpha = 0.85 + 0.15 * fall;
+        }
+
+        drawGem(v, gx, gy, sz, alpha, scale);
+      }
+    }
+  }
+
+  function drawBoard() {
+    drawBoardBackdrop();
+    drawGrid();
+    drawHighlights();
+    drawGems();
+  }
+
+  function drawHint() {
+    ctx.textAlign = "left";
+    ctx.font = "16px monospace";
+    if (state.phase === "resolving") {
+      ctx.fillStyle = "#ffe066";
+      ctx.fillText("CASCADE COMBO X" + (state.combo || 1), BOARD_X, 138);
+    } else if (state.phase === "selected") {
+      ctx.fillStyle = "#8ef5ff";
+      ctx.fillText("CLICK AN ADJACENT GEM TO SWAP", BOARD_X, 138);
+    } else {
+      ctx.fillStyle = "#9a86c0";
+      ctx.fillText("CLICK OR DRAG TO SWAP   R = RESTART", BOARD_X, 138);
+    }
+  }
+
+  /* ---------------- screens ---------------- */
+  function drawTitleScene() {
+    drawHud();
+
+    for (var i = 0; i < GEM_ORDER.length; i++) {
+      var bob = Math.sin(pulse * 0.05 + i * 0.9) * 4;
+      drawGem(i, 130 + i * 108, 200 + bob, 76, 0.95, 1);
+    }
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffe066";
+    ctx.font = "bold 48px monospace";
+    ctx.fillText("MATCH THREE", W / 2, 320);
+
+    ctx.fillStyle = "#c9b8f0";
+    ctx.font = "16px monospace";
+    ctx.fillText("SWAP ADJACENT GEMS TO LINE UP 3 OR MORE", W / 2, 360);
+    ctx.fillText("CLICK ONE GEM THEN AN ADJACENT ONE", W / 2, 384);
+    ctx.fillText("OR DRAG FROM A GEM TO ITS NEIGHBOUR", W / 2, 408);
+    ctx.fillText("CASCADES CHAIN INTO BIG COMBO SCORE", W / 2, 432);
+
+    var blink = 0.55 + 0.45 * Math.sin(pulse * 0.09);
+    ctx.globalAlpha = blink;
+    ctx.fillStyle = "#8ef5ff";
+    ctx.font = "bold 24px monospace";
+    ctx.fillText("CLICK TO START", W / 2, 500);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = "#9a86c0";
+    ctx.font = "16px monospace";
+    ctx.fillText("R = RESTART", W / 2, 540);
+    ctx.textAlign = "left";
+  }
+
+  function drawGameOver() {
+    ctx.fillStyle = "rgba(6,3,16,0.86)";
+    ctx.fillRect(0, HUD_BOTTOM + 10, W, H - HUD_BOTTOM - 10);
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffe066";
+    ctx.font = "bold 48px monospace";
+    ctx.fillText("GAME OVER", W / 2, 240);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 24px monospace";
+    ctx.fillText("FINAL SCORE", W / 2, 300);
+
+    ctx.fillStyle = "#8ef5ff";
+    ctx.font = "bold 48px monospace";
+    ctx.fillText(String(state.hud.score), W / 2, 356);
+
+    ctx.fillStyle = "#c9b8f0";
+    ctx.font = "16px monospace";
+    ctx.fillText("PRESS R TO RESTART", W / 2, 430);
+    ctx.textAlign = "left";
+  }
+
+  function render() {
+    ctx.fillStyle = "#0a0714";
+    ctx.fillRect(0, 0, W, H);
+
+    if (state.screen === "title") {
+      drawTitleScene();
+      return;
+    }
+
+    drawHud();
+    drawBoard();
+    drawHint();
+
+    if (state.screen === "gameover") drawGameOver();
+  }
+
+  /* ---------------- loop ---------------- */
+  var lastTime = 0;
+
+  function update(dt) {
+    pulse++;
+    if (state.screen === "playing" && resolving) stepResolve(dt);
+  }
+
+  function frame(ts) {
+    var dt = 16;
+    if (typeof ts === "number") {
+      if (lastTime > 0) dt = Math.min(60, Math.max(1, ts - lastTime));
+      lastTime = ts;
+    }
+    update(dt);
+    render();
+    if (typeof tbSessionFrame === "function") {
+      tbSessionFrame(frame);
+    } else {
+      requestAnimationFrame(frame);
+    }
+  }
+
+  /* ---------------- input ---------------- */
+  function pointerPos(ev) {
+    var rect = canvas.getBoundingClientRect();
+    var cx = (ev && typeof ev.clientX === "number") ? ev.clientX : 0;
+    var cy = (ev && typeof ev.clientY === "number") ? ev.clientY : 0;
+    var sx = W / (rect.width || W);
+    var sy = H / (rect.height || H);
+    return { x: (cx - rect.left) * sx, y: (cy - rect.top) * sy };
+  }
+
+  function cellFromPx(px, py) {
+    var c = Math.floor((px - BOARD_X) / CELL);
+    var r = Math.floor((py - BOARD_Y) / CELL);
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return null;
+    return { row: r, col: c };
+  }
+
+  function handleDown(ev) {
+    if (state.screen === "title") {
+      startGame();
+      return;
+    }
+    if (state.screen === "gameover") return;
+    if (resolving) return;
+
+    var p = pointerPos(ev);
+    var cell = cellFromPx(p.x, p.y);
+
+    if (!cell) {
+      clearSelection();
+      dragStart = null;
+      return;
+    }
+
+    dragStart = cell;
+
+    if (!selected) {
+      setSelection(cell);
+      return;
+    }
+
+    if (selected.row === cell.row && selected.col === cell.col) {
+      clearSelection();
+      dragStart = null;
+      return;
+    }
+
+    var a = { row: selected.row, col: selected.col };
+    clearSelection();
+    dragStart = null;
+    trySwap(a, cell);
+  }
+
+  function handleUp(ev) {
+    if (state.screen !== "playing" || resolving) {
+      dragStart = null;
+      return;
+    }
+    if (!dragStart) return;
+
+    var start = dragStart;
+    dragStart = null;
+
+    var p = pointerPos(ev);
+    var cell = cellFromPx(p.x, p.y);
+    if (!cell) return;
+    if (cell.row === start.row && cell.col === start.col) return;
+
+    var dr = Math.abs(cell.row - start.row);
+    var dc = Math.abs(cell.col - start.col);
+    if (dr + dc !== 1) return;
+
+    var a = { row: start.row, col: start.col };
+    clearSelection();
+    trySwap(a, cell);
+  }
+
+  function keyName(ev) {
+    var k = (ev && typeof ev.key === "string") ? ev.key : "";
+    if (k.length === 1) return k.toLowerCase();
+    return k.toLowerCase();
+  }
+
+  function handleKeyDown(ev) {
+    var k = keyName(ev);
+    if (k === " " && ev && typeof ev.preventDefault === "function") {
+      ev.preventDefault();
+    }
+    if (keysDown[k]) return;
+    keysDown[k] = true;
+
+    if (k === "r") {
+      startGame();
+      return;
+    }
+    if ((k === " " || k === "enter") && state.screen === "title") {
+      startGame();
+    }
+  }
+
+  function handleKeyUp(ev) {
+    keysDown[keyName(ev)] = false;
+  }
+
+  function useCanvasEvents() {
+    if (typeof tbSessionListen === "function") {
+      tbSessionListen("pointerdown", handleDown);
+      tbSessionListen("pointerup", handleUp);
+      tbSessionListen("keydown", handleKeyDown);
+      tbSessionListen("keyup", handleKeyUp);
+    } else {
+      canvas.addEventListener("pointerdown", handleDown);
+      canvas.addEventListener("pointerup", handleUp);
+      window.addEventListener("keydown", handleKeyDown);
+      window.addEventListener("keyup", handleKeyUp);
+    }
+  }
+
+  /* ---------------- boot ---------------- */
+  gameSeed = ((Date.now ? Date.now() : 24601) & 0x7fffffff) >>> 0;
+  logicNewBoard(gameSeed);
+  loadBoardFromLogic();
+  clearMarks();
+
+  useCanvasEvents();
+
+  if (typeof tbSessionFrame === "function") {
+    tbSessionFrame(frame);
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+</body>
+</html>

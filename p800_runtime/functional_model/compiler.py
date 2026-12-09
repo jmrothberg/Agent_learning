@@ -44,7 +44,7 @@ _TOKEN = re.compile(
     (?P<TMPL>`(?:\\.|\$\{[^}]*\}|[^`$\\])*`) |
     (?P<NUM>0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?) |
     (?P<ID>[A-Za-z_$][A-Za-z0-9_$]*) |
-    (?P<OP>>>>|>>|<<|\^|~|\+\+|--|=>|\?\.|\?|===|!==|==|!=|<=|>=|&&|\|\||[+\-*/%]=|[+\-*/%<>=!();:{},.\[\]|&])
+    (?P<OP>>>>=|>>=|<<=|[&^|]=|>>>|>>|<<|\^|~|\+\+|--|=>|\?\.|\?|===|!==|==|!=|<=|>=|&&|\|\||[+\-*/%]=|[+\-*/%<>=!();:{},.\[\]|&])
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -2198,6 +2198,18 @@ class Compiler:
             else:
                 self._emit(Op.DIV)
 
+    _compound_ops = {
+        "+=": Op.ADD, "-=": Op.SUB, "*=": Op.MUL, "/=": Op.DIV, "%=": Op.MOD,
+        "&=": Op.BIT_AND, "|=": Op.BIT_OR, "^=": Op.BIT_XOR,
+        "<<=": Op.SHL, ">>=": Op.SHR, ">>>=": Op.USHR,
+    }
+
+    def _emit_compound_op(self, operation):
+        if operation == "+=":
+            self._language_add()
+        else:
+            self._emit(self._compound_ops[operation])
+
     def _compound_indexed(self) -> None:
         operation = self._advance()[1]
         # Retain the evaluated base/key on the operand stack across both getter
@@ -2212,8 +2224,7 @@ class Compiler:
         self._emit(Op.LOAD_VAR, idx, 1)
         self._emit(Op.ARRAY_GET)
         self._ternary()
-        if operation == "+=": self._language_add()
-        else: self._emit({"-=":Op.SUB,"*=":Op.MUL,"/=":Op.DIV,"%=":Op.MOD}[operation])
+        self._emit_compound_op(operation)
         self._emit(Op.ARRAY_SET)
 
     def _emit_increment(self, operation: str, prefix: bool) -> None:
@@ -2380,21 +2391,12 @@ class Compiler:
                     self._ternary()  # `,` is not part of the RHS
                     self._emit(Op.SET_PROP, self._name(meth))
                     continue
-                if self._peek_text() in ("+=", "-=", "*=", "/=", "%="):
+                if self._peek_text() in self._compound_ops:
                     op = self._advance()[1]
                     self._emit(Op.DUP)
                     self._emit(Op.GET_PROP, self._name(meth))
                     self._ternary()
-                    if op == "+=":
-                        self._language_add()
-                    elif op == "-=":
-                        self._emit(Op.SUB)
-                    elif op == "*=":
-                        self._emit(Op.MUL)
-                    elif op == "%=":
-                        self._emit(Op.MOD)
-                    else:
-                        self._emit(Op.DIV)
+                    self._emit_compound_op(op)
                     self._emit(Op.SET_PROP, self._name(meth))
                     continue
                 self._emit(Op.GET_PROP, self._name(meth))
@@ -2409,7 +2411,7 @@ class Compiler:
                 if self._match("="):
                     self._ternary()  # `,` is not part of the RHS
                     self._emit(Op.ARRAY_SET)
-                elif self._peek_text() in ("+=", "-=", "*=", "/=", "%="):
+                elif self._peek_text() in self._compound_ops:
                     self._compound_indexed()
                 else:
                     self._emit(Op.ARRAY_GET)
@@ -2668,21 +2670,12 @@ class Compiler:
                     self._emit(Op.SET_PROP, self._name(meth))
                     return
                 # ID.prop += expr (was falling through and choking on +=)
-                if self._peek_text() in ("+=", "-=", "*=", "/=", "%="):
+                if self._peek_text() in self._compound_ops:
                     op = self._advance()[1]
                     self._emit(Op.DUP)
                     self._emit(Op.GET_PROP, self._name(meth))
                     self._ternary()
-                    if op == "+=":
-                        self._language_add()
-                    elif op == "-=":
-                        self._emit(Op.SUB)
-                    elif op == "*=":
-                        self._emit(Op.MUL)
-                    elif op == "%=":
-                        self._emit(Op.MOD)
-                    else:
-                        self._emit(Op.DIV)
+                    self._emit_compound_op(op)
                     self._emit(Op.SET_PROP, self._name(meth))
                     return
                 self._emit(Op.GET_PROP, self._name(meth))
@@ -2742,27 +2735,18 @@ class Compiler:
                     self._emit(Op.ARRAY_SET)
                     # ARRAY_SET already leaves the assigned value for the
                     # surrounding expression/statement to consume.
-                elif self._peek_text() in ("+=", "-=", "*=", "/=", "%="):
+                elif self._peek_text() in self._compound_ops:
                     self._compound_indexed()
                 else:
                     self._emit(Op.ARRAY_GET)
                 return
             # Compound assignment += -= *= /= %=
-            if self._peek_text() in ("+=", "-=", "*=", "/=", "%="):
+            if self._peek_text() in self._compound_ops:
                 op = self._advance()[1]
                 ni = self._name(text)
                 self._emit(Op.LOAD_VAR, ni)
                 self._ternary()  # `,` is not part of the RHS
-                if op == "+=":
-                    self._language_add()
-                elif op == "-=":
-                    self._emit(Op.SUB)
-                elif op == "*=":
-                    self._emit(Op.MUL)
-                elif op == "%=":
-                    self._emit(Op.MOD)
-                else:
-                    self._emit(Op.DIV)
+                self._emit_compound_op(op)
                 self._emit(Op.STORE_VAR, ni)
                 self._emit(Op.LOAD_VAR, ni)
                 return

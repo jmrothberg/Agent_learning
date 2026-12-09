@@ -8,6 +8,7 @@ def prepare_game(html, stem, sheets):
     names = {name.casefold(): i for i, name in enumerate(sheets)}
     scripts = list(re.finditer(r'<script\b([^>]*)>(.*?)</script>', html, re.I | re.S))
     edits, contexts = [], []
+    renamed_startup = False
     for script in scripts:
         attrs, body = script.groups()
         if re.search(r'data-host|\bsrc\s*=', attrs, re.I):
@@ -32,12 +33,36 @@ def prepare_game(html, stem, sheets):
             a, b = node['range']
             edits.append((base+a, base+b, json.dumps(f'jmr:spr:{names[key]}')))
 
+        session_calls = []
+        card_names = set()
+        wrapper_names = []
+        wrapper_declarations = []
+        wrapper_uses = set()
         def visit(n):
             if isinstance(n, list):
                 for child in n:
                     visit(child)
             if not isinstance(n, dict):
                 return
+            if (n.get('type') == 'VariableDeclarator' and n['id'].get('type') == 'Identifier'
+                    and str((n.get('init') or {}).get('value','')).upper() == stem + '.HTM'):
+                card_names.add(n['id']['name'])
+            if not versioned and n.get('type') == 'Identifier' and n.get('name') == 'tbSessionProgram':
+                wrapper_names.append(tuple(n['range']))
+            if (not versioned and n.get('type') == 'FunctionDeclaration' and not n['params']
+                    and n['id'].get('name') == 'tbSessionProgram'):
+                wrapper_declarations.append(tuple(n['id']['range']))
+            if n.get('type') == 'CallExpression' and not versioned:
+                callee = n['callee']
+                args = n['arguments']
+                name = callee.get('name')
+                if (callee.get('type') == 'MemberExpression' and not callee['computed']
+                        and callee['object'].get('name') == 'window'):
+                    name = callee['property'].get('name')
+                if callee.get('name') == 'tbSessionProgram' and not args:
+                    wrapper_uses.add(tuple(callee['range']))
+                if name in ('tbSessionProgram', 'tbSessionProperty'):
+                    session_calls.append((name, args))
             if (n.get('type') == 'CallExpression' and n['callee'].get('name') == 'tbSessionProperty'
                     and len(n['arguments']) == 3 and n['arguments'][1].get('value') == 2):
                 arg = n['arguments'][2]
@@ -66,6 +91,53 @@ def prepare_game(html, stem, sheets):
             for child in n.values():
                 visit(child)
         visit(tree)
+
+        # A private zero-argument startup helper can share the resident's
+        # name. Keep its behavior and reserve the official name for the linker.
+        if (len(wrapper_declarations) == 1 and wrapper_uses
+                and set(wrapper_names) == wrapper_uses | set(wrapper_declarations)
+                and 'tbSessionProgram' not in html[:script.start()] + html[script.end():]):
+            renamed_startup = True
+            private = '_jmrCardStartup'
+            while private in html:
+                private += '_'
+            for a, b in wrapper_names:
+                edits.append((base+a, base+b, private))
+            session_calls = [(name,args) for name,args in session_calls if name != 'tbSessionProgram']
+        # A card name identifies the program, whereas session properties take
+        # its screen context. Resolve an unambiguous single canvas at call time.
+        canvas_tags = re.findall(r'<canvas\b[^>]*>', html, re.I)
+        canvas_id = re.search(r"""\bid\s*=\s*(["'])([^"']+)\1""", canvas_tags[0], re.I) if len(canvas_tags) == 1 else None
+        if canvas_id:
+            context_expr = 'document.getElementById(' + json.dumps(canvas_id[2]) + ').getContext("2d")'
+            for name, args in session_calls:
+                if name != 'tbSessionProperty' or len(args) != 3:
+                    continue
+                arg = args[0]
+                if (str(arg.get('value','')).upper() == stem + '.HTM'
+                        or (arg.get('name') in card_names and len(re.findall(
+                            r'\b' + re.escape(arg['name']) + r'\s*=(?!=)', body)) == 1)):
+                    a,b = arg['range']
+                    edits.append((base+a,base+b,context_expr))
+        registrations = [args for name, args in session_calls if name == 'tbSessionProgram']
+        if len(registrations) == 1 and len(registrations[0]) == 1:
+            arg = registrations[0][0]
+            if isinstance(arg.get('value'), str) and arg['value'].upper() != stem + '.HTM':
+                a, b = arg['range']
+                edits.append((base+a, base+b, json.dumps(stem + '.HTM')))
+        # Early clients numbered the role, viewport and About properties 1..3.
+        # Convert only a complete, unambiguous registration on the same context.
+        properties = {}
+        for name, args in session_calls:
+            if name == 'tbSessionProperty' and len(args) == 3 and args[0].get('type') == 'Identifier':
+                properties.setdefault(args[0]['name'], []).append(args[1:])
+        for calls in properties.values():
+            if ([key.get('value') for key, _ in calls] == [1, 2, 3]
+                    and [value.get('value') for _, value in calls[:2]] == [8, 0]
+                    and isinstance(calls[2][1].get('value'), str)):
+                for field, (key, _) in enumerate(calls):
+                    a, b = key['range']
+                    edits.append((base+a, base+b, str(field)))
 
         def find_startup_contexts(body):
             for stmt in body:
@@ -98,7 +170,8 @@ def prepare_game(html, stem, sheets):
         for field,value in enumerate((8,0)):
             if not re.search(r'tbSessionProperty\s*\(\s*'+re.escape(ctx)+r'\s*,\s*'+str(field)+r'\s*,', html):
                 setup.append(f'tbSessionProperty({ctx},{field},{value});')
-        if not re.search(r'\btbSessionProgram\s*\(',html):
+        if (not re.search(r'\btbSessionProgram\s*\(',html)
+                or renamed_startup):
             setup.append(f'tbSessionProgram("{stem}.HTM");')
         if setup:
             edits.append((pos,pos,';\n'+'\n'.join(setup)+'\n'))

@@ -18,7 +18,7 @@ from functional_model.compiler import CompileError, _tokenize
 from hardware_model.js_vm import JsHwVm, _NATIVE_NAME_BY_ID
 from tools.check_port import NATIVE_ENUMERATION_ERROR, check
 from tools.make_sd_image import audio_files_in_html
-from functional_model.canvas_source import extended_canvas
+from functional_model.canvas_source import extended_canvas, _rgb_assignment
 from functional_model.jsb_format import read_artx
 from tools.compile_js import (
     compile_html_text,
@@ -96,6 +96,14 @@ def session_setup_diagnostics(tokens, words, expected_card):
                           if words[i:i + 2] == ["tbSessionProperty", "("] and words[i + 3] == ","
                           and words[i + 5] == "," and words[i + 7] == ")"]
     if expected_card:
+        filenames = {words[i] for i in range(len(words)-2)
+                     if words[i+1] == "=" and words[i+2].strip("'\"").upper() == expected_card}
+        for i in range(len(words)-4):
+            if words[i:i+2] == ["tbSessionProperty", "("] and words[i+2] in filenames and words[i+3] == ",":
+                diagnostics.append(f"Game script line {tokens[i][2]}: tbSessionProperty received the card "
+                                   "filename as its drawing context. Acquire the screen context before "
+                                   "setting the game role, viewport and About text.")
+                break
         has_game_role = any(field == "0" and value == "8" for field, value, _ in session_properties)
         for field, value, line in session_properties:
             # An exporter-provided role does not make a later viewport of 8 valid.
@@ -203,7 +211,7 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
         report(tokens[index][2], "drawImage received a card sheet name as text. "
                "Load the sheet as an image, then draw crops from that image.")
     for i, (_, _, line) in enumerate(tokens):
-        if words[i:i+4] == ["Object", ".", "create", "("]:
+        if words[i:i+4] == ["Object", ".", "create", "("] and words[i+4:i+6] != ["null", ")"]:
             report(line, "KU5P does not support Object.create. "
                    "Use an ordinary record for the game's fields.")
         if words[i:i+4] == ["Object", ".", "defineProperty", "("]:
@@ -213,8 +221,11 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
                 and words[i + 2] in ("fillStyle", "strokeStyle") and words[i + 3] == "="
                 and tokens[i + 4][0] in ("STR", "STR2")
                 and re.match(r"hsla?\(", words[i + 4][1:], re.I)):
-            report(line, "The KU5P drawing color uses HSL. "
-                   "Use RGB colors for the visible effect.")
+            end = next((j for j in range(i + 4, len(words)) if words[j] == ";"), len(words))
+            if not _rgb_assignment(" ".join(words[i+4:end])):
+                report(line, "The KU5P drawing color uses HSL. "
+                       "Use RGB colors for the visible effect.")
+
         if (words[i] in contexts and words[i + 1:i + 4] == [".", "drawImage", "("]
                 and i + 5 < len(words) and words[i + 4] in canvases and words[i + 5] == ","):
             report(
@@ -375,6 +386,10 @@ def resident_session_fault(chunk, detail):
         return detail
     ip = int(address[1])
     if ip >= WORDS:
+        candidates = [(entry, name) for name, (entry, _) in (chunk.functions or {}).items()
+                      if WORDS <= entry <= ip]
+        if candidates:
+            detail += f" Nearest compiled function entry: {max(candidates)[1]}."
         return detail
     _, function = max(
         ((entry, name) for name, (entry, _) in (chunk.functions or {}).items() if entry <= ip),
@@ -445,6 +460,7 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
     image = ProgramImage(encode_html_chunk(chunk))
     report = check(stage, compiled=(chunk, image))
     report["program_sha256"] = hashlib.sha256(image.data).hexdigest()
+    report["verifier_sha256"] = hashlib.sha256(Path(sys.modules[JsHwVm.__module__].__file__).read_bytes()).hexdigest()
     if report["errors"]:
         raise ValueError("\n".join(report["errors"]))
     # Each preview gets its own writable storage, including the system files.
@@ -607,6 +623,8 @@ def main():
             feature = message.split()[2]
             if feature == ".shift()":
                 message = "Array shift is available in the versioned game logic script."
+            elif feature == ".exec()":
+                message = "The board has no regular-expression capture engine. Use ordinary string operations for this extraction."
             elif feature == ".entries()":
                 if entries_location:
                     print(f"KU5P: {entries_location}{newline}{details}", file=sys.stderr)

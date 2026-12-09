@@ -1089,13 +1089,14 @@ def capacity_feedback(diagnostic):
          "Reuse a fixed palette." if "part of an RGB color" in diagnostic else "Reuse text values generated during play."),
         (r"name bytes (\d+) > NAME_BYTES (\d+)", "string bytes",
          "Shorten long strings and avoid retaining changing text."),
-        (r"object heap overflow \((\d+) > (\d+)\)", "live objects",
-         "Reuse records on restart or store repeated numeric fields in typed arrays."),
         (r"object slots (\d+) > (\d+)", "object fields",
          "Group related fields into smaller records."),
         (r"array length (\d+) > (\d+)", "array elements",
          "Use a packed numeric buffer for large grids or split the collection."),
     )
+    if heap := re.search(r"object heap overflow \((\d+) > (\d+)\)", diagnostic):
+        return (f"\nThe live-object pool was full at {heap[2]}. Allocation {heap[1]} was the first to fail. "
+                "The run stopped before the total demand could be measured.")
     for pattern, unit, advice in limits:
         if match := re.search(pattern, diagnostic):
             used, limit = map(int, match.groups())
@@ -1259,6 +1260,8 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                      "first_input": certification.get("first_input"),
                      "model_native_names": certification.get("model_native_names"),
                      "program_sha256": certification.get("program_sha256"),
+                     "verifier_sha256": certification.get("verifier_sha256"),
+                     "model_warning": certification.get("model_warning"),
                      "diagnostic": certification.get("diagnostic")})
         published = False
         target = board_error.preview if board_error else preview_path(source)
@@ -1358,7 +1361,7 @@ The resident KU5P Toolbox already handles input registration and frame schedulin
 Draw with one named 2D context. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
+Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Use a versioned logic script for managed collections. Ordinary records support Object.keys and Object.entries. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 
@@ -1379,7 +1382,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Set each sheet image's source to its listed card address. Draw the listed crops on the first playable screen.")
+        lines.append("Load sheets at their listed card addresses. Use each crop for its named pose or scene.")
     return "\n".join(lines) + "\n"
 
 
@@ -1549,14 +1552,14 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     # Catalog labels are display metadata. The model receives the authored game brief.
     request = re.sub(r"(?m)^Reference game:[^\n]*?(?= Artwork method:| Art reference:| Game class:|$)",
                      "", brief).strip()
-    game_request = "Game request: " + request
+    game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
+    game_request = "Game request: " + (request[:game_class.start()].rstrip() if game_class else request)
     if continuation:
         game_request += "\nRequested change: " + goal
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", request)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
     replay_request = game_request
     art_view = ""
-    game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
@@ -1824,6 +1827,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             kind = event["kind"]
             if kind == "p800_board_check":
                 review["board"] = event["model_status"]
+                for field in ("program_sha256", "verifier_sha256", "model_warning"):
+                    if event.get(field):
+                        review[field] = event[field]
                 if event.get("diagnostic"):
                     review["board_diagnostic"] = event["diagnostic"]
                 if event.get("first_input") is not None:

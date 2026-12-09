@@ -1,5 +1,7 @@
 """Select native Canvas drawing paths for KU5P game scripts."""
 
+import re
+
 from .compiler import _TOKEN
 
 # Matches the ordinary canvas acquisition used by board programs. A lookahead
@@ -67,7 +69,6 @@ CANVAS_CALLS = {
 def _rgb_assignment(expression):
     """Lower direct rgb() concatenation without interning partial CSS strings."""
     import esprima
-    import re
     try:
         node = esprima.parseScript(expression, range=True).body[0].expression
     except (esprima.Error, RecursionError):
@@ -76,7 +77,7 @@ def _rgb_assignment(expression):
     while node.type == "BinaryExpression" and node.operator == "+":
         parts.append(node.right)
         node = node.left
-    if not parts or node.type != "Literal" or not isinstance(node.value, str):
+    if node.type != "Literal" or not isinstance(node.value, str):
         return None
     pattern, values = node.value, []
     for part in reversed(parts):
@@ -86,10 +87,74 @@ def _rgb_assignment(expression):
             pattern += "@"
             values.append("(" + expression[part.range[0]:part.range[1]] + ")")
     match = re.fullmatch(r"rgb\(\s*(@|[0-9]+)\s*,\s*(@|[0-9]+)\s*,\s*(@|[0-9]+)\s*\)", pattern)
-    if not match or not values or pattern.count("@") != len(values):
+    helper = "_ku_rgb"
+    if not match:
+        number = r"(@|[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+))"
+        fields = r"\s*,\s*".join((number, number + "%", number + "%"))
+        alpha = pattern.startswith("hsla(")
+        if alpha:
+            fields += r"\s*,\s*" + number
+        match = re.fullmatch(("hsla" if alpha else "hsl") + r"\(\s*" + fields + r"\s*\)", pattern)
+        helper = "_ku_hsl"
+    if not match or pattern.count("@") != len(values):
         return None
-    args = [values.pop(0) if v == "@" else str(int(v)) for v in match.groups()]
-    return "_ku_rgb(" + ",".join(args) + ")"
+    args = [values.pop(0) if v == "@" else v for v in match.groups()]
+    if helper == "_ku_hsl" and len(args) == 3:
+        args.append("1")
+    return helper + "(" + ",".join(args) + ")"
+
+
+
+def _context_parameters(source, contexts):
+    """Find arguments passed a named drawing context at every direct call."""
+    import esprima
+    try:
+        tree = esprima.parseScript(source, range=True)
+    except (esprima.Error, RecursionError):
+        return set()
+    functions, refs, writes = {}, {}, set()
+    pending = [(tree, None, None)]
+    while pending:
+        node, parent, owner = pending.pop()
+        if node.type == "FunctionDeclaration":
+            functions.setdefault(node.id.name, []).append(node)
+        if node.type == "Identifier":
+            refs.setdefault(node.name, []).append((node, parent, owner))
+        if node.type in ("AssignmentExpression", "UpdateExpression"):
+            target = node.left if node.type == "AssignmentExpression" else node.argument
+            if target.type == "Identifier":
+                writes.add((id(owner), target.name))
+        if node.type in ("FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"):
+            owner = node
+        for item in vars(node).values():
+            for child in item if isinstance(item,list) else (item,):
+                if isinstance(child,esprima.nodes.Node):
+                    pending.append((child,node,owner))
+    known = set()
+    while True:
+        before = len(known)
+        for name, declarations in functions.items():
+            if len(declarations) != 1:
+                continue
+            fn = declarations[0]
+            uses = [(n,p,caller) for n,p,caller in refs[name] if n is not fn.id]
+            if not uses or any(p.type != "CallExpression" or p.callee is not n for n,p,_ in uses):
+                continue
+            for i, param in enumerate(fn.params):
+                if param.type != "Identifier" or (id(fn), param.name) in writes:
+                    continue
+                if all(i < len(call.arguments) and call.arguments[i].type == "Identifier"
+                       and (call.arguments[i].name in contexts or (id(caller),call.arguments[i].name) in known)
+                       for _,call,caller in uses):
+                    known.add((id(fn),param.name))
+        if len(known) == before:
+            break
+    positions = set()
+    for name, uses in refs.items():
+        for node, parent, owner in uses:
+            if (id(owner),name) in known and parent.type == "MemberExpression" and parent.object is node:
+                positions.add(node.range[0])
+    return positions
 
 
 def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
@@ -103,7 +168,8 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     from .game_source import game_input
     source = game_input(source, linked)
     triggers = ("rotate", "scale", "ellipse", "arcTo", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
-    if not explicit and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
+    hsl = bool(re.search(r"""["']hsla?\(""", source))
+    if not explicit and not hsl and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
         return source
     tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]
     words = [m.group() for m in tokens]
@@ -115,11 +181,23 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                 j -= 1
             if j > 0 and words[j] == "=" and tokens[j-1].lastgroup == "ID":
                 contexts.add(words[j-1])
-    if not explicit:
+    # Accept a single-assignment alias of the screen's drawing context.
+    # A parameter or reassigned name can designate a different surface.
+    for i in range(1, len(words)-3):
+        if (words[i-1] in ("var", "let", "const") and words[i+1] == "="
+                and words[i+2] in contexts and words[i+3] in (";", ",")
+                and not re.search(r"function\s*[\w$]*\s*\([^)]*\b" + re.escape(words[i]) + r"\b", source)
+                and sum(1 for j in range(len(words)-1) if words[j:j+2] == [words[i], "="]) == 1):
+            contexts.add(words[i])
+    indirect = set()
+    if any(words[i+1:i+3] in ([".", "createLinearGradient"], [".", "createRadialGradient"])
+           and name not in contexts for i, name in enumerate(words)):
+        indirect = _context_parameters(source, contexts)
+    if not explicit and not hsl:
         depths = {}
         for i in range(len(words)-3):
             ctx = words[i]
-            if ctx not in contexts or words[i+1] != ".":
+            if (ctx not in contexts and tokens[i].start() not in indirect) or words[i+1] != ".":
                 continue
             if words[i+2] == "globalCompositeOperation" or not linked and words[i+2] == "globalAlpha":
                 break
@@ -157,14 +235,14 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     rgb = False
     edits = []
     for i, name in enumerate(words):
-        if name not in contexts or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
+        if (name not in contexts and tokens[i].start() not in indirect) or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
             continue
         method = words[i+2]
         if method in CANVAS_CALLS and words[i+3:i+4]==["("]:
             comma = "" if words[i+4:i+5]==[")"] else ","
             edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{CANVAS_CALLS[method]}({name}{comma}"))
         elif (method in styles and method not in readable and i+4 < len(words) and words[i+3:i+4] == ["="]
-              and words[i+4][1:5] == "rgb(" and (not i or words[i-1] in (";", "{", "}"))):
+              and words[i+4][1:].startswith(("rgb(", "hsl(", "hsla(")) and (not i or words[i-1] in (";", "{", "}"))):
             end = next((j for j in range(i+5, len(words)) if words[j] == ";"), None)
             if end is not None and not any(w in contexts for w in words[i+4:end]):
                 start, stop = tokens[i+4].start(), tokens[end].start()

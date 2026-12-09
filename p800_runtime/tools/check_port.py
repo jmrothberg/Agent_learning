@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from hardware_model.js_vm import ARRAY_ELEMENTS, OBJECT_SLOTS
 from functional_model.bytecode import Op
 from functional_model.compiler import CompileError
 from functional_model.jsb_format import (
@@ -56,19 +57,15 @@ def check(path: Path, *, compiled=None) -> dict:
         'classes': PROGRAM_MAX_CLASSES, 'methods_per_class': PROGRAM_MAX_METHODS,
         'image_sheets': PROGRAM_MAX_SPRITES, 'art_bank_bytes': CART_MAX_BYTES,
         'locals_per_function': 16,
-        'live_objects': 960, 'properties_per_object': 64,
+        'live_objects': 960, 'properties_per_object': OBJECT_SLOTS,
         'short_arrays': 1536, 'short_array_elements': 32,
-        'long_arrays': 128, 'long_array_elements': 1024, 'environments': 384,
+        'long_arrays': 128, 'long_array_elements': ARRAY_ELEMENTS, 'environments': 384,
     }
     if image.code_bram_overflow:
         report['errors'].append(
             f'Compiled code and trailers exceed program memory by '
             f'{image.code_bram_overflow*4:,} bytes. The board drops that tail; reduce '
             'compiled size or qualify a larger program-memory design before use.')
-    for ins in chunk.code:
-        if ins[0] == Op.CALL_NATIVE and chunk.names[ins[1]] == 'Object.keys':
-            report['errors'].append(NATIVE_ENUMERATION_ERROR)
-            break
     # STORE_VAR / LET_VAR / LOAD_VAR carry a 10-bit variable slot in the RTL
     # (jmr_js_vm_exec64.sv faults 5 above it), so every variable a program
     # touches, the resident Toolbox's included, must sit in slots 0..1023.
