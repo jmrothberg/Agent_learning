@@ -2130,3 +2130,23 @@ var result=cells[299].y;
     assert not asyncio.run(validate(source,"PADDLE",probes,root))
     exported = (tmp_path/"for_storage/PADDLE.HTML").read_text()
     assert "Paddle Run|" in exported and label not in exported
+
+
+def test_ada_batch_defaults_are_local(tmp_path, monkeypatch):
+    from eval import p800_batch_chat as batch
+    import backend
+
+    calls = []
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda cmd, **kwargs: calls.append(cmd))
+    monkeypatch.setenv("AGENT_MANAGE_ADA_QWEN4", "1")
+    monkeypatch.setattr(backend.sys, "platform", "linux")
+    for platform, endpoint, arg, expected in [
+        ("linux", "http://127.0.0.1:8014", "4", "8"),
+        ("linux", "http://127.0.0.1:8014", "4 --parallel 2", "2"),
+        ("linux", "http://localhost:8082", "4", "3"),
+        ("darwin", "http://127.0.0.1:8014", "4", "3"),
+    ]:
+        monkeypatch.setattr(backend.sys, "platform", platform)
+        batch.batch_command(arg, tmp_path / "games", endpoint)
+        cmd = calls[-1]
+        assert cmd[cmd.index("--parallel") + 1] == expected

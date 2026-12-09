@@ -3208,6 +3208,10 @@ def managed_ada_model(model: str, endpoint: str) -> bool:
     )
 
 
+def managed_ada_batch(model: str | None, endpoint: str) -> bool:
+    return bool(endpoint) and managed_ada_model(model or _ADA_MODEL, endpoint)
+
+
 def prepare_ada_model() -> None:
     """Start the local service on demand and reuse its current serving profile."""
     import fcntl
@@ -3230,6 +3234,13 @@ def prepare_ada_model() -> None:
             environment = []
         expected = f"AGENT_QWEN4_PROFILE_HASH={profile}".encode()
         if expected not in environment:
+            # The desktop session can mount removable media even when the
+            # background systemd user service has no authentication agent.
+            drive = Path("/dev/disk/by-label/data")
+            if (not pid or pid == "0") and drive.is_block_device() and not os.getenv("QWEN4_MODEL_DIR"):
+                mount = Path("/run/media") / Path.home().name / "data"
+                if not mount.is_mount():
+                    subprocess.run(["udisksctl", "mount", "-b", str(drive), "--no-user-interaction"], check=True)
             subprocess.run([*ctl, "restart" if environment else "start", service], check=True)
         deadline = time.monotonic() + 900
         while time.monotonic() < deadline:

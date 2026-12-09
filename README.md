@@ -28,6 +28,8 @@ Keep the [game brief](memory/prompt_library.jsonl) focused on gameplay, controls
 
 ## Build several games in one chat
 
+On the four-GPU Ada workstation, selecting Qwen4 starts two vLLM replicas on pairs 0–1 and 2–3 behind one local endpoint. Each game request runs on one pair. The scheduler distributes concurrent requests. With this model, `/batch missing` and `/batch all` run up to eight games together by default. Use `/batch status` to follow progress.
+
 Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the selected local model server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.
 
 The batch uses the current WAIT or AUTO setting. Use `/batch feedback 4 The ghosts stop moving after I lose a life` to send a player observation, or `/batch accept 4` when you are done. Batches keep running when you close chat.

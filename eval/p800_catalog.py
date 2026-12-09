@@ -264,6 +264,9 @@ def live_backend(endpoint, model=None):
 
 
 async def run(args):
+    from backend import managed_ada_batch, prepare_ada_model
+    if managed_ada_batch(args.model, args.endpoint):
+        await asyncio.to_thread(prepare_ada_model)
     info = live_backend(args.endpoint, args.model)
     args.output.mkdir(exist_ok=True, parents=True)
     delivery = ("Ready-to-drag FPGA packages appear directly in the games folder. "
