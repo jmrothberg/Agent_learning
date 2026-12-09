@@ -1215,6 +1215,26 @@ def test_catalog_counts_verified_chrome_startup_from_events(tmp_path):
     assert "[controls-failed](controls-failed/events.jsonl) | In progress | Yes |" in report
 
 
+def test_reports_follow_a_withdrawn_storage_package(tmp_path):
+    import json
+    from eval.p800_batch_chat import batch_status
+    from eval.p800_catalog import write_report
+
+    case = tmp_path / "01-racer"
+    case.mkdir()
+    shelf = tmp_path / "storage" / "racer"
+    shelf.mkdir(parents=True)
+    game = shelf / "RACER.HTML"
+    game.touch()
+    event = {"kind": "storage_package", "data": {"ready": True}, "text": str(shelf)}
+    (case / "events.jsonl").write_text(json.dumps(event) + "\n")
+    assert "Ready for storage 1" in write_report(tmp_path).read_text()
+    assert "1 ready for storage" in batch_status(tmp_path)
+    game.unlink()
+    assert "Staged package unavailable 1" in write_report(tmp_path).read_text()
+    assert "0 ready for storage" in batch_status(tmp_path)
+
+
 def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
     import json
     from eval.p800_catalog import held_revision
@@ -1837,6 +1857,27 @@ def test_opening_check_only_samples_a_baseline_for_a_comparison():
     assert opening == {"name": "opening", "expr": "state.move === 'idle'"}
     assert progress["before"] == "state.frames"
     assert action["before"] == "state.x"
+
+
+def test_change_checks_need_a_step_between_the_samples():
+    import json
+    from p800 import corrected_player_check
+
+    def parse(expr, field, **kwargs):
+        probe = dict(name="change", before=field, expr=expr, **kwargs)
+        return plan_probes(GameAgent, "<probes>" + json.dumps([probe]) + "</probes>", fresh=True)[0]
+
+    start = "state().screen === 'play' && before === 'title'"
+    assert "no replay step" in parse(start, "state().screen")["input_error"]
+    assert "input_error" not in parse(start, "state().screen", controls=["Space", 2])
+    assert "input_error" in parse("state.lives < before", "state.lives")
+    assert "input_error" not in parse("state.lives < before", "state.lives", wait_frames=30)
+    assert "input_error" not in parse("state.target > before", "state.score")
+    original = parse(start, "state().screen")
+    proposal = {"name": "change", "expr": "state.ready", "controls": ["Space", 2]}
+    corrected = corrected_player_check(original, proposal, True)
+    assert corrected == parse(start, "state().screen", controls=["Space", 2])
+    assert corrected_player_check(original, {"name": "change", "expr": "state.ready"}, True) is None
 
 
 def test_p800_recovers_a_starting_sample_from_a_repeated_expression_field():

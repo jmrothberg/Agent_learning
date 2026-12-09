@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from p800_library import history_dir, new_run, read_case_events
+from p800_library import history_dir, new_run, read_case_events, staged_package_present
 from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +48,7 @@ def batch_status(folder):
     reviews = sorted(p.parent.name for p in folder.glob("*/review.json"))
     ready = []
     held = []
+    unavailable = []
     errors = []
     active = []
     for log in sorted(folder.glob("*/events.jsonl")):
@@ -59,7 +60,12 @@ def batch_status(folder):
         if last["kind"] in ("error", "exception"):
             errors.append(name)
         elif last["kind"] == "storage_package":
-            (ready if last["data"].get("ready") else held).append(name)
+            if not last["data"].get("ready"):
+                held.append(name)
+            elif staged_package_present(last):
+                ready.append(name)
+            else:
+                unavailable.append(name)
         elif last["kind"] == "done":
             report = next((event["data"] for event in reversed(events) if event["kind"] == "test"), None) or {}
             review = report.get("p800_review", {})
@@ -79,6 +85,8 @@ def batch_status(folder):
         if any(line.startswith("Traceback (most recent call last)") for line in lines):
             status = "Runner reported an error. See " + str(log)
     lines = [f"{status}. {len(ready)} ready for storage, {len(held)} held, {len(errors)} failed."]
+    if unavailable:
+        lines.append("Staged package unavailable: " + ", ".join(unavailable))
     if status == "Running":
         lines.extend(active)
     manifest = folder / "originals.json"

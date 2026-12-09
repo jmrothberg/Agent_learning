@@ -30,6 +30,11 @@ def read_case_events(path):
     return events
 
 
+def staged_package_present(event):
+    destination = event.get("text")
+    return bool(destination and any(p.is_file() for p in Path(destination).glob("*.HTML")))
+
+
 def new_game(games, goal, catalog_name=None):
     """Reserve independent custom games and reuse the named catalog shelf."""
     games.mkdir(exist_ok=True, parents=True)

@@ -24,7 +24,7 @@ from agent import GameAgent
 from assets import jmr_title_stem
 from backend import BackendInfo, make_backend, mlx_server_api_model_id
 import p800
-from p800_library import new_run, read_case_events, work_readme
+from p800_library import new_run, read_case_events, staged_package_present, work_readme
 from prompt_library import effective_prompt, load_prompt_library
 
 
@@ -70,7 +70,7 @@ def write_report(folder, requested=(), *, progress=False):
             if (review := (event.get("data") or {}).get("p800_review"))
         )
         if storage is not None and storage.get("data", {}).get("ready"):
-            status = "Ready for storage"
+            status = "Ready for storage" if staged_package_present(storage) else "Staged package unavailable"
         elif storage is not None:
             status = "Held by harness"
         elif last["kind"] == "done":

@@ -323,6 +323,48 @@ def reads_probe_baseline(expression):
                for i, token in enumerate(tokens))
 
 
+_MISSING_REPLAY_STEP = "This change has no replay step. Use the original control or wait for the event."
+
+
+def needs_replay_step(probe):
+    """Catch a requested change between two samples taken without any replay step."""
+    sample = probe.get("before", "")
+    if (not _STATE_FIELD.fullmatch(sample) or player_action(probe) or probe.get("controls")
+            or probe.get("wait_frames") or reads_probe_baseline(probe.get("wait_until", ""))
+            or probe.get("wait_after_input")):
+        return False
+    expr = probe["expr"].strip()
+    field = re.escape(sample)
+    if re.fullmatch(rf"(?:{field}\s*(?:[<>]|!==?)\s*before|before\s*(?:[<>]|!==?)\s*{field})", expr):
+        return True
+    # A title-to-play check may spell out the initial and final screen.
+    terms = expr.split("&&")
+    if len(terms) != 2:
+        return False
+    required = {}
+    for term in terms:
+        match = re.fullmatch(rf"""\s*({field}|before)\s*===?\s*(['"])([\w -]+)\2\s*""", term)
+        if match:
+            required[match[1]] = match[3]
+    return len(required) == 2 and required[sample] != required["before"]
+
+
+def corrected_player_check(previous, proposed, has_actions):
+    if proposed.get("input_error"):
+        return None
+    if previous and previous.get("input_error") == _MISSING_REPLAY_STEP:
+        # Keep the original success criterion. Only its missing replay step needs repair.
+        fixed = previous.copy()
+        del fixed["input_error"]
+        for key in (*P800_POINTER_ACTIONS, "type_from", "controls", "wait_frames", "wait_until", "wait_after_input"):
+            if key in proposed and not fixed.get(key):
+                fixed[key] = proposed[key]
+        if needs_replay_step(fixed):
+            return None
+        return fixed if has_actions or player_action(fixed) else None
+    return proposed if player_action(proposed) else None
+
+
 def plan_probes(agent, reply, *, fresh=False):
     probes = agent._extract_probes(reply, include_controls=True)
     if not probes:
@@ -362,6 +404,8 @@ def plan_probes(agent, reply, *, fresh=False):
             for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
                 if field in probe:
                     probe[field] = canonical_probe_state(probe[field])
+        if not probe.get("input_error") and needs_replay_step(probe):
+            probe["input_error"] = _MISSING_REPLAY_STEP
         if probe["expr"].strip() == "!!p800.canvas" or re.fullmatch(
             r"""\s*(?:typeof\s+p800\s*!==?\s*(['"])undefined\1\s*&&\s*)?"""
             r"(?:(?:!!)?p800\.canvas\s*&&\s*)?p800\.canvas\.width\s*===?\s*800\s*&&\s*"
@@ -1133,7 +1177,7 @@ P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, orig
 Each check needs a name and a boolean expr that confirms the behavior occurred. Use the same field for the same game value throughout. Only assume starting values specified in the brief.
 Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
 For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
-Use before only for a starting value the check compares. Use wait_frames for delays. If an input causes the result, send it first. Use wait_after_input for its delayed result and wait_until only for an independent prerequisite."""
+Use before only for a starting value the check compares. Send the displayed start control to leave an opening screen. Check restart against the intended starting values. Use wait_frames for delays, wait_after_input for a delayed result and wait_until for an independent prerequisite."""
 
 P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size and prompt for each image. Use unique names, pixel sizes and original subjects in the brief's art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
@@ -1397,8 +1441,10 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             except P800ModelStreamError as exc:
                 agent._trace({"kind": "p800_probe_recovery_failed", "error": str(exc)})
                 break
-            actions = [probe for probe in plan_probes(agent, extra, fresh=not source)
-                       if player_action(probe) and (not has_actions or probe["name"] in invalid)]
+            previous = {probe["name"]: probe for probe in probes}
+            actions = [fixed for probe in plan_probes(agent, extra, fresh=not source or recheck_source)
+                       if (not has_actions or probe["name"] in invalid)
+                       and (fixed := corrected_player_check(previous.get(probe["name"]), probe, has_actions))]
             if actions:
                 break
         yield agent._activity_idle_event()
