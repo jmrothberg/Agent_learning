@@ -17,6 +17,19 @@ Type `/list` to see the models on this machine and `/model` to select one.
 | Apple Silicon Mac | Select a configured MLX model. The Mac uses its local models and media settings. For a paired setup, see [two-Mac instructions](scripts/GLM_CLUSTER.md). |
 | Four-GPU Ubuntu workstation | Select Qwen4. The configured vLLM service starts automatically on GPUs 0 and 1. Artwork uses GPU 2 or 3 and Wan video uses GPU 3. Both run on GPU without CPU offload. [Workstation configuration](DEV.md) |
 
+## Graphics, sprites, sound and video
+
+Run `./scripts/setup.sh` from the project folder on either machine. It detects the platform, installs Chromium and the media tools, and prompts for local sprite weights. Once configured, start `chat.py` as usual. It calls the helpers when a game requests media.
+
+| Task | Apple Silicon Mac | Ubuntu with NVIDIA GPUs |
+| --- | --- | --- |
+| Display and check game graphics | Chromium renders Canvas and WebGL. Playwright runs the checks. | Same Chromium and Playwright setup. |
+| Generate sprites and textures | mflux runs Qwen-Image-2.1 or FLUX2-klein when the corresponding weights are installed. Z-Image-Turbo is the fallback. | Diffusers runs Z-Image-Turbo on CUDA. |
+| Generate sound effects | Stable Audio Open through PyTorch on the Apple GPU (MPS). | Stable Audio Open through PyTorch on CUDA. |
+| Generate video clips | Wan 2.2 through mlx-gen in the separate `.venv-video` environment. | Wan 2.2 through Diffusers on GPU 3 on the Ada rig. ImageIO and FFmpeg export the MP4. |
+
+Model weights are separate from the tools. On the Ada workstation, `VIDEO_MODEL` in the local `.env` points to the Wan weights under `Video_Models` on the data drive. To reinstall just the sprite and audio dependencies on either machine, run `./scripts/install_diffuser.sh`. [Full setup script](scripts/setup.sh) · [Sprite and audio installer](scripts/install_diffuser.sh)
+
 ## Make and play a game
 
 1. **Choose the target.** Type `/media on` for a browser game or `/800png` for KU5P. Both platforms include the [KU5P runtime](p800_runtime/README.md). Older JMR V1 targets use `/640` or `/640png`.
