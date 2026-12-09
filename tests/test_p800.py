@@ -2061,6 +2061,7 @@ def test_p800_opaque_sprite_with_a_clear_pinhole_needs_retry(tmp_path):
 
 @pytest.mark.parametrize("binding,nested", [
     ("literal", False), ("embedded", False), ("literal", True), ("image_record", False), ("atlas_record", False),
+    ("versioned_atlas", False),
 ])
 def test_export_binds_image_and_session(tmp_path, binding, nested):
     import base64
@@ -2079,6 +2080,11 @@ def test_export_binds_image_and_session(tmp_path, binding, nested):
     html = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
     html = "\n".join(line for line in html.splitlines() if not line.startswith(
         ("<!-- jmr-", "tbSessionProgram(", "tbSessionProperty(ctx, 0,", "tbSessionProperty(ctx, 1,")))
+    if binding == "versioned_atlas":
+        record = f'var sheet={{file:"{src}",crops:{{idle:[0,0,7,3]}}}};'
+        record += "function sheetFile(){return sheet.file;}"
+        html = html.replace("<script>", f'<script data-ku5p-logic>{record}</script>\n<script>', 1)
+        load = "var atlas=new Image();atlas.src=sheetFile();"
     html = html.replace("function frame() {", f"""
 {load}
 var pixels=atlas.complete && atlas.naturalWidth===7 && atlas.naturalHeight===3;

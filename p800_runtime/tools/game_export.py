@@ -12,10 +12,9 @@ def prepare_game(html, stem, sheets):
         attrs, body = script.groups()
         if re.search(r'data-host|\bsrc\s*=', attrs, re.I):
             continue
-        if 'data-ku5p-logic' in attrs:
-            if not re.match(r"""\s*["']use ku5p 1["']\s*;""", body):
-                edits.append((script.start(2), script.start(2), '"use ku5p 1";\n'))
-            continue
+        versioned = 'data-ku5p-logic' in attrs
+        if versioned and not re.match(r"""\s*["']use ku5p 1["']\s*;""", body):
+            edits.append((script.start(2), script.start(2), '"use ku5p 1";\n'))
         try:
             tree = esprima.parseScript(body, range=True, loc=True).toDict()
         except esprima.Error:
@@ -85,7 +84,8 @@ def prepare_game(html, stem, sheets):
                     if block['type'] == 'BlockStatement':
                         find_startup_contexts(block['body'])
 
-        find_startup_contexts(tree['body'])
+        if not versioned:
+            find_startup_contexts(tree['body'])
     if len(contexts) == 1:
         pos,ctx = contexts[0]
         setup = []
