@@ -347,8 +347,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<probes>" in calls[0][0]["content"]
     assert "<!DOCTYPE html>" not in calls[1][1]["content"]
     assert "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE" in calls[2][1]["content"]
-    assert "For focused fixes, return exact <patch> edits" in calls[2][1]["content"]
-    assert "complete corrected document in <html_file>" in calls[2][1]["content"]
+    assert "Repair the reported failures in the supplied source. Return only exact <patch> edits" in calls[2][1]["content"]
+    assert "complete corrected document in <html_file>" not in calls[2][1]["content"]
     assert "\n<<<<<<< SEARCH\n" not in calls[2][1]["content"]
     for messages in calls:
         assert not any(limit in messages[0]["content"] for limit in ("49,152", "2,048", "128 items", "32 fields"))
@@ -1809,6 +1809,10 @@ scripts = '\\n'.join([
 assert 'HTML line 6.' in enumeration_diagnostic(scripts, 'entries', failed_line=6)
 assert enumeration_diagnostic(scripts, 'entries', failed_line=1) == ''
 assert 'HTML line 7.' in enumeration_diagnostic(scripts, 'keys')
+loops = scripts + '\\n<script>for (var k in o) {} for (v of a) {}</script>'
+assert 'for-in at HTML line 8.' in enumeration_diagnostic(loops, 'entries', failed_line=6)
+assert 'for-in at HTML line 8.' in enumeration_diagnostic(loops, 'keys', failed_line=8)
+assert enumeration_diagnostic(loops, 'entries', failed_line=8) == ''
 for code, conflict in [
     ('function tbSessionFrame(fn){}', True),
     ('function custom(){function tbSessionFrame(fn){} }', False),

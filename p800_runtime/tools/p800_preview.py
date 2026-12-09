@@ -44,7 +44,7 @@ class CanvasSize(HTMLParser):
 
 def enumeration_diagnostic(html, method, *, failed_line=None):
     """Locate ordinary-script calls after the compiler has rejected enumeration."""
-    lines = []
+    locations = {"entries": set(), "keys": set(), "for-in": set()}
     for block in game_script_blocks(html, ordinary_only=True):
         try:
             tokens = _tokenize(block[2])
@@ -53,17 +53,29 @@ def enumeration_diagnostic(html, method, *, failed_line=None):
         offset = html.count("\n", 0, block.start(2))
         words = [token[1] for token in tokens]
         for i, (_, word, line) in enumerate(tokens):
-            if (word == "Object" and (i == 0 or words[i - 1] != ".")
-                    and words[i+1:i+4] == [".", method, "("]):
-                lines.append(offset + line)
-    if not lines or (failed_line is not None and failed_line not in lines):
+            if (word == "Object" and (i == 0 or words[i - 1] != ".") and words[i+1:i+2] == ["."]
+                    and words[i+2:i+3] in (["keys"], ["entries"]) and words[i+3:i+4] == ["("]):
+                locations[words[i+2]].add(offset + line)
+            elif word == "for" and words[i+1:i+2] == ["("]:
+                binding = i + 2
+                if words[binding:binding+1] in (["var"], ["let"], ["const"]):
+                    binding += 1
+                if words[binding+1:binding+2] == ["in"] and tokens[binding][0] == "ID":
+                    locations["for-in"].add(offset + line)
+    primary = locations[method]
+    if method == "keys":
+        primary = primary | locations["for-in"]
+    if not primary or (failed_line is not None and failed_line not in primary):
         return ""
-    distinct = sorted(set(lines))
-    locations = ", ".join(map(str, distinct))
-    unit = "line" if len(distinct) == 1 else "lines"
-    return (f"Ordinary script calls Object.{method} at HTML {unit} {locations}. "
-            'Keep the record and its enumeration in a script with data-ku5p-logic on the opening tag '
-            'and "use ku5p 1" as its first statement.')
+    findings = []
+    for form, lines in locations.items():
+        if lines:
+            what = "uses for-in" if form == "for-in" else f"calls Object.{form}"
+            unit = "line" if len(lines) == 1 else "lines"
+            findings.append(f"Ordinary script {what} at HTML {unit} {', '.join(map(str, sorted(lines)))}.")
+    findings.append('Keep the record and its enumeration in a script with data-ku5p-logic on the opening tag '
+                    'and "use ku5p 1" as its first statement.')
+    return " ".join(findings)
 
 
 def session_setup_diagnostics(tokens, words, expected_card):

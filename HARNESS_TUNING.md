@@ -199,6 +199,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 **P800 card artwork and controls**
 
+- In the December 9 six-game replay, all six repairs replaced the entire HTML file. Frogger and 1942 introduced ordinary-script enumeration during those rewrites. Ask for focused edits to a validated source when a repair has a concrete compiler or startup finding. Check both record enumeration calls and for-in loops in the author's ordinary script. Cookie Clicker had both in the same build.
 - Joust's plan picked exact opening coordinates absent from its brief. Five original controls passed, and independent play reached wave two. When AUTO has only passive observations to send, the coder can keep the build held for review. The original failed checks still govern packaging.
 - Inspect the top-left corner at play size. In Joust the system menu icon hid the first letter of the score throughout play. Chrome checks for persistent lettering inside the icon's 30 × 22 pixel area, including labels that fit entirely in the menu row.
 - When a Chrome check fails, distinguish an unrecognized key from a failed game action. The Solitaire plan wrote a click with its screen coordinates in a single string. Bomberman wrote a timed pause inside the control list. The replay should send the click, wait the specified frames and record only the real inputs.

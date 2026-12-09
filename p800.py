@@ -1336,7 +1336,7 @@ P800_ASSET_RULES = """Return <assets> containing a JSON array with name, size an
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
-P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
+P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
 The resident KU5P Toolbox already handles input registration and frame scheduling. Call its existing services directly. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Draw with one named 2D context. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
@@ -1729,6 +1729,8 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
             if previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
                 prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
+            elif source_diagnostic and not reply_diagnostic:
+                prompt += "\nRepair the reported failures in the supplied source. Return only " + edits
             else:
                 prompt += ("\nFor focused fixes, return " + edits
                            + " Return a complete corrected document in <html_file> for broad or overlapping edits.")
