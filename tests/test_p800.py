@@ -1127,14 +1127,17 @@ def test_failed_sequence_reports_only_the_delivered_click():
     )
 
 
-def test_p800_replays_the_displayed_letter_as_a_key():
-    from p800 import check_probe
+@pytest.mark.parametrize("letters_typed", [0, 1])
+def test_p800_replays_the_displayed_letter_as_a_key(letters_typed):
+    from p800 import check_probe, repair_observation
 
     class Realm:
         async def evaluate(self, expression, *args):
             if expression == "state.word[0]":
                 return "p"
-            return expression == "state.lettersTyped === 1"
+            if expression.endswith(")(state.lettersTyped)"):
+                assert "value === 1" in expression
+                return [letters_typed, letters_typed == 1]
 
     sent = []
 
@@ -1148,9 +1151,13 @@ def test_p800_replays_the_displayed_letter_as_a_key():
     probe = {"name": "type letter", "controls": ["${state.word[0]}", 1],
              "expr": "state.lettersTyped === 1"}
     evidence = {"probe": probe}
-    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keyboard()), Realm(), probe, evidence)) is True
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keyboard()), Realm(), probe, evidence)) is (letters_typed == 1)
     assert sent == [("down", "p"), ("up", "p")]
     assert evidence["input_sent"]
+    if letters_typed == 0:
+        assert repair_observation(evidence) == "After p, letters typed was 0. The type letter check expected 1."
+    else:
+        assert "numeric_outcome" not in evidence
 
 
 def test_p800_keeps_chord_keys_held_for_the_same_frames():

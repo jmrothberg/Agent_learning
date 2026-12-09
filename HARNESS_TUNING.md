@@ -197,6 +197,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 **P800 card artwork and controls**
 
+- Read the measured result before sending a failed control check back for repair. In Typing Race the first correct letter advanced the typed length to 1, while the check expected 0. Pinball sampled the flipper after releasing Z. For simple numeric comparisons the trace records the sampled value and the expected comparison together.
 - A KU5P model pass can coexist with missing artwork in Chrome. The December 9 Ridge Racer replay showed a moving road and a car shadow. The game converted every packed sprite address to a nonexistent PNG filename. Look for `p800_missing_art` and inspect the player at normal size during movement. A successful image load alone does not establish that the sprite appears.
 - Inspect HUD text during play. In the December 9 floating-ruin replay the player reached the exit with six shards while the resident menu covered part of the shard count and objective. Chrome records persistent labels whose rendered lettering straddles row 22 as `p800_hud_label`.
 - A runtime string-table overflow can start with a program that fits the native name table. The board diagnostic reports the compiled names and distinct strings added during execution. In the courier trace, intermediate RGB text filled the table during startup.

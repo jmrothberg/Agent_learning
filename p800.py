@@ -31,6 +31,7 @@ from patches import Patch, apply_patches, extract_patches
 
 P800_ART_PIXELS = (16 << 20) - 256 * 3  # Art bank less the RGB palette.
 _STATE_FIELD = re.compile(r"(?:window\.)?state(?:\.\w+|\[\d+\])+")
+_NUMERIC_OUTCOME = re.compile(rf"({_STATE_FIELD.pattern})\s*(===|==|!==|!=|<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)")
 
 
 def machine_root():
@@ -469,6 +470,16 @@ async def run_probe(page, game, expr, evidence=None):
         finally:
             await page.keyboard.up("ArrowRight")
         return moved > idle and moved - idle > idle - start
+    if evidence is not None and evidence.get("input_sent") and (check := _NUMERIC_OUTCOME.fullmatch(expr)):
+        field, operator, target = check.groups()
+        # Use the same sample for the comparison and the repair note, even while the game animates.
+        actual, passed = await game.evaluate(
+            f"(value => [typeof value === 'number' && Number.isFinite(value) ? value : null, "
+            f"value {operator} {target}])({field})"
+        )
+        if not passed and actual is not None:
+            evidence["numeric_outcome"] = {"field": field, "actual": actual, "operator": operator, "target": target}
+        return passed
     return await game.evaluate(expr)
 
 
@@ -677,6 +688,12 @@ def repair_observation(event):
     if "after_value" in event:
         field = re.sub(r"([a-z])([A-Z])", r"\1 \2", probe["before"].rsplit(".", 1)[-1]).replace("_", " ")
         return f"Replayed {action} for {label}. The {field} reading was {event['before_value']:.5g} before and {event['after_value']:.5g} after. The check did not confirm the result."
+    if result := event.get("numeric_outcome"):
+        field = re.sub(r"^(?:window\.)?state\.", "", result["field"]).replace(".", " ").replace("_", " ")
+        field = re.sub(r"([a-z])([A-Z])", r"\1 \2", field).lower()
+        relation = {"===": "", "==": "", "!==": "a value other than ", "!=": "a value other than ",
+                    "<": "less than ", ">": "more than ", "<=": "at most ", ">=": "at least "}[result["operator"]]
+        return f"After {action}, {field} was {result['actual']:.5g}. The {label} check expected {relation}{result['target']}."
     if event.get("missing_start_value"):
         return f"Chrome could not read the starting values for {label}. The input was not replayed."
     if "waiting_for" in event:
