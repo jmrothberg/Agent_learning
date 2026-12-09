@@ -1354,6 +1354,7 @@ for tag in ('<script data-ku5p-logic>', '<script id="logic" data-ku5p-logic>'):
     except CompileError as error:
         assert error.line == 5, error.line
         assert "cannot immediately invoke a function expression" in error.message
+        assert "named functions at the script's top level" in error.message
     else:
         raise AssertionError("The unsupported call passed")
 

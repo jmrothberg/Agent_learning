@@ -453,7 +453,8 @@ class Lowerer:
         if t == "CallExpression":
             callee = n.callee
             if callee.type in ("FunctionExpression", "ArrowFunctionExpression"):
-                self.fail(n, "KU5P versioned logic cannot immediately invoke a function expression.")
+                self.fail(n, "KU5P versioned logic cannot immediately invoke a function expression. "
+                             "Declare helpers as named functions at the script's top level.")
             if callee.type == "Identifier":
                 target = self.binding(callee.name)[0]
                 args = [self.capture(a, out) for a in n.arguments]
