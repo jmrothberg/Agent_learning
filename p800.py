@@ -1067,7 +1067,7 @@ Cover every requested pose. Give related poses the same size and name prefix. Us
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """Build the requested game in one offline HTML file with inline scripts and one 800 × 600 canvas. Keep its name, rules and art direction. Use original characters, stages, artwork and audio.
-Use the resident KU5P Toolbox. Keep play, HUD and original controls in rows 22–599. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
+Use the resident KU5P Toolbox. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Use one named 2D context. The exporter supplies the card name, game role and viewport. Call Toolbox functions directly and keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Expose live window.state and support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.

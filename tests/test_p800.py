@@ -1467,6 +1467,27 @@ assert lower_source('"use ku5p 1"' + numeric) == numeric
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_short_p800_scripts_stably_sort_copied_records():
+    import subprocess
+
+    source = """from functional_model.compiler import compile_source
+from functional_model.game_layout import layout
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+
+program = '''function sortedCopy(a){var v=a.slice(0);v.sort(function(x,y){return y.z-x.z;});return v;}
+var data=[{z:1},{z:3},{z:2},{z:3},{z:0}];var a=sortedCopy(data);
+var ok=a[0]===data[1]&&a[1]===data[3]&&a[2].z===2&&a[3].z===1&&a[4].z===0;'''
+lowered = layout(program)
+assert '_jmr_order_down_z' in lowered
+model = JsHwVm()
+model.load_image(ProgramImage.from_chunk(compile_source(lowered), v2=True, value64=True))
+assert not model.error, model.error
+assert model.globals['ok'] is True
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
 def test_versioned_logic_prepends_multiple_items_on_ku5p():
     import subprocess
 

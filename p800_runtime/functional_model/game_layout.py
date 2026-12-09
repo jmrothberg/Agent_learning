@@ -13,7 +13,7 @@ def walk(node, parent=None, owner=None):
 
 def layout(source):
     # Most small scripts and the resident modules do not need an AST pass.
-    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]",source):
+    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]|\.\s*sort\s*\(", source):
         return source
     import esprima
     try:
