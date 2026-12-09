@@ -1096,7 +1096,10 @@ def capacity_feedback(diagnostic):
     )
     if heap := re.search(r"object heap overflow \((\d+) > (\d+)\)", diagnostic):
         return (f"\nThe live-object pool was full at {heap[2]}. Allocation {heap[1]} was the first to fail. "
-                "The run stopped before the total demand could be measured.")
+                "The run stopped before the total demand could be measured. "
+                "Look for a loop that creates a record per tile or particle. "
+                "Store numeric fields in packed typed arrays, or draw fixed scenery from a tile image. "
+                "Keep the original scene and gameplay.")
     for pattern, unit, advice in limits:
         if match := re.search(pattern, diagnostic):
             used, limit = map(int, match.groups())
