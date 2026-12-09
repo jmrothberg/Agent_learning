@@ -1,5 +1,7 @@
 """Chat controls for parallel P800 game builds on one local vLLM server."""
+import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -9,9 +11,37 @@ from p800_library import history_dir, new_run, read_case_events
 from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
-USAGE = ("Use /games for game numbers. Try /batch 4 9 21, /batch missing, or /batch all. "
+USAGE = ("Originals: /batch new Race on ice | Explore a sunken city. Separate games with |. "
+         "Use /games for game numbers. Try /batch 4 9 21, /batch missing, or /batch all. "
          "Use /mode wait to review games or /mode auto for automatic repair. "
          "Use /batch status, /batch feedback N <player note>, or /batch accept N.")
+
+
+def original_rows(text, games):
+    from assets import jmr_title_stem
+
+    prompts = [part.strip() for part in text.split("|")]
+    if not all(prompts):
+        raise ValueError("Give each game a prompt. Try /batch new Race on ice | Explore a sunken city")
+    taken = {row["name"].lower() for row in load_prompt_library()}
+    if games.is_dir():
+        taken.update(p.name.lower().removesuffix(".p800.html") for p in games.iterdir())
+    rows = []
+    for n, prompt in enumerate(prompts, 1):
+        base = jmr_title_stem(prompt).lower()
+        name = base
+        serial = 1
+        while name in taken:
+            serial += 1
+            suffix = str(serial)
+            name = base[:8-len(suffix)] + suffix
+        taken.add(name)
+        rows.append(dict(n=n, name=name, title=" ".join(prompt.split())[:64], prompt=prompt))
+    return rows
+
+
+def original_list(rows):
+    return "\n".join(f"{r['n']}. {r['title']} ({r['name']})" for r in rows)
 
 
 def batch_status(folder):
@@ -42,6 +72,9 @@ def batch_status(folder):
         if any(line.startswith("Traceback (most recent call last)") for line in lines):
             status = "Runner reported an error. See " + str(log)
     lines = [f"{status}. {len(ready)} ready for storage, {len(held)} held, {len(errors)} failed."]
+    manifest = folder / "originals.json"
+    if manifest.is_file():
+        lines.append(original_list(json.loads(manifest.read_text())))
     if errors:
         lines.append("Failed games: " + ", ".join(errors))
     if reviews:
@@ -76,6 +109,20 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
 
     from backend import managed_ada_batch
     parallel = 8 if managed_ada_batch(model, endpoint) else 3
+    originals = None
+    if action == "new":
+        text = arg.strip()[3:].strip()
+        # Only trailing options are commands. Preserve the author's own formatting.
+        while option := re.search(r"(?:^|\s)(--wait|--parallel\s+(\d+))$", text):
+            if option[2]:
+                parallel = int(option[2])
+                if parallel < 1:
+                    raise ValueError("Use a positive number after --parallel.")
+            else:
+                wait = True
+            text = text[:option.start()].rstrip()
+        originals = original_rows(text, games)
+        words = []
     if "--wait" in words:
         wait = True
         words.remove("--wait")
@@ -87,7 +134,9 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
         del words[index:index + 2]
     catalog = {row["n"]: row for row in load_prompt_library()}
     rows = [row for row in catalog.values() if effective_prompt(row, p800_mode=True)]
-    if words == ["all"]:
+    if originals:
+        ids = [row["n"] for row in originals]
+    elif words == ["all"]:
         ids = [row["n"] for row in rows]
     elif words == ["missing"]:
         ids = [row["n"] for row in rows if not any((games / row["name"]).glob("*.HTML"))]
@@ -104,6 +153,8 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
     output = new_run(games, "batch")
     command = [sys.executable, str(ROOT / "eval/p800_catalog.py"), "--parallel", str(parallel),
                "--output", str(output), "--games-dir", str(games)]
+    if originals:
+        (output / "originals.json").write_text(json.dumps(originals, indent=2, ensure_ascii=False))
     if endpoint:
         command.extend(("--endpoint", endpoint))
     if model:
@@ -114,4 +165,6 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
         subprocess.Popen(command + list(map(str, ids)), cwd=ROOT, stdin=subprocess.DEVNULL,
                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     return (f"Started {len(ids)} games in {'WAIT' if wait else 'AUTO'}, up to {min(parallel, len(ids))} at a time. "
-            f"Check /batch status. Finished games go in {games}."), output
+            f"Check /batch status. Finished games go in {games}."
+            + ("\n" + original_list(originals) if originals else "")
+            + ("\nWhen ready, use /batch feedback N <changes> or /batch accept N." if wait else "")), output

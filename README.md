@@ -28,6 +28,15 @@ Keep the [game brief](memory/prompt_library.jsonl) focused on gameplay, controls
 
 ## Build several games in one chat
 
+Choose `/800png` and `/mode wait`. Separate original prompts with `|` on one line.
+
+```text
+/batch new Race on ice with drifting turns | Rescue divers before their air runs out
+/batch status
+```
+
+Open the previews in `games/`. When a game is waiting, use `/batch feedback 2 Make the air gauge easier to see` or `/batch accept 1`. Original games are numbered from 1 in prompt order. For unattended builds choose `/mode auto` before starting. See `/help batch`.
+
 On the four-GPU Ada workstation, selecting Qwen4 starts two vLLM replicas on pairs 0–1 and 2–3 behind one local endpoint. Each game request runs on one pair. The scheduler distributes concurrent requests. With this model, `/batch missing` and `/batch all` run up to eight games together by default. Use `/batch status` to follow progress.
 
 Start `.venv/bin/python chat.py` here, enter `/png800`, then `/games` to see the game numbers. Enter `/batch 4 9 21` to build Pac-Man, Tetris, and Doom together on the selected local model server. Use `/batch missing --parallel 4` to build titles that still need FPGA files, or `/batch all --parallel 6` for every title. Check progress with `/batch status`.

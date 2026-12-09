@@ -35,7 +35,7 @@ _TOPIC_BLURBS: dict[str, str] = {
     "mlx": "/server on puts MLX on oMLX; /launch /unload mlx",
     "server": "/server on — run MLX on oMLX",
     "session": "/new /seed sticky staging, /reset /retry",
-    "batch": "/batch 4 9 21 builds P800 games together; /batch status for progress",
+    "batch": "/batch new prompt | prompt or /batch 4 9 21 · /help batch",
     "publish": "/publish updates the 800png and regular GitHub Pages libraries",
     "games": "/games curated prompt library, /games N to load",
     "revert": "/revert /rewind roll back HTML file",
@@ -1067,6 +1067,19 @@ def help_topic_lines(topic_id: str) -> list[str] | None:
     return _HELP_TOPICS.get(topic_id)
 
 
+def batch_help_lines() -> list[str]:
+    return [
+        "[bold cyan]Parallel games[/bold cyan] · select /800png first · /help batch",
+        "  [b]/mode wait[/b] review each game yourself · [b]/mode auto[/b] let the harness revise it",
+        "  [b]/batch new Race on ice | Rescue lost divers[/b]",
+        "  Separate original prompts with |. The first game is 1, the second is 2.",
+        "  [b]/batch 4 9 21[/b] builds saved prompts by their /games numbers.",
+        "  [b]/batch status[/b] lists games waiting for feedback. Open previews in games/.",
+        "  [b]/batch feedback 2 Make the divers easier to see[/b] revises game 2 only.",
+        "  [b]/batch accept 1[/b] finishes your review of game 1. Feedback uses WAIT mode.",
+    ]
+
+
 def quick_start_lines() -> list[str]:
     return [
         "[bold cyan]Build and play[/bold cyan]",
@@ -1078,6 +1091,7 @@ def quick_start_lines() -> list[str]:
         "  [b]/look[/b] requests a screenshot review. Chromium checks every pass.",
         "  [b]/publish[/b] updates the 800png and regular libraries. See [b]/help publish[/b].",
         "",
+        *batch_help_lines(),
         "  [b]/help 640[/b]  JMR targets   [b]/help roles[/b]  Optional reviewers and planner",
         "  [b]/help topics[/b]  Topic index   [b]/help commands[/b]  Full command reference",
     ]

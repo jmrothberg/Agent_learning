@@ -3770,13 +3770,16 @@ class CodingBoxApp(App):
         import tui_help as _tui_help
 
         topic = arg.strip().casefold()
+        if topic == "batch":
+            self._render_help_lines(_tui_help.batch_help_lines())
+            return
         if self._p800_workflow() and topic in {"", "commands", "mode", "roles", "allroles", "p800", "wait", "batch"}:
             self._render_help_lines([
                 "[bold cyan]P800[/bold cyan] · one model builds and repairs after Chrome playtests",
                 "[b]/games[/b] choose a brief · [b]/new[/b] start a game · [b]/model[/b] choose the model",
                 "[b]/mode wait[/b] open the build, play it, then Enter or type feedback",
                 "[b]/mode auto[/b] replay the controls and repair a failed check",
-                "[b]/batch 1 2 3[/b] use the same mode for several games · [b]/batch status[/b] check the batch",
+                *_tui_help.batch_help_lines(),
                 "[b]/open[/b] play in Chrome · [b]/status[/b] show the current build and checks",
             ])
             return
@@ -3867,7 +3870,7 @@ class CodingBoxApp(App):
             "  [b]/new[/b]                       reset to a clean slate — type your game idea next",
             "  [b]/new <goal>[/b]                start a fresh game with the /model already picked (and /lora if staged)",
             "                                  [dim]bare /new clears the game and waits. It does not change /model, /lora, or /640png[/dim]",
-            "  [b]/batch 4 9 21[/b]               build three P800 games in parallel · /batch status",
+            *_tui_help.batch_help_lines(),
             "  [b]/publish[/b]                   publish both game libraries · /publish 800png or /publish regular",
             "  [b]/games [N][/b]                 list curated prompts · /games N loads #N into the input box",
             "                                  [dim]aliases /library /prompts · ship first if a session is running[/dim]",

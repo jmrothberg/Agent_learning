@@ -25,11 +25,19 @@ from assets import jmr_title_stem
 from backend import BackendInfo, make_backend, mlx_server_api_model_id
 import p800
 from p800_library import new_run, read_case_events, work_readme
-from prompt_library import effective_prompt, get_prompt, load_prompt_library
+from prompt_library import effective_prompt, load_prompt_library
 
 
-def select_games(numbers):
-    catalog = {row["n"]: row for row in load_prompt_library()}
+def select_games(numbers, output=None):
+    manifest = output / "originals.json" if output else None
+    if manifest and manifest.is_file():
+        import re
+        rows = json.loads(manifest.read_text())
+        if not rows or any(not re.fullmatch("[a-z0-9]{1,8}", row["name"]) for row in rows):
+            raise ValueError("Invalid original game folder name.")
+    else:
+        rows = load_prompt_library()
+    catalog = {row["n"]: row for row in rows}
     if not numbers:
         return [row for row in catalog.values() if effective_prompt(row, p800_mode=True)]
     if missing := set(numbers) - catalog.keys():
@@ -188,7 +196,6 @@ def held_revision(root, folder_name, goal, stem):
 async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready,
                 max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None):
     async with active:
-        row = get_prompt(row["n"])
         folder = output / f"{row['n']:02d}-{row['name']}"
         folder.mkdir(exist_ok=True, parents=True)
         stem = jmr_title_stem(row["name"])
@@ -293,7 +300,7 @@ async def run(args):
         await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir,
                                     args.auto_finish, args.storage_ready, args.max_iters,
                                     args.resume_from, args.board_capabilities)
-                               for row in select_games(args.games)))
+                               for row in select_games(args.games, args.output)))
     finally:
         p800.generate_assets = generate
 
@@ -325,7 +332,7 @@ if __name__ == "__main__":
     if args.report:
         if not args.output.is_dir():
             parser.error("Choose an existing catalog run for --report.")
-        print(write_report(args.output, select_games(args.games) if args.games else (),
+        print(write_report(args.output, select_games(args.games, args.output) if args.games or (args.output / "originals.json").exists() else (),
                            progress=not (args.output / "harness-review.md").is_file()))
         sys.exit(0)
     if args.parallel is None or args.parallel < 1:
@@ -348,10 +355,10 @@ if __name__ == "__main__":
     if args.batch_worker:
         asyncio.run(run(args))
     else:
-        if args.output.exists() and any(p.name not in {"runner.log", "README.md"} for p in args.output.iterdir()):
+        if args.output.exists() and any(p.name not in {"runner.log", "README.md", "originals.json"} for p in args.output.iterdir()):
             args.output = Path(tempfile.mkdtemp(prefix="run-", dir=args.output))
         try:
-            rows = select_games(args.games)
+            rows = select_games(args.games, args.output)
             requested = [row["n"] for row in rows]
         except ValueError as error:
             parser.error(str(error))

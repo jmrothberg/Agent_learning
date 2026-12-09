@@ -2150,3 +2150,32 @@ def test_ada_batch_defaults_are_local(tmp_path, monkeypatch):
         batch.batch_command(arg, tmp_path / "games", endpoint)
         cmd = calls[-1]
         assert cmd[cmd.index("--parallel") + 1] == expected
+
+
+def test_original_batch_prompts_and_feedback(tmp_path, monkeypatch):
+    from eval import p800_batch_chat as batch, p800_catalog as catalog
+    from prompt_library import effective_prompt
+    import pytest
+
+    calls = []
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda cmd, **kwargs: calls.append(cmd))
+    games = tmp_path / "games"
+    prompts = ["Ice racer with a timer.\nKeep the controls simple.", "Ice racer with drifting"]
+    msg, folder = batch.batch_command("new " + " | ".join(prompts) + " --wait --parallel 2", games, "")
+    assert "WAIT" in msg and calls[0][-2:] == ["1", "2"]
+    rows = catalog.select_games([1, 2], folder)
+    assert [effective_prompt(r, p800_mode=True) for r in rows] == prompts
+    assert rows[0]["name"] != rows[1]["name"]
+    assert catalog.select_games([2], folder) == rows[1:]
+    for row in rows:
+        case = folder / f"{row['n']:02d}-{row['name']}"
+        case.mkdir()
+        (case / "review.json").write_text("{}")
+    assert prompts[1] in batch.batch_command("status", games, "", folder)[0]
+    batch.batch_command("feedback 2 Reduce drift", games, "", folder)
+    assert (case / "reply.txt").read_text() == "Reduce drift"
+    assert not list(folder.glob("01-*/reply.txt"))
+    batch.batch_command("accept 1", games, "", folder)
+    assert next(folder.glob("01-*/reply.txt")).read_text() == ""
+    with pytest.raises(ValueError):
+        batch.batch_command("new ice | | snow", games, "")
