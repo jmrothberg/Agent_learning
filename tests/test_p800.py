@@ -1463,7 +1463,20 @@ def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
     (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
     assert held_revision(tmp_path, case.name, "Same brief", "TEST") == (snapshot, case / "TEST.html", plan)
     assert held_revision(tmp_path, case.name, "New brief", "TEST") is None
+    newer = tmp_path / "batch-02" / case.name
+    newer_snapshot = newer / "snapshots" / "session" / "iter_01.html"
+    newer_snapshot.parent.mkdir(parents=True)
+    newer_snapshot.touch()
+    (newer / "request.txt").write_text("Same brief")
+    timeout = {"kind":"test", "data":{"ok":True, "p800_review":{**review, "board":"inconclusive"}}}
+    (newer / "events.jsonl").write_text("\n".join(map(json.dumps, [rows[0], rows[1], timeout, rows[-1]]))+"\n")
+    assert held_revision(tmp_path, case.name, "Same brief", "TEST")[0] == snapshot
+    (newer / "request.txt").write_text("Different brief")
     rows[2]["data"]["ok"] = False
+    (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+    assert held_revision(tmp_path, case.name, "Same brief", "TEST")[0] == snapshot.with_name("iter_03.html")
+    for index in (6, 8):
+        rows[index]["data"]["ok"] = False
     (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
     assert held_revision(tmp_path, case.name, "Same brief", "TEST") == (chrome_only, case / "TEST.html", plan)
 
@@ -1897,7 +1910,7 @@ for declaration, diagnostic in (
     ('var audio = new (window.AudioContext || window.webkitAudioContext)();',
      'window.AudioContext is a browser API'),
     ('var clip = URL.createObjectURL(new Blob([bytes]));', 'URL.createObjectURL is a browser API'),
-    ('var inputKeys = Object.create(null);', 'KU5P does not support Object.create'),
+    ('var inputKeys = Object.create(parent);', 'KU5P does not support Object.create'),
     ("img.src = sheetCanvas.toDataURL('image/png');", 'cannot turn a canvas into a PNG'),
 ):
     try:
@@ -2999,3 +3012,58 @@ def test_p800_advisory_control_keeps_runtime_pass_and_preserves_real_faults():
     probe = {"name": "block action", "expr": "state.blocking", "controls": ["l", 2]}
     note = repair_observation({"probe": probe, "waiting_for": probe["expr"]})
     assert "before sending l" in note and "Try l in the P800 GUI" in note
+
+
+def test_next_heap_and_ordinary_calls_execute_in_ku5p_model():
+    import subprocess
+
+    source = """
+from functional_model.compiler import compile_source
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+
+def execute(source):
+    model = JsHwVm()
+    model.load_image(ProgramImage.from_chunk(compile_source(source), v2=True, value64=True))
+    return model
+
+def read(model, name):
+    index = model.program_image.var_names.index(name)
+    return model._value64_host_value(model._value_vars[index])
+
+fields = ','.join('p%d:%d' % (i,i) for i in range(64))
+model = execute('var record={'+fields+'};' + '''
+var a=[], b=[], alias=a;
+for (var i=0;i<1024;i++){ a.push(i); b.push(1023-i); }
+var last=alias[1023], neighbor=b[1023]; alias.length=255; a.push(17);
+var boundary=alias[255];
+var pairs=Object.entries(record), fieldCount=pairs.length;
+var highest=record.p63, label=String(highest).padStart(4,'0');
+var table={0:5,3:13},key=3;var mapped=table[key];
+var queue=[4,9];var first=queue.shift(), remaining=queue[0];
+var names=Object.create(null); names.score=highest.toString();
+var mask=1;mask<<=7;var flags={mask:mask};flags.mask^=3;var bitList=[flags.mask];bitList[0]>>>=1;var bitResult=bitList[0];
+''')
+assert not model.error, model.error
+assert [read(model,key) for key in ('last','neighbor','boundary','fieldCount','highest',
+    'label','mapped','first','remaining')] == [1023,0,17,64,63,'0063',13,4,9]
+assert read(model, 'mask') == 128
+assert read(model, 'bitResult') == 65
+assert '1025' in execute('var a=[];a.length=1025;').error
+assert '65' in execute('var record={'+fields+',extra:64};var keys=Object.keys(record);').error
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_exporter_preserves_local_session_wrapper_and_current_card():
+    from p800_runtime.tools.game_export import prepare_game
+    html = """<canvas id="screen"></canvas><script>
+var ctx = document.getElementById("screen").getContext("2d");
+function tbSessionProgram(){ tbSessionProperty(ctx,0,8); }
+tbSessionProgram();
+</script>"""
+    exported = prepare_game(html, "CHECK", [])
+    assert 'tbSessionProgram("CHECK.HTM")' in exported
+    assert 'function _jmrCardStartup()' in exported
+    assert '_jmrCardStartup();' in exported
+    assert prepare_game(exported, "CHECK", []) == exported

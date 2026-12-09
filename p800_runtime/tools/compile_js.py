@@ -273,7 +273,9 @@ def lower_game_logic(html, *, chrome_float32=False, trace_unbound_reads=False):
 
     def lower(match):
         attrs = _script_attributes(match)
-        if not _versioned_logic(attrs) or (attrs.get("data-host") or "").lower() == "chrome":
+        if (attrs.get("data-host") or "").lower() == "chrome" or "src" in attrs:
+            return match[0]
+        if not _versioned_logic(attrs) and not DIRECTIVE.match(match[2]):
             return match[0]
         body = match[2]
         if not DIRECTIVE.match(body):
@@ -348,6 +350,16 @@ def compile_html_text(html: str, *, sound: bool = True, source_path=None, artx=N
     # boundaries; a bare "\n" join glued DONKEY's `rAF(update)` to the next
     # script's `(function(){...})()` as a call chain (ASI hazard).
     src = ";\n".join(bodies)
+    # The native preview has a browser global. The board needs an actual
+    # record when a client publishes live state on window, before its first use.
+    if re.search(r"\bwindow\s*\.\s*state\s*=(?!=)", src):
+        from functional_model.compiler import _tokenize
+        words = [t[1] for t in _tokenize(src)]
+        if (any(words[i:i+4] == ["window", ".", "state", "="] for i in range(len(words)-3))
+                and not any(words[i:i+2] in (["var", "window"], ["let", "window"],
+                                              ["const", "window"], ["window", "="])
+                            for i in range(len(words)-1))):
+            src = "var window={};" + src
     has_uri = "data:image/" in src
     has_handle = "jmr:spr:" in src
     if has_handle and not has_uri:

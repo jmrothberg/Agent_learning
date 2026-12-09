@@ -166,6 +166,17 @@ function _ku_rgbByte(v){return Math.max(0,Math.min(255,Math.round(v)));}
 function _ku_rgb(r,g,b){
     return {rgba:4278190080+_ku_rgbByte(r)*65536+_ku_rgbByte(g)*256+_ku_rgbByte(b)};
 }
+function _ku_hslChannel(h, s, l, offset){
+    var k=(offset+h/30)%12;
+    return _ku_rgbByte(255*(l-s*Math.min(l,1-l)*Math.max(-1,Math.min(k-3,Math.min(9-k,1)))));
+}
+function _ku_hsl(h,s,l,a){
+    h=((h%360)+360)%360;
+    s=Math.max(0,Math.min(1,s/100));
+    l=Math.max(0,Math.min(1,l/100));
+    return {rgba:_ku_rgbByte(a*255)*16777216+_ku_hslChannel(h,s,l,0)*65536+
+        _ku_hslChannel(h,s,l,8)*256+_ku_hslChannel(h,s,l,4)};
+}
 function _ku_solidColor(style){
     return style && typeof style==="object" && style.rgba!==undefined ? style.rgba : _ku_rgba(style);
 }

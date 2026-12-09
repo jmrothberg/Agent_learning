@@ -1259,6 +1259,8 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                      "first_input": certification.get("first_input"),
                      "model_native_names": certification.get("model_native_names"),
                      "program_sha256": certification.get("program_sha256"),
+                     "verifier_sha256": certification.get("verifier_sha256"),
+                     "model_warning": certification.get("model_warning"),
                      "diagnostic": certification.get("diagnostic")})
         published = False
         target = board_error.preview if board_error else preview_path(source)
@@ -1358,7 +1360,7 @@ The resident KU5P Toolbox already handles input registration and frame schedulin
 Draw with one named 2D context. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Define logic helpers as named top-level functions in the first script, marked data-ku5p-logic and starting with the quoted use ku5p 1 directive. Enumerate records with Object.keys or Object.entries there. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
+Use ordinary script for startup, drawing, input and exposing live window.state. Versioned logic cannot access window. Use a versioned logic script for managed collections. Ordinary records support Object.keys and Object.entries. Keep text, lists and records in their own script. Pass only numbers and booleans between logic and drawing.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 
@@ -1824,6 +1826,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             kind = event["kind"]
             if kind == "p800_board_check":
                 review["board"] = event["model_status"]
+                for field in ("program_sha256", "verifier_sha256", "model_warning"):
+                    if event.get(field):
+                        review[field] = event[field]
                 if event.get("diagnostic"):
                     review["board_diagnostic"] = event["diagnostic"]
                 if event.get("first_input") is not None:

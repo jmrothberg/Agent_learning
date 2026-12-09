@@ -148,6 +148,7 @@ def stage_storage_package(case, destination, report):
 def held_revision(root, folder_name, goal, stem):
     """Find a saved revision for a new check of its unchanged brief."""
     batches = [root, *sorted(root.glob("batch-*"), reverse=True)]
+    candidates = []
     for batch in batches:
         case = batch / folder_name
         log = case / "events.jsonl"
@@ -159,7 +160,7 @@ def held_revision(root, folder_name, goal, stem):
         events = read_case_events(log)
         if not events or events[-1]["kind"] not in {"done", "error", "exception", "storage_package"}:
             continue
-        plans, candidates = [], []
+        plans = []
         snapshots = 0
         for event in events:
             kind = event["kind"]
@@ -172,23 +173,23 @@ def held_revision(root, folder_name, goal, stem):
                 review = report.get("p800_review", {})
                 board_score = {"passed": 2, "inconclusive": 1}.get(review.get("board"), 0)
                 playable = not report.get("errors") and (review.get("board_diagnostic") or (report.get("ok") and board_score))
-                if (playable and review.get("browser_ready")
-                        and not any(note.startswith("Visual check:") for note in report.get("soft_warnings", []))):
+                if playable and review.get("browser_ready"):
                     frames = [Path(frame["path"]) for frame in review.get("frames", [])[-2:]]
                     try:
                         blank = len(frames) == 2 and all(frame.is_file() and p800.blank_playfield(frame.read_bytes())
                                                          for frame in frames)
                     except OSError:
-                        continue
-                    if blank:
-                        continue
+                        blank = False
+                    visual_note = any(str(note).startswith("Visual check:") for note in report.get("soft_warnings", []))
                     paths = list(case.glob(f"snapshots/*/iter_{snapshots:02d}.html"))
                     if len(paths) == 1:
-                        candidates.append((board_score, review.get("inputs_passed", 0),
-                                           snapshots, paths[0], plans[-1]))
-        if candidates:
-            _, _, _, source, plan = max(candidates, key=lambda row: row[:3])
-            return source, case / (stem + ".html"), plan
+                        # A later timeout cannot erase evidence from another saved revision.
+                        # Art observations break ties among runnable candidates.
+                        rank = (p800_run_status(report) == "passed", board_score, not blank, not visual_note,
+                                review.get("inputs_passed", 0), snapshots)
+                        candidates.append((rank, paths[0], case / (stem + ".html"), plans[-1]))
+    if candidates:
+        return max(candidates, key=lambda row: row[0])[1:]
     return None
 
 

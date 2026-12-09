@@ -91,7 +91,8 @@ def split_lookup_tables(source):
 def lower_game_source(source):
     """Preserve ordinary scopes and callbacks, including indices reached through aliases."""
     from .game_layout import layout
-    source = layout(split_lookup_tables(source))
+    from .ordinary_calls import lower_record_calls
+    source = layout(split_lookup_tables(lower_record_calls(source)))
     packed = CONSTRUCTOR.search(source)
     audio = re.search(r"\bnew\s+Audio\b", source)
     formatting = ".toFixed" in source or ".toLocaleString" in source
