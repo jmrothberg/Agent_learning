@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from functional_model.jsb_format import ProgramImage, build_artx
 from functional_model.compiler import CompileError, _tokenize
 from hardware_model.js_vm import JsHwVm, _NATIVE_NAME_BY_ID
-from tools.check_port import check
+from tools.check_port import NATIVE_ENUMERATION_ERROR, check
 from tools.make_sd_image import audio_files_in_html
 from functional_model.canvas_source import extended_canvas
 from functional_model.jsb_format import read_artx
@@ -40,6 +40,30 @@ class CanvasSize(HTMLParser):
         if tag == "canvas":
             values = dict(attrs)
             self.sizes += ((values.get("width"), values.get("height")),)
+
+
+def enumeration_diagnostic(html, method, *, failed_line=None):
+    """Locate ordinary-script calls after the compiler has rejected enumeration."""
+    lines = []
+    for block in game_script_blocks(html, ordinary_only=True):
+        try:
+            tokens = _tokenize(block[2])
+        except CompileError:
+            continue
+        offset = html.count("\n", 0, block.start(2))
+        words = [token[1] for token in tokens]
+        for i, (_, word, line) in enumerate(tokens):
+            if (word == "Object" and (i == 0 or words[i - 1] != ".")
+                    and words[i+1:i+4] == [".", method, "("]):
+                lines.append(offset + line)
+    if not lines or (failed_line is not None and failed_line not in lines):
+        return ""
+    distinct = sorted(set(lines))
+    locations = ", ".join(map(str, distinct))
+    unit = "line" if len(distinct) == 1 else "lines"
+    return (f"Ordinary script calls Object.{method} at HTML {unit} {locations}. "
+            'Keep the record and its enumeration in a script with data-ku5p-logic on the opening tag '
+            'and "use ku5p 1" as its first statement.')
 
 
 def session_setup_diagnostics(tokens, words, expected_card):
@@ -204,6 +228,13 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
     for line, message in browser_api_diagnostics(tokens):
         report(line, message)
     if diagnostics:
+        # An earlier art or API error can hide a second failure from the resident linker.
+        if any(a == "function" and b.startswith("tb") for a, b in zip(words, words[1:])):
+            from tools.toolbox_linker import compiler_with_library, resident_function_conflicts
+            conflicts = resident_function_conflicts(code, compiler_with_library())
+            if conflicts:
+                diagnostics.append("Application redefines resident Toolbox functions: " + ", ".join(sorted(conflicts))
+                                   + ". Use the resident functions directly.")
         raise ValueError("\n".join(diagnostics))
 
 
@@ -560,6 +591,9 @@ def main():
             feature = message.split()[2]
             if feature == ".shift()":
                 message = "Array shift is available in the versioned game logic script."
+            elif feature == ".entries()":
+                message = (enumeration_diagnostic(args.source.read_text(), "entries", failed_line=exc.line)
+                           or "This entries() call is unavailable in the ordinary script.")
             else:
                 message = f"{feature} is unavailable here. Use the P800 guide's supported operations."
             if "Image is a live object" in exc.message:
@@ -567,7 +601,12 @@ def main():
         print(f"KU5P HTML line {exc.line}: {message}{newline}{details}", file=sys.stderr)
         return 1
     except (Exception, SystemExit) as exc:
-        print(str(exc), file=sys.stderr)
+        message = str(exc)
+        if NATIVE_ENUMERATION_ERROR in message:
+            location = enumeration_diagnostic(args.source.read_text(), "keys")
+            if location:
+                message = message.replace(NATIVE_ENUMERATION_ERROR, location)
+        print(message, file=sys.stderr)
         return 1
     return 0
 

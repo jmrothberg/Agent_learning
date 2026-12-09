@@ -24,6 +24,10 @@ from functional_model.jsb_format import (
 from tools.compile_js import compile_html_text, encode_html_chunk
 
 
+NATIVE_ENUMERATION_ERROR = ('Place object enumeration in a versioned script beginning with "use ku5p 1" '
+                            'and use Object.keys() or Object.entries().')
+
+
 def check(path: Path, *, compiled=None) -> dict:
     report = {'file': str(path.resolve()), 'errors': [], 'warnings': []}
     raw = path.read_bytes()
@@ -63,7 +67,7 @@ def check(path: Path, *, compiled=None) -> dict:
             'compiled size or qualify a larger program-memory design before use.')
     for ins in chunk.code:
         if ins[0] == Op.CALL_NATIVE and chunk.names[ins[1]] == 'Object.keys':
-            report['errors'].append('Place object enumeration in a versioned script beginning with "use ku5p 1" and use Object.keys() or Object.entries().')
+            report['errors'].append(NATIVE_ENUMERATION_ERROR)
             break
     # STORE_VAR / LET_VAR / LOAD_VAR carry a 10-bit variable slot in the RTL
     # (jmr_js_vm_exec64.sv faults 5 above it), so every variable a program

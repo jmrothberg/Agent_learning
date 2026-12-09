@@ -195,6 +195,11 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 
 ## Traps — don’t repeat these
 
+**P800 card artwork and controls**
+
+- A KU5P model pass can coexist with missing artwork in Chrome. The December 9 Ridge Racer replay showed a moving road and a car shadow. The game converted every packed sprite address to a nonexistent PNG filename. Look for `p800_missing_art` and inspect the player at normal size during movement. A successful image load alone does not establish that the sprite appears.
+- A P800 plan can group several observations under one action. Keep the original pointer positions, waits and outcome checks together. In Tower Defense Openfield the planner supplied nine groups with 27 conditions. Replacing the plan discarded the original upgrade and sell locations.
+
 **Animation / sprites**
 
 - **Consistency is the hard constraint.** Same character across frames; img2img cannot change pose

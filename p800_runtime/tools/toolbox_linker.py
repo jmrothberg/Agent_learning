@@ -66,13 +66,16 @@ def compiler_with_library():
         c.code.append((Op.JUMP,WORDS));c.op_lines.append(0)
     return c
 
-def compile_linked(source):
-    c=compiler_with_library()
-    source=prepare_software_source(source, proof_compiler=c)
+def resident_function_conflicts(source, c):
     protected=set(c._hoisted_fn_names) | {name for name in c.names if name.startswith("_tb")}
     protected|={c.names[ins[1]] for ins in c.code if ins[0]==Op.CALL_NATIVE}
     probe=Compiler(source);probe._prescan_function_names()
-    if conflicts := protected & probe._hoisted_fn_names:
+    return protected & probe._hoisted_fn_names
+
+def compile_linked(source):
+    c=compiler_with_library()
+    source=prepare_software_source(source, proof_compiler=c)
+    if conflicts := resident_function_conflicts(source, c):
         raise ValueError('Application redefines resident Toolbox functions: ' + ', '.join(sorted(conflicts)))
     c.tokens=_isolate_iife_modules(_tokenize(source));c.i=0;c.optimize=True
     c._require_concat_helper=True

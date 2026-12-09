@@ -749,6 +749,29 @@ var AC = window.AudioContext || window.webkitAudioContext;
     assert result.stderr.count("is a browser API") == 1 and "Worker" not in result.stderr
 
 
+@pytest.mark.parametrize("retry_with_handle", [False, True])
+def test_card_preview_reports_image_paths_only_when_no_packed_image_loads(tmp_path, retry_with_handle):
+    from p800 import validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    loader = 'var address="jmr:spr:0";var image=new Image();image.src="spr_"+0+".png";'
+    if retry_with_handle:
+        loader += "image.src=address;"
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("var state =", loader + "\nvar state =", 1))
+    sheet = tmp_path / "PADDLE-0.png"
+    Image.new("RGBA", (2, 2), "red").save(sheet)
+    events = []
+    warnings = asyncio.run(validate(source, "PADDLE", [{"name": "move", "expr": "p800.moveRight"}],
+                                    root, [sheet.name], observe=events.append))
+    expected = [] if retry_with_handle else [
+        "The game requested spr_0.png, but none of its image requests loaded from the packed artwork."
+    ]
+    assert warnings == expected
+    assert [e["observation"] for e in events if e["kind"] == "p800_missing_art"] == expected
+
+
 @pytest.mark.parametrize("versioned", [False, True])
 def test_standard_p800_exports_float32_and_sprite_metadata(tmp_path, versioned):
     from p800 import P800_BUILD_RULES, validate
@@ -1607,7 +1630,7 @@ else:
 def test_resident_session_diagnostics_distinguish_about_and_input_faults():
     import subprocess
 
-    source = """from tools.p800_preview import check_browser_services, resident_session_fault
+    source = """from tools.p800_preview import check_browser_services, enumeration_diagnostic, resident_session_fault
 from tools.toolbox_linker import WORDS, compile_linked
 
 chunk = compile_linked('var ready = true;')
@@ -1660,6 +1683,30 @@ for draw in ["ctx.drawImage('jmr:spr:2', 0, 0);",
 check_browser_services(canvas + "var sky = 'jmr:spr:2'; sky = load(sky); ctx.drawImage(sky, 0, 0);")
 check_browser_services(canvas + "var sky = 'jmr:spr:2'; function paint(sky){ ctx.drawImage(sky, 0, 0); }")
 check_browser_services(canvas + "var sky = new Image(); sky.src = 'jmr:spr:2'; ctx.drawImage(sky, 0, 0);")
+scripts = '\\n'.join([
+    '<script data-ku5p-logic>Object.entries(a)</script>',
+    '<script type="data-ku5p-logic">Object.entries(b)</script>',
+    '<script data-host="chrome">Object.entries(c)</script>',
+    '<script type="application/json">"Object.entries(d)"</script>',
+    '<script>var a="Object.entries(e)"; other.Object.entries(f);</script>',
+    '<script>Object.entries(g); Object.entries(h);</script>',
+    '<script>Object.keys(i);</script>',
+])
+assert 'HTML line 6.' in enumeration_diagnostic(scripts, 'entries', failed_line=6)
+assert enumeration_diagnostic(scripts, 'entries', failed_line=1) == ''
+assert 'HTML line 7.' in enumeration_diagnostic(scripts, 'keys')
+for code, conflict in [
+    ('function tbSessionFrame(fn){}', True),
+    ('function custom(){function tbSessionFrame(fn){} }', False),
+    ('var old = function tbSessionFrame(fn){};', False),
+]:
+    try:
+        check_browser_services(code + ' window.AudioContext;', artwork_errors=['Missing artwork'])
+    except ValueError as error:
+        assert 'Missing artwork' in str(error) and 'browser API' in str(error)
+        assert ('redefines resident Toolbox functions: tbSessionFrame' in str(error)) == conflict
+    else:
+        raise AssertionError('A known artwork error should still reject the program.')
 try:
     check_browser_services('var p = new Promise(done); img.src = sheet.toDataURL("image/png");')
 except ValueError as error:
@@ -2097,6 +2144,25 @@ def test_mixed_replay_steps_keep_the_original_click_and_simultaneous_keys():
     assert parse([{**chord, "frames": 14}, [None, 46]])["controls"] == [chord, 14, None, 46]
     invalid = parse([[None, 12], {"click": [800, 566]}, ["R", 2]])
     assert invalid["input_error"] and not player_action(invalid)
+
+
+def test_grouped_p800_checks_share_one_input_and_require_every_outcome():
+    import json
+    from p800 import player_action
+
+    def parse(checks):
+        group = {"name": "select", "controls": [{"type": "click", "x": 720, "y": 100}, 2],
+                 "checks": checks}
+        return plan_probes(GameAgent, "<probes>" + json.dumps([group]) + "</probes>", fresh=True)[0]
+
+    selection = {"name": "selected", "expr": "game.selected === 1"}
+    probe = parse([selection, {"name": "paid", "expr": "game.started ? game.paid : true"}])
+    assert probe["controls"] == [{"click": [720, 100]}, 2]
+    assert "state.selected === 1" in probe["expr"] and "state.paid" in probe["expr"]
+    assert "The replay did not reach the condition" in probe["expr"]
+    for bad in ({"expr": "true"}, {"expr": "state.paid", "key": "R"}, {"name": "missing"}):
+        rejected = parse([selection, bad])
+        assert rejected["input_error"] and not player_action(rejected)
 
 
 def test_p800_preserves_the_keys_and_waits_in_recorded_tap_and_pointer_formats():

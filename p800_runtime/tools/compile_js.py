@@ -249,11 +249,17 @@ def _script_attributes(block):
     return script.attrs
 
 
-def game_script_blocks(html):
+def _versioned_logic(attrs):
+    return "data-ku5p-logic" in attrs or (attrs.get("type") or "").lower() == "data-ku5p-logic"
+
+
+def game_script_blocks(html, *, ordinary_only=False):
     """Yield code for the resident game, excluding HTML data and Chrome-only scripts."""
     for block in _SCRIPT_BLOCK.finditer(html):
         attrs = _script_attributes(block)
         if (attrs.get("data-host") or "").lower() == "chrome":
+            continue
+        if ordinary_only and _versioned_logic(attrs):
             continue
         kind = (attrs.get("type") or "").split(";", 1)[0].strip().lower()
         if kind not in ("application/json", "application/ld+json", "text/plain"):
@@ -267,8 +273,7 @@ def lower_game_logic(html, *, chrome_float32=False):
 
     def lower(match):
         attrs = _script_attributes(match)
-        versioned = "data-ku5p-logic" in attrs or (attrs.get("type") or "").lower() == "data-ku5p-logic"
-        if not versioned or (attrs.get("data-host") or "").lower() == "chrome":
+        if not _versioned_logic(attrs) or (attrs.get("data-host") or "").lower() == "chrome":
             return match[0]
         body = match[2]
         if not DIRECTIVE.match(body):

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import unescape
 from typing import Any
 
 from agent_helpers import _PROBES_RE, _strip_thinking
@@ -31,6 +32,46 @@ from agent_helpers import _PROBES_RE, _strip_thinking
 
 P800_POINTER_ACTIONS = ("click", "tap", "drag")
 P800_INVALID_SAMPLE = "The planned starting sample must be a non-empty string."
+
+
+def require_observed_branch(expression):
+    """A conditional assertion supplies evidence only when its guarded check runs."""
+    import esprima
+
+    if not re.search(r":\s*true\s*\)*\s*$", expression):
+        return expression
+    try:
+        result = esprima.parseScript(f"({expression})", {"range": True}).body[0].expression
+    except (esprima.Error, RecursionError):
+        return expression
+    if (result.type != "ConditionalExpression" or result.alternate.type != "Literal"
+            or result.alternate.value is not True or result.consequent.type == "Literal"):
+        return expression
+    start, end = result.alternate.range
+    # Only replace the unconditional success arm. Chrome evaluates the original
+    # condition once at the original observation time, including after input.
+    unavailable = '(() => { throw new Error("The replay did not reach the condition for this check."); })()'
+    return expression[:start - 1] + unavailable + expression[end - 1:]
+
+
+def grouped_p800_probe(item):
+    """Keep one control sequence for all outcomes observed at its end."""
+    checks = item["checks"]
+    if isinstance(checks, list) and checks:
+        terms = []
+        for check in checks:
+            if not isinstance(check, dict) or check.keys() - {"name", "expr"}:
+                break
+            expr = check.get("expr")
+            if not isinstance(expr, str) or not (expr := unescape(expr.strip()).removesuffix(";").strip()):
+                break
+            if re.fullmatch(r"\(*\s*(?:true|false)\s*\)*", expr):
+                break
+            terms.append(f"(({require_observed_branch(expr)}\n) === true)")
+        else:
+            return {**item, "expr": " && ".join(terms)}
+    return {**item, "expr": "undefined", "input_error": "Each grouped check needs a gameplay condition. "
+            "Put the shared controls on the group."}
 
 
 class ProbeHandlingMixin:
@@ -619,6 +660,8 @@ class ProbeHandlingMixin:
         out: list[dict] = []
         if isinstance(obj, list):
             for i, item in enumerate(obj, 1):
+                if include_controls and isinstance(item, dict) and "checks" in item and "expr" not in item:
+                    item = grouped_p800_probe(item)
                 if isinstance(item, dict) and item.get("expr"):
                     out.append({
                         "name": str(item.get("name") or f"probe_{i}")[:60],
@@ -699,6 +742,9 @@ class ProbeHandlingMixin:
                                     normalized = [key_names.get(key.casefold(), key) for key in keys]
                                     if len(set(normalized)) == len(normalized):
                                         return {"keys": normalized}
+                            if step.keys() == {"type", "x", "y"} and step["type"] in ("click", "tap"):
+                                point = [step["x"], step["y"]]
+                                return {step["type"]: point} if screen_point(point) else None
                             for point_action in ("click", "tap"):
                                 if step.keys() == {point_action} and screen_point(point := point_list(step[point_action])):
                                     return {point_action: point}

@@ -14,7 +14,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
-from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS
+from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS, require_observed_branch
 from assets import (
     _safe_filename,
     generate_assets,
@@ -492,26 +492,6 @@ def probe_writes_game(expression):
     return False
 
 
-def require_observed_branch(expression):
-    """A conditional assertion supplies evidence only when its guarded check runs."""
-    import esprima
-
-    if not re.search(r":\s*true\s*\)*\s*$", expression):
-        return expression
-    try:
-        result = esprima.parseScript(f"({expression})", {"range": True}).body[0].expression
-    except (esprima.Error, RecursionError):
-        return expression
-    if (result.type != "ConditionalExpression" or result.alternate.type != "Literal"
-            or result.alternate.value is not True or result.consequent.type == "Literal"):
-        return expression
-    start, end = result.alternate.range
-    # Only replace the unconditional success arm. Chrome evaluates the original
-    # condition once at the original observation time, including after input.
-    unavailable = '(() => { throw new Error("The replay did not reach the condition for this check."); })()'
-    return expression[:start - 1] + unavailable + expression[end - 1:]
-
-
 async def check_probe(page, game, probe, evidence=None):
     from tools import _normalize_probe_expr, _probe_has_side_effects
 
@@ -937,6 +917,15 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_clipped_control", "observation": warning})
+            missing_png = await game.evaluate("""() => {
+                const ctx = document.querySelector('canvas').getContext('2d');
+                return ctx._packedImageLoaded ? null : ctx._missingPng;
+            }""")
+            if missing_png:
+                warning = f"The game requested {missing_png}, but none of its image requests loaded from the packed artwork."
+                warnings.append(warning)
+                if observe is not None:
+                    observe({"kind": "p800_missing_art", "observation": warning})
             sound_button = page.locator("#sound")
             await sound_button.click()
             await page.wait_for_function(
@@ -1659,7 +1648,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 review["exported"] = True
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
-            elif kind in ("p800_screen_static", "p800_clipped_control"):
+            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_missing_art"):
                 screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"

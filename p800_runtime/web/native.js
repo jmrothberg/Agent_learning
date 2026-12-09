@@ -872,6 +872,11 @@ class SprImage {
     const m = /^jmr:spr:(\d+)$/.exec(this._src), s = m && M.sprites[+m[1]];
     if (s) { this._s = s; this.width = this.naturalWidth = s.w; this.height = this.naturalHeight = s.h; this.complete = true; }
     const prog = M.prog;
+    if (prog && M.sprites.length) {
+      if (s) prog.ctx._packedImageLoaded = true;
+      else if (!prog.ctx._missingPng && /^[\w./-]{1,96}\.png$/i.test(this._src))
+        prog.ctx._missingPng = this._src;
+    }
     // The machine runs Image.onload after the current script.
     setTimeout(() => { const f = s ? this.onload : this.onerror; if (f && prog === M.prog) prog.call(f, [{ type: s ? 'load' : 'error' }]); }, 0);
   }
