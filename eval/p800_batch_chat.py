@@ -69,7 +69,7 @@ def batch_status(folder):
         elif last["kind"] == "done":
             report = next((event["data"] for event in reversed(events) if event["kind"] == "test"), None) or {}
             review = report.get("p800_review", {})
-            passed = (report.get("ok") and not report.get("soft_warnings")
+            passed = (not (last.get("data") or {}).get("held") and report.get("ok") and not report.get("soft_warnings")
                       and review.get("board") == "passed" and review.get("exported"))
             (ready if passed else held).append(name)
         elif name not in reviews:

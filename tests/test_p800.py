@@ -1235,6 +1235,49 @@ def test_reports_follow_a_withdrawn_storage_package(tmp_path):
     assert "0 ready for storage" in batch_status(tmp_path)
 
 
+@pytest.mark.parametrize("storage_ready", [True, False])
+def test_final_player_feedback_holds_the_batch_without_an_extra_build(tmp_path, monkeypatch, storage_ready):
+    from eval import p800_catalog as catalog
+    from eval.p800_batch_chat import batch_status
+
+    report = {"iteration": 2, "ok": True, "soft_warnings": [],
+              "p800_review": {"board": "passed", "browser_ready": True, "exported": True}}
+
+    class ReviewedGame:
+        _last_test_report = report
+
+        def __init__(self, **kwargs):
+            pass
+
+        def set_step_mode(self, enabled):
+            assert enabled
+
+        def set_token_callback(self, *args):
+            pass
+
+        async def run_with_restarts(self, goal):
+            yield SimpleNamespace(kind="test", text="Checked", data=report)
+            yield SimpleNamespace(kind="await_user", text="Review", data={})
+            pytest.fail("The final player note triggered another build")
+
+    monkeypatch.setattr(catalog, "GameAgent", ReviewedGame)
+    monkeypatch.setattr(catalog, "make_backend", lambda info: None)
+    row, = catalog.select_games([62])
+    case = tmp_path / f"{row['n']:02d}-{row['name']}"
+    case.mkdir()
+    games = tmp_path / "public"
+    games.mkdir()
+    note = "The instructions cover the playfield."
+    (case / "reply.txt").write_text(note)
+    asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, tmp_path, False, games, False, storage_ready, 2))
+    events = catalog.read_case_events(case / "events.jsonl")
+    assert [e["text"] for e in events if e["kind"] == "player_feedback"] == [note]
+    assert next(e for e in events if e["kind"] == "done")["data"]["held"]
+    assert "Held by harness 1" in catalog.write_report(tmp_path).read_text()
+    assert "0 ready for storage, 1 held" in batch_status(tmp_path)
+    assert not list(games.rglob("*.HTML"))
+
+
 def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
     import json
     from eval.p800_catalog import held_revision

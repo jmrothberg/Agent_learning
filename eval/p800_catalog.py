@@ -74,7 +74,7 @@ def write_report(folder, requested=(), *, progress=False):
         elif storage is not None:
             status = "Held by harness"
         elif last["kind"] == "done":
-            if report.get("p800_review", {}).get("board_diagnostic"):
+            if (last.get("data") or {}).get("held") or report.get("p800_review", {}).get("board_diagnostic"):
                 status = "Held by harness"
             else:
                 status = "Completed with warnings" if report.get("soft_warnings") else "Completed cleanly"
@@ -263,6 +263,12 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                         await active.acquire()
                     if feedback:
                         record("player_feedback", feedback)
+                        if max_iters is not None and report["iteration"] >= max_iters:
+                            message = "Held after player feedback on the final requested build."
+                            record("done", message, {"held": True})
+                            if storage_ready:
+                                record("storage_package", message, {"ready": False})
+                            return
                         agent.add_user_feedback(feedback)
                     else:
                         agent.signal_step_continue()
