@@ -1244,11 +1244,12 @@ class ZImageTurboGenerator:
                 **_pretrained_local_kwargs(self.model_path),
             )
             self._pipeline.to(device)
-            self._device = device
             self._cuda_device_index = (
                 int(torch.cuda.current_device())
                 if device == "cuda" else None
             )
+            # Batch worker threads may have a different default CUDA device.
+            self._device = f"cuda:{self._cuda_device_index}" if device == "cuda" else device
             return True
         except Exception as e:
             import traceback as _tb

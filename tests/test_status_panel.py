@@ -29,8 +29,8 @@ import gpu_status  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def clear_ollama_slot_env(monkeypatch):
-    for key in ("OLLAMA_HOST2", "OLLAMA_HOST3"):
+def clear_local_gpu_env(monkeypatch):
+    for key in ("OLLAMA_HOST2", "OLLAMA_HOST3", "AGENT_MANAGE_ADA_QWEN4", "DIFFUSER_CUDA_DEVICE"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -614,3 +614,12 @@ def test_read_mlx_context_length_ignores_non_positive(tmp_path: Path) -> None:
     assert _read_mlx_context_length(str(tmp_path / "m")) is None
     _write_config(tmp_path / "m2", {"max_seq_len": -1})
     assert _read_mlx_context_length(str(tmp_path / "m2")) is None
+
+
+def test_ada_sprite_gpu(monkeypatch):
+    monkeypatch.setattr(gpu_status.sys, "platform", "linux")
+    monkeypatch.setenv("AGENT_MANAGE_ADA_QWEN4", "1")
+    monkeypatch.delenv("DIFFUSER_CUDA_DEVICE", raising=False)
+    assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 2
+    monkeypatch.setenv("DIFFUSER_CUDA_DEVICE", "3")
+    assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 3

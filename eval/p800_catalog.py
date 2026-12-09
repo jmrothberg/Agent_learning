@@ -219,12 +219,22 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
         with (folder / "events.jsonl").open("a", buffering=1) as events:
             def record(kind, text, data=None):
                 events.write(json.dumps(dict(kind=kind, text=text, data=data), default=str) + "\n")
+            # Report transitions only. Never log reasoning or individual tokens.
+            stream_state = None
+            def activity(state):
+                nonlocal stream_state
+                if state != stream_state:
+                    stream_state = state
+                    record("batch_stream", state)
+            agent.set_token_callback(lambda _: activity("Writing"), lambda _: activity("Thinking"))
             try:
                 if resume and resume[0]:
                     record("info", "Rechecking the saved revision.", {"seed": str(resume[0])})
                 elif resume:
                     record("info", "Reusing the model’s saved controls and art request.")
                 async for event in agent.run_with_restarts(goal):
+                    if event.kind in ("phase", "activity"):
+                        stream_state = None
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
                     if storage_ready and event.kind == "done":

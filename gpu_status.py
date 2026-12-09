@@ -754,7 +754,8 @@ def pick_diffuser_cuda_index(
 ) -> int | None:
     """Pick a CUDA device for Z-Image / Stable-Audio.
 
-    On the 4×48 GB workstation, **prefer GPU 0** so GPUs 1–3 stay for the
+    Managed Ada Qwen4 uses GPUs 0–1 and reserves GPU 2 for diffusion.
+    On other 4×48 GB workstations, prefer GPU 0 so GPUs 1–3 stay for the
     three Ollama slots. ``DIFFUSER_CUDA_DEVICE=N`` overrides. When
     ``reuse_cuda_index`` is set (e.g. image pipeline already on GPU 0),
     reuse that card if it still has room.
@@ -762,6 +763,8 @@ def pick_diffuser_cuda_index(
     raw = (os.environ.get("DIFFUSER_CUDA_DEVICE") or "").strip()
     if raw.isdigit():
         return int(raw)
+    if sys.platform.startswith("linux") and os.getenv("AGENT_MANAGE_ADA_QWEN4") == "1":
+        return 2
 
     snap = snapshot if snapshot is not None else snapshot_gpus()
     if snap is None or not snap.gpus:

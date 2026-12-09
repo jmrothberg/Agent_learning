@@ -49,6 +49,7 @@ def batch_status(folder):
     ready = []
     held = []
     errors = []
+    active = []
     for log in sorted(folder.glob("*/events.jsonl")):
         events = read_case_events(log)
         if not events:
@@ -65,6 +66,12 @@ def batch_status(folder):
             passed = (report.get("ok") and not report.get("soft_warnings")
                       and review.get("board") == "passed" and review.get("exported"))
             (ready if passed else held).append(name)
+        elif name not in reviews:
+            stage = next((e for e in reversed(events) if e["kind"] in ("activity", "phase")
+                          and e.get("text") != "idle"), last)
+            label = (stage.get("data") or {}).get("label") or stage.get("text") or stage["kind"]
+            progress = f" · {last['text']}" if last["kind"] == "batch_stream" else ""
+            active.append(f"{name} · {label[:100]}{progress}")
     status = "Finished" if (folder / "harness-review.md").is_file() else "Running"
     log = folder / "runner.log"
     if status == "Running" and log.is_file():
@@ -72,6 +79,8 @@ def batch_status(folder):
         if any(line.startswith("Traceback (most recent call last)") for line in lines):
             status = "Runner reported an error. See " + str(log)
     lines = [f"{status}. {len(ready)} ready for storage, {len(held)} held, {len(errors)} failed."]
+    if status == "Running":
+        lines.extend(active)
     manifest = folder / "originals.json"
     if manifest.is_file():
         lines.append(original_list(json.loads(manifest.read_text())))

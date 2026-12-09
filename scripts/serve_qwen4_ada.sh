@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two independently batched replicas behind vLLM’s local request scheduler.
+# One continuously batched replica on GPUs 0 and 1. Reserve GPU 2 for art.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 runtime="$root/.venv/qwen4-server"
@@ -17,12 +17,11 @@ export AGENT_QWEN4_PROFILE_HASH=${profile_hash%% *}
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 # PCIe peer access stalls during NCCL initialization on this workstation.
 export NCCL_P2P_DISABLE=1
-export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3}
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1}
 IFS=, read -ra gpu_ids <<< "$CUDA_VISIBLE_DEVICES"
 tp=2
-dp=2
-if (( ${#gpu_ids[@]} != tp * dp )); then
-    echo "Qwen4 Ada requires four visible GPUs" >&2
+if (( ${#gpu_ids[@]} != tp )); then
+    echo "Qwen4 Ada requires two visible GPUs" >&2
     exit 1
 fi
 # The FP8 n-gram table fits in GPU memory when the checkpoint is sharded.
@@ -33,7 +32,7 @@ export PATH="$runtime/bin:$CUDA_HOME/bin:$PATH"
 exec "$runtime/bin/vllm" serve "$model" \
     --host 127.0.0.1 --port "${QWEN4_PORT:-8014}" \
     --served-model-name Qwen4-35B-A3B-FP8 --trust-remote-code \
-    --disable-custom-all-reduce --data-parallel-size "$dp" --tensor-parallel-size "$tp" --max-num-seqs "${QWEN4_MAX_SEQS:-64}" --max-model-len 32768 \
+    --disable-custom-all-reduce --tensor-parallel-size "$tp" --max-num-seqs "${QWEN4_MAX_SEQS:-64}" --max-model-len 32768 \
     --max-num-batched-tokens 4096 --gpu-memory-utilization "${QWEN4_GPU_MEMORY:-0.94}" \
     --enable-prefix-caching --disable-flashinfer-autotune \
     --limit-mm-per-prompt '{"image":{"count":2,"width":1024,"height":1024},"video":0}' \

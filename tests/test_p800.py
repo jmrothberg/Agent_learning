@@ -2199,3 +2199,17 @@ def test_original_batch_prompts_and_feedback(tmp_path, monkeypatch):
     assert next(folder.glob("01-*/reply.txt")).read_text() == ""
     with pytest.raises(ValueError):
         batch.batch_command("new ice | | snow", games, "")
+
+
+def test_batch_status_reports_active_games(tmp_path):
+    from eval.p800_batch_chat import batch_status
+    case = tmp_path / "01-racer"
+    case.mkdir()
+    (case / "events.jsonl").write_text(
+        '{"kind":"activity","text":"streaming","data":{"label":"Controls and art"}}\n'
+        '{"kind":"batch_stream","text":"Writing"}\n'
+    )
+    assert "01-racer · Controls and art · Writing" in batch_status(tmp_path)
+    (case / "review.json").write_text("{}")
+    assert "Waiting for you: 01-racer" in batch_status(tmp_path)
+    assert "Writing" not in batch_status(tmp_path)

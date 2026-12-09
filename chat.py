@@ -5245,6 +5245,9 @@ class CodingBoxApp(App):
             self._log_error(_esc(str(error)))
             return
         self._p800_batch_folder = folder
+        self._batch_watch = folder
+        self._batch_last_status = message if arg.strip() == "status" else ""
+        self._batch_next_check = 0
         self._log_info(_esc(message))
 
     def _cmd_publish(self, arg: str) -> None:
@@ -8081,6 +8084,19 @@ class CodingBoxApp(App):
         """Periodic refresh of the status panel — only repaints when
         there's something time-sensitive to update (active stream,
         non-idle activity). Idle UI doesn't need re-renders."""
+        folder = getattr(self, "_batch_watch", None)
+        if folder and time.monotonic() >= self._batch_next_check:
+            from eval.p800_batch_chat import batch_status
+            self._batch_next_check = time.monotonic() + 5
+            try:
+                summary = batch_status(folder)
+            except (OSError, ValueError):
+                return
+            if summary != self._batch_last_status:
+                self._batch_last_status = summary
+                self._log_info(_esc(summary))
+            if not summary.startswith("Running."):
+                self._batch_watch = None
         if self._is_streaming or self._activity_label:
             try:
                 self._maybe_note_stream_alive()
