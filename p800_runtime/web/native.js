@@ -936,6 +936,10 @@ class Program {
     }
     const natives = { stgRead, stgWrite, toolbox, strByte, srcLen, srcByte, srcWrite, srcSetLen, sysDocument,
       fsList, fsRead, fsWrite, fsRemove, fsRename, sound, stringFromBytes, runtimeFault,
+      _ku_noteUnbound: (value, error, name, line) => {
+        (self.unboundReads ??= new WeakMap()).set(error, {name, line});
+        return value;
+      },
       sysRun: (off, how) => sysRun(self, off, how),
       joy: () => M.keyBits, getJoy: () => M.keyBits, joyX: () => 128, joyY: () => 128, joyButtons: () => 0,
       cdone: (s, n) => cdone(self, s, n), artWrite2: () => undefined,
@@ -1042,7 +1046,14 @@ function fault(prog, e) {
     .map(line => /^\s*at ([\w.$]+) /.exec(line)?.[1])
     .filter(name => name && !name.startsWith("_tb")).slice(0, 2);
   const where = calls.length ? " in " + calls.join(" called by ") : "";
-  status(`${prog.name} stopped${where}: ${e && e.message ? e.message : e}`, true);
+  let detail = e && e.message ? e.message : e;
+  const win = prog.frame?.contentWindow;
+  if (m?.[1] === '3' && win?._ku_pending === true) {
+    const error = win._ku_error, read = prog.unboundReads?.get(error);
+    if (read) detail += `. Versioned script line ${read.line} read "${read.name}" without a binding.`;
+    else if (['ReferenceError', 'TypeError', 'RangeError'].includes(error?.name)) detail += ` (${error.name})`;
+  }
+  status(`${prog.name} stopped${where}: ${detail}`, true);
   const finder = M.role === 9;
   if (finder && M.finderRetry) return;
   M.finderRetry = finder;

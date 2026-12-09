@@ -635,6 +635,10 @@ class ProbeHandlingMixin:
         """
         reply = _strip_thinking(reply)
         m = _PROBES_RE.search(reply)
+        if not m and include_controls:
+            # A model can finish the JSON array and stop before the closing tag.
+            # The same parser below still requires one complete JSON document.
+            m = _PROBES_RE.search(reply + "</probes>")
         if not m:
             return []
         body = m.group(1).strip()
@@ -805,10 +809,10 @@ class ProbeHandlingMixin:
                                     steps.extend(step)
                                 elif action := compound_step(step):
                                     steps.extend((action, 1))
-                                elif step.keys() == {"type", "x", "y", "frames"} and step["type"] in ("click", "tap"):
-                                    steps.extend(({step["type"]: [step["x"], step["y"]]}, step["frames"]))
-                                elif step.keys() == {"keys", "frames"}:
-                                    steps.extend(({"keys": step["keys"]}, step["frames"]))
+                                elif "frames" in step and (action := compound_step(
+                                    {k: v for k, v in step.items() if k != "frames"}
+                                )):
+                                    steps.extend((action, step["frames"]))
                                 elif step.keys() == {"wait_frames"}:
                                     steps.extend((None, step["wait_frames"]))
                                 elif step.keys() == {"key", "frames"}:

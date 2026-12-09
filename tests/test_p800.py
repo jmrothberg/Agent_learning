@@ -1790,6 +1790,20 @@ assert lower_source('"use ku5p 1"' + numeric) == numeric
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_unbound_source_locations_are_only_emitted_for_the_diagnostic_player():
+    import subprocess
+
+    source = r'''from tools.compile_js import lower_game_logic
+html = '<script data-ku5p-logic>\n"use ku5p 1";\nvar value = missingName;\n</script>'
+for options in ({}, {"chrome_float32": True}):
+    emitted = lower_game_logic(html, **options)
+    assert '_ku_fail("ReferenceError")' in emitted and '_ku_noteUnbound' not in emitted
+preview = lower_game_logic(html, chrome_float32=True, trace_unbound_reads=True)
+assert '_ku_noteUnbound(_ku_fail("ReferenceError"),_ku_error,"missingName",3)' in preview
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
 def test_short_p800_scripts_stably_sort_copied_records():
     import subprocess
 
@@ -2166,11 +2180,21 @@ def test_mixed_replay_steps_keep_the_original_click_and_simultaneous_keys():
     chord = {"keys": ["ArrowRight", "Space"]}
     assert parse([click, [None, 12]])["controls"] == [click, 1, None, 12]
     assert parse([{**chord, "frames": 14}, [None, 46]])["controls"] == [chord, 14, None, 46]
+    assert parse([{**click, "frames": 3}, {"key": None, "frames": 45}])["controls"] == [click, 3, None, 45]
+    assert parse([{"click": [900, 600], "frames": 3}])["input_error"]
     assert parse([{"controls": ["Space", 120]}, {"controls": ["KeyR", 2]}, {"wait_frames": 30}])["controls"] == [
         "Space", 120, "KeyR", 2, None, 30]
     assert parse([{"controls": ["R", 2], "other": 1}])["input_error"]
     invalid = parse([[None, 12], {"click": [800, 566]}, ["R", 2]])
     assert invalid["input_error"] and not player_action(invalid)
+
+
+def test_complete_p800_replay_array_can_end_at_the_last_bracket():
+    reply = '<probes>[{"name":"turn","expr":"state.turned","controls":["ArrowLeft",3]}]'
+    assert plan_probes(GameAgent, reply) == plan_probes(GameAgent, reply + "</probes>")
+    assert plan_probes(GameAgent, reply)[0]["controls"] == ["ArrowLeft", 3]
+    assert not plan_probes(GameAgent, reply[:-1])
+    assert not plan_probes(GameAgent, reply + " trailing text")
 
 
 def test_grouped_p800_checks_share_one_input_and_require_every_outcome():

@@ -266,7 +266,7 @@ def game_script_blocks(html, *, ordinary_only=False):
             yield block
 
 
-def lower_game_logic(html, *, chrome_float32=False):
+def lower_game_logic(html, *, chrome_float32=False, trace_unbound_reads=False):
     """Prepare an explicitly marked versioned module in a mixed Canvas game."""
     from functional_model.compiler import CompileError
     from functional_model.modern_source import DIRECTIVE, lower_source
@@ -279,7 +279,7 @@ def lower_game_logic(html, *, chrome_float32=False):
         if not DIRECTIVE.match(body):
             raise ValueError('Start data-ku5p-logic with "use ku5p 1";')
         try:
-            lowered = lower_source(body, chrome_float32=chrome_float32)
+            lowered = lower_source(body, chrome_float32=chrome_float32, trace_unbound_reads=trace_unbound_reads)
         except CompileError as error:
             line = html.count("\n", 0, match.start(2)) + error.line if error.line else 0
             raise CompileError(error.message, line) from error

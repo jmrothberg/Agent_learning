@@ -34,8 +34,9 @@ def reachable_helpers(application, declarations):
 
 
 class Lowerer:
-    def __init__(self, *, chrome_float32=False):
+    def __init__(self, *, chrome_float32=False, trace_unbound_reads=False):
         self.chrome_float32 = chrome_float32
+        self.trace_unbound_reads = trace_unbound_reads
         self.serial = 0
         self.scopes = [{}]
         self.locals = set()
@@ -220,6 +221,10 @@ class Lowerer:
         if t == "Identifier":
             name, kind = self.binding(n.name)
             if kind == "unknown":
+                if self.trace_unbound_reads:
+                    # Attach the source location to the same error object in the preview only.
+                    return (f'_ku_noteUnbound(_ku_fail("ReferenceError"),_ku_error,'
+                            f'{json.dumps(n.name)},{n.loc.start.line})')
                 return '_ku_fail("ReferenceError")'
             return f"_ku_read({name})" if kind in ("let", "const") else name
         if (
@@ -845,7 +850,7 @@ class Lowerer:
         )
 
 
-def lower_source(source, *, chrome_float32=False):
+def lower_source(source, *, chrome_float32=False, trace_unbound_reads=False):
     directive = DIRECTIVE.match(source)
     if not directive:
         from .game_source import lower_game_source
@@ -865,7 +870,7 @@ def lower_source(source, *, chrome_float32=False):
     # has the requested semantics. Preserve its exact instruction stream.
     if numeric_script(tree.toDict()["body"][1:]):
         return source[directive.end() :]
-    return Lowerer(chrome_float32=chrome_float32).lower(tree)
+    return Lowerer(chrome_float32=chrome_float32, trace_unbound_reads=trace_unbound_reads).lower(tree)
 
 
 def numeric_script(statements):

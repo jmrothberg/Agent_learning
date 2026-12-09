@@ -256,7 +256,7 @@ def prepare_preview(path, stage, expected_sheets=None):
             raise ValueError(f"Referenced card sound {name} is missing beside the game HTML.")
         copyfile(siblings[name], stage.parent / name)
     try:
-        html = lower_game_logic(html, chrome_float32=True)
+        html = lower_game_logic(html, chrome_float32=True, trace_unbound_reads=True)
     except CompileError as error:
         # A versioned script can stop lowering before the normal preflight sees
         # independent browser calls. Point to those in the unmodified author file.
