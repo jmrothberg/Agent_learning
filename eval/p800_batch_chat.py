@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from p800_library import history_dir, new_run, read_case_events, staged_package_present
+from p800_library import p800_package_ready, history_dir, new_run, read_case_events, staged_package_present
 from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +48,7 @@ def batch_status(folder):
     reviews = sorted(p.parent.name for p in folder.glob("*/review.json"))
     ready = []
     held = []
+    unverified = []
     unavailable = []
     errors = []
     active = []
@@ -58,19 +59,26 @@ def batch_status(folder):
         last = events[-1]
         name = log.parent.name
         if last["kind"] in ("error", "exception"):
-            errors.append(name)
+            verdict = (last.get("data") or {}).get("p800_run_status")
+            (errors if verdict == "failed" else unverified).append(name)
         elif last["kind"] == "storage_package":
             if not last["data"].get("ready"):
-                held.append(name)
+                verdict = last["data"].get("p800_run_status")
+                if verdict == "unverified":
+                    unverified.append(name)
+                elif verdict == "failed":
+                    errors.append(name)
+                elif verdict == "passed":
+                    unavailable.append(name)
+                else:
+                    held.append(name)
             elif staged_package_present(last):
                 ready.append(name)
             else:
                 unavailable.append(name)
         elif last["kind"] == "done":
             report = next((event["data"] for event in reversed(events) if event["kind"] == "test"), None) or {}
-            review = report.get("p800_review", {})
-            passed = (not (last.get("data") or {}).get("held") and report.get("ok") and not report.get("soft_warnings")
-                      and review.get("board") == "passed" and review.get("exported"))
+            passed = not (last.get("data") or {}).get("held") and p800_package_ready(report)
             (ready if passed else held).append(name)
         elif name not in reviews:
             stage = next((e for e in reversed(events) if e["kind"] in ("activity", "phase")
@@ -85,6 +93,8 @@ def batch_status(folder):
         if any(line.startswith("Traceback (most recent call last)") for line in lines):
             status = "Runner reported an error. See " + str(log)
     lines = [f"{status}. {len(ready)} ready for storage, {len(held)} held, {len(errors)} failed."]
+    if unverified:
+        lines.append("P800 execution unverified: " + ", ".join(unverified))
     if unavailable:
         lines.append("Staged package unavailable: " + ", ".join(unavailable))
     if status == "Running":

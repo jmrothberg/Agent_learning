@@ -24,7 +24,7 @@ from agent import GameAgent
 from assets import jmr_title_stem
 from backend import BackendInfo, make_backend, mlx_server_api_model_id
 import p800
-from p800_library import new_run, read_case_events, staged_package_present, work_readme
+from p800_library import p800_package_ready, p800_run_status, new_run, read_case_events, staged_package_present, work_readme
 from prompt_library import effective_prompt, load_prompt_library
 
 
@@ -71,7 +71,8 @@ def write_report(folder, requested=(), *, progress=False):
         if last["kind"] == "storage_package" and last.get("data", {}).get("ready"):
             status = "Ready for storage" if staged_package_present(last) else "Staged package unavailable"
         elif last["kind"] == "storage_package":
-            status = "Held by harness"
+            status = {"unverified": "P800 execution unverified", "failed": "P800 execution failed",
+                      "passed": "Package unavailable"}.get(last.get("data", {}).get("p800_run_status"), "Held by harness")
         elif last["kind"] == "done":
             if (last.get("data") or {}).get("held") or report.get("p800_review", {}).get("board_diagnostic"):
                 status = "Held by harness"
@@ -132,9 +133,7 @@ def write_report(folder, requested=(), *, progress=False):
 def stage_storage_package(case, destination, report):
     """Expose only a finished board package with passing harness checks."""
     export = case / "for_storage"
-    review = report.get("p800_review", {})
-    if (not report.get("ok") or report.get("soft_warnings") or review.get("board") != "passed"
-            or not review.get("exported") or not any(export.glob("*.HTML"))):
+    if not p800_package_ready(report) or not any(export.glob("*.HTML")):
         return False
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
@@ -238,18 +237,18 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
                     if (seed_feedback and resume and resume[0] and event.kind == "test"
-                            and event.data.get("iteration") == 1):
+                            and event.data.get("iteration") == 1 and p800_run_status(event.data) != "passed"):
                         record("player_feedback", seed_feedback, {"seed": str(resume[0])})
                         agent.add_user_feedback(seed_feedback)
                     if storage_ready and event.kind == "done":
                         staged = stage_storage_package(folder, destination, agent._last_test_report)
                         record("storage_package", str(destination) if staged else "Harness checks did not clear.",
-                               {"ready": staged})
+                               {"ready": staged, "p800_run_status": p800_run_status(agent._last_test_report)})
                     if event.kind != "await_user":
                         continue
                     report = agent._last_test_report
                     review = report.get("p800_review", {})
-                    accepted = report.get("ok") and review.get("exported") and not report["soft_warnings"]
+                    accepted = p800_package_ready(report)
                     if auto_finish or not review.get("browser_ready") or (accept_passing and accepted):
                         agent.signal_step_continue()
                         continue
@@ -268,6 +267,11 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     if feedback:
                         record("player_feedback", feedback)
                         if max_iters is not None and report["iteration"] >= max_iters:
+                            if p800_run_status(report) == "passed":
+                                with (folder / "p800-improvement-notes.md").open("a") as notes:
+                                    notes.write(f"\n- Player feedback: {feedback}\n")
+                                agent.signal_step_continue()
+                                continue
                             message = "Held after player feedback on the final requested build."
                             record("done", message, {"held": True})
                             if storage_ready:

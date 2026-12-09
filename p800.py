@@ -15,6 +15,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
+from p800_library import p800_package_ready, p800_run_status
 from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS, require_observed_branch
 from assets import (
     _safe_filename,
@@ -739,6 +740,9 @@ def repair_observation(event):
     if event.get("missing_start_value"):
         return f"Chrome could not read the starting values for {label}. The input was not replayed."
     if "waiting_for" in event:
+        if action and not event.get("input_sent") and event["waiting_for"] == probe["expr"]:
+            return (f"The replay waited for {label} before sending {action}. "
+                    f"Try {action} in the P800 GUI and watch for {label}.")
         return f"The replay never reached the starting condition for {label}. This behavior is unverified."
     if "The replay did not reach the condition for this check." in event.get("error", ""):
         return f"The replay did not reach the condition for {label}. This behavior is unverified."
@@ -1288,6 +1292,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
         except (ValueError, TimeoutError) as exc:
             if not published:
                 error = P800ValidationError(str(exc) or "Chrome startup timed out.")
+                error.runtime_stopped = isinstance(exc, PlayerStartupFault)
                 if board_error:
                     error.preview = target
                 else:
@@ -1770,8 +1775,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     attempt = 0
     attempts_available = agent.max_iters
     player_notes = []
-    gameplay_repair_used = False
-    passive_review_only = False
     while attempt < attempts_available:
         attempt += 1
         replay_seed = recheck_source and attempt == 1
@@ -1801,9 +1804,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                            + " Return a complete corrected document in <html_file> for broad or overlapping edits.")
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
-        if passive_review_only:
-            prompt += ("\nThe reported checks sampled the game without input. "
-                       "If you find no gameplay defect, return <hold/> to keep this build for review.")
         if not replay_seed:
             yield AgentEvent("activity", "streaming", {"role": "coder", "label": f"P800 build {attempt}"})
         warnings = plan_warnings.copy()
@@ -1814,7 +1814,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                   "board": "not_checked", "exported": False,
                   "passed": 0, "unconfirmed": 0, "unusable": 0}
         missed_checks = []
-        screen_findings = []
 
         review_task = None
         sent_actions = []
@@ -1846,8 +1845,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     )
                     review_tasks.append(review_task)
                 sent_actions = []
-            elif kind in ("p800_screen_static", "p800_clipped_control", "p800_hud_label", "p800_control_glyphs", "p800_missing_art"):
-                screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
                 sent_actions = (list(event.get("sent_actions") or [])
                                 if event.get("input_sent") and not event["passed"] else [])
@@ -1867,13 +1864,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 needs_reasoning = attempt > 2 or (attempt > 1 and bool(player_notes))
                 if not partial:
                     reply = await ask(prompt, board_rules, stream=True, stage="p800_build", retry=needs_reasoning)
-                    if passive_review_only:
-                        passive_review_only = False
-                        if reply.strip() == "<hold/>":
-                            agent._trace({"kind": "p800_auto_hold", "tested_iteration": attempt - 1})
-                            yield agent._activity_idle_event()
-                            yield AgentEvent("done", "Held for review. The previous build and its failed checks are available.")
-                            return
                     partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""
                 while partial:
                     yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
@@ -1914,6 +1904,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             diagnostic = f"P800 check: {str(exc) or 'timed out'}"
             failure_preview = getattr(exc, "preview", None)
             review["failure"] = getattr(exc, "stage", "browser") if wrote_source else "reply"
+            if getattr(exc, "runtime_stopped", False):
+                review["runtime_stopped"] = True
             if review["failure"] == "board":
                 review["board"] = "rejected"
             if wrote_source:
@@ -1924,6 +1916,18 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         yield agent._activity_idle_event()
         report = {"ok": not errors and review["board"] != "rejected", "errors": errors, "soft_warnings": warnings,
                   "iteration": attempt, "p800_review": review}
+        report["p800_run_status"] = p800_run_status(report)
+        if warnings or missed_checks:
+            retest = seed_retest if replay_seed else ""
+            if review_task is not None and review_task.done() and not review_task.cancelled() and review_task.exception() is None:
+                retest = review_task.result() or retest
+            notes = list(dict.fromkeys(warnings + [repair_observation(check) for check in missed_checks]))
+            if retest:
+                notes.append("Suggested player retest: " + retest)
+            notes_path = path.parent / "p800-improvement-notes.md"
+            with notes_path.open("a", encoding="utf-8") as log:
+                log.write(f"\n## {path.stem} · build {attempt} · {hashlib.sha256(source.encode()).hexdigest()[:12]}\n\n")
+                log.writelines(f"- {note}\n" for note in notes)
         if failure_preview:
             review["preview"] = "draft"
             report["failed_preview"] = str(failure_preview)
@@ -1948,7 +1952,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 raise asyncio.CancelledError
             agent._step_continue = False
             if agent._user_force_done and errors:
-                yield AgentEvent("error", "Stopped before this build passed startup.")
+                yield AgentEvent("error", "Stopped before this build passed startup.",
+                                 {"p800_run_status": p800_run_status(report)})
                 return
         player_review = agent.has_pending_user_input() and not agent._user_force_done
         if player_review and (agent._step_mode or attempt < attempts_available):
@@ -1961,39 +1966,22 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 attempts_available = max(attempts_available, attempt + 1)
                 continue
         if not errors:
-            if (not agent._step_mode and not agent._user_force_done and not gameplay_repair_used
-                    and attempt < attempts_available and (missed_checks or screen_findings or player_review)):
-                gameplay_repair_used = True
-                passive_review_only = (review["board"] == "passed" and review.get("browser_ready")
-                                       and not player_review and not screen_findings and all(
-                                           not (check.get("input_sent") or check.get("error"))
-                                           for check in missed_checks))
-                observed = list(dict.fromkeys(screen_findings + [repair_observation(check) for check in missed_checks]))
-                retest = seed_retest if replay_seed else ""
-                if review_task is not None and review_task.done() and not review_task.cancelled():
-                    if review_task.exception() is None:
-                        retest = review_task.result() or retest
-                        if retest:
-                            review["suggested_retest"] = retest
-                source_diagnostic = "\n".join([
-                    "Use the brief and visible play to judge each finding. Preserve starting values the brief leaves open.",
-                    *[f"- {line}" for line in observed],
-                    *([f"Suggested player retest: {retest}"] if retest else []),
-                    "Preserve working controls. Fix the observed defect.",
-                ])
-                agent._trace({"kind": "p800_auto_gameplay_repair", "iteration": attempt,
-                              "checks": [check["probe"]["name"] for check in missed_checks],
-                              "observations": observed,
-                              "state_unavailable": bool(review.get("state_unavailable"))})
-                yield AgentEvent("info", "Auto is sending Chrome findings back to the coder for one repair.")
-                continue
-            if not warnings and review["exported"]:
+            if not agent._step_mode and not agent._user_force_done and attempt < attempts_available:
+                if player_review:
+                    continue
+                if report["p800_run_status"] != "passed":
+                    source_diagnostic = review.get("board_diagnostic") or "\n".join(
+                        note for note in warnings if note.startswith(("KU5P ", "P800 startup"))
+                    ) or "P800 execution could not be verified."
+                    yield AgentEvent("info", "Retrying the P800 execution check.")
+                    continue
+            if p800_package_ready(report):
                 agent._save_best(source)
             label = "P800 preview with warnings" if warnings else "P800 preview"
             preview = failed_preview_path(path) if review.get("board_diagnostic") else preview_path(path)
             directory = getattr(agent, "_p800_public_folder", None)
             working_export = path.parent / "for_storage"
-            ready = not warnings and review["exported"]
+            ready = p800_package_ready(report)
             if ready and directory is not None:
                 from p800_library import publish as publish_game
 
@@ -2003,12 +1991,15 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             message = f"{label}: {preview}"
             if ready:
                 message += f"\nFiles to copy to storage: {directory or working_export}"
+                if warnings:
+                    message += f"\nImprovement notes: {path.parent / 'p800-improvement-notes.md'}"
             elif review["exported"]:
                 message += f"\nHeld by the harness. Working KU5P files: {working_export}"
             elif review.get("board_diagnostic"):
                 message += "\nHeld by the harness. The installed KU5P compiler rejected this build."
-            elif warnings:
-                message += "\nHeld by the harness. See the build checks for details."
+            else:
+                message += f"\nP800 execution {report['p800_run_status']}. See the build checks for details."
             yield AgentEvent("done", message)
             return
-    yield AgentEvent("error", "P800 reached its iteration count. " + "\n".join(errors))
+    yield AgentEvent("error", "P800 reached its iteration count. " + "\n".join(errors),
+                     {"p800_run_status": p800_run_status(agent._last_test_report)})

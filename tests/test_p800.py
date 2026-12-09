@@ -248,6 +248,10 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     public.mkdir(parents=True)
     accepted = public / "PADDLE.HTML"
     accepted.write_text("previous accepted revision")
+    from p800_library import source_record
+    link = source_record(public)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "prior.html")
     published_preview = public.with_suffix(".p800.html")
     published_preview.write_text("previous accepted preview")
     monkeypatch.setenv("JMR_KU5P_PYTHON", str(tmp_path / "old interpreter"))
@@ -390,15 +394,16 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert events[-1].kind == "done"
     assert preview_path(tmp_path / "PADDLE.HTML").is_file()
     export = tmp_path / "for_storage"
-    assert str(export) in events[-1].text
+    assert str(public) in events[-1].text
     assert (export / "PADDLE.HTML").read_bytes() == (tmp_path / "PADDLE.HTML").read_bytes()
     exported_source = (export / "PADDLE.HTML").read_text()
     assert "<!-- jmr-toolbox: resident-v2 -->" in exported_source
     assert "<!-- jmr-clean-ui: session-v3-explicit -->" in exported_source
     assert (export / "PADDLE.ARTX").stat().st_size > 0
-    assert "Held by the harness" in events[-1].text
-    assert accepted.read_text() == "previous accepted revision"
-    assert published_preview.read_text() == "previous accepted preview"
+    assert checks[-1].data["p800_run_status"] == "passed"
+    assert accepted.read_text() == exported_source
+    assert published_preview.read_bytes() == preview_path(tmp_path / "PADDLE.HTML").read_bytes()
+    assert (tmp_path / "p800-improvement-notes.md").is_file()
 
 @pytest.mark.parametrize("wait", [True, False])
 def test_partial_source_and_player_feedback(tmp_path, monkeypatch, wait):
@@ -460,7 +465,7 @@ def test_partial_source_and_player_feedback(tmp_path, monkeypatch, wait):
 @pytest.mark.parametrize(("failure", "resume"), [
     ("movement", False), ("state", False), ("movement", True), ("sample", True), ("opening", True), ("hold", True),
 ])
-def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume):
+def test_auto_records_failed_controls_on_running_game(tmp_path, failure, resume):
     guide = (machine_root() / "P800.md").read_text()
     fixed = re.search(r"```html\n(.*?)\n```", guide, re.S)[1]
     plan = '<plan>Paddle</plan><probes>[{"name":"Right moves paddle","expr":"p800.moveRight"}]</probes>'
@@ -507,41 +512,12 @@ def test_auto_repairs_a_failed_control_and_replays_it(tmp_path, failure, resume)
     events = asyncio.run(run())
     reports = [event.data for event in events if event.kind == "test"]
     assert all(row["ok"] for row in reports)
-    if failure == "hold":
-        assert len(reports) == len(requests) == 1
-        assert reports[0]["soft_warnings"] and reports[0]["p800_review"]["unconfirmed"] == 1
-        assert "Preserve starting values" in requests[0]
-        assert events[-1].kind == "done" and "Held for review" in events[-1].text
-        assert (tmp_path / "PADDLE.HTML").read_text() == seed.read_text()
-        assert not (destination / "PADDLE.HTML").exists()
-        return
-    failed, recovered = [row["p800_review"] for row in reports]
-    assert recovered["inputs_passed"] == 1
-    assert "Address the findings with exact <patch> edits" in requests[-1]
-    assert "broad or overlapping edits" not in requests[-1]
-    if failure == "state":
-        assert failed["state_unavailable"] and not failed["inputs_replayed"]
-        assert requests[-1].count("could not read the global gameplay state") == 1
-        assert "could not verify opening" not in requests[-1].split("Current HTML:")[0].lower()
-    elif failure == "sample":
-        assert failed["unusable"] == 1 and not failed["inputs_replayed"]
-        assert "could not read the starting values" in requests[-1]
-    elif failure == "opening":
-        assert failed["unconfirmed"] == 1 and failed["inputs_passed"] == 1
-        assert "Opening score is zero" in requests[-1].split("Current HTML:")[0]
-        assert "state.score === 0" not in requests[-1].split("Current HTML:")[0]
-    else:
-        assert failed["unconfirmed"] == 1
-        assert "Chrome replayed ArrowRight" in requests[-1]
-        assert "Right moves paddle" in requests[-1]
-    assert not any(event.kind == "await_user" for event in events)
+    assert len(reports) == 1
+    assert len(requests) == (0 if resume else 2)
+    assert reports[0]["p800_run_status"] == "passed" and reports[0]["soft_warnings"]
+    assert (tmp_path / "p800-improvement-notes.md").is_file()
+    assert (destination / "PADDLE.HTML").read_bytes() == (tmp_path / "PADDLE.HTML").read_bytes()
     assert events[-1].kind == "done"
-    assert (destination / "PADDLE.HTML").read_text() == (tmp_path / "PADDLE.HTML").read_text()
-    assert destination.with_suffix(".p800.html").is_file()
-    assert len(requests) == (1 if resume else 3)
-    if resume:
-        assert seed.read_text() == broken
-        assert any(event.text == "Rechecking saved P800 build" for event in events)
 
 
 def test_auto_does_not_extend_iterations_for_new_compiler_errors(tmp_path, monkeypatch):
@@ -1335,7 +1311,7 @@ def test_catalog_storage_shelf_contains_only_passing_board_files(tmp_path):
     assert "1,024" in excess and "1,045" in excess
     runtime_excess = release_name_check({"usage": {"names": 1024}, "model_native_names": 1026}, capability)
     assert "1,026 during startup and input checks" in runtime_excess
-    passing = {"ok": True, "p800_review": {"board": "passed", "exported": True}}
+    passing = {"ok": True, "p800_review": {"board": "passed", "browser_ready": True, "exported": True}, "soft_warnings": ["Score is clipped."]}
     rejected = {"ok": True, "p800_review": {"board": "rejected", "exported": False}}
     assert not stage_storage_package(case, destination, {**passing, "soft_warnings": [excess]})
     assert not stage_storage_package(case, destination, rejected)
@@ -1393,10 +1369,15 @@ def test_reports_follow_a_withdrawn_storage_package(tmp_path):
     with log.open("a") as recorded:
         recorded.write(json.dumps(error) + "\n")
     assert "Stopped on error 1" in write_report(tmp_path).read_text()
+    assert "P800 execution unverified: 01-racer" in batch_status(tmp_path)
+    with log.open("a") as recorded:
+        recorded.write(json.dumps({"kind": "error", "text": "Startup stopped",
+                                  "data": {"p800_run_status": "failed"}}) + "\n")
+    assert "Failed games: 01-racer" in batch_status(tmp_path)
 
 
 @pytest.mark.parametrize("storage_ready", [True, False])
-def test_final_player_feedback_holds_the_batch_without_an_extra_build(tmp_path, monkeypatch, storage_ready):
+def test_final_player_feedback_records_notes_without_an_extra_build(tmp_path, monkeypatch, storage_ready):
     from eval import p800_catalog as catalog
     from eval.p800_batch_chat import batch_status
 
@@ -1418,7 +1399,10 @@ def test_final_player_feedback_holds_the_batch_without_an_extra_build(tmp_path, 
         async def run_with_restarts(self, goal):
             yield SimpleNamespace(kind="test", text="Checked", data=report)
             yield SimpleNamespace(kind="await_user", text="Review", data={})
-            pytest.fail("The final player note triggered another build")
+            yield SimpleNamespace(kind="done", text="P800 ready", data={})
+
+        def signal_step_continue(self):
+            pass
 
     monkeypatch.setattr(catalog, "GameAgent", ReviewedGame)
     monkeypatch.setattr(catalog, "make_backend", lambda info: None)
@@ -1432,10 +1416,11 @@ def test_final_player_feedback_holds_the_batch_without_an_extra_build(tmp_path, 
     asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, tmp_path, False, games, False, storage_ready, 2))
     events = catalog.read_case_events(case / "events.jsonl")
     assert [e["text"] for e in events if e["kind"] == "player_feedback"] == [note]
-    assert next(e for e in events if e["kind"] == "done")["data"]["held"]
-    assert "Held by harness 1" in catalog.write_report(tmp_path).read_text()
-    assert "0 ready for storage, 1 held" in batch_status(tmp_path)
-    assert not list(games.rglob("*.HTML"))
+    assert note in (case / "p800-improvement-notes.md").read_text()
+    assert not next(e for e in events if e["kind"] == "done")["data"].get("held")
+    if storage_ready:
+        assert not events[-1]["data"]["ready"]  # This mock emitted no storage package.
+        assert events[-1]["data"]["p800_run_status"] == "passed"
 
 
 def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
@@ -2999,3 +2984,18 @@ def test_p800_duplicate_wrapper_in_script_keeps_literal_html():
     assert candidate(reply, script).endswith("<script>\nAfter\nContext\n</script>")
     markup = "<patch>\nBefore\nContext\n"
     assert candidate(reply, markup).endswith("<patch>\nAfter\nContext\n</patch>\n")
+
+def test_p800_advisory_control_keeps_runtime_pass_and_preserves_real_faults():
+    from p800 import repair_observation
+    from p800_library import p800_run_status
+
+    review = {"board": "passed", "browser_ready": True}
+    report = {"ok": True, "p800_review": review, "soft_warnings": ["The picture did not move."]}
+    assert p800_run_status(report) == "passed"
+    assert p800_run_status({**report, "p800_review": {"board": "passed"}}) == "unverified"
+    assert p800_run_status({**report, "p800_review": {**review, "board": "inconclusive"}}) == "unverified"
+    assert p800_run_status({**report, "p800_review": {**review, "failure": "gameplay"}}) == "failed"
+    assert p800_run_status({**report, "p800_review": {**review, "runtime_stopped": True}}) == "failed"
+    probe = {"name": "block action", "expr": "state.blocking", "controls": ["l", 2]}
+    note = repair_observation({"probe": probe, "waiting_for": probe["expr"]})
+    assert "before sending l" in note and "Try l in the P800 GUI" in note

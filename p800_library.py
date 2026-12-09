@@ -11,6 +11,32 @@ from pathlib import Path
 from assets import jmr_title_stem
 
 
+def p800_run_status(report):
+    """Classify execution separately from the quality of the player experience."""
+    review = report.get("p800_review") or {}
+    board = review.get("board")
+    notes = [n for n in report.get("soft_warnings") or [] if isinstance(n, str)]
+    if board == "rejected" or review.get("failure") == "gameplay":
+        return "failed"
+    # Also recognize saved reports from before run status was recorded.
+    if any(n.startswith("KU5P release ") and " supports " in n for n in notes):
+        return "failed"
+    if review.get("runtime_stopped") or any(
+        " stopped" in e and "P800 check:" in e and review.get("failure") == "browser"
+        for e in report.get("errors") or []
+    ):
+        return "failed"
+    if (board == "passed" and report.get("ok") and not report.get("errors")
+            and (review.get("browser_ready") or review.get("preview") == "ready")
+            and not any(n.startswith("KU5P release ") and "unavailable" in n for n in notes)):
+        return "passed"
+    return "unverified"
+
+
+def p800_package_ready(report):
+    return p800_run_status(report) == "passed" and bool(report["p800_review"].get("exported"))
+
+
 def history_dir(games):
     return games.parent / "build-history"
 

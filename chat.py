@@ -8382,7 +8382,9 @@ class CodingBoxApp(App):
         if failure and failure != "reply":
             lines.extend(error.splitlines()[0] for error in report.get("errors", []))
         summary = "\n".join(_esc(line) for line in lines)
-        self._log(f"[b]P800 review · build {report['iteration']}[/b]\n{summary}")
+        verdict = report.get("p800_run_status")
+        heading = f"P800 execution {verdict}" if verdict else "P800 review"
+        self._log(f"[b]{heading} · build {report['iteration']}[/b]\n{summary}")
         self._update_status(extra=summary)
         if failure in ("browser", "gameplay"):
             self._maybe_trigger_profile_review(report, failure)
