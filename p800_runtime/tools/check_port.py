@@ -56,9 +56,9 @@ def check(path: Path, *, compiled=None) -> dict:
         'classes': PROGRAM_MAX_CLASSES, 'methods_per_class': PROGRAM_MAX_METHODS,
         'image_sheets': PROGRAM_MAX_SPRITES, 'art_bank_bytes': CART_MAX_BYTES,
         'locals_per_function': 16,
-        'live_objects': 960, 'properties_per_object': 32,
+        'live_objects': 960, 'properties_per_object': 64,
         'short_arrays': 1536, 'short_array_elements': 32,
-        'long_arrays': 128, 'long_array_elements': 255, 'environments': 384,
+        'long_arrays': 128, 'long_array_elements': 1024, 'environments': 384,
     }
     if image.code_bram_overflow:
         report['errors'].append(

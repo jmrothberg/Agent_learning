@@ -57,14 +57,14 @@ MAX_VARS = PROGRAM_MAX_VARS
 STACK_DEPTH = 1024  # mirrors jmr_js_vm.sv (RTL vspmax=71; literals push per element)
 CALL_DEPTH = 128
 MAX_OBJECTS = 960  # Mirrors RTL; attract burst needs >896
-# Short arrays promote into 256-word rows with an 8-bit length.
+# Short arrays promote into 1,024-word rows with an 11-bit length.
 MAX_ARRAYS_SHORT = 1536
 MAX_ARRAYS_LONG = 128  # Mirrors RTL
 MAX_ARRAYS = MAX_ARRAYS_SHORT + MAX_ARRAYS_LONG
 HEAP_SLOTS = MAX_OBJECTS  # Backward-compatible name for the object heap cap.
-OBJECT_SLOTS = 32
+OBJECT_SLOTS = 64
 ARRAY_SHORT_CAP = 32
-ARRAY_ELEMENTS = 255
+ARRAY_ELEMENTS = 1024
 # One env per live call/closure. `new Ctor()` bodies that MAKE_FN keep that
 # ctor env for as long as those closures live (empty update/draw on instances).
 ENV_DEPTH = 384  # Mirrors RTL; 256 broke PACMAN's BFS recursion
