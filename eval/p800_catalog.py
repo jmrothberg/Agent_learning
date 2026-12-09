@@ -59,19 +59,18 @@ def write_report(folder, requested=(), *, progress=False):
         if not events:
             continue
         recorded.add(case.name)
-        last = next((e for e in reversed(events) if e["kind"] != "storage_package"), events[-1])
+        last = events[-1]
         tests = [e for e in events if e["kind"] == "test"]
         report = (tests[-1].get("data") or {}) if tests else {}
         notes = [e["text"] for e in events if e["kind"] == "player_feedback"]
-        storage = next((e for e in reversed(events) if e["kind"] == "storage_package"), None)
         chrome_verified = any(
             review.get("browser_ready") or review.get("preview") == "ready"
             for event in tests
             if (review := (event.get("data") or {}).get("p800_review"))
         )
-        if storage is not None and storage.get("data", {}).get("ready"):
-            status = "Ready for storage" if staged_package_present(storage) else "Staged package unavailable"
-        elif storage is not None:
+        if last["kind"] == "storage_package" and last.get("data", {}).get("ready"):
+            status = "Ready for storage" if staged_package_present(last) else "Staged package unavailable"
+        elif last["kind"] == "storage_package":
             status = "Held by harness"
         elif last["kind"] == "done":
             if (last.get("data") or {}).get("held") or report.get("p800_review", {}).get("board_diagnostic"):

@@ -1232,12 +1232,18 @@ def test_reports_follow_a_withdrawn_storage_package(tmp_path):
     game = shelf / "RACER.HTML"
     game.touch()
     event = {"kind": "storage_package", "data": {"ready": True}, "text": str(shelf)}
-    (case / "events.jsonl").write_text(json.dumps(event) + "\n")
-    assert "Ready for storage 1" in write_report(tmp_path).read_text()
+    error = {"kind": "exception", "text": "Storage parent missing"}
+    log = case / "events.jsonl"
+    log.write_text(json.dumps(error) + "\n" + json.dumps(event) + "\n")
+    report = write_report(tmp_path).read_text()
+    assert "Ready for storage 1" in report and error["text"] not in report
     assert "1 ready for storage" in batch_status(tmp_path)
     game.unlink()
     assert "Staged package unavailable 1" in write_report(tmp_path).read_text()
     assert "0 ready for storage" in batch_status(tmp_path)
+    with log.open("a") as recorded:
+        recorded.write(json.dumps(error) + "\n")
+    assert "Stopped on error 1" in write_report(tmp_path).read_text()
 
 
 @pytest.mark.parametrize("storage_ready", [True, False])
