@@ -62,13 +62,13 @@ from assets import ZImageTurboGenerator, _safe_filename
 
 def _art_pass(specs, folder, *, image_generator, errors, attempt, previous):
     import gpu_status
-    placement = gpu_status.artwork_placement(attempt, previous)
+    placement = gpu_status.artwork_placement(previous)
     if placement is None and attempt:
         return None  # First pass can still satisfy cache hits without a GPU.
     image_generator._art_placement = placement
     try:
         files = generate_assets(specs, folder, image_generator=image_generator, errors=errors)
-        return files, placement[0] if placement else None
+        return files, placement
     finally:
         image_generator._art_placement = None
 
@@ -97,7 +97,7 @@ def _render_art(specs, folder, *, image_generator):
                         files, previous = result
                         break
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("Neither media GPU has 8 GiB free after five minutes")
+                        raise TimeoutError("Neither media GPU has 28 GiB free after five minutes")
                     time.sleep(5)
             else:
                 files = run_media_job(generate_assets, pending, folder,

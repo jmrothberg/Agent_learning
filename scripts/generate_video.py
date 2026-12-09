@@ -164,12 +164,7 @@ def _run_diffusers(args: argparse.Namespace, out: Path) -> int:
         pipe = WanPipeline.from_pretrained(
             model, vae=vae, torch_dtype=torch.bfloat16,
         )
-    # CPU offload keeps the 5B model inside consumer-GPU VRAM (e.g. 4090);
-    # costs some speed but never OOMs. The pin still routes compute.
-    try:
-        pipe.enable_model_cpu_offload(device=device)
-    except Exception:
-        pipe.to(device)
+    pipe.to(device)
 
     kwargs = dict(
         prompt=args.prompt,
@@ -179,7 +174,7 @@ def _run_diffusers(args: argparse.Namespace, out: Path) -> int:
         num_frames=args.frames,
         guidance_scale=args.guidance,
         num_inference_steps=args.steps,
-        generator=torch.Generator(device="cpu").manual_seed(args.seed),
+        generator=torch.Generator(device=device).manual_seed(args.seed),
     )
     if args.image:
         kwargs["image"] = load_image(str(Path(args.image).resolve()))

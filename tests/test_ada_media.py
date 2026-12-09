@@ -68,7 +68,7 @@ def test_adaptive_recovery(ada, monkeypatch, tmp_path):
     gen.cleanup = lambda: None
     placements = []
     waits = []
-    snapshots = iter([(40, 40), (3, 4), (40, 40), (12, 15)])
+    snapshots = iter([(40, 40), (3, 4), (40, 40), (12, 15), (40, 15)])
 
     def snapshot(**kwargs):
         free = next(snapshots)
@@ -89,6 +89,6 @@ def test_adaptive_recovery(ada, monkeypatch, tmp_path):
     monkeypatch.setattr(time, "sleep", waits.append)
     monkeypatch.setattr(agent_assets, "generate_assets", render)
     assert "car" in agent_assets._render_art([{"name": "car"}], tmp_path, image_generator=gen)
-    assert placements == [(2, "resident"), (3, "resident"), (3, "sequential")]
-    assert waits == [5]
+    assert placements == [2, 3, 2]
+    assert waits == [5, 5]
     assert gen._art_placement is None

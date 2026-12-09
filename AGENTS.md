@@ -1,5 +1,8 @@
 # AGENTS.md — source vs artifacts
 
+On the four-GPU Ubuntu workstation, keep model inference GPU-only. Never use CPU inference or offload model weights to system RAM. Keep GPUs 0–1 for Qwen and queue media on GPUs 2–3. Preserve the Mac path.
+
+
 Map for maintainers and LLMs: **edit source, read artifacts for triage, prefer never committing generated session trees under `games/`.**
 
 ## Keeping Macs and Linux in sync

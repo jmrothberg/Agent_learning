@@ -760,7 +760,15 @@ def run_media_job(fn, *args, **kwargs):
     lock = Path.home() / ".cache" / "agent_learning" / "ada-media.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        deadline = time.monotonic() + 300
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Another media job has held the GPU queue for five minutes")
+                time.sleep(1)
         try:
             return fn(*args, **kwargs)
         finally:
@@ -875,25 +883,16 @@ def pick_least_loaded_cuda_index(snapshot: GpuSnapshot | None = None) -> int | N
     return _best(list(snap.gpus))
 
 
-def artwork_placement(attempt: int, previous: int | None) -> tuple[int, str] | None:
-    """Choose a fresh placement after contention. Never borrow Qwen's cards."""
+def artwork_placement(previous: int | None) -> int | None:
+    """Prefer the other media GPU after a failed render. Keep Qwen isolated."""
     snap = snapshot_gpus(force=True)
     if not snap:
         return None
-    preferred = pick_diffuser_cuda_index(snap)
-    free = {i: (_gpu_free_mib(snap, i) or 0) for i in (2, 3)}
-    if attempt == 0 and preferred is not None:
-        return preferred, "resident"
-    if attempt == 1:
-        for i in (2, 3):
-            if i != previous and free[i] >= 28 * 1024:
-                return i, "resident"
-    best = max(free, key=free.get)
-    if attempt < 2 and free[best] >= 20 * 1024:
-        return best, "model"
-    if free[best] >= 8 * 1024:
-        return best, "sequential"
-    return None
+    if previous in (2, 3):
+        other = 5 - previous
+        if (_gpu_free_mib(snap, other) or 0) >= 28 * 1024:
+            return other
+    return pick_diffuser_cuda_index(snap)
 
 
 def select_media_device(*, reuse_cuda_index: int | None = None) -> None:
