@@ -67,11 +67,11 @@ _PATCH_RE = re.compile(
     r"<patch>\s*"
     r"<{5,}\s*SEARCH\s*\n"
     r"(?P<search>.*?)\n?"
-    r"={5,}\s*\n"
+    r"^[ \t]*={5,}[ \t]*\n"
     r"(?P<replace>.*?)\n?"
     r">{5,}\s*REPLACE\s*\n?"
     r"\s*</patch>",
-    re.DOTALL | re.IGNORECASE,
+    re.MULTILINE | re.DOTALL | re.IGNORECASE,
 )
 _REPLACE_LINE_RE = re.compile(r"^[ \t]*>{5,}[ \t]*REPLACE[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
@@ -486,21 +486,24 @@ def repair_reply(reply: str) -> str:
     # This matches multiple ======= lines separated only by whitespace or newlines.
     reply = re.sub(r"\n=======(?:\s*=======)+", "\n=======", reply)
 
-    # 2b. Drop a STRAY trailing ======= that sits right before the REPLACE
-    # marker. A well-formed block has exactly one '=======' between SEARCH and
-    # REPLACE bodies; a model that emits a SECOND divider just before
-    # '>>>>>>> REPLACE' (with REPLACE-body content between the two dividers)
-    # produces a block the parser can't match, so the whole patch silently
-    # fails to apply and the model burns an iteration before self-correcting
-    # (observed 2026-06-02 dragons-lair trace: ASSET_NAMES + drawPeril patches
-    # both lost to this). Step 2 above only handles ADJACENT dividers; this
-    # removes a `=======` whose next non-empty line is the REPLACE marker.
-    reply = re.sub(
-        r"^[ \t]*=======[ \t]*\n(\s*)>>>>>>> REPLACE",
-        r"\1>>>>>>> REPLACE",
-        reply,
-        flags=re.MULTILINE,
-    )
+    # A single divider followed by REPLACE is an intentional deletion.
+    # Only discard an extra divider at the end of the same edit.
+    if re.search(r"^=======\s*\n>>>>>>> REPLACE", reply, re.MULTILINE):
+        lines = reply.split("\n")
+        first_divider = last_content = -1
+        for i, line in enumerate(lines):
+            marker = line.strip()
+            if marker == "<<<<<<< SEARCH":
+                first_divider = -1
+            elif marker == "=======" and first_divider < 0:
+                first_divider = i
+            elif marker == ">>>>>>> REPLACE":
+                if 0 <= first_divider < last_content and lines[last_content] == "=======":
+                    lines[last_content] = None
+                first_divider = -1
+            if marker:
+                last_content = i
+        reply = "\n".join(line for line in lines if line is not None)
 
     # 2c. End-of-stream truncation: the reply ENDS inside an open <patch>
     # that has '<<<<<<< SEARCH' and exactly one '=======' divider plus some

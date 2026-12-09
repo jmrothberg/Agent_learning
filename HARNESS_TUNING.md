@@ -28,6 +28,8 @@ matching `.html` and play it — **do not trust TEST OK alone**.
 
 For a correction failure, replay the model’s actual edits through `extract_patches` and `apply_patches` before spending another model turn. GLM can put two complete SEARCH/REPLACE pairs inside one `<patch>` wrapper. The parser accepts the group when every pair parses cleanly. The browser correction eval checks the actual changes and the behavior the user asked to preserve.
 
+Keep a run of equals signs inside a source comment intact. It split six otherwise applicable local repair replies. A single separator immediately followed by the closing replacement marker means the model requested a deletion. Verify the complete reply against the saved source before judging the game.
+
 ### 2. Harness vs memory — where to put a fix
 
 | Question | Put the fix in… |
@@ -202,6 +204,7 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
 - When the board stops with software fault 3, read the Chrome startup detail before changing the brief. For an unbound read in versioned logic, the diagnostic preview names the identifier and its line within the versioned script. SimCity Lite, Kung Fu Master and Battlezone all produced fault 3 on the board, with different failing reads in Chrome.
 - Read the measured result before sending a failed control check back for repair. In Typing Race the first correct letter advanced the typed length to 1, while the check expected 0. Pinball sampled the flipper after releasing Z. For simple numeric comparisons the trace records the sampled value and the expected comparison together.
 - A KU5P model pass can coexist with missing artwork in Chrome. The December 9 Ridge Racer replay showed a moving road and a car shadow. The game converted every packed sprite address to a nonexistent PNG filename. Look for `p800_missing_art` and inspect the player at normal size during movement. A successful image load alone does not establish that the sprite appears.
+- Check for artwork even when there is no failed filename. In Super Mario, right, left and both jump controls worked while the player remained a stack of colored blocks. The trace now reports when controls respond and none of the supplied sheets load during the replay.
 - Inspect HUD text during play. In the December 9 floating-ruin replay the player reached the exit with six shards while the resident menu covered part of the shard count and objective. Chrome records persistent labels whose rendered lettering straddles row 22 as `p800_hud_label`.
 - A runtime string-table overflow can start with a program that fits the native name table. The board diagnostic reports the compiled names and distinct strings added during execution. In the courier trace, intermediate RGB text filled the table during startup.
 - A P800 plan can group several observations under one action. Keep the original pointer positions, waits and outcome checks together. In Tower Defense Openfield the planner supplied nine groups with 27 conditions. Replacing the plan discarded the original upgrade and sell locations.

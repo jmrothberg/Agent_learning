@@ -88,6 +88,27 @@ def test_extract_patches_basic():
     assert out[0].replace == "new line"
 
 
+def test_patch_divider_must_occupy_its_own_line():
+    heading = "/* =================================\n   section\n   ================================= */"
+    old = f"{heading}\nold value"
+    new = f"{heading}\nnew value"
+    reply = f"<patch>\n<<<<<<< SEARCH\n{old}\n=======\n{new}\n>>>>>>> REPLACE\n</patch>"
+    edit, = extract_patches(reply)
+    assert (edit.search, edit.replace) == (old, new)
+    assert apply_patches(old, [edit]).text == new
+
+
+def test_empty_replacement_stays_separate_from_the_following_edit():
+    reply = (
+        "<patch>\n<<<<<<< SEARCH\nobsolete\n=======\n>>>>>>> REPLACE\n</patch>\n"
+        "<patch>\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n</patch>"
+    )
+    deletion, update = extract_patches(reply)
+    assert deletion.is_delete and deletion.search == "obsolete"
+    result = apply_patches("obsolete\nold", [deletion, update])
+    assert result.applied == 2 and result.text.strip() == "new"
+
+
 def test_extract_grouped_patches_applies_both_edits_and_rejects_extra_marker():
     reply = (
         "<patch>\n"

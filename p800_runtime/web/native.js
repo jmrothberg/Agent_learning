@@ -930,6 +930,7 @@ class Program {
     const win = frame.contentWindow, doc = win.document, self = this;
     const canvas = makeCanvas(W, H, true);
     this.ctx = canvas._ctx;
+    if (M.sprites.length) this.ctx._packedImageLoaded = false;
     if (bundle) {
       this.frameNumber = 0;
       const now = () => this.frameNumber * (1000 / 60);

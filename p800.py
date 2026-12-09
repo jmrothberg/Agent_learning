@@ -862,6 +862,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             unchanged_inputs = 0
             blank_inputs = 0
             invisible_moves = 0
+            confirmed_input = False
             all_input_frames_match = opening is not None
             await require_running_game(PlayerStartupFault)
             await on_ready()
@@ -906,6 +907,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if observe is not None:
                     observe(evidence)
                 if evidence.get("input_sent"):
+                    confirmed_input |= evidence["passed"]
                     if before_move is not None:
                         await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                         invisible_moves = invisible_moves + 1 if before_move == await screen_png() else 0
@@ -959,15 +961,16 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_control_glyphs", "observation": warning})
-            missing_png = await game.evaluate("""() => {
+            missing_art = await game.evaluate("""confirmed => {
                 const ctx = document.querySelector('canvas').getContext('2d');
-                return ctx._packedImageLoaded ? null : ctx._missingPng;
-            }""")
-            if missing_png:
-                warning = f"The game requested {missing_png}, but none of its image requests loaded from the packed artwork."
-                warnings.append(warning)
+                if (ctx._packedImageLoaded) return null;
+                if (ctx._missingPng) return `The game requested ${ctx._missingPng}, but none of its image requests loaded from the packed artwork.`;
+                if (confirmed && ctx._packedImageLoaded === false) return "The controls responded, but none of the supplied artwork loaded during play.";
+            }""", confirmed_input)
+            if missing_art:
+                warnings.append(missing_art)
                 if observe is not None:
-                    observe({"kind": "p800_missing_art", "observation": warning})
+                    observe({"kind": "p800_missing_art", "observation": missing_art})
             sound_button = page.locator("#sound")
             await sound_button.click()
             await page.wait_for_function(
@@ -1305,7 +1308,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Load each listed source as an image. Draw crops from those images on the first playable screen.")
+        lines.append("Set each sheet image's source to its listed card address. Draw the listed crops on the first playable screen.")
     return "\n".join(lines) + "\n"
 
 

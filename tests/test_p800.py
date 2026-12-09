@@ -755,14 +755,16 @@ var AC = window.AudioContext || window.webkitAudioContext;
     assert result.stderr.count("is a browser API") == 1 and "Worker" not in result.stderr
 
 
-@pytest.mark.parametrize("retry_with_handle", [False, True])
-def test_card_preview_reports_image_paths_only_when_no_packed_image_loads(tmp_path, retry_with_handle):
+@pytest.mark.parametrize("request_kind", ["unused", "wrong_path", "retry"])
+def test_card_preview_reports_unloaded_packed_art_after_play(tmp_path, request_kind):
     from p800 import validate
 
     root = machine_root()
     starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
-    loader = 'var address="jmr:spr:0";var image=new Image();image.src="spr_"+0+".png";'
-    if retry_with_handle:
+    loader = 'var address="jmr:spr:0";var image=new Image();'
+    if request_kind != "unused":
+        loader += 'image.src="spr_"+0+".png";'
+    if request_kind == "retry":
         loader += "image.src=address;"
     source = tmp_path / "PADDLE.HTML"
     source.write_text(starter.replace("var state =", loader + "\nvar state =", 1))
@@ -771,9 +773,11 @@ def test_card_preview_reports_image_paths_only_when_no_packed_image_loads(tmp_pa
     events = []
     warnings = asyncio.run(validate(source, "PADDLE", [{"name": "move", "expr": "p800.moveRight"}],
                                     root, [sheet.name], observe=events.append))
-    expected = [] if retry_with_handle else [
-        "The game requested spr_0.png, but none of its image requests loaded from the packed artwork."
-    ]
+    expected = {
+        "unused": ["The controls responded, but none of the supplied artwork loaded during play."],
+        "wrong_path": ["The game requested spr_0.png, but none of its image requests loaded from the packed artwork."],
+        "retry": [],
+    }[request_kind]
     assert warnings == expected
     assert [e["observation"] for e in events if e["kind"] == "p800_missing_art"] == expected
 
