@@ -50,6 +50,10 @@ class P800ValidationError(ValueError):
     stage = "browser"
 
 
+class PlayerStartupFault(P800ValidationError):
+    """The native Chrome player reported that the program stopped at startup."""
+
+
 class GameplayFault(P800ValidationError):
     """The running program itself stopped during a player action."""
 
@@ -740,7 +744,8 @@ def checks_visible_movement(probe):
                         for key in probe.get("controls", ())[::2]))
 
 
-async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None):
+async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None,
+                   startup_only=False):
     """Run probes in the game realm, where the resident Toolbox is linked."""
     from playwright.async_api import async_playwright, Error as BrowserError
 
@@ -774,8 +779,14 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if role is not None:
                     detail += f". Resident role remained {role}."
                 raise ValueError(f"P800 startup did not reach game role 8. Player reported: {detail}") from exc
+            if startup_only:
+                await page.evaluate("""async () => {
+                    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+                }""")
             if await status.evaluate("el => el.classList.contains('error')"):
-                raise ValueError(await status.inner_text())
+                raise PlayerStartupFault(await status.inner_text())
+            if startup_only:
+                return
             game = page.frames[-1]
             ready = await game.evaluate("""() => {
                 const c = document.querySelector('canvas');
@@ -792,6 +803,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             if registered != stem + ".HTM":
                 raise ValueError(f"Game → Restart opens {registered or 'no title'}. "
                                  f"The exported game is {stem}.HTM. Register that exact filename.")
+            await game.evaluate("document.querySelector('canvas').getContext('2d')._controlLabelReview = new Map()")
             # Read the visible player surface, not the game's emulated canvas.
             # Keep evidence local to this build, even when the preview is replaced.
             frames_dir = None
@@ -904,6 +916,14 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_screen_static", "observation": warning})
+            clipped = await game.evaluate("""() => Array.from(
+                document.querySelector('canvas').getContext('2d')._controlLabelReview || []
+            ).filter(([, reading]) => reading.confirmed).map(([label]) => label)""")
+            for label in clipped:
+                warning = f'Part of the control label "{label}" was outside the screen.'
+                warnings.append(warning)
+                if observe is not None:
+                    observe({"kind": "p800_clipped_control", "observation": warning})
             sound_button = page.locator("#sound")
             await sound_button.click()
             await page.wait_for_function(
@@ -1094,6 +1114,15 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 matches = named_array_locations(source.read_text(), int(size[1]))
                 if matches:
                     diagnostic += "\nMatching native array literals: " + ", ".join(matches)
+            if preview.is_file() and not pending_feature and "Compiled KU5P game fault" in diagnostic:
+                try:
+                    await asyncio.wait_for(playtest(preview, [], stem, None, [], startup_only=True), 15)
+                except PlayerStartupFault as exc:
+                    diagnostic += f"\nChrome startup: {exc}"
+                except Exception as exc:
+                    # An optional browser diagnostic must preserve the original board fault.
+                    if observe is not None:
+                        observe({"kind": "p800_diagnostic_unavailable", "detail": str(exc)})
             board_error = P800ValidationError("KU5P compile/model: " + diagnostic)
             board_error.stage = "board"
             save_failed_preview(board_error, preview)
@@ -1617,7 +1646,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                 review["exported"] = True
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
-            elif kind == "p800_screen_static":
+            elif kind in ("p800_screen_static", "p800_clipped_control"):
                 screen_findings.append(event["observation"])
             elif kind == "p800_player_check":
                 outcome = "unusable" if event.get("error") else "passed" if event["passed"] else "unconfirmed"

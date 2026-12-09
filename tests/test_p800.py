@@ -117,7 +117,8 @@ def test_p800_planning_uses_only_the_selected_category_replay_guidance(tmp_path,
     assert limit == (int(plan_limit) if plan_limit else None)
     assert "Launch with Space." in task
     assert task.endswith("Return only the requested planning tags.")
-    assert "each flipper check at rest" in task and "verify its flash and score" in task
+    assert "Record both resting angles" in task and "verify its flash and score" in task
+    assert "While holding each labeled key" in task and "separately after release" in task
     assert "Reach the lift" not in task
     assert "ctx." not in task
 
@@ -1489,6 +1490,47 @@ def test_failed_native_build_remains_playable_in_chrome(tmp_path):
     assert evidence[0]["passed"]
     assert "ReferenceError" in evidence[1]["error"]
     assert warnings == ["Could not verify label gap. The check looked for MISSING_POSITION, which the game does not expose."]
+
+
+def test_vm_startup_fault_keeps_board_and_browser_diagnostics(tmp_path):
+    from p800 import P800ValidationError, validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("function frame() {", """function frame() {
+        var target = 7;
+        target.save();"""))
+    events = []
+    with pytest.raises(P800ValidationError, match="Compiled KU5P game fault") as failure:
+        asyncio.run(validate(source, "PADDLE", [], root, observe=events.append))
+    assert failure.value.stage == "board"
+    assert "Chrome startup:" in str(failure.value) and "save" in str(failure.value)
+    assert failure.value.preview.is_file()
+    assert not any(event["kind"] in ("p800_board_export", "p800_browser_ready", "p800_player_check")
+                   for event in events)
+
+
+def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
+    from p800 import validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "PADDLE.HTML"
+    source.write_text(starter.replace("function frame() {", """var scroll = 0;
+    function frame() {
+        scroll = (scroll + 1) % 32;
+        ctx.font = "8px monospace";
+        ctx.fillText("R RESTART", 760, 50);
+        ctx.fillText("SPACE JUMP", 720, 70);
+        ctx.fillText("PRESS R", -12 - scroll, 90);
+        ctx.fillText("MARKER", 780, 110);"""))
+    probe = {"name": "move", "before": "state.player.x", "controls": ["ArrowLeft", 24],
+             "expr": "state.player.x < before"}
+    events = []
+    warnings = asyncio.run(validate(source, "PADDLE", [probe], root, observe=events.append))
+    assert warnings == ['Part of the control label "R RESTART" was outside the screen.']
+    assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings
 
 
 def test_capacity_feedback_distinguishes_resources():
