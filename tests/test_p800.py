@@ -169,6 +169,36 @@ def test_p800_recovers_only_the_malformed_check_when_other_controls_are_present(
     assert checks[1]["expr"] == "state.score === 0"
 
 
+def test_category_playtest_with_compact_pointer_steps_needs_one_planning_turn(tmp_path):
+    from p800 import run_game
+
+    plan = """<probes>[
+        {"name":"earn","controls":[["click",400,520,3]],"before":{"balance":"state.balance"},"expr":"state.balance > 0"},
+        {"name":"buy","controls":[["tap",600,240,2]],"expr":"state.owned === 1"}
+    ]</probes>"""
+    calls = []
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, messages, **kwargs):
+            calls.append(messages[-1]["content"])
+            return SimpleNamespace(text=plan)
+
+    async def run():
+        agent = GameAgent(backend=Backend(), out_path=tmp_path / "GAME.html")
+        return [event async for event in run_game(agent, "Click to earn. Game class: idle-clicker.", plan_only=True)]
+
+    saved = next(event.text for event in asyncio.run(run()) if event.kind == "plan")
+    request, = calls
+    assert "first purchase is affordable" in request and "flipper" not in request
+    earn, buy = plan_probes(GameAgent, saved)
+    assert earn["controls"] == [{"click": [400, 520]}, 3] and "state.balance" in earn["before"]
+    assert buy["controls"] == [{"tap": [600, 240]}, 2]
+    invalid = plan_probes(GameAgent, plan.replace("400,520", "810,520"))
+    assert invalid[0].get("input_error")
+
+
 def test_select_and_leave_target():
     app = CodingBoxApp.__new__(CodingBoxApp)
     app.agent = None

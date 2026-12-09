@@ -3596,6 +3596,12 @@ class OpeningBookItem:
 
     @classmethod
     def from_record(cls, rec: dict[str, Any], *, source_tier: str) -> "OpeningBookItem":
+        recipe = dict(rec.get("recipe") or {})
+        p800 = rec.get("p800")
+        if isinstance(p800, dict):
+            for field in ("playtest", "art_view"):
+                if isinstance(p800.get(field), str) and p800[field].strip():
+                    recipe.setdefault("p800_" + field, p800[field])
         return cls(
             id=str(rec.get("id") or "").strip(),
             kind=str(rec.get("kind") or "").strip(),
@@ -3605,7 +3611,7 @@ class OpeningBookItem:
             verified=bool(rec.get("verified", source_tier == "root")),
             helpful=int(rec.get("helpful") or 0),
             harmful=int(rec.get("harmful") or 0),
-            recipe=dict(rec.get("recipe") or {}),
+            recipe=recipe,
             trace_ids=[str(t) for t in (rec.get("trace_ids") or [])],
             pass_count=int(rec.get("pass_count") or 0),
             false_positive_count=int(rec.get("false_positive_count") or 0),

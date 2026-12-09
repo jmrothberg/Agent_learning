@@ -1517,14 +1517,15 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         game_request += "\nRequested change: " + goal
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", request)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
-    plan_request = game_request
+    replay_request = game_request
     art_view = ""
     game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
-            plan_request += "\nReplay coverage for this game class: " + replay_goal
+            replay_request += "\nReplay the requested behaviors with the brief's original controls. " + replay_goal
         art_view = outline.item.recipe.get("p800_art_view", "")
+    plan_request = replay_request
     if source:
         plan_request += ("\nTest the existing controls and state fields. Preserve the actual opening. "
                          "Only dismiss an intro if the current game has one.\nCurrent game source for designing the probes:\n" + source)
@@ -1610,7 +1611,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         for deliberate in (True,) if has_actions else (False, True):
             if probes:
                 needed = [probe for probe in probes if probe.get("input_error")] if has_actions else probes
-                request = game_request + "\nCorrect the reported replay errors. Keep each name, original controls and success condition."
+                request = replay_request + "\nCorrect the reported replay errors. Keep each name, original controls and success condition."
                 if any(probe.get("input_error") == P800_INVALID_SAMPLE for probe in needed):
                     request += " Supply the missing starting sample for each check that requests one."
                 request += " Return <probes>.\n"

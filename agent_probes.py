@@ -729,8 +729,9 @@ class ProbeHandlingMixin:
                             for label, field in before.items()
                         ):
                             checks = " ".join(str(item.get(k, "")) for k in ("expr", "wait_until", "wait_after_input"))
-                            if any(re.search(rf"\bbefore\s*\.\s*{re.escape(label)}(?![\w$])", checks)
-                                   for label in before):
+                            if (all(re.fullmatch(r"(?:window\.)?state(?:\.\w+|\[\d+\])+", field) for field in before.values())
+                                    or any(re.search(rf"\bbefore\s*\.\s*{re.escape(label)}(?![\w$])", checks)
+                                           for label in before)):
                                 fields = ", ".join(f"{json.dumps(label)}: {field}" for label, field in before.items())
                                 # Missing fields must stop the replay before it sends the player's input.
                                 before = "((s) => Object.values(s).includes(undefined) ? undefined : s)({" + fields + "})"
@@ -829,6 +830,8 @@ class ProbeHandlingMixin:
                                 if isinstance(step, dict) and step.keys() == {"controls"} and isinstance(step["controls"], list):
                                     step = step["controls"]
                                 if isinstance(step, list):
+                                    if len(step) == 4 and step[0] in ("click", "tap") and screen_point(step[1:3]):
+                                        step = [{step[0]: step[1:3]}, step[3]]
                                     if not step or len(step) % 2:
                                         break
                                     steps.extend(step)
