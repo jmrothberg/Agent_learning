@@ -1655,6 +1655,9 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
         ctx.fillText("PRESS R", -12 - scroll, 90);
         ctx.fillText("MARKER", 780, 110);
         ctx.fillText("SHARDS " + Math.floor(scroll / 12), 100, 27);
+        ctx.fillText("COINS 0", 24, 16);
+        ctx.fillText("    PAD", 4, 16);
+        ctx.fillText("CLEAR", 32, 16);
         ctx.fillText("\\u25C0", 80, 360);
         ctx.fillText("\\u25B6", 120, 360);
         ctx.fillText("oo", 200, 28);"""))
@@ -1662,10 +1665,11 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
              "expr": "state.player.x < before"}
     events = []
     warnings = asyncio.run(validate(source, "PADDLE", [probe], root, observe=events.append))
-    assert len(warnings) == 3 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
+    assert len(warnings) == 4 and warnings[0] == 'Part of the control label "R RESTART" was outside the screen.'
     assert re.fullmatch(r'The label "SHARDS \d" crosses into the menu bar\.', warnings[1])
     assert [e["observation"] for e in events if e["kind"] == "p800_clipped_control"] == warnings[:1]
-    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:2]
+    assert warnings[2] == 'The system menu icon covers lettering in "COINS 0".'
+    assert [e["observation"] for e in events if e["kind"] == "p800_hud_label"] == warnings[1:3]
     assert [e["observation"] for e in events if e["kind"] == "p800_control_glyphs"] == [
         "Different direction arrows rendered as identical question marks."
     ]

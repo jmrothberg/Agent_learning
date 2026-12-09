@@ -689,22 +689,34 @@ class Ctx {
   }
   _reviewText(s, x, y, scale) {
     const cw = 8 * scale, end = x + s.length * cw;
-    if (end <= 0 || x >= this._w || y + cw <= 22 || y + cw > this._h) return;
+    if (end <= 0 || x >= this._w || y + cw <= 0 || y + cw > this._h) return;
     let issue;
     if (y < 22 && y >= 0 && x >= 0 && end <= this._w && /[a-z]{2}/i.test(s)) {
       // Blank font rows can cross the menu boundary without hiding any lettering.
-      let above = false, below = false;
-      for (let i = 0; i < s.length && !(above && below); i++) {
+      let above = false, below = false, underIcon = false;
+      const [left, topClip, right, bottom] = this._clip();
+      for (let i = 0; i < s.length && !underIcon; i++) {
+        const glyphX = x + i * cw;
+        if (glyphX >= 30 && (y + cw <= 22 || (above && below))) break;
         const code = s.charCodeAt(i);
         if (code < 32 || code > 126) continue;
         for (let row = 0; row < 8; row++) {
-          if (!FONT[(code - 32) * 8 + row]) continue;
+          const bits = FONT[(code - 32) * 8 + row];
+          if (!bits) continue;
           const top = y + row * scale;
           if (top < 22) above = true;
           if (top + scale > 22) below = true;
+          // drawSystem covers the top-left 30 by 22 pixels even with the menu closed.
+          if (glyphX < 30 && top < Math.min(22, bottom) && top + scale > topClip) {
+            for (let col = 0; col < 8; col++) {
+              const px = glyphX + col * scale;
+              if ((bits & (128 >> col)) && px < Math.min(30, right) && px + scale > left) underIcon = true;
+            }
+          }
         }
       }
-      if (above && below) issue = 'menu';
+      if (underIcon) issue = 'systemIcon';
+      else if (above && below) issue = 'menu';
     } else if (y >= 22) {
       if (/^[←↑→↓◀▲▶▼]$/.test(s)) {
         const [left, top, right, bottom] = this._clip();

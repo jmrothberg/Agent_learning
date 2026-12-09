@@ -979,17 +979,18 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if issue == "direction":
                     direction_positions.add((x, y))
                     continue
-                if issue == "menu":
+                if issue in ("menu", "systemIcon"):
                     position_and_caption = (x, y, re.sub(r"\d+", "#", label))
                     if position_and_caption in menu_labels:
                         continue
                     menu_labels.add(position_and_caption)
-                    warning = f'The label "{label}" crosses into the menu bar.'
+                    warning = (f'The system menu icon covers lettering in "{label}".' if issue == "systemIcon"
+                               else f'The label "{label}" crosses into the menu bar.')
                 else:
                     warning = f'Part of the control label "{label}" was outside the screen.'
                 warnings.append(warning)
                 if observe is not None:
-                    kind = "p800_hud_label" if issue == "menu" else "p800_clipped_control"
+                    kind = "p800_clipped_control" if issue == "edge" else "p800_hud_label"
                     observe({"kind": kind, "observation": warning})
             # Each reading has a distinct label. Ignore a single animated indicator.
             if len(direction_positions) >= 2:
@@ -1717,7 +1718,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
         if passive_review_only:
-            prompt += ("\nThe reported checks sampled the game without input. Preserve starting values the brief leaves open. "
+            prompt += ("\nThe reported checks sampled the game without input. "
                        "If you find no gameplay defect, return <hold/> to keep this build for review.")
         if not replay_seed:
             yield AgentEvent("activity", "streaming", {"role": "coder", "label": f"P800 build {attempt}"})
@@ -1869,9 +1870,9 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
                                            for check in missed_checks))
                 observed = list(dict.fromkeys(screen_findings + [repair_observation(check) for check in missed_checks]))
                 source_diagnostic = "\n".join([
-                    "Use the player's brief to resolve the following observations. Unverified checks need confirmation in play.",
+                    "Use the brief and visible play to judge each finding. Preserve starting values the brief leaves open.",
                     *[f"- {line}" for line in observed],
-                    "Preserve working controls and gameplay. Make the smallest change that fixes the observed behavior.",
+                    "Preserve working controls. Fix the observed defect.",
                 ])
                 agent._trace({"kind": "p800_auto_gameplay_repair", "iteration": attempt,
                               "checks": [check["probe"]["name"] for check in missed_checks],
