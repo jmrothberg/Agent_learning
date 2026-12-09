@@ -1440,6 +1440,8 @@ def test_p800_screens_movement_checks_and_opening_inputs_separately():
 
     controls = [None, 2, "ArrowUp", 12]
     assert checks_visible_movement({"before": "state.player.z", "controls": controls})
+    assert checks_visible_movement({"before": "state.paddle.x", "controls": [{"keys": ["ArrowLeft"]}, 18]})
+    assert checks_visible_movement({"before": "state.paddle.x", "controls": [{"drag": [[768, 560], [200, 560]]}, 1]})
     assert checks_visible_movement({"before": "window.state.playerX", "controls": controls})
     assert not checks_visible_movement({"before": "state.scene", "controls": controls})
     assert not checks_visible_movement({"before": "state.player.z", "controls": ["Enter", 1]})

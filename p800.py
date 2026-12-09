@@ -680,8 +680,8 @@ async def check_probe(page, game, probe, evidence=None):
         if "before" in probe:
             passed = await game.evaluate("before => (" + expr + ")", before)
             field = expressions["before"]
-            if (passed is False and evidence is not None and evidence.get("input_sent")
-                    and type(before) in (int, float) and _STATE_FIELD.fullmatch(field)):
+            if (evidence is not None and evidence.get("input_sent") and type(before) in (int, float)
+                    and _STATE_FIELD.fullmatch(field) and (passed is False or checks_visible_movement(probe))):
                 after = await game.evaluate(field)
                 if type(after) in (int, float):
                     evidence["after_value"] = after
@@ -783,9 +783,17 @@ def blank_playfield(png):
 
 def checks_visible_movement(probe):
     position = probe.get("before", "").removeprefix("window.")
-    return bool(re.fullmatch(r"state(?:\.\w+)*(?:\.(?:x|y|z|heading)|\.(?:player|car)[XYZ])", position)
-                and any(key in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
-                        for key in probe.get("controls", ())[::2]))
+    if not re.fullmatch(r"state(?:\.\w+)*(?:\.(?:x|y|z|heading)|\.(?:player|car)[XYZ])", position):
+        return False
+    if "drag" in probe:
+        return True
+    for action in probe.get("controls", ())[::2]:
+        if isinstance(action, dict) and "drag" in action:
+            return True
+        keys = action.get("keys", ()) if isinstance(action, dict) else (action,)
+        if any(key in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight") for key in keys):
+            return True
+    return False
 
 
 async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None,
@@ -898,6 +906,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             unchanged_inputs = 0
             blank_inputs = 0
             invisible_moves = 0
+            unchanged_reading = ""
             confirmed_input = False
             all_input_frames_match = opening is not None
             await require_running_game(PlayerStartupFault)
@@ -946,7 +955,13 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     confirmed_input |= evidence["passed"]
                     if before_move is not None:
                         await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-                        invisible_moves = invisible_moves + 1 if before_move == await screen_png() else 0
+                        same_frame = before_move == await screen_png()
+                        invisible_moves = invisible_moves + 1 if same_frame else 0
+                        if (same_frame and evidence["passed"] and "after_value" in evidence
+                                and evidence["after_value"] == evidence["before_value"]):
+                            actions = ", ".join(evidence["sent_actions"])
+                            unchanged_reading = (f"After {actions}, the sampled position stayed at "
+                                                 f"{evidence['after_value']:.5g} and the picture was unchanged.")
                     frame = await capture(probe["name"])
                     if frame is not None:
                         blank_inputs = blank_inputs + 1 if blank_playfield(frame) else 0
@@ -966,6 +981,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if await capture("After controls") == opening:
                     warning = "The visible screen stayed unchanged through the replayed controls."
             if warning:
+                if unchanged_reading:
+                    warning += " " + unchanged_reading
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_screen_static", "observation": warning})
