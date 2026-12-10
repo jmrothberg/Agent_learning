@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Play Coding Box games</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 65rem; padding: 2.5rem 1.25rem; background: #f4f5f8;
+         color: #1c2738; font: 1rem/1.5 system-ui, sans-serif; }
+  h1 { margin: 0 0 .25rem; font-size: clamp(2rem, 6vw, 3.5rem); }
+  h2 { margin-top: 2rem; }
+  small { color: #506277; font-size: .8rem; margin-left: .25rem; }
+  label { display: block; margin-bottom: .3rem; font-weight: 600; }
+  input { width: min(100%, 28rem); padding: .75rem; font: inherit; border: 1px solid #64748b;
+          border-radius: .45rem; background: #fff; color: inherit; }
+  ul { list-style: none; padding: 0; display: grid;
+       grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .55rem; }
+  li a { display: block; height: 100%; padding: .75rem .9rem; color: #164b85;
+         background: white; border: 1px solid #d9e1ea; border-radius: .5rem; }
+  li a:hover { background: #e9f1fc; }
+  a:focus-visible, input:focus-visible { outline: 3px solid #165bbd; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<h1>Play Coding Box games</h1>
+<p><a href="../regular/">Regular games</a></p>
+<p><a href="../800png/">Play /800png or download the FPGA disk</a></p>
+<p>Open a game below to play.</p>
+<p>Current catalog has 65 of 65 builds that passed.</p>
+<label for="search">Find a game</label>
+<input type="search" id="search" autocomplete="off">
+<p id="empty" role="status" hidden>No matching games.</p>
+<section><h2>Current catalog <small>65</small></h2><ul><li><a href="catalog-overnight-20261203/alpine-workshop/player-art.best.html">Alpine Workshop</a></li><li><a href="catalog-overnight-20261203/angry-blocks/finish-2.best.html">Angry Blocks</a></li><li><a href="catalog-overnight-20261203/bakery-ledger/game.best.html">Bakery Ledger</a></li><li><a href="catalog-overnight-20261203/belt-drifter/finish-4.best.html">Belt Drifter</a></li><li><a href="catalog-overnight-20261203/bramble-key/player-finish.best.html">Bramble Key</a></li><li><a href="catalog-overnight-20261203/brass-dojo/game.best.html">Brass Dojo</a></li><li><a href="catalog-overnight-20261203/breakwater-raid/reviewed.best.html">Breakwater Raid</a></li><li><a href="catalog-overnight-20261203/burrow-brigade/finish-2.best.html">Burrow Brigade</a></li><li><a href="catalog-overnight-20261203/checkers/finish-1.best.html">Candy Checkers</a></li><li><a href="catalog-overnight-20261203/citadel-leap/finish-2.best.html">Citadel Leap</a></li><li><a href="catalog-overnight-20261203/cliff-post/reviewed.best.html">Cliff Post</a></li><li><a href="catalog-overnight-20261203/cliffside-courier/finish-2.best.html">Cliffside Courier</a></li><li><a href="catalog-overnight-20261203/coastline-sprint/player-repair.best.html">Coastline Sprint</a></li><li><a href="catalog-overnight-20261203/copper-steps/finish-2.best.html">Copper Steps</a></li><li><a href="catalog-overnight-20261203/roguelike-dungeon/finish-1.best.html">Dungeon Depths</a></li><li><a href="catalog-overnight-20261203/elite-trader/player-repair.best.html">Elite Trader</a></li><li><a href="catalog-overnight-20261203/ember-dungeon/reviewed.best.html">Ember Dungeon</a></li><li><a href="catalog-overnight-20261203/fighter-showcase/player-repair.best.html">Fighter Showcase</a></li><li><a href="catalog-overnight-20261203/foundry-climb/reviewed.best.html">Foundry Climb</a></li><li><a href="catalog-overnight-20261203/fuse-courtyard/game.best.html">Fuse Courtyard</a></li><li><a href="catalog-overnight-20261203/match-three/game.best.html">Gem Cascade — Match Three</a></li><li><a href="catalog-overnight-20261203/glass-well/finish-2.best.html">Glass Well</a></li><li><a href="catalog-overnight-20261203/harbor-district/player-repair.best.html">Harbor District</a></li><li><a href="catalog-overnight-20261203/chess/finish-7.best.html">HOLOCHESS</a></li><li><a href="catalog-overnight-20261203/iron-vault/finish-2.best.html">Iron Vault</a></li><li><a href="catalog-overnight-20261203/iron-vault-expedition/player-finish.best.html">Iron Vault Expedition</a></li><li><a href="catalog-overnight-20261203/jade-challenge/player-repair.best.html">Jade Challenge</a></li><li><a href="catalog-overnight-20261203/solitaire/reviewed.best.html">Klondike Solitaire</a></li><li><a href="catalog-overnight-20261203/lantern-chase/player-repair.best.html">Lantern Chase</a></li><li><a href="catalog-overnight-20261203/lantern-maze/game.best.html">Lantern Maze</a></li><li><a href="catalog-overnight-20261203/low-tide-mystery/player-repair.best.html">Low Tide Mystery</a></li><li><a href="catalog-overnight-20261203/marsh-crossing/finish-5.best.html">Marsh Crossing</a></li><li><a href="catalog-overnight-20261203/mobile-snake/reviewed.best.html">Mobile Snake</a></li><li><a href="catalog-overnight-20261203/moth-squadron/finish-2.best.html">Moth Squadron</a></li><li><a href="catalog-overnight-20261203/bullet-hell-boss/player-finish.best.html">Nebula Core — Bullet Hell Boss</a></li><li><a href="catalog-overnight-20261203/pinball/reviewed.best.html">Neon Carnival Pinball</a></li><li><a href="catalog-overnight-20261203/snake/player-repair.best.html">Neon Serpent — Snake</a></li><li><a href="catalog-overnight-20261203/observatory-scanner/finish-2.best.html">Observatory Scanner</a></li><li><a href="catalog-overnight-20261203/obsidian-arena/finish-1.best.html">Obsidian Arena</a></li><li><a href="catalog-overnight-20261203/open-meadow-defense/player-repair.best.html">Open Meadow Defense</a></li><li><a href="catalog-overnight-20261203/orchard-burrows/game.best.html">Orchard Burrows</a></li><li><a href="catalog-overnight-20261203/paddle-court/finish-2.best.html">Paddle Court</a></li><li><a href="catalog-overnight-20261203/paper-lantern-hall/finish-2.best.html">Paper Lantern Hall</a></li><li><a href="catalog-overnight-20261203/particle-fireworks/reviewed.best.html">Particle Fireworks</a></li><li><a href="catalog-overnight-20261203/prism-bricks/finish-2.best.html">Prism Bricks</a></li><li><a href="catalog-overnight-20261203/relay-racer/reviewed.best.html">Relay Racer</a></li><li><a href="catalog-overnight-20261203/rhythm-tap/reviewed.best.html">Rhythm Tap</a></li><li><a href="catalog-overnight-20261203/rift-trench-run/player-repair.best.html">Rift Trench Run</a></li><li><a href="catalog-overnight-20261203/rivet-rescue/player-finish.best.html">Rivet Rescue</a></li><li><a href="catalog-overnight-20261203/signal-shield/finish-2.best.html">Signal Shield</a></li><li><a href="catalog-overnight-20261203/sky-perch/player-repair.best.html">Sky Perch</a></li><li><a href="catalog-overnight-20261203/skyline-battery/finish-2.best.html">Skyline Battery</a></li><li><a href="catalog-overnight-20261203/skyline-smash/finish-1.best.html">Skyline Smash</a></li><li><a href="catalog-overnight-20261203/spore-patrol/finish-2.best.html">Spore Patrol</a></li><li><a href="catalog-overnight-20261203/stacking-tower/finish-2.best.html">Stacking Tower</a></li><li><a href="catalog-overnight-20261203/stealth-infiltration/game.best.html">Stealth Infiltration</a></li><li><a href="catalog-overnight-20261203/stormwing-convoy/finish-5.best.html">Stormwing Convoy</a></li><li><a href="catalog-overnight-20261203/sunset-relay/reviewed.best.html">Sunset Relay</a></li><li><a href="catalog-overnight-20261203/temple-ascent/reviewed.best.html">Temple Ascent</a></li><li><a href="catalog-overnight-20261203/the-clockwork-keep/finish-5.best.html">The Clockwork Keep</a></li><li><a href="catalog-overnight-20261203/torch-dungeon/player-repair.best.html">Torch Dungeon</a></li><li><a href="catalog-overnight-20261203/tower-defense/reviewed.best.html">Tower Defense</a></li><li><a href="catalog-overnight-20261203/typing-race/game.best.html">Typing Race</a></li><li><a href="catalog-overnight-20261203/vector-tank-patrol/player-repair.best.html">Vector Tank Patrol</a></li><li><a href="catalog-overnight-20261203/voxel-frontier/game.best.html">Voxel Frontier</a></li></ul></section>
+
+<section><h2>Earlier builds <small>18</small></h2><ul><li><a href="deepseek-tuning/build-2/game.best.html">Barrel Climb</a></li><li><a href="deepseek-tuning/build-2-retest/game.best.html">Barrel Climb</a></li><li><a href="deepseek-tuning/correction-2/game.best.html">Barrel Climb</a></li><li><a href="DONKEYK5/DONKEYK5.best.html">Barrel Ladder — Donkey Kong</a></li><li><a href="deepseek-tuning/parallel/game-10/game.best.html">Breakout</a></li><li><a href="deepseek-tuning/parallel/game-41/game.best.html">BULLET HELL BOSS</a></li><li><a href="deepseek-tuning/build-3/game.best.html">Centipede</a></li><li><a href="DONKEYK2/DONKEYK2.best.html">Donkey Kong</a></li><li><a href="deepseek-tuning/parallel/game-7/game.best.html">Frogger</a></li><li><a href="ORIGINAL/ORIGINAL.best.html">Girder Gauntlet</a></li><li><a href="deepseek-tuning/parallel/game-14/game.best.html">Missile Command</a></li><li><a href="deepseek-tuning/build-4/game.best.html">Pac Maze</a></li><li><a href="PACMANMA/PACMANMA.best.html">Pac-Man</a></li><li><a href="PACMANM2/PACMANM2.best.html">Pac-Man Arcade</a></li><li><a href="deepseek-tuning/parallel/game-43/game.best.html">Pinball</a></li><li><a href="deepseek-tuning/parallel/game-11/game.best.html">SNAKE</a></li><li><a href="SPACEIN2/SPACEIN2.best.html">Space Invaders</a></li><li><a href="SPACEINV/SPACEINV.best.html">Space Invaders</a></li></ul></section>
+<section><h2>Curated examples <small>12</small></h2><ul><li><a href="../goodgame/build-the-classic-asteroids-ga_20260612_222054.html">Asteroids</a></li><li><a href="../goodgame/centipede-game-with-super-nice_20260512_180020.best.html">Centipede Arcade</a></li><li><a href="../goodgame/build-a-centipede-style-fixed_20260615_154952.html">Centipede Shooter</a></li><li><a href="../goodgame/mechanics-standard-chess-on-an_20260522_163629.html">Chess</a></li><li><a href="../goodgame/build-a-single-screen-2d-fight_20260615_181442.html">Dojo Fighters</a></li><li><a href="../goodgame/dragons-lair-deluxe.html">Dragon&#x27;s Lair Deluxe</a></li><li><a href="../goodgame/build-a-single-screen-arcade-p_20260620_225138.best.html">Girder Climb</a></li><li><a href="../goodgame/game-of-mortal-kombat-fighing_20260524_101226.html">Mortal Kombat</a></li><li><a href="../goodgame/build-an-open-field-tower-defe_20260625_144848%20copy.html">Open Field Tower Defense</a></li><li><a href="../goodgame/game-of-space-invaders-with-an_20260512_165800.best.html">Space Invaders</a></li><li><a href="../goodgame/a-game-of-street-figher-a-two_20260525_151525.html">Street Fighter</a></li><li><a href="../goodgame/build-a-point-and-click-advent_20260621_150955.html">The Secret of Skull Island</a></li></ul></section>
+<script>
+const search = document.querySelector("#search");
+const sections = document.querySelectorAll("section");
+search.addEventListener("input", () => {
+  const query = search.value.trim().toLowerCase();
+  let total = 0;
+  for (const section of sections) {
+    let count = 0;
+    for (const item of section.querySelectorAll("li")) {
+      item.hidden = !item.textContent.toLowerCase().includes(query);
+      if (!item.hidden) count++;
+    }
+    section.hidden = count === 0;
+    section.querySelector("small").textContent = count;
+    total += count;
+  }
+  document.querySelector("#empty").hidden = total > 0;
+});
+</script>
+</body>
+</html>
