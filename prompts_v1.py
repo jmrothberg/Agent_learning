@@ -2846,49 +2846,15 @@ PATCH_REMINDER = (
 )
 
 
-def scope_reduction_instruction(report_text: str) -> str:
-    """Replace diagnose-then-fix when the first build is structurally dead.
-
-    Triggered by the dead-first-build detector when iter <= 2 ships a
-    file but RAF never fires AND the input smoke test recorded no
-    state/canvas delta. Patching a dead file is wasteful — the better
-    move is to ship a smaller intentionally-minimal rewrite.
-
-    Universal: keys on observable structural signals (raf_ran=false,
-    input_test.any_change=false), no genre keywords. Reuses any prior
-    <assets> / <sounds> on disk by reference; the model just emits new
-    code that loads them.
-    """
+def startup_repair_instruction(report_text: str, goal: str) -> str:
+    """Recover an unresponsive build with the authored brief in view."""
     return (
-        f"{report_text}\n\n"
-        "DEAD-FIRST-BUILD DETECTED: your file loaded in the browser "
-        "but requestAnimationFrame NEVER fired AND the input smoke "
-        "test produced zero state or canvas change. Nothing in the "
-        "file is actually running. Patching on top of this will not "
-        "fix it — the wiring is wrong at a level patches can't reach.\n\n"
-        "Recovery for THIS turn (skip diagnose, skip patches):\n"
-        "  - Emit ONE complete <html_file>...</html_file> that is "
-        "INTENTIONALLY SMALLER than your previous attempt: pick the "
-        "1-2 most essential features from your Phase A <plan> "
-        "(renderer + one input is enough), and DEFER everything else "
-        "to subsequent <patch> turns.\n"
-        "  - Aim for at most ~10 KB of HTML — half what you wrote last "
-        "time. A simpler scaffolding that actually runs beats an "
-        "ambitious scaffolding that does nothing.\n"
-        "  - Reuse the SAME asset / sound filenames as before — the "
-        "diffuser already wrote those PNGs and OGGs, your loader "
-        "code just needs to load and draw the ones you actually use "
-        "this turn.\n"
-        "  - Make sure (a) at least one `requestAnimationFrame(loop)` "
-        "is called UNCONDITIONALLY at the end of init, (b) the "
-        "keydown listener is on `window` (not the canvas), (c) "
-        "`window.gameState = window.state = state` is set after init.\n"
-        "  - Re-emit <probes> ONLY if you change which globals you "
-        "expose. Otherwise leave them alone — they live in session "
-        "state.\n\n"
-        "Open <todos> items from the deferred features will guide "
-        "later patch turns. Do not enumerate them in this reply — "
-        "just ship the minimal core."
+        f"{report_text}\n\nGame request:\n{goal}\n\n"
+        "During the browser check the animation loop did not run and the tested input "
+        "produced no visible response. Repair startup and the original controls. "
+        "Keep the full game, its artwork and its progression. "
+        "Use a focused <patch> against the current file. If startup requires a rewrite, "
+        "emit one complete <html_file> with the requested gameplay intact."
     )
 
 

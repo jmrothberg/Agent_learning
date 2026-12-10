@@ -1255,25 +1255,11 @@ class GameAgent(
         self._force_compact_after_stall: bool = False
         # Mid-session assets generated but not yet referenced in HTML PATHS.
         self._new_assets_not_in_html: set[str] = set()
-        # Dead-first-build detector. Wolfenstein 2026-05-24 trace iter 2
-        # loaded a file but RAF never fired AND the input smoke test
-        # registered zero state/canvas delta — the file is structurally
-        # broken. Patches on top of a dead first build deepen the hole.
-        # When detected on iter <= 2, the next fix turn uses a
-        # scope-reduction prompt ("ship a smaller intentionally minimal
-        # html_file") instead of diagnose-then-fix. Counter caps
-        # recoveries per attempt — after 2, the agent ends the attempt
-        # so the restart loop can apply a fresh seed/recipe.
+        # Allow a startup repair when both animation and tested input are unresponsive.
         self._dead_first_build_pending: bool = False
         self._dead_first_build_recoveries: int = 0
         self._dead_first_build_abort_attempt: bool = False
-        # Per-attempt counters used by the restart loop to compute a
-        # failure signature. When two consecutive attempts hit the SAME
-        # signature, the next attempt's plan_instruction is given
-        # `force_minimal_first_build=True` so the model writes a
-        # smaller first build rather than re-attempting the same
-        # ambitious one. Universal: keys on observable counter shape,
-        # not goal text. All three reset in `_reset_attempt_state`.
+        # Repeated failures trigger a restart with the same gameplay criteria.
         self._identical_reply_loops_this_attempt: int = 0
         self._format_rejections_iter1_this_attempt: int = 0
         # Carries the previous attempt's signature into the next
@@ -6005,9 +5991,6 @@ class GameAgent(
                 )
                 if prelude:
                     build_msg = prelude + "\n\n" + build_msg
-                local_nudge = self._local_first_build_nudge()
-                if local_nudge:
-                    build_msg = local_nudge + "\n\n" + build_msg
                 probe_nudge = self._probe_quality_nudge()
                 if probe_nudge:
                     build_msg = probe_nudge + "\n\n" + build_msg
@@ -8852,10 +8835,8 @@ class GameAgent(
                             ),
                             "hint": (
                                 "First build loaded but RAF never fired "
-                                "and input did nothing — structurally "
-                                "dead file. Next turn will request a "
-                                "smaller intentionally-minimal rewrite "
-                                "instead of patching."
+                                "and the tested input produced no change. "
+                                "Next turn will request a startup repair."
                             ),
                         })
                         # Two recoveries in one attempt: the model can't
@@ -10286,8 +10267,7 @@ class GameAgent(
             # failure shape of THIS attempt and compare to the previous
             # attempt's. When two attempts in a row hit the same shape,
             # the next attempt's plan_instruction is given
-            # `force_minimal_first_build=True` so the model scopes
-            # down rather than re-attempting the same ambitious build.
+            # a reminder to check startup and keep the original brief.
             # Universal: signature is derived from counters that fired
             # on observable failure events, no goal-text branching.
             current_signature = self._attempt_failure_signature(score=score)
@@ -10306,8 +10286,7 @@ class GameAgent(
                     "hint": (
                         "Two consecutive attempts hit the same failure "
                         "shape; next attempt's plan_instruction will "
-                        "demand a smaller intentionally-minimal first "
-                        "build."
+                        "prioritize startup and the original controls."
                     ),
                 })
             else:

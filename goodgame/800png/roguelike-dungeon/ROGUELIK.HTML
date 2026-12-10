@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ROGUELIK.HTM — Roguelike Dungeon</title>
+<!-- jmr-toolbox: resident-v2 -->
+<!-- jmr-clean-ui: session-v3-explicit -->
+<style>
+  html,body{margin:0;padding:0;background:#0b0b10;color:#e8e8f0;font-family:monospace;}
+  canvas{display:block;margin:0 auto;background:#0b0b10;image-rendering:pixelated;}
+</style>
+</head>
+<body>
+<canvas id="game" width="800" height="600"></canvas>
+<script data-ku5p-logic>
+"use ku5p 1";
+/* Managed roguelike logic. Only numbers and booleans cross to the ordinary script. */
+var RNG = 123456789;
+function rnd() {
+  RNG = (RNG * 1103515245 + 12345) & 0x7fffffff;
+  return RNG / 0x7fffffff;
+}
+function ri(n) { return Math.floor(rnd() * n); }
+
+var W = 40, H = 30;
+var MAP  = new Uint8Array(W * H);       // 0 wall, 1 floor, 2 stairs
+var SEEN = new Uint8Array(W * H);       // 0 unseen, 1 seen(dim), 2 visible
+var MON  = new Int16Array(W * H * 3);   // per cell: type, hp, atk (type 0 = empty)
+var LOOT = new Int16Array(W * H * 2);   // per cell: kind, value (kind 0 = empty)
+var ROOMS = [];
+
+var S = {
+  depth: 1, gold: 0, hp: 20, maxhp: 20, turn: 0,
+  px: 2, py: 2, mode: "playing",
+  finalDepth: 0, finalGold: 0,
+  mcount: 0, lcount: 0,
+  sx: 2, sy: 2
+};
+
+var MONS = new Int16Array(200 * 4);     // x, y, type, hp (<=200 monsters)
+var LOOTS = new Int16Array(200 * 3);    // x, y, value (<=200 loot)
+
+function idx(x, y) { return y * W + x; }
+
+function clearAll() {
+  MAP.fill(0); SEEN.fill(0); MON.fill(0); LOOT.fill(0);
+  ROOMS.length = 0;
+  MONS.fill(0); LOOTS.fill(0);
+  S.mcount = 0; S.lcount = 0;
+  S.turn = 0; S.mode = "playing";
+}
+
+function carveRoom(r) {
+  var x, y;
+  for (y = r.y; y < r.y + r.h; y++)
+    for (x = r.x; x < r.x + r.w; x++)
+      MAP[idx(x, y)] = 1;
+}
+function carveH(x1, x2, y) {
+  var x, a = Math.min(x1, x2), b = Math.max(x1, x2);
+  for (x = a; x <= b; x++) MAP[idx(x, y)] = 1;
+}
+function carveV(y1, y2, x) {
+  var y, a = Math.min(y1, y2), b = Math.max(y1, y2);
+  for (y = a; y <= b; y++) MAP[idx(x, y)] = 1;
+}
+
+function genFloor(depth) {
+  clearAll();
+  S.depth = depth;
+  var attempt, i, r, ok, cx, cy;
+  var rooms = [];
+  attempt = 0;
+  while (rooms.length < 9 && attempt < 400) {
+    attempt++;
+    var rw = 3 + ri(4), rh = 3 + ri(3);
+    var rx = 1 + ri(W - rw - 2), ry = 1 + ri(H - rh - 2);
+    var nr = { x: rx, y: ry, w: rw, h: rh };
+    ok = true;
+    for (i = 0; i < rooms.length; i++) {
+      r = rooms[i];
+      if (nr.x < r.x + r.w + 1 && nr.x + nr.w + 1 > r.x &&
+          nr.y < r.y + r.h + 1 && nr.y + nr.h + 1 > r.y) { ok = false; break; }
+    }
+    if (ok) rooms.push(nr);
+  }
+  for (i = 0; i < rooms.length; i++) { carveRoom(rooms[i]); ROOMS.push(rooms[i]); }
+  for (i = 1; i < rooms.length; i++) {
+    var a = rooms[i - 1], b = rooms[i];
+    cx = Math.floor(a.x + a.w / 2); cy = Math.floor(a.y + a.h / 2);
+    var dx = Math.floor(b.x + b.w / 2), dy = Math.floor(b.y + b.h / 2);
+    if (ri(2)) { carveH(cx, dx, cy); carveV(cy, dy, dx); }
+    else { carveV(cy, dy, cx); carveH(cx, dx, dy); }
+  }
+  var start = rooms[0];
+  S.px = Math.floor(start.x + start.w / 2);
+  S.py = Math.floor(start.y + start.h / 2);
+  var last = rooms[rooms.length - 1];
+  var sx = Math.floor(last.x + last.w / 2), sy = Math.floor(last.y + last.h / 2);
+  MAP[idx(sx, sy)] = 2;
+  S.sx = sx; S.sy = sy;
+
+  var mcount = 3 + depth * 2, placed = 0, tries = 0;
+  while (placed < mcount && tries < 500 && S.mcount < 200) {
+    tries++;
+    r = rooms[1 + ri(rooms.length - 1)];
+    var mx = r.x + ri(r.w), my = r.y + ri(r.h);
+    if (Math.abs(mx - S.px) + Math.abs(my - S.py) < 4) continue;
+    var k = idx(mx, my);
+    if (MON[k * 3] !== 0 || LOOT[k * 2] !== 0 || MAP[k] === 2) continue;
+    var mt = 1 + ri(2);
+    MON[k * 3] = mt;
+    MON[k * 3 + 1] = 2 + depth;
+    MON[k * 3 + 2] = 1 + ri(2) + Math.floor(depth / 2);
+    placed++;
+  }
+  var lcount = 2 + ri(3) + Math.floor(depth / 2);
+  placed = 0; tries = 0;
+  while (placed < lcount && tries < 300 && S.lcount < 200) {
+    tries++;
+    r = rooms[ri(rooms.length)];
+    var lx = r.x + ri(r.w), ly = r.y + ri(r.h);
+    var lk = idx(lx, ly);
+    if (MON[lk * 3] !== 0 || LOOT[lk * 2] !== 0 || MAP[lk] === 2) continue;
+    if (lx === S.px && ly === S.py) continue;
+    LOOT[lk * 2] = 1;
+    LOOT[lk * 2 + 1] = 3 + ri(10) * (1 + Math.floor(depth / 3));
+    placed++;
+  }
+  syncLists();
+  computeFOV();
+}
+
+function syncLists() {
+  var x, y, k;
+  S.mcount = 0; S.lcount = 0;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+    k = idx(x, y);
+    if (MON[k * 3] !== 0 && S.mcount < 200) {
+      MONS[S.mcount * 4] = x;
+      MONS[S.mcount * 4 + 1] = y;
+      MONS[S.mcount * 4 + 2] = MON[k * 3];
+      MONS[S.mcount * 4 + 3] = MON[k * 3 + 1];
+      S.mcount++;
+    }
+    if (LOOT[k * 2] !== 0 && S.lcount < 200) {
+      LOOTS[S.lcount * 3] = x;
+      LOOTS[S.lcount * 3 + 1] = y;
+      LOOTS[S.lcount * 3 + 2] = LOOT[k * 2 + 1];
+      S.lcount++;
+    }
+  }
+}
+
+function computeFOV() {
+  var x, y, i;
+  for (i = 0; i < SEEN.length; i++) if (SEEN[i] === 2) SEEN[i] = 1;
+  var r = 6, px = S.px, py = S.py;
+  var a, b;
+  for (a = -r; a <= r; a++) for (b = -r; b <= r; b++) {
+    x = px + a; y = py + b;
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    if (a * a + b * b > r * r) continue;
+    if (lineClear(px, py, x, y)) SEEN[idx(x, y)] = 2;
+  }
+}
+
+function lineClear(x0, y0, x1, y1) {
+  var dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+  var sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  var err = dx - dy, x = x0, y = y0, guard = 0;
+  while (guard++ < 200) {
+    if (x === x1 && y === y1) return true;
+    var e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x += sx; }
+    if (e2 < dx) { err += dx; y += sy; }
+    if (x === x1 && y === y1) return true;
+    if (MAP[idx(x, y)] === 0) return false;
+  }
+  return true;
+}
+
+function monsterAt(x, y) { return MON[idx(x, y) * 3] !== 0; }
+
+function attackMonster(mx, my) {
+  var k = idx(mx, my);
+  var hp = MON[k * 3 + 1] - (2 + ri(3));
+  if (hp <= 0) {
+    MON[k * 3] = 0; MON[k * 3 + 1] = 0; MON[k * 3 + 2] = 0;
+  } else {
+    MON[k * 3 + 1] = hp;
+  }
+}
+
+function tryMove(dx, dy) {
+  if (S.mode !== "playing") return;
+  var nx = S.px + dx, ny = S.py + dy;
+  if (nx < 0 || ny < 0 || nx >= W || ny >= H) return;
+  if (MAP[idx(nx, ny)] === 0) return;
+  if (monsterAt(nx, ny)) {
+    attackMonster(nx, ny);
+  } else {
+    S.px = nx; S.py = ny;
+    var k = idx(nx, ny);
+    if (LOOT[k * 2] !== 0) {
+      S.gold += LOOT[k * 2 + 1];
+      LOOT[k * 2] = 0; LOOT[k * 2 + 1] = 0;
+    }
+    if (MAP[k] === 2) {
+      genFloor(S.depth + 1);
+      return;
+    }
+  }
+  monstersAct();
+  if (S.mode !== "playing") { syncLists(); computeFOV(); return; }
+  S.turn++;
+  syncLists();
+  computeFOV();
+}
+
+function monstersAct() {
+  var x, y, k, dx, dy, dist, ddx, ddy, tx, ty, nk;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+    k = idx(x, y);
+    if (MON[k * 3] === 0) continue;
+    dx = S.px - x; dy = S.py - y;
+    dist = Math.abs(dx) + Math.abs(dy);
+    if (dist === 0) continue;
+    if (dist === 1) {
+      S.hp -= MON[k * 3 + 2];
+      if (S.hp <= 0) { S.hp = 0; endRun(); return; }
+      continue;
+    }
+    if (dist <= 8 && rnd() < 0.85) {
+      ddx = 0; ddy = 0;
+      if (Math.abs(dx) > Math.abs(dy)) ddx = dx > 0 ? 1 : -1;
+      else ddy = dy > 0 ? 1 : -1;
+      tx = x + ddx; ty = y + ddy;
+      if (tx >= 0 && ty >= 0 && tx < W && ty < H &&
+          MAP[idx(tx, ty)] !== 0 &&
+          MON[idx(tx, ty) * 3] === 0 &&
+          !(tx === S.px && ty === S.py)) {
+        nk = idx(tx, ty);
+        MON[nk * 3]     = MON[k * 3];
+        MON[nk * 3 + 1] = MON[k * 3 + 1];
+        MON[nk * 3 + 2] = MON[k * 3 + 2];
+        MON[k * 3] = 0; MON[k * 3 + 1] = 0; MON[k * 3 + 2] = 0;
+      }
+    }
+  }
+}
+
+function endRun() {
+  S.mode = "dead";
+  S.finalDepth = S.depth;
+  S.finalGold = S.gold;
+}
+
+function restart() {
+  S.gold = 0; S.hp = 20; S.maxhp = 20;
+  S.finalDepth = 0; S.finalGold = 0;
+  RNG = 987654321 + ri(100000);
+  genFloor(1);
+}
+
+function moveBy(code) {
+  if (code === 38) tryMove(0, -1);
+  else if (code === 40) tryMove(0, 1);
+  else if (code === 37) tryMove(-1, 0);
+  else if (code === 39) tryMove(1, 0);
+}
+
+function getNumber(name) {
+  if (name === "depth") return S.depth;
+  if (name === "gold") return S.gold;
+  if (name === "hp") return S.hp;
+  if (name === "maxhp") return S.maxhp;
+  if (name === "turn") return S.turn;
+  if (name === "px") return S.px;
+  if (name === "py") return S.py;
+  if (name === "sx") return S.sx;
+  if (name === "sy") return S.sy;
+  if (name === "finalDepth") return S.finalDepth;
+  if (name === "finalGold") return S.finalGold;
+  if (name === "mode") return S.mode === "playing" ? 1 : 0;
+  if (name === "mcount") return S.mcount;
+  if (name === "lcount") return S.lcount;
+  return 0;
+}
+function getMonster(i, field) {
+  if (i < 0 || i >= S.mcount) return 0;
+  return MONS[i * 4 + field];
+}
+function getLoot(i, field) {
+  if (i < 0 || i >= S.lcount) return 0;
+  return LOOTS[i * 3 + field];
+}
+function getSeen(x, y) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return 0;
+  return SEEN[y * W + x];
+}
+function getTile(x, y) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return 0;
+  return MAP[y * W + x];
+}
+
+function startGame() {
+  RNG = 123456789;
+  restart();
+}
+</script>
+<script data-ku5p-canvas>
+(function () {
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');;
+tbSessionProperty(ctx,0,8);
+tbSessionProperty(ctx,1,0);
+
+  var VW = 800, VH = 600;
+
+  var spr = [new Image(), new Image(), new Image(), new Image()];
+  spr[0].src = 'jmr:spr:0';
+  spr[1].src = 'jmr:spr:1';
+  spr[2].src = 'jmr:spr:2';
+  spr[3].src = 'jmr:spr:3';
+
+  var crops = {
+    hero:     [0, 0, 48, 48, 0],
+    goblin:   [0, 0, 48, 48, 1],
+    skeleton: [48, 0, 48, 48, 1],
+    wall:     [0, 0, 48, 48, 2],
+    floor:    [48, 0, 48, 48, 2],
+    stairs:   [96, 0, 48, 48, 2],
+    gold:     [0, 0, 48, 48, 3]
+  };
+
+  var TILE = 32;
+  var MAPW = 40, MAPH = 30;
+  var VIEW_W = 25, VIEW_H = 14;
+  var MAP_TOP = 24;
+  var MAP_PX_W = VIEW_W * TILE;   // 800
+  var MAP_PX_H = VIEW_H * TILE;   // 448
+  var MAP_BOTTOM = MAP_TOP + MAP_PX_H;
+
+  var sessionProp = (typeof tbSessionProperty === 'function') ? tbSessionProperty : null;
+  if (typeof tbSessionProgram === 'function') {
+    tbSessionProgram('ROGUELIK.HTM');
+  }
+  if (sessionProp) {
+    sessionProp(ctx, 0, 8);
+    sessionProp(ctx, 1, 0);
+    sessionProp(ctx, 2, 'Roguelike Dungeon');
+  }
+
+  var press = {};
+  function onKey(e, down) {
+    var c = e.keyCode || 0;
+    var key = e.key || '';
+    if (down) {
+      if (c >= 37 && c <= 40) {
+        if (!press[c]) moveBy(c);
+        press[c] = true;
+        if (e.preventDefault) e.preventDefault();
+      } else if (key === 'r' || key === 'R' || c === 82) {
+        if (!press[82]) restart();
+        press[82] = true;
+        if (e.preventDefault) e.preventDefault();
+      }
+    } else {
+      if (c >= 37 && c <= 40) press[c] = false;
+      if (key === 'r' || key === 'R' || c === 82) press[82] = false;
+    }
+  }
+  if (typeof tbSessionListen === 'function') {
+    tbSessionListen('keydown', function (e) { onKey(e, true); });
+    tbSessionListen('keyup', function (e) { onKey(e, false); });
+  } else {
+    window.addEventListener('keydown', function (e) { onKey(e, true); });
+    window.addEventListener('keyup', function (e) { onKey(e, false); });
+  }
+
+  function drawSprite(crop, px, py, scale, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(px, py);
+    ctx.scale(scale / 48, scale / 48);
+    ctx.drawImage(spr[crop[4]], crop[0], crop[1], crop[2], crop[3], 0, 0, crop[2], crop[3]);
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#0b0b10';
+    ctx.fillRect(0, 0, VW, VH);
+
+    var hx = getNumber('px'), hy = getNumber('py');
+
+    // Camera follows the hero, clamped so the view never leaves the map.
+    var camX = hx - (VIEW_W >> 1);
+    var camY = hy - (VIEW_H >> 1);
+    if (camX < 0) camX = 0;
+    if (camY < 0) camY = 0;
+    if (camX > MAPW - VIEW_W) camX = MAPW - VIEW_W;
+    if (camY > MAPH - VIEW_H) camY = MAPH - VIEW_H;
+
+    // Deep dark backdrop for the play area.
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, MAP_TOP, MAP_PX_W, MAP_PX_H);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, MAP_TOP, MAP_PX_W, MAP_PX_H);
+    ctx.clip();
+
+    var vx, vy, wx, wy, seen, tile, px, py, i;
+    for (vy = 0; vy < VIEW_H; vy++) {
+      for (vx = 0; vx < VIEW_W; vx++) {
+        wx = camX + vx; wy = camY + vy;
+        seen = getSeen(wx, wy);
+        if (seen === 0) continue;
+        px = vx * TILE;
+        py = MAP_TOP + vy * TILE;
+        tile = getTile(wx, wy);
+        if (tile === 0) drawSprite(crops.wall, px, py, TILE, seen === 2 ? 1.0 : 0.34);
+        else if (tile === 2) drawSprite(crops.stairs, px, py, TILE, seen === 2 ? 1.0 : 0.34);
+        else drawSprite(crops.floor, px, py, TILE, seen === 2 ? 1.0 : 0.34);
+      }
+    }
+
+    // Loot (only when currently visible)
+    var ln = getNumber('lcount');
+    for (i = 0; i < ln; i++) {
+      var lx = getLoot(i, 0), ly = getLoot(i, 1);
+      if (getSeen(lx, ly) !== 2) continue;
+      if (lx < camX || ly < camY || lx >= camX + VIEW_W || ly >= camY + VIEW_H) continue;
+      drawSprite(crops.gold, (lx - camX) * TILE, MAP_TOP + (ly - camY) * TILE, TILE, 1.0);
+    }
+
+    // Monsters (only when currently visible)
+    var mn = getNumber('mcount');
+    for (i = 0; i < mn; i++) {
+      var mx = getMonster(i, 0), my = getMonster(i, 1);
+      if (getSeen(mx, my) !== 2) continue;
+      if (mx < camX || my < camY || mx >= camX + VIEW_W || my >= camY + VIEW_H) continue;
+      var mt = getMonster(i, 2);
+      drawSprite(mt === 1 ? crops.goblin : crops.skeleton,
+                 (mx - camX) * TILE, MAP_TOP + (my - camY) * TILE, TILE, 1.0);
+    }
+
+    // Hero
+    drawSprite(crops.hero, (hx - camX) * TILE, MAP_TOP + (hy - camY) * TILE, TILE, 1.0);
+
+    ctx.restore();
+
+    // ---- HUD (rows 472-599) ----
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#12121c';
+    ctx.fillRect(0, MAP_BOTTOM, VW, VH - MAP_BOTTOM);
+    ctx.fillStyle = '#2a2a3e';
+    ctx.fillRect(0, MAP_BOTTOM, VW, 2);
+
+    var hp = getNumber('hp'), maxhp = getNumber('maxhp');
+    var barW = 200, frac = maxhp > 0 ? hp / maxhp : 0;
+    if (frac < 0) frac = 0;
+
+    ctx.font = 'bold 20px monospace';
+    ctx.fillStyle = '#ff8f9e';
+    ctx.fillText('HP', 16, 510);
+
+    ctx.fillStyle = '#2a1016';
+    ctx.fillRect(64, 490, barW, 20);
+    ctx.fillStyle = '#d93a52';
+    ctx.fillRect(64, 490, Math.round(barW * frac), 20);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText(hp + ' / ' + maxhp, 74, 506);
+
+    ctx.font = 'bold 20px monospace';
+    ctx.fillStyle = '#ffd16b';
+    ctx.fillText('Gold ' + getNumber('gold'), 320, 510);
+    ctx.fillStyle = '#9fe8ff';
+    ctx.fillText('Depth ' + getNumber('depth'), 480, 510);
+    ctx.fillStyle = '#8fa0c8';
+    ctx.fillText('Turn ' + getNumber('turn'), 640, 510);
+
+    ctx.font = '15px monospace';
+    ctx.fillStyle = '#8894b8';
+    ctx.fillText('Arrow keys: move / attack', 16, 548);
+    ctx.fillText('R: new dungeon', 340, 548);
+
+    // Legend: icons + ASCII labels so tiles read at a glance.
+    ctx.font = '14px monospace';
+    ctx.textAlign = 'left';
+    drawSprite(crops.hero, 16, 558, 24, 1.0);
+    ctx.fillStyle = '#c8d4ff';
+    ctx.fillText('You', 46, 578);
+    drawSprite(crops.goblin, 96, 558, 24, 1.0);
+    ctx.fillStyle = '#9be08a';
+    ctx.fillText('Goblin', 126, 578);
+    drawSprite(crops.skeleton, 210, 558, 24, 1.0);
+    ctx.fillStyle = '#d6d6e2';
+    ctx.fillText('Skeleton', 240, 578);
+    drawSprite(crops.gold, 340, 558, 24, 1.0);
+    ctx.fillStyle = '#ffd16b';
+    ctx.fillText('Gold', 370, 578);
+    drawSprite(crops.stairs, 450, 558, 24, 1.0);
+    ctx.fillStyle = '#9fe8ff';
+    ctx.fillText('Stairs', 480, 578);
+
+    if (getNumber('mode') === 0) {
+      var boxW = 460, boxH = 200;
+      var boxX = (VW - boxW) / 2;
+      var boxY = MAP_TOP + (MAP_PX_H - boxH) / 2;
+      ctx.fillStyle = 'rgba(8,8,16,0.88)';
+      ctx.fillRect(0, MAP_TOP, MAP_PX_W, MAP_PX_H);
+      ctx.fillStyle = '#0b0b10';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = '#c84060';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+      ctx.fillStyle = '#ff6070';
+      ctx.font = 'bold 30px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('YOU DIED', VW / 2, boxY + 48);
+      ctx.fillStyle = '#e8e8f0';
+      ctx.font = '18px monospace';
+      ctx.fillText('Final Depth: ' + getNumber('finalDepth'), VW / 2, boxY + 96);
+      ctx.fillText('Final Gold: ' + getNumber('finalGold'), VW / 2, boxY + 124);
+      ctx.fillStyle = '#a0c8ff';
+      ctx.fillText('Press R for a fresh run', VW / 2, boxY + 168);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  function syncWindowState() {
+    var monsters = [];
+    var n = getNumber('mcount'), i;
+    for (i = 0; i < n; i++) {
+      monsters.push({
+        x: getMonster(i, 0),
+        y: getMonster(i, 1),
+        type: getMonster(i, 2),
+        hp: getMonster(i, 3)
+      });
+    }
+    var loot = [];
+    n = getNumber('lcount');
+    for (i = 0; i < n; i++) {
+      loot.push({
+        x: getLoot(i, 0),
+        y: getLoot(i, 1),
+        value: getLoot(i, 2)
+      });
+    }
+    var map = [];
+    var y, x, row;
+    for (y = 0; y < 30; y++) {
+      row = [];
+      for (x = 0; x < 40; x++) row.push(getTile(x, y));
+      map.push(row);
+    }
+    window.state = {
+      depth: getNumber('depth'),
+      finalDepth: getNumber('finalDepth'),
+      finalGold: getNumber('finalGold'),
+      gold: getNumber('gold'),
+      hp: getNumber('hp'),
+      loot: loot,
+      map: map,
+      mode: getNumber('mode') === 1 ? 'playing' : 'dead',
+      monsters: monsters,
+      player: { x: getNumber('px'), y: getNumber('py') },
+      stairs: { x: getNumber('sx'), y: getNumber('sy') },
+      turn: getNumber('turn')
+    };
+  }
+
+  function frame() {
+    render();
+    syncWindowState();
+    if (typeof tbSessionFrame === 'function') tbSessionFrame(frame);
+    else requestAnimationFrame(frame);
+  }
+
+  startGame();
+  frame();
+})();
+</script>
+</body>

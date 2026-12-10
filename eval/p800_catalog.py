@@ -238,7 +238,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
                     if (seed_feedback and resume and resume[0] and event.kind == "test"
-                            and event.data.get("iteration") == 1 and p800_run_status(event.data) != "passed"):
+                            and event.data.get("iteration") == 1):
                         record("player_feedback", seed_feedback, {"seed": str(resume[0])})
                         agent.add_user_feedback(seed_feedback)
                     if storage_ready and event.kind == "done":

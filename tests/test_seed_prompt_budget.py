@@ -171,3 +171,26 @@ def test_first_build_call_sites_pass_protect_playbook_for_session_assets() -> No
     must wire protect_playbook=bool(self._session_assets)."""
     src = (Path(__file__).parent.parent / "agent.py").read_text(encoding="utf-8")
     assert src.count("protect_playbook=bool(self._session_assets)") >= 2
+
+def test_local_saved_game_repair_has_one_consistent_output_contract(tmp_path):
+    import asyncio
+    from unittest.mock import Mock
+    from agent import GameAgent
+    from backend import BackendInfo
+
+    seed = tmp_path / "saved.html"
+    seed.write_text("<html><canvas></canvas></html>")
+    backend = Mock(info=BackendInfo(name="mlx", model="local", source="test", endpoint="http://localhost:0"))
+    agent = GameAgent(backend=backend, out_path=tmp_path / "result.html", seed_file=seed)
+    goal = "Repair the original controls. Keep all five floors and the ladders."
+
+    async def assemble():
+        return [event async for event in agent._run_phase_a_and_first_build(
+            goal, continuation=False, plan_only=False, patch_only=True,
+        )]
+
+    asyncio.run(assemble())
+    assert any(goal in message["content"] for message in agent._messages)
+    instruction = agent._messages[-1]["content"]
+    assert "<patch>" in instruction and seed.read_text() in instruction
+    assert "first output tag must be `<html_file>`" not in instruction

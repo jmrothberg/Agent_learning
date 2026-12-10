@@ -344,7 +344,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
         )
         agent._p800_mode = True
         agent._p800_public_folder = public
-        goal = "Paddle game.\nReference game: Catalog label. Art reference: the requested paddle art. Game class: paddle-ball."
+        goal = "Paddle game.\nReference game: Pong. Art reference: the requested paddle art. Game class: paddle-ball."
         return [ev async for ev in agent.run_with_restarts(goal)]
 
     events = asyncio.run(run())
@@ -372,7 +372,7 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     for call in calls:
         assert "Paddle game." in call[1]["content"]
         assert "Art reference: the requested paddle art." in call[1]["content"]
-        assert "Catalog label" not in call[1]["content"]
+        assert "Reference game: Pong." in call[1]["content"]
     assert [options.get("_p800_retry", False) for options in request_options] == [False, False, False]
     packed = next(line.split(": ", 1)[1] for line in calls[1][1]["content"].splitlines()
                   if line.startswith("Packed sprites"))
@@ -3091,3 +3091,95 @@ tbSessionProgram();
     assert 'function _jmrCardStartup()' in exported
     assert '_jmrCardStartup();' in exported
     assert prepare_game(exported, "CHECK", []) == exported
+
+def test_auto_delivers_player_feedback_once_for_a_runnable_saved_game(tmp_path, monkeypatch):
+    from eval import p800_catalog as catalog
+
+    seed = tmp_path / "saved.html"
+    seed.touch()
+    feedback = []
+    note = "After I turn, the same wall stays in front of me."
+
+    class SavedGame:
+        def __init__(self, **kwargs):
+            assert kwargs["seed_file"] == seed
+
+        def set_step_mode(self, enabled):
+            assert not enabled
+
+        def set_token_callback(self, *args):
+            pass
+
+        def add_user_feedback(self, text):
+            feedback.append(text)
+
+        async def run_with_restarts(self, goal):
+            for iteration in (1, 2):
+                report = {"iteration": iteration, "ok": True, "p800_review": {"board": "passed", "browser_ready": True}}
+                yield SimpleNamespace(kind="test", text="Passed startup", data=report)
+                assert feedback == [note]
+
+    monkeypatch.setattr(catalog, "GameAgent", SavedGame)
+    monkeypatch.setattr(catalog, "make_backend", lambda info: None)
+    row = {"n": 1, "name": "corridor", "prompt": "Walk down the corridor."}
+    asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, tmp_path, False, tmp_path / "storage",
+                              True, True, 2, prepared=(seed, seed, "Saved controls"), seed_feedback=note))
+
+
+def test_canvas_helper_uses_callers_path_and_leaves_other_receivers_alone(monkeypatch):
+    monkeypatch.syspath_prepend(str(machine_root()))
+    from functional_model.canvas_source import extended_canvas
+
+    drawing = """
+var ctx = surface.getContext('2d');
+function shape(brush) { brush.beginPath(); brush.rect(1, 2, 3, 4); }
+function unrelated(brush) { brush.beginPath(); }
+ctx.createLinearGradient(0, 0, 20, 20);
+ctx.beginPath(); ctx.rect(0, 0, 600, 400);
+shape(ctx); ctx.fill();
+unrelated(recorder);
+"""
+    lowered = extended_canvas(drawing)
+    assert "_ku_begin(brush)" in lowered and "_ku_pathRect(brush,1, 2, 3, 4)" in lowered
+    assert "_ku_fill(ctx)" in lowered and "function unrelated(brush) { brush.beginPath(); }" in lowered
+    mixed = drawing + "var tile = offscreen.getContext('2d'); shape(tile);"
+    assert "_ku_begin(brush)" not in extended_canvas(mixed)
+
+
+@pytest.mark.parametrize("finding", ["p800_screen_static", "p800_missing_art"])
+def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monkeypatch, finding):
+    import p800
+
+    note = "The requested artwork never appeared." if finding == "p800_missing_art" else "The screen stayed frozen."
+    game = re.search(r"```html\n(.*?)\n```", (machine_root() / "P800.md").read_text(), re.S)[1]
+    seed = tmp_path / "seed.html"
+    seed.write_text(game)
+    requests = []
+
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+        async def stream_chat(self, messages, **kwargs):
+            assert agent.best_path.read_text() == game.strip()
+            requests.append(messages[-1]["content"])
+            return SimpleNamespace(text="<html_file>" + game + "</html_file>")
+
+    async def validate(*args, observe, **kwargs):
+        observe({"kind": "p800_board_check", "model_status": "passed"})
+        observe({"kind": "p800_browser_ready"})
+        observe({"kind": finding, "observation": note})
+        observe({"kind": "p800_board_export"})
+        return [note]
+
+    agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.html", seed_file=seed, max_iters=3)
+
+    async def run():
+        agent._p800_mode = True
+        agent._p800_resume_plan = '<probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
+        agent.set_step_mode(False)
+        return [event async for event in agent.run_with_restarts("Keep the full paddle game.")]
+
+    monkeypatch.setattr(p800, "validate", validate)
+    events = asyncio.run(run())
+    assert [e.text for e in events if e.kind == "player_feedback"] == [note]
+    assert len(requests) == 1 and note in requests[0]
+    assert events[-1].kind == "done"

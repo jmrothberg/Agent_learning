@@ -159,5 +159,10 @@ def test_loop_truncation_fallback_local_disallows_question():
     )
     low = text.lower()
     assert "<question>" not in low
-    assert "do not ask the user a question" in low
-    assert "smaller complete <html_file>" in low
+    assert "complete <html_file> with the full requested gameplay" in low
+    saved, _ = GameAgent._no_usable_code_fallback(
+        plan_only=False, has_existing_file=True, consecutive_plan_only=0,
+        rejection=rejection, prior_stream_looped=True, is_local_backend=True,
+    )
+    assert "minimal <patch>" in saved
+    assert not GameAgent._prompt_orders_full_rewrite(saved)

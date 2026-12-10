@@ -30,6 +30,10 @@ For a correction failure, replay the model’s actual edits through `extract_pat
 
 Keep a run of equals signs inside a source comment intact. It split six otherwise applicable local repair replies. A single separator immediately followed by the closing replacement marker means the model requested a deletion. Verify the complete reply against the saved source before judging the game.
 
+Saved December 3–5 traces from five normal-mode games reached startup recovery and were told to shrink the game to one or two features. Keep the authored brief through repairs and retries. A saved game takes the seed-edit instructions. The full-file first-build instructions belong only on a fresh game.
+
+For P800 visual failures, compare the saved source and the compiled preview before asking the writer to revise the game. Two Rhythm Tap revisions painted the whole runway whenever a helper built a note shape. The compiler translated the caller’s fill but missed path operations on its context parameter. Recompiling unchanged source restored the notes and a timed D press scored in Chrome.
+
 ### 2. Harness vs memory — where to put a fix
 
 | Question | Put the fix in… |

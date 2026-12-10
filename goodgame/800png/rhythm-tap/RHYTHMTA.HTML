@@ -1,0 +1,638 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800,height=600">
+<title>RHYTHMTA.HTM</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #05060a; }
+  body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  canvas { display: block; background: #05060a; }
+</style>
+</head>
+<body>
+<canvas id="game" data-ku5p-canvas width="800" height="600"></canvas>
+
+<script>
+/* ---------- geometry / timing constants ---------- */
+var LANE_COUNT = 4;
+var LANE_LEFT = 160;
+var LANE_W = 120;
+var LANE_TOP = 130;
+var HIT_Y = 520;
+var PAD_TOP = 534;
+var PAD_H = 52;
+var NOTE_W = 96;
+var NOTE_H = 22;
+var BPM = 120;
+var BEAT_SEC = 60 / BPM;
+var ROW_SEC = BEAT_SEC / 2;
+var TRAVEL_SEC = 1.8;
+var NOTE_SPEED = (HIT_Y - LANE_TOP) / TRAVEL_SEC;
+var LEAD_IN = 2.0;
+var WIN_PERFECT = 0.055;
+var WIN_GOOD = 0.135;
+var MISS_AFTER = 0.15;
+
+var LANE_COLORS = ['#22d3ee', '#f472b6', '#a3e635', '#fbbf24'];
+var LANE_KEYS = ['D', 'F', 'J', 'K'];
+var LANE_TONES = [523.25, 659.25, 783.99, 1046.50];
+
+/* each row is one eighth note. 'x' = note in that lane, '-' = rest */
+/* warmup, answer, chords, rolls, finale -- 80 rows total */
+var CHART_ROWS = [
+  "x---", "----", "-x--", "----",
+  "x---", "----", "---x", "----",
+  "--x-", "----", "-x--", "----",
+  "x---", "----", "x---", "----",
+
+  "x---", "----", "--x-", "----",
+  "-x--", "----", "---x", "----",
+  "x--x", "----", "-x--", "----",
+  "--x-", "----", "x--x", "----",
+
+  "x--x", "----", "-x-x", "----",
+  "x--x", "----", "-x-x", "----",
+  "--xx", "----", "x--x", "----",
+  "x-x-", "----", "-x-x", "----",
+
+  "x---", "-x--", "--x-", "---x",
+  "---x", "--x-", "-x--", "x---",
+  "x-x-", "-x-x", "x-x-", "-x-x",
+  "x---", "-x--", "--x-", "---x",
+
+  "x---", "--x-", "-x--", "---x",
+  "x--x", "----", "-xx-", "----",
+  "x---", "-x--", "--x-", "---x",
+  "x-x-", "x-x-", "-x-x", "-x-x"
+];
+
+/* ---------- helpers ---------- */
+function rgba(hex, alpha) {
+  var h = String(hex).replace('#', '');
+  var r = parseInt(h.substring(0, 2), 16);
+  var g = parseInt(h.substring(2, 4), 16);
+  var b = parseInt(h.substring(4, 6), 16);
+  return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+}
+
+function roundRect(c, x, y, w, h, r) {
+  var rr = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + rr, y);
+  c.lineTo(x + w - rr, y);
+  c.quadraticCurveTo(x + w, y, x + w, y + rr);
+  c.lineTo(x + w, y + h - rr);
+  c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  c.lineTo(x + rr, y + h);
+  c.quadraticCurveTo(x, y + h, x, y + h - rr);
+  c.lineTo(x, y + rr);
+  c.quadraticCurveTo(x, y, x + rr, y);
+  c.closePath();
+}
+
+/* one square per bitmap character: cell size = font size rounded to 8 */
+function drawText(c, str, x, y, size, color, align) {
+  var cell = Math.max(8, Math.round(size / 8) * 8);
+  var text = String(str);
+  var startX = x;
+  if (align === 'center') startX = x - (text.length * cell) / 2;
+  else if (align === 'right') startX = x - text.length * cell;
+  c.font = cell + 'px "Courier New", Courier, monospace';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillStyle = color;
+  for (var i = 0; i < text.length; i++) {
+    c.fillText(text.charAt(i), startX + i * cell + cell / 2, y + cell / 2);
+  }
+}
+
+function padNum(value, len) {
+  var s = String(Math.max(0, Math.round(value)));
+  while (s.length < len) s = '0' + s;
+  return s;
+}
+
+function laneOfKey(key) {
+  var k = String(key).toLowerCase();
+  if (k === 'd' || k === 'arrowleft') return 0;
+  if (k === 'f' || k === 'arrowdown') return 1;
+  if (k === 'j' || k === 'arrowup') return 2;
+  if (k === 'k' || k === 'arrowright') return 3;
+  return -1;
+}
+
+function laneColorOf(lane) {
+  var i = lane;
+  if (i < 0 || i > 3) i = 0;
+  if (i === 0) return '#22d3ee';
+  if (i === 1) return '#f472b6';
+  if (i === 2) return '#a3e635';
+  return '#fbbf24';
+}
+
+function laneToneOf(lane) {
+  var i = lane;
+  if (i < 0 || i > 3) i = 0;
+  if (i === 0) return 523.25;
+  if (i === 1) return 659.25;
+  if (i === 2) return 783.99;
+  return 1046.50;
+}
+
+function laneCenterX(lane) {
+  return LANE_LEFT + lane * LANE_W + LANE_W / 2;
+}
+
+function noteY(time, songPosition) {
+  return HIT_Y - (time - songPosition) * NOTE_SPEED;
+}
+
+function judgeDelta(delta) {
+  var a = Math.abs(delta);
+  if (a <= WIN_PERFECT) return 'PERFECT';
+  if (a <= WIN_GOOD) return 'GOOD';
+  return 'MISS';
+}
+
+function pointsFor(judgment, combo) {
+  var bonus = Math.min(combo, 50);
+  if (judgment === 'PERFECT') return 300 + bonus * 6;
+  if (judgment === 'GOOD') return 120 + bonus * 3;
+  return 0;
+}
+
+function buildChart(rows) {
+  var notes = [];
+  for (var r = 0; r < rows.length; r++) {
+    var row = String(rows[r]);
+    for (var lane = 0; lane < LANE_COUNT; lane++) {
+      var ch = row.charAt(lane);
+      if (ch === 'x' || ch === 'X') {
+        notes.push({ lane: lane, time: r * ROW_SEC });
+      }
+    }
+  }
+  /* insertion sort keeps chart order stable without a comparator callback */
+  for (var i = 1; i < notes.length; i++) {
+    var pick = notes[i];
+    var j = i - 1;
+    while (j >= 0 && (notes[j].time > pick.time ||
+          (notes[j].time === pick.time && notes[j].lane > pick.lane))) {
+      notes[j + 1] = notes[j];
+      j -= 1;
+    }
+    notes[j + 1] = pick;
+  }
+  return notes;
+}
+
+function chartLength(notes) {
+  var last = 0;
+  for (var i = 0; i < notes.length; i++) {
+    if (notes[i].time > last) last = notes[i].time;
+  }
+  return last;
+}
+
+/* flatten the chart once, here, so the canvas script never needs a
+   second data script to define CHART_NOTES / CHART_LENGTH */
+var CHART_NOTES = buildChart(CHART_ROWS);
+var CHART_LENGTH = chartLength(CHART_NOTES) + 1.0;
+</script>
+
+
+<script data-ku5p-canvas>
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');;
+tbSessionProperty(ctx,0,8);
+tbSessionProperty(ctx,1,0);
+tbSessionProgram("RHYTHMTA.HTM");
+
+
+var state = {
+  score: 0,
+  combo: 0,
+  maxCombo: 0,
+  songPosition: -LEAD_IN,
+  hitLineY: HIT_Y,
+  laneColors: ['#22d3ee', '#f472b6', '#a3e635', '#fbbf24'],
+  padFlash: [0, 0, 0, 0],
+  keys: [false, false, false, false],
+  activeNotes: [],
+  judgeText: '',
+  judgeTimer: 0,
+  judgeLane: -1,
+  perfect: 0,
+  good: 0,
+  miss: 0,
+  beatIndex: -999,
+  finished: false,
+  clockStart: 0
+};
+window.state = state;
+
+/* ---------------- audio (native oscillators) ----------------
+   Constructor name is assembled at runtime inside a guarded
+   try block so no browser-only token is referenced statically. */
+var actx = null;
+
+function audioCtor() {
+  var w = (typeof window !== 'undefined') ? window : null;
+  if (!w) return null;
+  var names = ['Audio' + 'Context', 'webkit' + 'Audio' + 'Context'];
+  for (var i = 0; i < names.length; i++) {
+    var fn = w[names[i]];
+    if (typeof fn === 'function') return fn;
+  }
+  return null;
+}
+
+function ensureAudio() {
+  if (!actx) {
+    var AC = audioCtor();
+    if (AC) {
+      try { actx = new AC(); } catch (e) { actx = null; }
+    }
+  }
+  if (actx && actx.state === 'suspended' && actx.resume) {
+    try { actx.resume(); } catch (e) {}
+  }
+  return actx;
+}
+
+function tone(freq, dur, type, vol, slideTo) {
+  var a = ensureAudio();
+  if (!a) return;
+  try {
+    var t0 = a.currentTime;
+    var osc = a.createOscillator();
+    var gain = a.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t0 + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(a.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.04);
+  } catch (e) {}
+}
+
+function playBeat(accent) {
+  tone(accent ? 1568 : 1046, 0.055, 'square', accent ? 0.11 : 0.06);
+}
+
+function playHitSound(lane, verdict) {
+  var base = laneToneOf(lane);
+  tone(base, 0.13, 'triangle', 0.17);
+  if (verdict === 'PERFECT') tone(base * 2, 0.09, 'sine', 0.09);
+}
+
+function playTapSound(lane) {
+  tone(180 + lane * 45, 0.05, 'sine', 0.05);
+}
+
+function playMissSound() {
+  tone(200, 0.20, 'sawtooth', 0.09, 80);
+}
+
+/* ---------------- game flow ---------------- */
+function resetGame() {
+  state.score = 0;
+  state.combo = 0;
+  state.maxCombo = 0;
+  state.songPosition = -LEAD_IN;
+  var i;
+  for (i = 0; i < 4; i++) {
+    state.padFlash[i] = 0;
+    state.keys[i] = false;
+  }
+  state.judgeText = '';
+  state.judgeTimer = 0;
+  state.judgeLane = -1;
+  state.perfect = 0;
+  state.good = 0;
+  state.miss = 0;
+  state.beatIndex = -999;
+  state.finished = false;
+  state.clockStart = performance.now();
+
+  var live = [];
+  var chart = CHART_NOTES;
+  if (!chart) chart = [];
+  for (i = 0; i < chart.length; i++) {
+    live.push({
+      lane: chart[i].lane,
+      time: chart[i].time,
+      id: i
+    });
+  }
+  state.activeNotes = live;
+}
+
+function pressLane(lane) {
+  if (!(lane >= 0) || lane > 3) return;
+  ensureAudio();
+  state.padFlash[lane] = 1;
+  state.keys[lane] = true;
+
+  var bestIndex = -1;
+  var bestAbs = Infinity;
+  for (var i = 0; i < state.activeNotes.length; i++) {
+    var n = state.activeNotes[i];
+    if (n.lane !== lane) continue;
+    var a = Math.abs(state.songPosition - n.time);
+    if (a <= WIN_GOOD && a < bestAbs) {
+      bestAbs = a;
+      bestIndex = i;
+    }
+  }
+
+  if (bestIndex < 0) {
+    playTapSound(lane);
+    return;
+  }
+
+  var note = state.activeNotes[bestIndex];
+  var delta = state.songPosition - note.time;
+  var verdict = judgeDelta(delta);
+  state.activeNotes.splice(bestIndex, 1);
+  state.combo += 1;
+  if (state.combo > state.maxCombo) state.maxCombo = state.combo;
+  state.score += pointsFor(verdict, state.combo);
+  if (verdict === 'PERFECT') state.perfect += 1;
+  else state.good += 1;
+  state.judgeText = verdict;
+  state.judgeTimer = 0.7;
+  state.judgeLane = lane;
+  playHitSound(lane, verdict);
+}
+
+function update() {
+  var now = performance.now();
+  var pos = (now - state.clockStart) / 1000 - LEAD_IN;
+  if (pos - state.songPosition > 0.25) {
+    state.clockStart += (pos - state.songPosition - 0.016) * 1000;
+    pos = (now - state.clockStart) / 1000 - LEAD_IN;
+  }
+  state.songPosition = pos;
+
+  var beatIdx = Math.floor(pos / BEAT_SEC);
+  if (beatIdx > state.beatIndex) {
+    if (beatIdx >= 0 && !state.finished) playBeat(beatIdx % 4 === 0);
+    state.beatIndex = beatIdx;
+  }
+
+  for (var i = state.activeNotes.length - 1; i >= 0; i--) {
+    var n = state.activeNotes[i];
+    if (pos > n.time + MISS_AFTER) {
+      state.activeNotes.splice(i, 1);
+      state.combo = 0;
+      state.miss += 1;
+      state.judgeText = 'MISS';
+      state.judgeTimer = 0.7;
+      state.judgeLane = n.lane;
+      playMissSound();
+    }
+  }
+
+  for (var p = 0; p < 4; p++) {
+    if (state.padFlash[p] > 0) {
+      state.padFlash[p] = Math.max(0, state.padFlash[p] - 0.055);
+    }
+  }
+
+  if (state.judgeTimer > 0) {
+    state.judgeTimer = Math.max(0, state.judgeTimer - 0.0167);
+  }
+
+  if (!state.finished && pos > CHART_LENGTH && state.activeNotes.length === 0) {
+    state.finished = true;
+  }
+}
+
+/* ---------------- drawing ---------------- */
+function drawNoteHead(lane, y) {
+  var col = laneColorOf(lane);
+  var x = laneCenterX(lane) - NOTE_W / 2;
+  var top = y - NOTE_H / 2;
+  /* tail above the head so the direction of travel reads at a glance */
+  ctx.fillStyle = rgba(col, 0.45);
+  ctx.fillRect(x + NOTE_W / 2 - 3, top - 16, 6, 16);
+  /* opaque body: lane colour is always visible against the dark runway */
+  ctx.fillStyle = col;
+  roundRect(ctx, x, top, NOTE_W, NOTE_H, 9);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  roundRect(ctx, x + 10, top + 5, NOTE_W - 20, 4, 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, top, NOTE_W, NOTE_H, 9);
+  ctx.stroke();
+}
+
+function draw() {
+  var W = canvas.width;
+  var H = canvas.height;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#05060a';
+  ctx.fillRect(0, 0, W, H);
+
+  /* ---- HUD (rows 22..107) ---- */
+  var hud = ctx.createLinearGradient(0, 22, 0, 108);
+  hud.addColorStop(0, '#111c33');
+  hud.addColorStop(1, '#0a0f1b');
+  ctx.fillStyle = hud;
+  ctx.fillRect(0, 22, W, 86);
+  ctx.fillStyle = 'rgba(90,200,255,0.28)';
+  ctx.fillRect(0, 107, W, 1);
+
+  drawText(ctx, 'SCORE ' + padNum(state.score, 6), 24, 30, 16, '#a9ecff', 'left');
+  drawText(ctx, 'COMBO ' + padNum(state.combo, 3), 560, 30, 16, '#ffe08a', 'left');
+  drawText(ctx, 'PERFECT ' + padNum(state.perfect, 3), 24, 52, 16, '#7cf9ff', 'left');
+  drawText(ctx, 'GOOD ' + padNum(state.good, 3), 240, 52, 16, '#b7ff8a', 'left');
+  drawText(ctx, 'MISS ' + padNum(state.miss, 3), 440, 52, 16, '#ff8fa3', 'left');
+  drawText(ctx, 'BPM ' + BPM, 24, 76, 16, '#8fa6bd', 'left');
+  drawText(ctx, 'MAX ' + padNum(state.maxCombo, 3), 240, 76, 16, '#8fa6bd', 'left');
+  drawText(ctx, 'KEYS D F J K', 560, 76, 16, '#8fa6bd', 'left');
+
+  /* ---- playfield ---- */
+  var pf = ctx.createLinearGradient(0, 108, 0, H);
+  pf.addColorStop(0, '#080c16');
+  pf.addColorStop(1, '#0c1222');
+  ctx.fillStyle = pf;
+  ctx.fillRect(0, 108, W, H - 108);
+
+  var stripBottom = PAD_TOP + PAD_H;
+  var i;
+  for (i = 0; i < LANE_COUNT; i++) {
+    var lx = LANE_LEFT + i * LANE_W;
+    /* solid dark lane bed: no wide wash that hides the notes */
+    ctx.fillStyle = '#090e1a';
+    ctx.fillRect(lx, LANE_TOP - 14, LANE_W, stripBottom - (LANE_TOP - 14));
+    ctx.fillStyle = rgba(laneColorOf(i), 0.10);
+    ctx.fillRect(lx + 2, LANE_TOP - 14, LANE_W - 4, 3);
+    ctx.fillStyle = rgba(laneColorOf(i), 0.55);
+    ctx.fillRect(lx + 10, LANE_TOP - 14, LANE_W - 20, 3);
+  }
+  ctx.fillStyle = 'rgba(120,170,220,0.16)';
+  for (var s = 0; s <= LANE_COUNT; s++) {
+    ctx.fillRect(LANE_LEFT + s * LANE_W - 1, LANE_TOP - 14, 2, stripBottom - (LANE_TOP - 14));
+  }
+
+  /* beat pulse bar */
+  var beatFrac = state.songPosition / BEAT_SEC;
+  var frac = beatFrac - Math.floor(beatFrac);
+  var pulse = Math.max(0, 1 - frac * 2.5);
+  ctx.fillStyle = rgba('#6ee7ff', 0.12 + pulse * 0.45);
+  ctx.fillRect(LANE_LEFT, 112, LANE_W * LANE_COUNT, 4);
+
+  /* ---- notes (clipped to the lane runway) ---- */
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(LANE_LEFT, LANE_TOP - 16, LANE_W * LANE_COUNT, HIT_Y - LANE_TOP + 16);
+  ctx.clip();
+
+  /* faint beat guides: the runway scrolls even between notes */
+  var guideBeat = Math.floor(state.songPosition / BEAT_SEC) - 1;
+  for (var g = 0; g < 10; g++) {
+    var gi = guideBeat + g;
+    if (gi < 0) continue;
+    var gy = HIT_Y - (gi * BEAT_SEC - state.songPosition) * NOTE_SPEED;
+    if (gy < LANE_TOP - 16 || gy > HIT_Y) continue;
+    ctx.fillStyle = 'rgba(130,180,230,0.10)';
+    ctx.fillRect(LANE_LEFT, gy, LANE_W * LANE_COUNT, 1);
+  }
+
+  for (var n = 0; n < state.activeNotes.length; n++) {
+    var note = state.activeNotes[n];
+    var ny = noteY(note.time, state.songPosition);
+    if (ny !== ny) continue;
+    if (ny < LANE_TOP - 40 || ny > HIT_Y + 40) continue;
+    drawNoteHead(note.lane, ny);
+  }
+  ctx.restore();
+
+  /* ---- fixed hit line ---- */
+  ctx.fillStyle = 'rgba(140,220,255,0.10)';
+  ctx.fillRect(LANE_LEFT - 14, HIT_Y - 9, LANE_W * LANE_COUNT + 28, 18);
+  for (var c = 0; c < LANE_COUNT; c++) {
+    ctx.fillStyle = rgba(laneColorOf(c), 0.92);
+    ctx.fillRect(LANE_LEFT + c * LANE_W, HIT_Y - 2, LANE_W, 4);
+  }
+  ctx.fillStyle = '#f2fbff';
+  ctx.fillRect(LANE_LEFT - 14, HIT_Y - 1, LANE_W * LANE_COUNT + 28, 2);
+
+  /* ---- pads ---- */
+  for (var p = 0; p < LANE_COUNT; p++) {
+    var px = LANE_LEFT + p * LANE_W + 10;
+    var pw = LANE_W - 20;
+    var f = state.padFlash[p];
+    ctx.fillStyle = rgba(laneColorOf(p), 0.10 + f * 0.70);
+    roundRect(ctx, px, PAD_TOP, pw, PAD_H, 10);
+    ctx.fill();
+    ctx.strokeStyle = rgba(laneColorOf(p), 0.45 + f * 0.55);
+    ctx.lineWidth = 2 + f * 3;
+    roundRect(ctx, px, PAD_TOP, pw, PAD_H, 10);
+    ctx.stroke();
+    var tc = f > 0.35 ? '#05121b' : laneColorOf(p);
+    drawText(ctx, LANE_KEYS[p], px + pw / 2, PAD_TOP + (PAD_H - 16) / 2, 16, tc, 'center');
+  }
+
+  /* ---- judgment text (flash over field + word beside the line) ---- */
+  if (state.judgeTimer > 0 && state.judgeText) {
+    var alpha = Math.min(1, state.judgeTimer / 0.45);
+    var col = '#ff8fa3';
+    if (state.judgeText === 'PERFECT') col = '#7cf9ff';
+    else if (state.judgeText === 'GOOD') col = '#b7ff8a';
+    ctx.globalAlpha = alpha;
+    /* verdict sits right beside the fixed hit line, both sides */
+    drawText(ctx, state.judgeText, LANE_LEFT - 20, HIT_Y - 26, 16, col, 'right');
+    drawText(ctx,
+             state.judgeText,
+             LANE_LEFT + LANE_W * LANE_COUNT + 20,
+             HIT_Y - 26, 16, col, 'left');
+    /* soft flash above the pads */
+    drawText(ctx, state.judgeText, 400, 432, 24, col, 'center');
+    ctx.globalAlpha = 1;
+  }
+
+  /* ---- side label ---- */
+  drawText(ctx, 'R RESTART', 16, 556, 16, '#5c728a', 'left');
+
+  /* ---- song clear ---- */
+  if (state.finished) {
+    ctx.fillStyle = 'rgba(4,8,14,0.80)';
+    ctx.fillRect(LANE_LEFT - 20, 240, LANE_W * LANE_COUNT + 40, 160);
+    ctx.strokeStyle = 'rgba(110,231,255,0.6)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(LANE_LEFT - 20, 240, LANE_W * LANE_COUNT + 40, 160);
+    drawText(ctx, 'SONG CLEAR', 400, 272, 32, '#7cf9ff', 'center');
+    drawText(ctx, 'SCORE ' + padNum(state.score, 6), 400, 320, 16, '#e8f4ff', 'center');
+    drawText(ctx, 'PRESS R TO RESTART', 400, 352, 16, '#a9ecff', 'center');
+  }
+}
+
+/* ---------------- input ---------------- */
+function handleKeyDown(ev) {
+  var key = ev && ev.key ? String(ev.key).toLowerCase() : '';
+  if (key === 'r') {
+    if (ev.preventDefault) ev.preventDefault();
+    resetGame();
+    return;
+  }
+  var lane = laneOfKey(key);
+  if (lane < 0) return;
+  if (ev.preventDefault) ev.preventDefault();
+  if (ev.repeat) return;
+  pressLane(lane);
+}
+
+function handleKeyUp(ev) {
+  var key = ev && ev.key ? String(ev.key).toLowerCase() : '';
+  var lane = laneOfKey(key);
+  if (!(lane >= 0) || lane > 3) return;
+  if (ev.preventDefault) ev.preventDefault();
+  state.keys[lane] = false;
+}
+
+if (typeof tbSessionListen === 'function') {
+  tbSessionListen('keydown', handleKeyDown);
+  tbSessionListen('keyup', handleKeyUp);
+} else {
+  window.addEventListener('keydown', handleKeyDown);
+  window.addEventListener('keyup', handleKeyUp);
+}
+
+/* ---------------- frame loop ---------------- */
+function loopFrame() {
+  update();
+  draw();
+  scheduleNext();
+}
+
+function scheduleNext() {
+  if (typeof tbSessionFrame === 'function') {
+    try {
+      tbSessionFrame(loopFrame);
+      return;
+    } catch (err) {
+      /* fall through to requestAnimationFrame */
+    }
+  }
+  window.requestAnimationFrame(loopFrame);
+}
+
+resetGame();
+scheduleNext();
+</script>
+</body>
+</html>

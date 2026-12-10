@@ -136,7 +136,7 @@ def test_harness_crash_message_does_not_blame_the_game() -> None:
 
 def test_duplicate_decl_coaching_orders_rewrite_and_is_detected() -> None:
     msg, _ = GameAgent._no_usable_code_fallback(
-        plan_only=False, has_existing_file=True, consecutive_plan_only=0,
+        plan_only=False, has_existing_file=False, consecutive_plan_only=0,
         materialize_reject_reason=(
             "<html_file> rejected: duplicate top-level declaration(s) in "
             "<script>: `sprite` declared 2+ times"
@@ -153,8 +153,8 @@ def test_plan_only_with_file_orders_rewrite_and_is_detected() -> None:
     assert GameAgent._prompt_orders_full_rewrite(msg)
 
 
-def test_scope_reduction_prompt_is_detected() -> None:
-    msg = prompts_v1.scope_reduction_instruction("OK: False")
+def test_startup_repair_permits_a_necessary_rewrite() -> None:
+    msg = prompts_v1.startup_repair_instruction("OK: False", "Race the full course.")
     assert GameAgent._prompt_orders_full_rewrite(msg)
 
 

@@ -329,7 +329,7 @@ def test_no_usable_code_fallback_coaches_palette_clone_loop():
         prior_loop_line='"#4a4a55","#7a7a88","#b8b8c8","#3a6ea5",',
         is_local_backend=True,
     )
-    assert "ONE shared" in msg or "PAL2" in msg
+    assert "one shared definition" in msg
     assert "<html_file>" in msg
 
 

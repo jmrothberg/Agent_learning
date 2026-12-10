@@ -434,24 +434,14 @@ class StreamMaterializeMixin:
             "duplicate" in reject_low
             and "declaration" in reject_low
         ):
+            recovery = (
+                "Send the requested change as a <patch> against the current file."
+                if has_existing_file else
+                "Emit one complete <html_file> with a single copy of each declaration."
+            )
             fallback = (
-                "Your last reply was rejected because the <html_file> "
-                "body contained DUPLICATE TOP-LEVEL DECLARATIONS — two "
-                "drafts of the same function or const got concatenated "
-                "in one stream. The browser would refuse to run that "
-                f"file (\"{materialize_reject_reason[:200]}\").\n\n"
-                "Recovery for THIS turn:\n"
-                "  - Emit ONE complete <html_file>...</html_file> as a "
-                "single coherent body. No duplicate `const ctx`, no "
-                "duplicate `function loop()`, no second `(() => { ... })()` "
-                "below the first.\n"
-                "  - If you were running out of room, narrow scope: "
-                "build the core skeleton this turn and defer extra "
-                "polish to a later <patch>.\n"
-                "  - If you genuinely cannot fit the file in one stream, "
-                "emit a <question> asking the user to narrow scope "
-                "instead of shipping concatenated drafts.\n"
-                "Do NOT include <plan>, <criteria>, or <probes>."
+                f"DUPLICATE TOP-LEVEL DECLARATIONS in the rejected draft: {materialize_reject_reason[:200]}\n"
+                f"{recovery} Keep the requested gameplay, controls and assets."
             )
             return fallback, False
         # Baseline-exists rejection (2026-06-10 dojo-fight traces): the
@@ -632,60 +622,13 @@ class StreamMaterializeMixin:
                 line_clue = (
                     f" The repeated content was: `{clue}`."
                 )
-            if is_local_backend:
-                # 2026-08-29 Fieldrunners /640: model looped on near-identical
-                # PAL/PAL2/PAL3 color arrays (inline_data_bloat) before any
-                # game logic. Coach ONE shared palette + tiny maps.
-                palette_spam = False
-                _ll = (prior_loop_line or "").lower()
-                if prior_loop_kind == "inline_data_bloat" and (
-                    "pal" in _ll
-                    or _ll.count("#") >= 3
-                    or '"#' in (prior_loop_line or "")
-                ):
-                    palette_spam = True
-                art_recover = ""
-                if palette_spam or prior_loop_kind == "inline_data_bloat":
-                    art_recover = (
-                        " If the loop was palette/pixel-map data: emit ONE "
-                        "shared `const PAL=[...]` (never PAL2/PAL3 clones), "
-                        "one tiny ≤12×12 map per unit type, then ship "
-                        "playable mechanics — polish frames later via <patch>.\n\n"
-                    )
-                fallback = (
-                    f"Your previous reply hit a token-repetition loop and the "
-                    f"stream was aborted, so {kind_label} block has no closing "
-                    f"tag. The loop shape was: {loop_shape}.{line_clue}\n\n"
-                    "DO NOT ask the user a question this turn. Recover "
-                    "autonomously by emitting a smaller complete "
-                    "<html_file>...</html_file> that OMITS the branch that "
-                    "was looping. If it was a fall-through state-reset block "
-                    "where every flag was already cleared upstream, delete the "
-                    "block entirely — don't pad with redundant "
-                    "`flag = false; flag = false;` statements (known loop "
-                    "trigger on local models).\n\n"
-                    f"{art_recover}"
-                    "Keep this turn short and code-only."
-                )
-            else:
-                fallback = (
-                    f"Your previous reply hit a token-repetition loop and the "
-                    f"stream was aborted, so {kind_label} block has no closing "
-                    f"tag. The loop shape was: {loop_shape}.{line_clue}\n\n"
-                    "DO NOT re-emit the same draft — the section that was "
-                    "looping is the root cause; restarting will hit the same "
-                    "wall. Instead, choose ONE:\n"
-                    "  - emit a `<question>` describing what you were trying "
-                    "to compute when the loop started (preferred when you're "
-                    "unsure how to proceed without the dead branch), OR\n"
-                    "  - emit a smaller `<html_file>...</html_file>` that "
-                    "OMITS the branch that was looping. If it was a "
-                    "fall-through state-reset block where every flag was "
-                    "already cleared upstream, delete the block entirely — "
-                    "don't pad with redundant `flag = false; flag = false;` "
-                    "statements (those are a known token-loop trigger).\n\n"
-                    "Whichever you choose, keep this turn SHORT."
-                )
+            recovery = "Emit one complete <html_file> with the full requested gameplay."
+            if prior_loop_kind == "inline_data_bloat" and is_local_backend:
+                recovery += " Reuse duplicated data in one shared definition."
+            fallback = (
+                f"The stream stopped before closing {kind_label}. No edits were saved. "
+                f"It repeated {loop_shape}.{line_clue} {recovery}"
+            )
             return fallback, False
         # Structured-rejection path: model emitted something tag-shaped
         # but malformed. Surface the specific reason BEFORE the generic

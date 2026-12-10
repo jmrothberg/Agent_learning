@@ -111,7 +111,9 @@ def test_no_usable_code_fallback_names_duplicate_decl_shape() -> None:
     low = msg.lower()
     assert "duplicate" in low
     assert "concatenated" in low or "single coherent body" in low
-    assert "narrow scope" in low or "<question>" in low.lower()
+    assert "<patch> against the current file" in low
+    assert "keep the requested gameplay" in low
+    assert not GameAgent._prompt_orders_full_rewrite(msg)
 
 
 def test_no_usable_code_fallback_unrelated_reason_keeps_default() -> None:

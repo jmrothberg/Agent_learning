@@ -55,5 +55,13 @@
   "70e9691b2967cd7c701f220d2e1626d6c0f6669ae7bc845462f05d1c3bbcb1aa": {
     "status": "yellow",
     "note": "The fighter moved toward the opponent. Attack contact was not confirmed."
+  },
+  "e62d9c86a566e98032685d7b4089a20b368c93e9e4892ae319e72088883147b2": {
+    "status": "green",
+    "note": "Played the song in Chrome with D/F/J/K. Moving notes, hits, misses, combo scoring, song clear and R restart verified."
+  },
+  "501c7c4fb29202f07c356eb2cbf811ce022bf2ed47e240b63d1717c761d356b1": {
+    "status": "yellow",
+    "note": "Arrow keys moved the hero through a larger, readable dungeon. Collected gold and restarted. Stairs and final stats unconfirmed."
   }
 }

@@ -17,13 +17,13 @@ Gates covered:
   3. `fix_instruction(..., context_pressure=True)` — when the prior
      stream's prompt_tokens hit >=85% of num_ctx, the fix prompt omits
      the inlined CURRENT FILE block and demands a minimal patch.
-  4. `scope_reduction_instruction` — fires when iter <= 2 ships a file
+  4. `startup_repair_instruction` — fires when iter <= 2 ships a file
      with RAF dead AND input dead. The detector + branch are wired in
      agent.py; this test exercises the prompt builder directly.
   5. `_attempt_failure_signature` + `plan_instruction(force_minimal_
      first_build=True)` — when two consecutive restart attempts hit
      the same failure shape, the next attempt's planning prompt asks
-     for a minimal first build.
+     to check startup while preserving the full game.
   6. New playbook bullets retrieve above the 0.02 Jaccard noise floor
      on a synthetic ambitious goal.
 """
@@ -40,7 +40,7 @@ from patches import classify_format_failure  # noqa: E402
 from prompts_v1 import (  # noqa: E402
     fix_instruction,
     plan_instruction,
-    scope_reduction_instruction,
+    startup_repair_instruction,
 )
 
 
@@ -211,34 +211,20 @@ def test_fix_instruction_normal_mode_inlines_file():
 
 
 # ---------------------------------------------------------------------------
-# Gate 4: dead-first-build scope-reduction prompt
+# Gate 4: dead-first-build recovery prompt
 # ---------------------------------------------------------------------------
 
 
-def test_scope_reduction_instruction_contains_recovery_directives():
-    """The scope-reduction prompt names the dead-first-build cause and
-    demands a smaller intentionally-minimal rewrite (not a patch).
-    """
-    out = scope_reduction_instruction("--TEST REPORT--")
-    assert "--TEST REPORT--" in out
-    assert "DEAD-FIRST-BUILD DETECTED" in out
-    assert "INTENTIONALLY SMALLER" in out
-    assert "<html_file>" in out
-
-
-def test_scope_reduction_instruction_mentions_dual_state_exposure():
-    """The recovery prompt should remind the model to wire RAF + the
-    dual state exposure (window.gameState + window.state) so the same
-    failure doesn't repeat on the next first build.
-    """
-    out = scope_reduction_instruction("rep")
-    assert "requestAnimationFrame" in out
-    assert "window.gameState" in out
-    assert "window.state" in out
+def test_startup_repair_keeps_authored_brief_and_allows_a_patch():
+    brief = "Cross five sloping ramps, climb ladders and reach the captive."
+    out = startup_repair_instruction("The opening froze.", brief)
+    assert brief in out and "The opening froze." in out
+    assert "<patch>" in out and "<html_file>" in out
+    assert "1-2 most essential" not in out and "10 KB" not in out
 
 
 # ---------------------------------------------------------------------------
-# Gate 5: restart-signature-repeat → minimal first build
+# Gate 5: repeated failure → restart from the original brief
 # ---------------------------------------------------------------------------
 
 
@@ -376,7 +362,7 @@ def test_build_fix_prompt_with_dead_first_build_flag_does_not_NameError(tmp_path
         report=fake_report, regressed=False, partial_failed=[],
     )
     assert isinstance(prompt, str)
-    assert "DEAD-FIRST-BUILD DETECTED" in prompt
+    assert "Repair startup and the original controls" in prompt
     # Flag is consumed.
     assert a._dead_first_build_pending is False
 
@@ -419,15 +405,15 @@ def test_attempt_failure_signature_priority_order():
 
 def test_plan_instruction_force_minimal_appends_nudge():
     """When `force_minimal_first_build=True`, the planning prompt
-    appends a "RESTART RECOVERY — MINIMAL FIRST BUILD" nudge that
-    scopes the first build down to 2-3 acceptance bullets.
+    keeps the original acceptance criteria on a restarted attempt.
     """
     out = plan_instruction(
         goal="build a complex 3D dungeon crawler with enemies, HUD, sound",
         force_minimal_first_build=True,
     )
     assert "RESTART RECOVERY" in out
-    assert "MINIMAL FIRST BUILD" in out
+    assert "Keep the full game brief and its acceptance criteria" in out
+    assert "Defer enemies" not in out
 
 
 def test_plan_instruction_default_omits_minimal_nudge():

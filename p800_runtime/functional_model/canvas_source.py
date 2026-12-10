@@ -181,6 +181,7 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                 j -= 1
             if j > 0 and words[j] == "=" and tokens[j-1].lastgroup == "ID":
                 contexts.add(words[j-1])
+    single_surface = len(contexts) == 1
     # Accept a single-assignment alias of the screen's drawing context.
     # A parameter or reassigned name can designate a different surface.
     for i in range(1, len(words)-3):
@@ -190,8 +191,13 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                 and sum(1 for j in range(len(words)-1) if words[j:j+2] == [words[i], "="]) == 1):
             contexts.add(words[i])
     indirect = set()
-    if any(words[i+1:i+3] in ([".", "createLinearGradient"], [".", "createRadialGradient"])
-           and name not in contexts for i, name in enumerate(words)):
+    # A helper and its caller must draw on the same path and transform state.
+    # Extended paint targets the framebuffer. With multiple surfaces, keep
+    # the established gradient handling until offscreen paths have a target.
+    members = (CANVAS_CALLS.keys() | {"globalAlpha", "globalCompositeOperation", "font"}
+               if single_surface else {"createLinearGradient", "createRadialGradient"})
+    if any(words[i+1] == "." and words[i+2] in members and name not in contexts
+           for i, name in enumerate(words[:-2])):
         indirect = _context_parameters(source, contexts)
     if not explicit and not hsl:
         depths = {}

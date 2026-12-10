@@ -187,8 +187,6 @@ class PromptBuildingMixin:
             # format-stuck escalation: "Stop trying to send <patch> this
             # turn. Send a complete <html_file>..."
             or "stop trying to send <patch>" in low
-            # stream-loop recovery offers "emit a smaller `<html_file>`"
-            or "emit a smaller `<html_file>`" in low
         )
 
     @classmethod
@@ -446,7 +444,7 @@ class PromptBuildingMixin:
             "fix prompt is the source of truth — patch against THAT, "
             "character-for-character. Do NOT trust earlier turns' code.",
             "- Combine related fixes into one multi-patch reply.",
-            "- Working > perfect: prefer <done/> after a clean test.",
+            "- Finish when the requested gameplay works and the player feedback is addressed.",
         ]
 
         return "\n".join(lines)
@@ -1539,24 +1537,11 @@ class PromptBuildingMixin:
                 broken_size_bytes=len(self._current_file),
             )
 
-        # Dead-first-build recovery (Wolfenstein 2026-05-24 lesson):
-        # iter 1 or 2 loaded a file with raf_ran=false AND input dead.
-        # Patching can't fix a fundamentally non-running file. Route to
-        # the scope-reduction prompt that asks for a smaller intentional
-        # rewrite. The flag is consumed so this only fires once per
-        # detection; if the model ships another dead first build the
-        # detector will set it again and the attempt-abort counter will
-        # eventually flag the restart loop.
         if (
             getattr(self, "_dead_first_build_pending", False)
-            and hasattr(self._p, "scope_reduction_instruction")
+            and hasattr(self._p, "startup_repair_instruction")
         ):
             self._dead_first_build_pending = False
-            # The scope-reduction prompt ORDERS a complete <html_file>;
-            # arm the one-shot exemption so the baseline-exists gate in
-            # `_materialize` accepts the compliant rewrite. DeepSeek trace
-            # 140129 attempt 2: the model obeyed this exact prompt and its
-            # rewrite (containing the PLAYER_X fix) was rejected.
             self._allow_one_rewrite = True
             self._trace({
                 "kind": "dead_first_build_recovery_prompt_used",
@@ -1571,7 +1556,7 @@ class PromptBuildingMixin:
                 ),
                 "rewrite_exemption_armed": True,
             })
-            return self._p.scope_reduction_instruction(report_text)
+            return self._p.startup_repair_instruction(report_text, self._goal)
 
         # Failed: combined diagnose+fix prompt with memory hints inline.
         sig = signature_for_report(report)

@@ -1552,9 +1552,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                         shutil.copyfile(wav, path.parent / wav.name)
     brief = agent._goal if continuation else goal
     yield AgentEvent("phase", "Preparing P800 controls and art")
-    # Catalog labels are display metadata. The model receives the authored game brief.
-    request = re.sub(r"(?m)^Reference game:[^\n]*?(?= Artwork method:| Art reference:| Game class:|$)",
-                     "", brief).strip()
+    request = brief.strip()
     game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     game_request = "Game request: " + (request[:game_class.start()].rstrip() if game_class else request)
     if continuation:
@@ -1841,6 +1839,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 review["preview"] = "ready"
                 review["browser_ready"] = True
                 review["inputs_replayed"] = review["inputs_passed"] = 0
+            elif kind in ("p800_screen_static", "p800_missing_art"):
+                review.setdefault("player_observations", []).append(event["observation"])
             elif kind == "p800_board_export":
                 review["exported"] = True
             elif kind == "p800_frame":
@@ -1926,6 +1926,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         report = {"ok": not errors and review["board"] != "rejected", "errors": errors, "soft_warnings": warnings,
                   "iteration": attempt, "p800_review": review}
         report["p800_run_status"] = p800_run_status(report)
+        ready = p800_package_ready(report)
+        if ready:
+            agent._save_best(source)
         if warnings or missed_checks:
             retest = seed_retest if replay_seed else ""
             if review_task is not None and review_task.done() and not review_task.cancelled() and review_task.exception() is None:
@@ -1978,19 +1981,21 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             if not agent._step_mode and not agent._user_force_done and attempt < attempts_available:
                 if player_review:
                     continue
+                if ready and not player_notes and review.get("player_observations"):
+                    observation = "\n".join(review["player_observations"])
+                    player_notes.append(observation)
+                    yield AgentEvent("player_feedback", observation, {"source": "chrome_replay", "iteration": attempt})
+                    continue
                 if report["p800_run_status"] != "passed":
                     source_diagnostic = review.get("board_diagnostic") or "\n".join(
                         note for note in warnings if note.startswith(("KU5P ", "P800 startup"))
                     ) or "P800 execution could not be verified."
                     yield AgentEvent("info", "Retrying the P800 execution check.")
                     continue
-            if p800_package_ready(report):
-                agent._save_best(source)
             label = "P800 preview with warnings" if warnings else "P800 preview"
             preview = failed_preview_path(path) if review.get("board_diagnostic") else preview_path(path)
             directory = getattr(agent, "_p800_public_folder", None)
             working_export = path.parent / "for_storage"
-            ready = p800_package_ready(report)
             if ready and directory is not None:
                 from p800_library import publish as publish_game
 
