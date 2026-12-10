@@ -132,7 +132,7 @@ def publish(kind):
                         "--branch", "gh-pages", remote, str(checkout)], check=True)
         git("sparse-checkout", "set", "--no-cone", "/games/index.html", "/games/browser-builds.html", "/games/launcher.json", "/games/p800-saved/", "/800png/", "/regular/")
         git("checkout", "gh-pages")
-        folders = ("800png", "regular") if kind == "all" else (kind,)
+        folders = {"all": ("800png", "regular"), "launcher": ()}.get(kind, (kind,))
         counts = {}
         for folder in folders:
             build = stage if folder == "800png" else stage_regular
@@ -194,7 +194,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, nargs="?", help="Output directory for the /800png page")
     parser.add_argument("--publish", action="store_true", help="Publish the game libraries to gh-pages")
-    parser.add_argument("--kind", choices=("all", "800png", "regular"), help="Select a library")
+    parser.add_argument("--kind", choices=("all", "800png", "regular", "launcher"), help="Select a library")
     args = parser.parse_args()
     if args.publish == (args.destination is not None):
         parser.error("Choose an output directory or --publish.")
@@ -202,7 +202,7 @@ if __name__ == "__main__":
         for folder, count in publish(args.kind or "all").items():
             print(f"Published {count} games in {folder}/.")
     else:
-        if args.kind == "all":
-            parser.error("Choose one library for a local output directory.")
+        if args.kind in ("all", "launcher"):
+            parser.error("Choose 800png or regular for a local output directory.")
         build = stage_regular if args.kind == "regular" else stage
         print(f"Staged {build(args.destination)} games.")

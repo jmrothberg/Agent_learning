@@ -26,21 +26,7 @@ def regular_result(href, root, old):
         return old or entry("yellow", "Published build. Controls unconfirmed.", href)
     source = file.read_bytes()
     digest = sha256(source).hexdigest()
-    for trace in file.parent.glob("traces/" + file.name.removesuffix(".best.html") + "__*.jsonl"):
-        for line in trace.open():
-            e = json.loads(line)
-            if e.get("kind") != "iter_summary" or not e.get("ok") or not isinstance(e.get("iteration"), int):
-                continue
-            snap = file.parent / "snapshots" / trace.stem / f"iter_{e['iteration']:02d}.html"
-            if not snap.is_file() or snap.read_bytes() != source:
-                continue
-            total = e.get("probes_total") or 0
-            if (total and e.get("probes_passed") == total and e.get("action_frame_captured")
-                    and not any(e.get(k) for k in ("static_action", "frozen_canvas", "soft_warnings", "page_errors", "console_errors"))):
-                return entry("green", f"Input captured. All {total} checks passed.", href, digest)
-    if old and old.get("revision") == digest:
-        return old
-    return entry("yellow", "Published build. Full gameplay unconfirmed.", href, digest)
+    return entry("yellow", "Published build. Gameplay review pending.", href, digest)
 
 
 def collect_regular(archive, folder, previous, catalog):
@@ -130,7 +116,6 @@ def collect_p800(folder, catalog, previous):
             e = read(receipt)
             if isinstance(e, dict) and e.get("board") == "passed" and e.get("gui") is True and e.get("original"):
                 replay[e["n"]] = e
-    manual = read(ROOT / "goodgame/800png/reviews.json")
     for n, row in catalog.items():
         old = prior.get(n)
         key = f"{n:02d}-{row['slug']}"
@@ -139,19 +124,22 @@ def collect_p800(folder, catalog, previous):
         if row["slug"] in packaged:
             # A curated package can be a different revision from the latest batch.
             href = "../800png/" + row["slug"] + "/"
-            source_dir = ROOT / "goodgame/800png" / row["slug"]
-            note = "Published KU5P package. Full gameplay unconfirmed."
-            for source in source_dir.glob("*.HTML"):
-                checksum = sha256(source.read_bytes() + source.with_suffix(".ARTX").read_bytes()).hexdigest()
-                note = manual.get(checksum, note)
-            row["p800"] = entry("yellow", note, href)
+            checksum = None
+            packages = sorted((ROOT / "goodgame").glob("800png-*")) + [ROOT / "goodgame/800png"]
+            for package in packages:
+                for source in (package / row["slug"]).glob("*.HTML"):
+                    digest = sha256(source.read_bytes() + source.with_suffix(".ARTX").read_bytes())
+                    for sound in sorted(source.parent.glob("*.WAV")):
+                        digest.update(sound.name.encode())
+                        digest.update(sound.read_bytes())
+                    checksum = digest.hexdigest()
+            row["p800"] = entry("yellow", "Published KU5P package. Gameplay review pending.", href, checksum)
         elif result.get("status") == "passed":
             href = saved_preview(folder, row, review.parent / rev["source"], rev["sha256"])
-            good = rev["inputs"] > 0 and rev["confirmed"] == rev["inputs"] and not rev["notes"]
             note = f"{rev['confirmed']} of {rev['inputs']} input checks confirmed." if rev["inputs"] else "Startup passed. Controls unconfirmed."
             if rev["notes"] and rev["confirmed"] == rev["inputs"] and rev["inputs"]:
                 note += " Other playtest findings remain."
-            row["p800"] = entry("green" if good else "yellow", note, href, rev["sha256"])
+            row["p800"] = entry("yellow", note, href, rev["sha256"])
         elif n in replay:
             e = replay[n]
             href = saved_preview(folder, row, ROOT / e["original"], e["sha256"])
@@ -169,14 +157,37 @@ def collect_p800(folder, catalog, previous):
             row["p800"] = entry("yellow", "No verified P800 build.")
 
 
+def apply_player_reviews(rows, reviews):
+    """Only a review of this playable revision can award a quality rating."""
+    catalog = {row["n"]: row for row in rows if row.get("n")}
+    for row in rows:
+        for platform in ("regular", "p800"):
+            info = row.get(platform)
+            if not info or not info.get("href"):
+                continue
+            info.pop("alternative", None)
+            review = reviews.get(info.get("revision"))
+            if not review:
+                if info["status"] == "green":
+                    info.update(status="yellow", note="Automated checks passed. Gameplay review pending.")
+                continue
+            info.update(status=review["status"], note=review["note"])
+            other = catalog.get(review.get("alternative"))
+            if other and (target := other.get(platform, {}).get("href")):
+                info["alternative"] = {"title": other["title"], "href": target}
+
+
 def cell(info, platform, title):
     if not info:
         return '<td class="missing"><span>No published build</span></td>'
     status = info["status"]
     words = {"red": "Doesn’t run", "green": "Works great", "yellow": "Might have issues"}
     parts = [f'<span class="badge {status}">{words[status]}</span>']
+    if other := info.get("alternative"):
+        parts.append(f'<a class="alternate" href="{escape(other["href"], quote=True)}">Play {escape(other["title"])}</a>')
     if href := info.get("href"):
-        parts.append(f'<a class="play" aria-label="{escape(title, quote=True)} · {platform}" href="{escape(href, quote=True)}">Play <span aria-hidden="true">↗</span></a>')
+        label = "Open this build" if info.get("alternative") else "Play"
+        parts.append(f'<a class="play" aria-label="{escape(title, quote=True)} · {platform}" href="{escape(href, quote=True)}">{label} <span aria-hidden="true">↗</span></a>')
     parts.append("<small>" + escape(info["note"]) + "</small>")
     if info.get("label") and info["label"] != title:
         parts.append('<small class="variant">Earlier build · ' + escape(info["label"]) + '</small>')
@@ -201,6 +212,7 @@ def stage_launcher(folder):
     extras = collect_regular(archive.read_text(), folder, previous, catalog)
     collect_p800(folder, catalog, previous)
     rows = [*catalog.values(), *extras]
+    apply_player_reviews(rows, read(ROOT / "goodgame/browser-reviews.json"))
     rendered = []
     for row in rows:
         title = row["title"]

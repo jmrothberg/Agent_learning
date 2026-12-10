@@ -8,7 +8,7 @@ def test_republish_from_another_checkout_preserves_the_catalog(tmp_path, monkeyp
     (repo / "memory").mkdir(parents=True)
     (repo / "memory/prompt_library.jsonl").write_text('{"n":1,"name":"runner","title":"Runner"}\n')
     (repo / "goodgame/800png").mkdir(parents=True)
-    (repo / "goodgame/800png/reviews.json").write_text("{}")
+    (repo / "goodgame/browser-reviews.json").write_text(json.dumps({"revision": {"status": "green", "note": "All controls passed."}}))
     monkeypatch.setattr(launcher, "ROOT", repo)
     games = tmp_path / "pages/games"
     games.mkdir(parents=True)
@@ -41,6 +41,25 @@ def test_green_regular_rating_requires_matching_game_bytes(tmp_path):
     report = dict(kind="iter_summary", ok=True, iteration=1, probes_total=2, probes_passed=2, action_frame_captured=True)
     (folder / "traces/game__run_001.jsonl").write_text(json.dumps(report) + "\n")
     first = launcher.regular_result("round/game.best.html", tmp_path, None)
+    assert first["status"] == "yellow"
+    rows = [{"regular": first}]
+    reviews = {first["revision"]: {"status": "green", "note": "Turning revealed the side corridor."}}
+    launcher.apply_player_reviews(rows, reviews)
     assert first["status"] == "green"
     game.write_text("different build")
-    assert launcher.regular_result("round/game.best.html", tmp_path, first)["status"] == "yellow"
+    rows[0]["regular"] = launcher.regular_result("round/game.best.html", tmp_path, first)
+    launcher.apply_player_reviews(rows, reviews)
+    assert rows[0]["regular"]["status"] == "yellow"
+
+
+def test_flat_scene_keeps_its_own_link_and_offers_the_reviewed_alternative():
+    weak = launcher.entry("green", "All inputs passed.", "flat.html", "flat-revision")
+    solid = launcher.entry("yellow", "Startup verified.", "corridor.html", "corridor-revision")
+    rows = [dict(n=1, title="First campaign", p800=weak), dict(n=2, title="Second campaign", p800=solid)]
+    reviews = {"flat-revision": dict(status="yellow", note="The side walls stay fixed.", alternative=2)}
+    launcher.apply_player_reviews(rows, reviews)
+    assert weak["href"] == "flat.html" and weak["status"] == "yellow"
+    assert weak["alternative"] == {"title": "Second campaign", "href": "corridor.html"}
+    weak.update(revision="new-revision", status="green")
+    launcher.apply_player_reviews(rows, reviews)
+    assert weak["status"] == "yellow" and "alternative" not in weak

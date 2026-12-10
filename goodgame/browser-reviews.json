@@ -1,0 +1,59 @@
+{
+  "112358be0fb3b30e76ad5730868363504b642f6565a27baa7c4c074cc2a2de01": {
+    "status": "yellow",
+    "note": "Digging and restart observed. Pump unconfirmed."
+  },
+  "2ebfe38338edd128208e12daa2a466a94050ea60aebd9e487dae7015cbdf7bfe": {
+    "status": "yellow",
+    "note": "Movement and restart observed. Exit unconfirmed."
+  },
+  "0303720e144f9b67451fe7b0ff02ece9a71ef83f5d9e1d88d88ae8e1891ccbd8": {
+    "status": "yellow",
+    "note": "Selection and swap attempt observed. Cascades unconfirmed."
+  },
+  "2ab9777bbd5490aa1df47879351d6664ba0f021c8e6bbb41a06efe92d47fd2f2": {
+    "status": "yellow",
+    "note": "Turning changes the target and HUD, but the corridor walls stay fixed. The linked Doom / Wolfenstein build has a moving first-person view.",
+    "alternative": 21
+  },
+  "2408af9fa83109a571d30770a868089d4bebc559f67de68a0e12596042e301e2": {
+    "status": "yellow",
+    "note": "Verified in Chrome: walking approaches textured walls and turning brings a different wall into view. Full campaign unconfirmed."
+  },
+  "5957e0c834202fb3aac17da2b94b022db9b880630e6c61c868b50230ae261b13": {
+    "status": "green",
+    "note": "Arrow keys turned the moving snake up, left and down on the board."
+  },
+  "bb7689b8332ec3d15e89b1d0848132ea2fff8bf011fb5bca67a1a2ac83c16eb3": {
+    "status": "green",
+    "note": "Directional hops landed on distinct tiles, changed their color and increased the score."
+  },
+  "a78559a61e9164bccfdb6857e0151beffac2a4d1b6e68b702bec367630c062ff": {
+    "status": "green",
+    "note": "Up and Down moved the paddle in both directions while the ball crossed the court."
+  },
+  "4ba24f677b3a4c8dadd3922b50a8e1413097de11f3925819ee9c6d8997c33e6e": {
+    "status": "yellow",
+    "note": "Riders and platforms appeared. The flap and opponent contact were hard to distinguish during play."
+  },
+  "9b5d1c69a2ab1f144d3757c8c2bf85ae117f766855b20b7d97b285c1c951bf00": {
+    "status": "yellow",
+    "note": "Arrows advanced turns and moved the player. The dungeon occupied a small part of the screen."
+  },
+  "29124d4dead09657fb9fb500a34c9dfa245adec1952a9c55d450d1bd85ef2154": {
+    "status": "green",
+    "note": "The road advanced, speed increased and steering moved the car relative to the lane."
+  },
+  "e58ecf4943d524dbca9dfb4e74d144de51c3ab32a0aa51fa577f5fbe2919de2e": {
+    "status": "yellow",
+    "note": "The ship moved under the formation. A hit on an invader was not confirmed."
+  },
+  "0f793f6ba9a4b246dccd6badf6176bad507436fa630fdb8c4cdb018a6c356979": {
+    "status": "yellow",
+    "note": "The scene started. A successful timed action was not confirmed."
+  },
+  "70e9691b2967cd7c701f220d2e1626d6c0f6669ae7bc845462f05d1c3bbcb1aa": {
+    "status": "yellow",
+    "note": "The fighter moved toward the opponent. Attack contact was not confirmed."
+  }
+}

@@ -303,4 +303,5 @@ Every `tests/test_*.py` must appear below (enforced by `tests/test_docs_index.py
 | `test_wireframe_vector_routing.py` | `test_wolfenstein_stuck_loop_fixes.py` | `test_zimage_snapshot_completeness.py` |
 | `test_synth_html.py` | `test_browser_syntax.py` | `test_ada_media.py` |
 
+| `test_browser_launcher.py` | | |
 <!-- END AUTO-TEST-INDEX -->
