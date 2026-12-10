@@ -5,7 +5,7 @@
   "title": "Street Fighter (with video intros)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/jade-challenge/player-repair.best.html",
    "revision": "4a51903595487aaa83e64a6de6db6ad65fe4c021308ae929f6dcd8ba7d619a57",
    "label": "Jade Challenge"
@@ -23,7 +23,7 @@
   "title": "Donkey Kong",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/rivet-rescue/player-finish.best.html",
    "revision": "833aa98697e891a84411913a8a2cf622282cbbde4dba1249a868215c3cdc5611",
    "label": "Rivet Rescue"
@@ -41,7 +41,7 @@
   "title": "Centipede",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/spore-patrol/finish-2.best.html",
    "revision": "d4e1a3158e0fe7a688ae78875f6a2ef7755af1e711205bdd7a1a647986dd2eed",
    "label": "Spore Patrol"
@@ -59,7 +59,7 @@
   "title": "Pac-Man",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/lantern-chase/player-repair.best.html",
    "revision": "0d00dc34ca3add4268756b202af20b97001ee90040f7c0061de9852e25ec25c8",
    "label": "Lantern Chase"
@@ -76,8 +76,8 @@
   "slug": "space-invaders",
   "title": "Space Invaders",
   "regular": {
-   "status": "green",
-   "note": "Input captured. All 10 checks passed.",
+   "status": "yellow",
+   "note": "The ship moved under the formation. A hit on an invader was not confirmed.",
    "href": "catalog-overnight-20261203/skyline-battery/finish-2.best.html",
    "revision": "e58ecf4943d524dbca9dfb4e74d144de51c3ab32a0aa51fa577f5fbe2919de2e",
    "label": "Skyline Battery"
@@ -95,7 +95,7 @@
   "title": "Asteroids",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/belt-drifter/finish-4.best.html",
    "revision": "6a37388747e1ed88a77c14efa1e7cc8abef93d57313e7f4bc10550c1eb0a2ee7",
    "label": "Belt Drifter"
@@ -113,7 +113,7 @@
   "title": "Frogger",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/marsh-crossing/finish-5.best.html",
    "revision": "d2f74ef1de2a2c274a60b19a4feb4f04333b69a60c38cdd0194f0329179ca78e",
    "label": "Marsh Crossing"
@@ -131,7 +131,7 @@
   "title": "Galaga",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/moth-squadron/finish-2.best.html",
    "revision": "49cd6afcb564c1d96a59cd5c96e05c3e7bad9608d8e3bb12509176161bba289c",
    "label": "Moth Squadron"
@@ -149,7 +149,7 @@
   "title": "Tetris",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/glass-well/finish-2.best.html",
    "revision": "8ab604d0c14be36258ddbe30fe99f23b49b961fc5507dd9a0e009b1a9fe626fe",
    "label": "Glass Well"
@@ -167,7 +167,7 @@
   "title": "Breakout",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/prism-bricks/finish-2.best.html",
    "revision": "67b43a796444d042c8b93f2f6f18891c7139536e7c0f7d30f5e7bf9f24c7d30b",
    "label": "Prism Bricks"
@@ -185,14 +185,14 @@
   "title": "Snake",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/snake/player-repair.best.html",
    "revision": "9966e6225a935f3f9d8278f63efb16bdbc999467e18dbdcea59c9896a7d11092",
    "label": "Neon Serpent — Snake"
   },
   "p800": {
    "status": "green",
-   "note": "8 of 8 input checks confirmed.",
+   "note": "Arrow keys turned the moving snake up, left and down on the board.",
    "href": "p800-saved/snake/5957e0c834202fb3.html",
    "revision": "5957e0c834202fb3aac17da2b94b022db9b880630e6c61c868b50230ae261b13"
   }
@@ -203,7 +203,7 @@
   "title": "Dig Dug",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/burrow-brigade/finish-2.best.html",
    "revision": "13c0c8fb0b4420e913f87dc0fdd138b0e4279778d9b0f607eded3beb522c4740",
    "label": "Burrow Brigade"
@@ -212,7 +212,7 @@
    "status": "yellow",
    "note": "Digging and restart observed. Pump unconfirmed.",
    "href": "../800png/dig-dug/",
-   "revision": null
+   "revision": "112358be0fb3b30e76ad5730868363504b642f6565a27baa7c4c074cc2a2de01"
   }
  },
  {
@@ -221,14 +221,14 @@
   "title": "Q*bert",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/copper-steps/finish-2.best.html",
    "revision": "2fabce861771afd03abe2861310d912f3279d8313beb9b6ce5e9baf7e0df0b7b",
    "label": "Copper Steps"
   },
   "p800": {
    "status": "green",
-   "note": "10 of 10 input checks confirmed.",
+   "note": "Directional hops landed on distinct tiles, changed their color and increased the score.",
    "href": "p800-saved/qbert/bb7689b8332ec3d1.html",
    "revision": "bb7689b8332ec3d15e89b1d0848132ea2fff8bf011fb5bca67a1a2ac83c16eb3"
   }
@@ -239,7 +239,7 @@
   "title": "Missile Command",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/signal-shield/finish-2.best.html",
    "revision": "02bb349f94677fffcc67a484b51c0626a18960d69f4927a0f9bccb2aec1f93b6",
    "label": "Signal Shield"
@@ -257,14 +257,14 @@
   "title": "Joust",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/sky-perch/player-repair.best.html",
    "revision": "3069a2ae0097b973f2f1198821426dc9b82f9e4b20bf078bc51c248a6d0ebb92",
    "label": "Sky Perch"
   },
   "p800": {
-   "status": "green",
-   "note": "5 of 5 input checks confirmed.",
+   "status": "yellow",
+   "note": "Riders and platforms appeared. The flap and opponent contact were hard to distinguish during play.",
    "href": "p800-saved/joust/4ba24f677b3a4c8d.html",
    "revision": "4ba24f677b3a4c8dadd3922b50a8e1413097de11f3925819ee9c6d8997c33e6e"
   }
@@ -275,7 +275,7 @@
   "title": "Bomberman",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/fuse-courtyard/game.best.html",
    "revision": "2745b4f4f49d79e6b38764ee94d3df6137b438d034546f15ce1a8aea14dd1400",
    "label": "Fuse Courtyard"
@@ -293,14 +293,14 @@
   "title": "Pong",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/paddle-court/finish-2.best.html",
    "revision": "a49d5662adcd8b0aa60ad1fccdd45fd5e73e7a57e573df06e48f2ea0ec47e6a6",
    "label": "Paddle Court"
   },
   "p800": {
    "status": "green",
-   "note": "9 of 9 input checks confirmed.",
+   "note": "Up and Down moved the paddle in both directions while the ball crossed the court.",
    "href": "p800-saved/pong/a78559a61e9164bc.html",
    "revision": "a78559a61e9164bccfdb6857e0151beffac2a4d1b6e68b702bec367630c062ff"
   }
@@ -311,7 +311,7 @@
   "title": "Super Mario Platformer (with video cutscenes)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/cliffside-courier/finish-2.best.html",
    "revision": "d14a365189e3884b5e8d6a12ddbcbe5ced8a27ff301167816a8b38c9fcd7d49b",
    "label": "Cliffside Courier"
@@ -329,7 +329,7 @@
   "title": "Kung-Fu Master (with video cutscenes)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/paper-lantern-hall/finish-2.best.html",
    "revision": "4129669cc4c2272ae6ce219ff818e92e422d7cd50924f3ab8a04d2bc968c4670",
    "label": "Paper Lantern Hall"
@@ -347,7 +347,7 @@
   "title": "1942 (vertical shooter)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/stormwing-convoy/finish-5.best.html",
    "revision": "2de9d926e7190eb073fa60c5f95d245a101973eef524656040b83184a750b495",
    "label": "Stormwing Convoy"
@@ -365,16 +365,16 @@
   "title": "Doom / Wolfenstein 3D (FPS + video)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/iron-vault-expedition/player-finish.best.html",
    "revision": "088ac864a4219da89b13024e3bf4a148494e08e950c61db6876b3920d15efb18",
    "label": "Iron Vault Expedition"
   },
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Verified in Chrome: walking approaches textured walls and turning brings a different wall into view. Full campaign unconfirmed.",
    "href": "../800png/doom/",
-   "revision": null
+   "revision": "2408af9fa83109a571d30770a868089d4bebc559f67de68a0e12596042e301e2"
   }
  },
  {
@@ -383,7 +383,7 @@
   "title": "Minecraft (voxel sandbox)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/alpine-workshop/player-art.best.html",
    "revision": "6de4fcd39cfc559ff698a771c19fe7553a6bb5a4029ece63ac6a1431da5df9ad",
    "label": "Alpine Workshop"
@@ -401,7 +401,7 @@
   "title": "OutRun / Pole Position (racing + video)",
   "regular": {
    "status": "green",
-   "note": "Input captured. All 9 checks passed.",
+   "note": "The road advanced, speed increased and steering moved the car relative to the lane.",
    "href": "catalog-overnight-20261203/coastline-sprint/player-repair.best.html",
    "revision": "29124d4dead09657fb9fb500a34c9dfa245adec1952a9c55d450d1bd85ef2154",
    "label": "Coastline Sprint"
@@ -419,7 +419,7 @@
   "title": "Chess (2D holochess — animation-first, player vs CPU)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/chess/finish-7.best.html",
    "revision": "28cb8575bab84792c70dd6a4e6b2b0fe1e1c7bfd253e9df6d5ca2ab47015de2c",
    "label": "HOLOCHESS"
@@ -437,7 +437,7 @@
   "title": "Zelda (overworld action-RPG + video)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/bramble-key/player-finish.best.html",
    "revision": "9da314b182e420434fa24f36d61a9e641b9f387c228cd668789aa2f472bc4363",
    "label": "Bramble Key"
@@ -455,7 +455,7 @@
   "title": "Monkey Island (point-and-click + video)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/low-tide-mystery/player-repair.best.html",
    "revision": "089370e880a02578d5b1508dc6d43739b6e5e49c29564a5719ab8ebe96efc7f8",
    "label": "Low Tide Mystery"
@@ -472,8 +472,8 @@
   "slug": "dragons-lair",
   "title": "Dragon's Lair (visual QTE — flexible scenes)",
   "regular": {
-   "status": "green",
-   "note": "Input captured. All 11 checks passed.",
+   "status": "yellow",
+   "note": "The scene started. A successful timed action was not confirmed.",
    "href": "catalog-overnight-20261203/the-clockwork-keep/finish-5.best.html",
    "revision": "0f793f6ba9a4b246dccd6badf6176bad507436fa630fdb8c4cdb018a6c356979",
    "label": "The Clockwork Keep"
@@ -491,7 +491,7 @@
   "title": "Battlezone (1980 vector tank)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/vector-tank-patrol/player-repair.best.html",
    "revision": "f6476ea5c8924d7cd9a9753a4c35ccd6f592598676d11dbce17de001736da186",
    "label": "Vector Tank Patrol"
@@ -509,16 +509,16 @@
   "title": "Star Wars (1983 vector trench)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/rift-trench-run/player-repair.best.html",
    "revision": "0fdc25ca7fce279c6129788ad5ce4e44be02e1674f58c1305689bbe440493ed1",
    "label": "Rift Trench Run"
   },
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Published KU5P package. Gameplay review pending.",
    "href": "../800png/star-wars/",
-   "revision": null
+   "revision": "73f62bf0c8e89d791284d81b90a3e23fa3a1b025ca929b1f6cefde70b2c99737"
   }
  },
  {
@@ -527,7 +527,7 @@
   "title": "Particle Fireworks Demo",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/particle-fireworks/reviewed.best.html",
    "revision": "090f35bf2f2b85a449864e54548c0f02f56a71fc92e82d29ffb57b2227530f5a",
    "label": "Particle Fireworks"
@@ -545,7 +545,7 @@
   "title": "SimCity Lite (city builder)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/harbor-district/player-repair.best.html",
    "revision": "01c7d2083268cccb350aaa633bf57a372cc20eee82b3d2db345566a249c36ead",
    "label": "Harbor District"
@@ -563,7 +563,7 @@
   "title": "Elite Trader (space trading)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/elite-trader/player-repair.best.html",
    "revision": "4255c13b56a36960d2cc8f2b8413aff3c2c7f287eaca3dc267a72153b93541e2",
    "label": "Elite Trader"
@@ -581,7 +581,7 @@
   "title": "Fighter Animation Showcase",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/fighter-showcase/player-repair.best.html",
    "revision": "766c5b2ef78179d7101fb1c5b3099146e3a7715f91ab8cc79d5afbfc2d3cf271",
    "label": "Fighter Showcase"
@@ -599,7 +599,7 @@
   "title": "Klondike Solitaire",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/solitaire/reviewed.best.html",
    "revision": "11eaeb6dba39ac1aebb91dcf2c0ea5c0c5238c81927d5b53580f03078362f276",
    "label": "Klondike Solitaire"
@@ -617,7 +617,7 @@
   "title": "Angry Blocks (slingshot physics)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/angry-blocks/finish-2.best.html",
    "revision": "c67faa576899f4b392d339cf42361cbe28476cd7801d0d130ab966656d86efee",
    "label": "Angry Blocks"
@@ -635,7 +635,7 @@
   "title": "Torch Dungeon (lit maze)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/torch-dungeon/player-repair.best.html",
    "revision": "adbfca946f137b8d738b5a8d75942da3cfd517ee700e29abed86b7f60270fc30",
    "label": "Torch Dungeon"
@@ -644,7 +644,7 @@
    "status": "yellow",
    "note": "Movement and restart observed. Exit unconfirmed.",
    "href": "../800png/torch-dungeon/",
-   "revision": null
+   "revision": "2ebfe38338edd128208e12daa2a466a94050ea60aebd9e487dae7015cbdf7bfe"
   }
  },
  {
@@ -653,7 +653,7 @@
   "title": "Mobile Snake (touch controls)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/mobile-snake/reviewed.best.html",
    "revision": "329276687553b16a7015cc470aa166e1594123e02018067dac3ab9b07c4a89e1",
    "label": "Mobile Snake"
@@ -671,7 +671,7 @@
   "title": "Tower Defense (fixed path)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/tower-defense/reviewed.best.html",
    "revision": "1e63db4d0750611fb950ac599361dca39b5a38d529dd0adc690cf6f31ec8738e",
    "label": "Tower Defense"
@@ -689,7 +689,7 @@
   "title": "Rhythm Tap (4-lane)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/rhythm-tap/reviewed.best.html",
    "revision": "d0f2ceb7e2a1d94c1b3d9b5bd2de24db634cbf24bf863ed0de7f6681b54445f8",
    "label": "Rhythm Tap"
@@ -707,7 +707,7 @@
   "title": "Cookie Clicker (idle)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/bakery-ledger/game.best.html",
    "revision": "f5dc2ada8b45c062f400256719696fa8a0d0f1e4bcfc926f10d8c9ec2f9d4e7e",
    "label": "Bakery Ledger"
@@ -725,7 +725,7 @@
   "title": "Bullet Hell Boss",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/bullet-hell-boss/player-finish.best.html",
    "revision": "f8531b1b19d586b31c2de49491d5846ae0934898cd641ab7b8720db1d591b29f",
    "label": "Nebula Core — Bullet Hell Boss"
@@ -743,7 +743,7 @@
   "title": "Typing Race",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/typing-race/game.best.html",
    "revision": "c6b7241ba840947877bb2e794542613896e8238a0199fba23cf7ae4c5b424794",
    "label": "Typing Race"
@@ -761,7 +761,7 @@
   "title": "Pinball Table",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/pinball/reviewed.best.html",
    "revision": "d5f795157384f89c7b1246f86807ec7654d3cdf09fd077ee4d2a7095642ffee8",
    "label": "Neon Carnival Pinball"
@@ -779,7 +779,7 @@
   "title": "Stealth Infiltration",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/stealth-infiltration/game.best.html",
    "revision": "64a955736f8585859349d573b8da916c1548ecbe235cca9b22e08e5def6f9957",
    "label": "Stealth Infiltration"
@@ -797,14 +797,14 @@
   "title": "Roguelike Dungeon",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/roguelike-dungeon/finish-1.best.html",
    "revision": "3546f199ae4b2c59c9e0b0245ce1e4461d3e4047ddf8046ed8c0a15bd62fc865",
    "label": "Dungeon Depths"
   },
   "p800": {
-   "status": "green",
-   "note": "2 of 2 input checks confirmed.",
+   "status": "yellow",
+   "note": "Arrows advanced turns and moved the player. The dungeon occupied a small part of the screen.",
    "href": "p800-saved/roguelike-dungeon/9b5d1c69a2ab1f14.html",
    "revision": "9b5d1c69a2ab1f144d3757c8c2bf85ae117f766855b20b7d97b285c1c951bf00"
   }
@@ -815,7 +815,7 @@
   "title": "Stacking Tower",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/stacking-tower/finish-2.best.html",
    "revision": "b845d092c5bbc346cf5e6de7562ce364c04764c7a5a35b5e5133a3e0ba906527",
    "label": "Stacking Tower"
@@ -833,7 +833,7 @@
   "title": "Match Three (Bejeweled)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/match-three/game.best.html",
    "revision": "d129f738e16e08c3b87d5df20e70d55e66ccc2872d97f71ec88485b5a0ccc7fa",
    "label": "Gem Cascade — Match Three"
@@ -842,7 +842,7 @@
    "status": "yellow",
    "note": "Selection and swap attempt observed. Cascades unconfirmed.",
    "href": "../800png/match-three/",
-   "revision": null
+   "revision": "0303720e144f9b67451fe7b0ff02ece9a71ef83f5d9e1d88d88ae8e1891ccbd8"
   }
  },
  {
@@ -851,7 +851,7 @@
   "title": "Checkers (candy carnival — player vs CPU)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/checkers/finish-1.best.html",
    "revision": "cea3968c14016e589b1d14a52070b0b622da243debbe199533ce6bbee850fe4e",
    "label": "Candy Checkers"
@@ -869,7 +869,7 @@
   "title": "Open-Field Tower Defense",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/open-meadow-defense/player-repair.best.html",
    "revision": "baaff6bcb9a46817c061c2ca8b0508b4e80f97dedf3ca0d3916ab7d309948978",
    "label": "Open Meadow Defense"
@@ -887,7 +887,7 @@
   "title": "Prince of Persia (rotoscoped platformer, with video cutscenes)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/citadel-leap/finish-2.best.html",
    "revision": "995b3ce176f705873760e5aa5d0114b081cf4d7792905f675a0a867d53e19349",
    "label": "Citadel Leap"
@@ -905,7 +905,7 @@
   "title": "Metal Slug (run-and-gun side-scroller)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/breakwater-raid/reviewed.best.html",
    "revision": "835a2f206d74a81b3d8bb5b0af9b6819bc5ab278f66e8eee6798a3a20f32e68d",
    "label": "Breakwater Raid"
@@ -922,8 +922,8 @@
   "slug": "mortal-kombat",
   "title": "Mortal Kombat (versus fighter, with fatality video)",
   "regular": {
-   "status": "green",
-   "note": "Input captured. All 12 checks passed.",
+   "status": "yellow",
+   "note": "The fighter moved toward the opponent. Attack contact was not confirmed.",
    "href": "catalog-overnight-20261203/obsidian-arena/finish-1.best.html",
    "revision": "70e9691b2967cd7c701f220d2e1626d6c0f6669ae7bc845462f05d1c3bbcb1aa",
    "label": "Obsidian Arena"
@@ -941,7 +941,7 @@
   "title": "Rampage (giant-monster building climb-and-smash)",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/skyline-smash/finish-1.best.html",
    "revision": "ec32a8589f8382393632aebccf29f6b52a3adecfbac1f02c5adbbd12903557b1",
    "label": "Skyline Smash"
@@ -959,7 +959,7 @@
   "title": "Mr. Do!",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/orchard-burrows/game.best.html",
    "revision": "b76b7d7376112c9f923bb326a0be14f4db1053c887310b9b90819ca57c0e4dd4",
    "label": "Orchard Burrows"
@@ -977,16 +977,20 @@
   "title": "Doom",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/iron-vault/finish-2.best.html",
    "revision": "fe7a8239668ca80b993e7b308d38891f5ccf0824167db59c79e265c25b90897d",
    "label": "Iron Vault"
   },
   "p800": {
-   "status": "green",
-   "note": "9 of 9 input checks confirmed.",
+   "status": "yellow",
+   "note": "Turning changes the target and HUD, but the corridor walls stay fixed. The linked Doom / Wolfenstein build has a moving first-person view.",
    "href": "p800-saved/doom-55/2ab9777bbd5490aa.html",
-   "revision": "2ab9777bbd5490aa1df47879351d6664ba0f021c8e6bbb41a06efe92d47fd2f2"
+   "revision": "2ab9777bbd5490aa1df47879351d6664ba0f021c8e6bbb41a06efe92d47fd2f2",
+   "alternative": {
+    "title": "Doom / Wolfenstein 3D (FPS + video)",
+    "href": "../800png/doom/"
+   }
   }
  },
  {
@@ -995,7 +999,7 @@
   "title": "Minecraft",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/voxel-frontier/game.best.html",
    "revision": "d34be7f481d9ed379f36f6b082ad9886b82643b032f8928e39940b6e6092c588",
    "label": "Voxel Frontier"
@@ -1013,16 +1017,16 @@
   "title": "Ridge Racer",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/relay-racer/reviewed.best.html",
    "revision": "429c4b488eeeb80e4788c3f14e4c0f7ea58c57ebd4c6ad477aac221d514a283d",
    "label": "Relay Racer"
   },
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Published KU5P package. Gameplay review pending.",
    "href": "../800png/ridge-racer/",
-   "revision": null
+   "revision": "64df441719bf2f87ecbc8476e3f92000c9216c0cb13a98f5ec81e81989df644f"
   }
  },
  {
@@ -1031,16 +1035,16 @@
   "title": "Super Mario 64",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/temple-ascent/reviewed.best.html",
    "revision": "9ae5a743530c32ba8f16c2665a81bac6fecd49978b194d4dfe2d71524c8e7460",
    "label": "Temple Ascent"
   },
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Published KU5P package. Gameplay review pending.",
    "href": "../800png/super-mario-64/",
-   "revision": null
+   "revision": "42ff2a82f51b4ffd0468cf397d46cc88a012627b431a10c00add9f09b03212b6"
   }
  },
  {
@@ -1049,7 +1053,7 @@
   "title": "Donkey Kong",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/foundry-climb/reviewed.best.html",
    "revision": "eb11abdd4b4482163f1462a47ae09f3565ba1d6e6dba9c50412e84c4ccd20dd6",
    "label": "Foundry Climb"
@@ -1067,7 +1071,7 @@
   "title": "Pac-Man",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/lantern-maze/game.best.html",
    "revision": "0464d32ab54ef14af9ba4fd6f2e075e029e3109303bf2e0e216284f5ccd7121f",
    "label": "Lantern Maze"
@@ -1085,7 +1089,7 @@
   "title": "Super Mario Bros.",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/cliff-post/reviewed.best.html",
    "revision": "32d124517f39a39363f6e03943e332a2ef601aaafa4c0772980a7688b5185a28",
    "label": "Cliff Post"
@@ -1103,7 +1107,7 @@
   "title": "Street Fighter",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/brass-dojo/game.best.html",
    "revision": "eb9249dac7fd3d2513eb871b74680d56f2eeeea13ed7bd596ff88d21f95e49fa",
    "label": "Brass Dojo"
@@ -1121,16 +1125,16 @@
   "title": "OutRun",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/sunset-relay/reviewed.best.html",
    "revision": "d88803e2ac6fb6724ed4cc7f17222437183ce7f2a909c5eef9ad4369a456c539",
    "label": "Sunset Relay"
   },
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Published KU5P package. Gameplay review pending.",
    "href": "../800png/outrun-63/",
-   "revision": null
+   "revision": "ea1c1538146a4abb24236b44a7f9b285ccf6f000fd9751ce09e2a60a671e6a0c"
   }
  },
  {
@@ -1139,7 +1143,7 @@
   "title": "Gauntlet",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/ember-dungeon/reviewed.best.html",
    "revision": "23925b321ba50cac84333015748bb92a6b1034932f7df168e8cd112dcd5ded38",
    "label": "Ember Dungeon"
@@ -1157,7 +1161,7 @@
   "title": "Quake — Target Practice",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "catalog-overnight-20261203/observatory-scanner/finish-2.best.html",
    "revision": "4f0584063e4ec4b0a9f5ee419bec68b7861e8ca6bdf57b2e791541f4fc3372b2",
    "label": "Observatory Scanner"
@@ -1175,16 +1179,16 @@
   "title": "Quake",
   "p800": {
    "status": "yellow",
-   "note": "Published KU5P package. Full gameplay unconfirmed.",
+   "note": "Published KU5P package. Gameplay review pending.",
    "href": "../800png/quake/",
-   "revision": null
+   "revision": "e685c595dac9dc718d3f5a97d79a5b13271baa5495685c87f612bf2d39959138"
   }
  },
  {
   "title": "Barrel Climb",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/build-2/game.best.html",
    "revision": "db7c16a18a5b50e0b0349bea8d41ce4b56629efa722b5146386f9fbab00d17ef",
    "label": "Barrel Climb"
@@ -1194,7 +1198,7 @@
   "title": "Barrel Climb",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/build-2-retest/game.best.html",
    "revision": "baf3b87b9c738dee48c36da62f312c996f9a7664c3cba90bdb7b3017940e449d",
    "label": "Barrel Climb"
@@ -1204,7 +1208,7 @@
   "title": "Barrel Climb",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/correction-2/game.best.html",
    "revision": "cd0f5e08b48e535b4680fed975dbcc1d9928ef8e20889969da22412c92d481c8",
    "label": "Barrel Climb"
@@ -1214,7 +1218,7 @@
   "title": "Barrel Ladder — Donkey Kong",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "DONKEYK5/DONKEYK5.best.html",
    "revision": "57656f8e4181b80b46a15ceb252e48573a80b2dc8d3c927bb518e451a6d2da99",
    "label": "Barrel Ladder — Donkey Kong"
@@ -1224,7 +1228,7 @@
   "title": "Breakout",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-10/game.best.html",
    "revision": "8b5d8b5f79f136e7c87193c57923f6cfb4ca0d09639097795a8e910d4c1eb50a",
    "label": "Breakout"
@@ -1234,7 +1238,7 @@
   "title": "BULLET HELL BOSS",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-41/game.best.html",
    "revision": "c2b91a4085d59707772a0249c0093c3a6759d0be14ddaeb049ba66e7bdb7ad3f",
    "label": "BULLET HELL BOSS"
@@ -1244,7 +1248,7 @@
   "title": "Centipede",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/build-3/game.best.html",
    "revision": "c1ffe7f240236384d528df3e971708743327a48d7966b64233ea38bf425b86f6",
    "label": "Centipede"
@@ -1254,7 +1258,7 @@
   "title": "Donkey Kong",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "DONKEYK2/DONKEYK2.best.html",
    "revision": "561b8eab4e18d665e7c6d8bb8c0a716a74eba6c4f74227f56c63bffc1224b3a4",
    "label": "Donkey Kong"
@@ -1264,7 +1268,7 @@
   "title": "Frogger",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-7/game.best.html",
    "revision": "0b34c3309401c5d2cb8db10b737dd07b35c6d1dae9a1ff3ba2aaa73472fdf9d6",
    "label": "Frogger"
@@ -1274,7 +1278,7 @@
   "title": "Girder Gauntlet",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "ORIGINAL/ORIGINAL.best.html",
    "revision": "3f06d10ad63cf61954123b7766f5073ff81ae7c7340556f897f7330415ef0080",
    "label": "Girder Gauntlet"
@@ -1284,7 +1288,7 @@
   "title": "Missile Command",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-14/game.best.html",
    "revision": "72543d1c216fe72aecb8ab1a5cdebb54d6877d82be16926b285e79be0533c6ed",
    "label": "Missile Command"
@@ -1294,7 +1298,7 @@
   "title": "Pac Maze",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/build-4/game.best.html",
    "revision": "f1e8c73332da70f7ec43692e151fe1e30537c4a89f11edbc0078ad901a880c90",
    "label": "Pac Maze"
@@ -1304,7 +1308,7 @@
   "title": "Pac-Man",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "PACMANMA/PACMANMA.best.html",
    "revision": "0b0d35f3ec3f4d570c8d6f849ed3ea4785e5fa1d55dbbb93712eddfb5980bf63",
    "label": "Pac-Man"
@@ -1314,7 +1318,7 @@
   "title": "Pac-Man Arcade",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "PACMANM2/PACMANM2.best.html",
    "revision": "1e0b35819830c5cb8bb220c0b6a316ea00d933922f0d91a4e33994950a5b481c",
    "label": "Pac-Man Arcade"
@@ -1324,7 +1328,7 @@
   "title": "Pinball",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-43/game.best.html",
    "revision": "70393b3f5bf2c76400e02c79285e954a34ee89bff15afc3341a8e6d7020a3371",
    "label": "Pinball"
@@ -1334,7 +1338,7 @@
   "title": "SNAKE",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "deepseek-tuning/parallel/game-11/game.best.html",
    "revision": "f0a3a8752cb97f7feb627e36e3f11fe532794ea5f8d4e24afb1ff76947e18d42",
    "label": "SNAKE"
@@ -1344,7 +1348,7 @@
   "title": "Space Invaders",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "SPACEIN2/SPACEIN2.best.html",
    "revision": "853dc677b962d787dca6e7f624644090ff8c2c4b1b64268d13ba60db961e39a7",
    "label": "Space Invaders"
@@ -1354,7 +1358,7 @@
   "title": "Space Invaders",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "SPACEINV/SPACEINV.best.html",
    "revision": "d22d8e40acb2c60d5be1d0c5dbbd8fbaf8af8f36c9672a38ca2300082991f38f",
    "label": "Space Invaders"
@@ -1364,7 +1368,7 @@
   "title": "Asteroids",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-the-classic-asteroids-ga_20260612_222054.html",
    "revision": "d54fad08845b72a7d5dca502e54cd3155af5ee59da0c29cf5824d55416bd34dd",
    "label": "Asteroids"
@@ -1374,7 +1378,7 @@
   "title": "Centipede Arcade",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/centipede-game-with-super-nice_20260512_180020.best.html",
    "revision": "5346ce420336de26618f7aa4adbad5b4a8c58df97a8776fe7f767790607c2a03",
    "label": "Centipede Arcade"
@@ -1384,7 +1388,7 @@
   "title": "Centipede Shooter",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-a-centipede-style-fixed_20260615_154952.html",
    "revision": "98520bbfd1fd14fb16ce2ddabd370a751336bfb508b0d12c303df7b3651a8f2f",
    "label": "Centipede Shooter"
@@ -1394,7 +1398,7 @@
   "title": "Chess",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/mechanics-standard-chess-on-an_20260522_163629.html",
    "revision": "42396e1fad5e369b5e791a9dbc6e56e69d00eb9fd3ba4a1d321ab3c7cbfe0dee",
    "label": "Chess"
@@ -1404,7 +1408,7 @@
   "title": "Dojo Fighters",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-a-single-screen-2d-fight_20260615_181442.html",
    "revision": "ce87a375a9d35c019fa13ff1067cc5e45e3e42320b38654a2f3c3a35eced716a",
    "label": "Dojo Fighters"
@@ -1414,7 +1418,7 @@
   "title": "Dragon's Lair Deluxe",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/dragons-lair-deluxe.html",
    "revision": "1e8c425c106a76dd1f0645e03f835e31ac2f7eb600481ac2c4c661e092dbd99d",
    "label": "Dragon's Lair Deluxe"
@@ -1424,7 +1428,7 @@
   "title": "Girder Climb",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-a-single-screen-arcade-p_20260620_225138.best.html",
    "revision": "eb6ced3b032e1e66a6e13fda429fba0931265ca717a519431945b1cb71643451",
    "label": "Girder Climb"
@@ -1434,7 +1438,7 @@
   "title": "Mortal Kombat",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/game-of-mortal-kombat-fighing_20260524_101226.html",
    "revision": "dfe3d2e1f973343891a98612d1f57b1e6eaefaa4e33f3754bc7f986c666ec1e9",
    "label": "Mortal Kombat"
@@ -1444,7 +1448,7 @@
   "title": "Open Field Tower Defense",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-an-open-field-tower-defe_20260625_144848%20copy.html",
    "revision": "e2cdc7043a487f8c640f0c76040e9db133f966b673d08fbf97d7f44468bdbd53",
    "label": "Open Field Tower Defense"
@@ -1454,7 +1458,7 @@
   "title": "Space Invaders",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/game-of-space-invaders-with-an_20260512_165800.best.html",
    "revision": "6d8969b875104a626fb3528807a3b80087dd0aadace01e3e259c730d0c846ed2",
    "label": "Space Invaders"
@@ -1464,7 +1468,7 @@
   "title": "Street Fighter",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/a-game-of-street-figher-a-two_20260525_151525.html",
    "revision": "56adb536e82c3b8a0fc01439d2376b896364c434873491a520aead6f6547c303",
    "label": "Street Fighter"
@@ -1474,7 +1478,7 @@
   "title": "The Secret of Skull Island",
   "regular": {
    "status": "yellow",
-   "note": "Published build. Full gameplay unconfirmed.",
+   "note": "Published build. Gameplay review pending.",
    "href": "../goodgame/build-a-point-and-click-advent_20260621_150955.html",
    "revision": "f4f006a15cab92e1ccf48e93cf00dc95937eda75420044347340ef0d7f4bf637",
    "label": "The Secret of Skull Island"
