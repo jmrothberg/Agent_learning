@@ -695,10 +695,10 @@
    "label": "Rhythm Tap"
   },
   "p800": {
-   "status": "yellow",
-   "note": "0 of 8 input checks confirmed.",
-   "href": "p800-saved/rhythm-tap/5d8d1e98fa5d1cfb.html",
-   "revision": "5d8d1e98fa5d1cfbc4067f15abcba03da28e48b5cf8fa874796403cd0f7123dc"
+   "status": "green",
+   "note": "Played the song in Chrome with D/F/J/K. Moving notes, hits, misses, combo scoring, song clear and R restart verified.",
+   "href": "../800png/rhythm-tap/",
+   "revision": "e62d9c86a566e98032685d7b4089a20b368c93e9e4892ae319e72088883147b2"
   }
  },
  {
@@ -804,9 +804,9 @@
   },
   "p800": {
    "status": "yellow",
-   "note": "Arrows advanced turns and moved the player. The dungeon occupied a small part of the screen.",
-   "href": "p800-saved/roguelike-dungeon/9b5d1c69a2ab1f14.html",
-   "revision": "9b5d1c69a2ab1f144d3757c8c2bf85ae117f766855b20b7d97b285c1c951bf00"
+   "note": "Arrow keys moved the hero through a larger, readable dungeon. Collected gold and restarted. Stairs and final stats unconfirmed.",
+   "href": "../800png/roguelike-dungeon/",
+   "revision": "501c7c4fb29202f07c356eb2cbf811ce022bf2ed47e240b63d1717c761d356b1"
   }
  },
  {
