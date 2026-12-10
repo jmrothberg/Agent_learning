@@ -10,3 +10,5 @@ Use `setup.sh` for installation and `update.sh` to pull the latest `main` into t
 - `goodgame/regular/<game>/` holds the verified browser `index.html` and any relative assets.
 
 Commit and push the package files to `main`, then use `/publish` in chat or run `.venv/bin/python scripts/stage_p800_catalog.py --publish`. Use `/publish 800png` or `/publish regular` to update one library. The shell equivalent adds `--kind 800png` or `--kind regular`. Use a local output directory in place of `--publish` to preview the selected library.
+
+The published [game library](https://jmrothberg.github.io/Agent_learning/games/) pairs regular and P800 Chrome versions by catalog number. Each publish refreshes the ratings from the saved harness results on this machine and keeps the published snapshot available to other checkouts. The P800 and regular landing pages open with their version selected. The FPGA disk and individual storage downloads are under [P800 storage files](https://jmrothberg.github.io/Agent_learning/800png/storage.html).

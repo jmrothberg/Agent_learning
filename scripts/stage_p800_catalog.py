@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from browser_launcher import stage_launcher
 from stage_game_catalog import STATIC_SUFFIXES, EXCLUDED_DIRS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,10 +87,6 @@ def stage(destination):
     return len(games)
 
 
-P800_LINK = '<p><a href="../800png/">Play /800png or download the FPGA disk</a></p>'
-REGULAR_LINK = '<p><a href="../regular/">Regular games</a></p>'
-
-
 def stage_regular(destination):
     destination.mkdir(parents=True, exist_ok=True)
     cards = []
@@ -133,23 +130,19 @@ def publish(kind):
 
         subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", "--single-branch",
                         "--branch", "gh-pages", remote, str(checkout)], check=True)
-        git("sparse-checkout", "set", "--no-cone", "/games/index.html", "/800png/", "/regular/")
+        git("sparse-checkout", "set", "--no-cone", "/games/index.html", "/games/browser-builds.html", "/games/launcher.json", "/games/p800-saved/", "/800png/", "/regular/")
         git("checkout", "gh-pages")
         folders = ("800png", "regular") if kind == "all" else (kind,)
         counts = {}
         for folder in folders:
             build = stage if folder == "800png" else stage_regular
-            counts[folder] = build(checkout / folder)
-        catalog = checkout / "games" / "index.html"
-        page = catalog.read_text(encoding="utf-8")
-        heading = "<h1>Play Coding Box games</h1>"
-        if heading not in page:
-            raise ValueError("Could not find the main Games heading on gh-pages")
-        for folder, link in (("800png", P800_LINK), ("regular", REGULAR_LINK)):
-            if folder in folders and link not in page:
-                page = page.replace(heading, heading + "\n" + link, 1)
-        catalog.write_text(page, encoding="utf-8")
-        git("add", "--", *folders, "games/index.html")
+            build(checkout / folder)
+        counts["games"] = stage_launcher(checkout / "games")
+        rows = json.loads((checkout / "games" / "launcher.json").read_text())
+        for folder in folders:
+            version = "p800" if folder == "800png" else "regular"
+            counts[folder] = sum(bool(row.get(version, {}).get("href")) for row in rows)
+        git("add", "--", *folders, "games", "800png/index.html", "800png/storage.html", "regular/index.html", "regular/collection.html")
         changes = subprocess.check_output(["git", "diff", "--cached", "--name-only"], cwd=checkout)
         if changes:
             git("commit", "-m", "Refresh the published game libraries")
