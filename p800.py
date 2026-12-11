@@ -1559,7 +1559,13 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if stop.is_set():
             raise asyncio.CancelledError
         message = {"role": "user", "content": task}
-        if frames and classify_model_modality(info.model) == "vlm" and not ada_qwen:
+        attachment = agent._next_image_bytes if stage == "p800_build" else None
+        if attachment and not ada_qwen and classify_model_modality(info.model) == "vlm":
+            message["images"] = [attachment]
+            message["content"] += "\nAttached image from the player."
+            agent._next_image_bytes = None
+            agent._trace({"kind": "p800_player_image", "stage": stage})
+        elif frames and classify_model_modality(info.model) == "vlm" and not ada_qwen:
             pictures = []
             labels = []
             for frame in frames:
@@ -1901,11 +1907,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
             if previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
                 prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
-            elif source_diagnostic and not reply_diagnostic:
-                prompt += "\nRepair the reported failures in the supplied source. Return only " + edits
             else:
-                prompt += ("\nFor focused fixes, return " + edits
-                           + " Return a complete corrected document in <html_file> for broad or overlapping edits.")
+                prompt += ("\nRepair the supplied source. For a focused change, return " + edits
+                           + " For a broader repair, return the complete corrected document in <html_file>.")
         else:
             prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
         if not replay_seed:

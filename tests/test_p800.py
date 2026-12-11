@@ -384,8 +384,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<probes>" in calls[0][0]["content"]
     assert "<!DOCTYPE html>" not in calls[1][1]["content"]
     assert "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE" in calls[2][1]["content"]
-    assert "Repair the reported failures in the supplied source. Return only exact <patch> edits" in calls[2][1]["content"]
-    assert "complete corrected document in <html_file>" not in calls[2][1]["content"]
+    assert "For a focused change, return exact <patch> edits" in calls[2][1]["content"]
+    assert "For a broader repair, return the complete corrected document in <html_file>" in calls[2][1]["content"]
     assert "\n<<<<<<< SEARCH\n" not in calls[2][1]["content"]
     for messages in calls:
         assert not any(limit in messages[0]["content"] for limit in ("49,152", "2,048", "128 items", "32 fields"))
@@ -462,7 +462,7 @@ def test_partial_source_and_player_feedback(tmp_path, monkeypatch, wait):
     assert "var state = " in calls[2][1]["content"]
     assert "I would like the score to be easier to read." in calls[3][1]["content"]
     assert "This revision passed KU5P and opened in Chrome" in calls[3][1]["content"]
-    assert "broad or overlapping edits" not in calls[3][1]["content"]
+    assert "complete corrected document in <html_file>" not in calls[3][1]["content"]
 
 
 @pytest.mark.parametrize(("failure", "resume"), [
@@ -3234,12 +3234,14 @@ def test_auto_delivers_player_feedback_once_for_a_runnable_saved_game(tmp_path, 
                 report = {"iteration": iteration, "ok": True, "p800_review": {"board": "passed", "browser_ready": True}}
                 yield SimpleNamespace(kind="test", text="Passed startup", data=report)
                 assert feedback == [note]
+                assert self._next_image_bytes == b"player capture"
 
     monkeypatch.setattr(catalog, "GameAgent", SavedGame)
     monkeypatch.setattr(catalog, "make_backend", lambda info: None)
     row = {"n": 1, "name": "corridor", "prompt": "Walk down the corridor."}
     asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, tmp_path, False, tmp_path / "storage",
-                              True, True, 2, prepared=(seed, seed, "Saved controls"), seed_feedback=note))
+                              True, True, 2, prepared=(seed, seed, "Saved controls"), seed_feedback=note,
+                              seed_feedback_image=b"player capture"))
 
 
 def test_canvas_helper_uses_callers_path_and_leaves_other_receivers_alone(monkeypatch):
@@ -3262,8 +3264,8 @@ unrelated(recorder);
     assert "_ku_begin(brush)" not in extended_canvas(mixed)
 
 
-@pytest.mark.parametrize("finding", ["p800_screen_static", "p800_missing_art"])
-def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monkeypatch, finding):
+@pytest.mark.parametrize(("finding", "attached"), [("p800_screen_static", False), ("p800_missing_art", True)])
+def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monkeypatch, finding, attached):
     import p800
 
     note = "The requested artwork never appeared." if finding == "p800_missing_art" else "The screen stayed frozen."
@@ -3293,6 +3295,8 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
         return [note]
 
     agent = GameAgent(backend=Backend(), out_path=tmp_path / "PADDLE.html", seed_file=seed, max_iters=3)
+    if attached:
+        agent._next_image_bytes = b"player capture"
 
     async def run():
         agent._p800_mode = True
@@ -3304,5 +3308,7 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
     events = asyncio.run(run())
     assert [e.text for e in events if e.kind == "player_feedback"] == [note]
     assert len(requests) == 1 and note in requests[0]
-    assert pictures == [[frame.read_bytes()]] and "After ArrowRight" in requests[0]
+    assert pictures == [[b"player capture" if attached else frame.read_bytes()]]
+    assert ("Attached image from the player" if attached else "After ArrowRight") in requests[0]
+    assert agent._next_image_bytes is None
     assert events[-1].kind == "done"

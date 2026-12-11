@@ -204,7 +204,8 @@ def held_revision(roots, folder_name, goal, stem):
 
 
 async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready,
-                max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None, seed_feedback=""):
+                max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None, seed_feedback="",
+                seed_feedback_image=None):
     async with active:
         folder = output / f"{row['n']:02d}-{row['name']}"
         folder.mkdir(exist_ok=True, parents=True)
@@ -249,6 +250,8 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                             and event.data.get("iteration") == 1):
                         record("player_feedback", seed_feedback, {"seed": str(resume[0])})
                         agent.add_user_feedback(seed_feedback)
+                        if seed_feedback_image:
+                            agent._next_image_bytes = seed_feedback_image
                     if storage_ready and event.kind == "done":
                         staged = stage_storage_package(folder, destination, agent._last_test_report)
                         record("storage_package", str(destination) if staged else "Harness checks did not clear.",
