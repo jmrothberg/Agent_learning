@@ -970,10 +970,12 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
 
             async def capture(label, confirmed_actions=()):
                 nonlocal frames_dir, frame_count
-                if capture_root is None or frame_count >= 9:
+                if capture_root is None:
                     return
                 try:
                     pixels = await screen_png()
+                    if frame_count >= 9:
+                        return pixels
                     if frames_dir is None:
                         frames_dir = Path(tempfile.mkdtemp(prefix="play-", dir=capture_root))
                     tag = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:48]
@@ -998,6 +1000,17 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             unchanged_reading = ""
             sent_any_input = False
             all_input_frames_match = opening is not None
+            opening_clock = await game.evaluate("window._tbSClock") if opening else None
+
+            async def capture_input(label, confirmed_actions=()):
+                nonlocal blank_inputs, unchanged_inputs, all_input_frames_match
+                frame = await capture(label, confirmed_actions)
+                blank_inputs = blank_inputs + 1 if frame is not None and blank_playfield(frame) else 0
+                if frame is not None and frame == opening:
+                    unchanged_inputs += 1
+                else:
+                    all_input_frames_match = False
+
             await require_running_game(PlayerStartupFault)
             await on_ready()
             published_fields = await published_probe_fields(game, probes)
@@ -1055,14 +1068,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                             actions = ", ".join(evidence["sent_actions"])
                             unchanged_reading = (f"After {actions}, the sampled position stayed at "
                                                  f"{evidence['after_value']:.5g} and the picture was unchanged.")
-                    frame = await capture(probe["name"], evidence["sent_actions"] if evidence["passed"] else ())
-                    if frame is not None:
-                        blank_inputs = blank_inputs + 1 if blank_playfield(frame) else 0
-                    if frame is not None and frame == opening:
-                        unchanged_inputs += 1
-                    else:
-                        all_input_frames_match = False
-            replayed = await replay_unobserved_controls(page, game, checked, capture, require_running_game, observe)
+                    await capture_input(probe["name"], evidence["sent_actions"] if evidence["passed"] else ())
+            replayed = await replay_unobserved_controls(page, game, checked, capture_input, require_running_game, observe)
             sent_any_input = sent_any_input or replayed
             warning = ""
             if blank_inputs >= 2:
@@ -1076,11 +1083,16 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if await capture("After controls") == opening:
                     warning = "The visible screen stayed unchanged through the replayed controls."
             if warning:
+                stopped_clock = None
+                if type(opening_clock) is int and opening_clock > 0:
+                    clock, pending = await game.evaluate("[window._tbSClock, window._tbSFrames?.length]")
+                    if clock == opening_clock and pending == 0:
+                        stopped_clock = clock
                 if unchanged_reading:
                     warning += " " + unchanged_reading
                 warnings.append(warning)
                 if observe is not None:
-                    observe({"kind": "p800_screen_static", "observation": warning})
+                    observe({"kind": "p800_screen_static", "observation": warning, "stopped_frame_clock": stopped_clock})
             labels = await game.evaluate("""() => Array.from(
                 document.querySelector('canvas').getContext('2d')._controlLabelReview || []
             ).filter(([, reading]) => reading.confirmed)
@@ -1444,9 +1456,9 @@ Request a separate image for every pose. The exporter packs the sheets. Give rel
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
-The resident KU5P Toolbox already handles input registration and frame scheduling. Call its existing services directly. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
+Use the resident KU5P Toolbox for input and timing. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Draw packed art directly on the board’s single framebuffer with one named 2D context. Screen snapshots support copying indexed pixels. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
-tbSessionListen takes an event name and handler. Track key press and release. Give tbSessionFrame the function to run next and schedule it once per frame. Support restart.
+tbSessionListen takes an event name and handler. Track key press and release. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
 Use ordinary script for startup, drawing, input and live window.state. Ordinary script supports lists and records, including Object.keys and Object.entries. If you use versioned logic, keep window and canvas operations in ordinary script and exchange numbers or booleans between the two.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
@@ -1913,6 +1925,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if source or draft is not None:
             previous = agent._last_test_report if attempt > 1 else None
             checked = (previous or {}).get("p800_review", {})
+            if (clock := checked.get("stopped_frame_clock")) is not None:
+                prompt += f"\nThe P800 frame counter stayed at {clock} throughout the inputs, with no next frame queued."
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
             if previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
                 prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
@@ -1958,6 +1972,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 review["chrome_draft_startup"] = event["status"]
             elif kind in ("p800_screen_static", "p800_missing_art"):
                 review.setdefault("player_observations", []).append(event["observation"])
+                if event.get("stopped_frame_clock") is not None:
+                    review["stopped_frame_clock"] = event["stopped_frame_clock"]
             elif kind == "p800_board_export":
                 review["exported"] = True
             elif kind == "p800_frame":

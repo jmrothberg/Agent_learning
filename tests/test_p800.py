@@ -3393,3 +3393,19 @@ def test_export_registers_a_single_screen_before_deferred_startup():
     assert prepare_game(exported, "DISPLAY", []) == exported
     assert prepare_game(script + screen, "DISPLAY", []) == script + screen
     assert prepare_game(screen + '<canvas id="other"></canvas>' + script, "DISPLAY", []) == screen + '<canvas id="other"></canvas>' + script
+
+
+def test_static_screen_past_capture_limit_keeps_the_actual_frame_clock(tmp_path):
+    from p800 import validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "PADDLE.html"
+    source.write_text(starter.replace("  tbSessionFrame(frame);", ""))
+    probes = [{"name": f"original-input-{i}", "controls": ["ArrowRight", 2], "expr": "p800.canvas"}
+              for i in range(10)]
+    events = []
+    asyncio.run(validate(source, "PADDLE", probes, root, observe=events.append))
+    assert len([e for e in events if e["kind"] == "p800_frame"]) == 9
+    static, = (e for e in events if e["kind"] == "p800_screen_static")
+    assert static["stopped_frame_clock"] == 1
