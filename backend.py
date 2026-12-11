@@ -3233,6 +3233,17 @@ def managed_ada_batch(model: str | None, endpoint: str) -> bool:
     return bool(endpoint) and managed_ada_model(model or _ADA_MODEL, endpoint)
 
 
+def p800_batch_parallelism(model: str | None, endpoint: str) -> int:
+    if managed_ada_batch(model, endpoint):
+        return 8
+    cluster_url = os.environ.get("MLX_DEEPSEEK_CLUSTER_URL", "").strip().rstrip("/")
+    if model:
+        deepseek = _mlx_cluster_prefix(model, endpoint) == "MLX_DEEPSEEK_CLUSTER"
+    else:
+        deepseek = bool(cluster_url and cluster_url == (endpoint or "").rstrip("/"))
+    return 6 if deepseek else 3
+
+
 def prepare_ada_model() -> None:
     """Start the local service on demand and reuse its current serving profile."""
     import fcntl

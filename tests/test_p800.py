@@ -1092,6 +1092,12 @@ def test_p800_batch_uses_the_served_identifier_for_the_thunderbolt_model(monkeyp
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_URL", endpoint)
     monkeypatch.setenv("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", served)
 
+    from backend import p800_batch_parallelism
+    assert p800_batch_parallelism(name, endpoint) == 6
+    assert p800_batch_parallelism(served, endpoint) == 6
+    assert p800_batch_parallelism(None, endpoint + "/") == 6
+    assert p800_batch_parallelism("other", endpoint) == 3
+
     def models(url):
         assert url == endpoint + "/v1/models"
         return StringIO('{"data":[{"id":"other"},{"id":"' + served + '","max_model_len":131072}]}')

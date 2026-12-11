@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from agent import GameAgent
 from assets import jmr_title_stem
-from backend import BackendInfo, make_backend, mlx_server_api_model_id
+from backend import BackendInfo, make_backend, mlx_server_api_model_id, p800_batch_parallelism
 import p800
 from p800_library import p800_package_ready, p800_run_status, new_run, read_case_events, staged_package_present, work_readme
 from prompt_library import effective_prompt, load_prompt_library
@@ -371,7 +371,9 @@ if __name__ == "__main__":
         print(write_report(args.output, select_games(args.games, args.output) if args.games or (args.output / "originals.json").exists() else (),
                            progress=not (args.output / "harness-review.md").is_file()))
         sys.exit(0)
-    if args.parallel is None or args.parallel < 1:
+    if args.parallel is None:
+        args.parallel = p800_batch_parallelism(args.model, args.endpoint)
+    if args.parallel < 1:
         parser.error("--parallel must be positive")
     if args.max_iters is not None and args.max_iters < 1:
         parser.error("--max-iters must be positive")

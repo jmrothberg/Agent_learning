@@ -134,8 +134,8 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
         os.replace(reply.name, matches[0].with_name("reply.txt"))
         return f"Sent your response for {matches[0].parent.name}.", folder
 
-    from backend import managed_ada_batch
-    parallel = 8 if managed_ada_batch(model, endpoint) else 3
+    from backend import p800_batch_parallelism
+    parallel = p800_batch_parallelism(model, endpoint)
     originals = None
     if action == "new":
         text = arg.strip()[3:].strip()
