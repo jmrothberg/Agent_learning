@@ -15,14 +15,18 @@ def split_redraw(reply, layout):
     from agent_helpers import _strip_thinking
 
     visible = _strip_thinking(reply).lstrip()
-    if not visible.startswith("<redraw>"):
+    block_start = re.search(r"(?m)^[ \t]*<redraw>", visible)
+    if not block_start:
         return [], reply
-    block, end, remaining = visible[len("<redraw>"):].partition("</redraw>")
+    preamble = visible[:block_start.start()]
+    if re.search(r"(?:<html_file>|<html\b|<script\b|<patch>|<<<<<<< SEARCH|^```)", preamble, re.M | re.I):
+        return [], reply
+    block, end, remaining = visible[block_start.end():].partition("</redraw>")
     if not end:
         raise ValueError("Close the artwork request with </redraw>.")
     entries = json.loads(block)
     cells = {name: (sheet["cell_w"], sheet["cell_h"]) for sheet in layout for name in sheet["names"]}
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(entries, list):
         raise ValueError("Supply a list of existing images to redraw.")
     specs = []
     for entry in entries:

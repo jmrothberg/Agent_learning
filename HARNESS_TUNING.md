@@ -34,11 +34,13 @@ Saved December 3–5 traces from five normal-mode games reached startup recovery
 
 For P800 visual failures, compare the saved source and the compiled preview before asking the writer to revise the game. Two Rhythm Tap revisions painted the whole runway whenever a helper built a note shape. The compiler translated the caller’s fill but missed path operations on its context parameter. Recompiling unchanged source restored the notes and a timed D press scored in Chrome.
 
-On December 10 the saved Pac-Man and Tetris games published their score on the game state. Their planned checks looked for a bare global. Replaying original controls moved the scores from 0 to 30 and 0 to 62. Resolve an exact published field when a global is absent. A different name or type still leaves a check unverified. If every assertion blocks input, capture a separate replay of the original controls and leave those assertions unconfirmed.
+On December 10 the saved Pac-Man and Tetris games published their score on the game state. Their planned checks looked for a bare global. Replaying original controls moved the scores from 0 to 30 and 0 to 62. Resolve an exact published field when a global is absent. A different name or type still leaves a check unverified. Replay each original control sequence that its assertion skipped and keep those assertions unconfirmed.
 
 Preserve the original checks when comparing saved revisions. A seeded repair needs the original brief, current build and player observation. The vision-capable P800 writer can inspect the captured frames in that same turn. The Doom replay confirmed forward movement and turning while both sides of the weapon stayed black. Record this as a visual defect separately from KU5P execution.
 
 When a previously runnable build stops before startup, replay its unchanged source through the compiler before spending a writer turn. The explicit ordinary drawing tag takes precedence over a copied logic directive. This restored an archived build with all nine original controls. A rejected board build can also produce a Chrome draft. Record whether that draft actually opens and keep its board verdict.
+
+When a replay stays frozen, inspect the resident frame counter and the next-frame queue. Asteroids, Breakout and OutRun each stopped on frame one. OutRun accepted Enter internally while the player still saw the title.
 
 Check artwork after real inputs even when an assertion cannot confirm the outcome. Dig Dug moved through the dirt while all four assertions missed. Its packed character artwork never loaded.
 

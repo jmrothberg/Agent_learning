@@ -3409,3 +3409,15 @@ def test_static_screen_past_capture_limit_keeps_the_actual_frame_clock(tmp_path)
     assert len([e for e in events if e["kind"] == "p800_frame"]) == 9
     static, = (e for e in events if e["kind"] == "p800_screen_static")
     assert static["stopped_frame_clock"] == 1
+
+
+def test_redraw_tool_accepts_writer_preamble_and_skips_requests_inside_documents():
+    from p800_sprites import split_redraw
+
+    layout = [{"cell_w": 16, "cell_h": 24, "names": ["sail"]}]
+    action = '<redraw>[{"name":"sail","view":"side","prompt":"billowing sail"}]</redraw>'
+    specs, body = split_redraw("The sail faces the wrong direction.\n\n" + action, layout)
+    assert [s["name"] for s in specs] == ["sail"] and not body
+    assert split_redraw("The scene is too dark.\n\n<redraw>\n[]\n</redraw>\n<patch>edit</patch>", layout) == ([], "<patch>edit</patch>")
+    document = "<html_file><html>\n" + action + "\n</html></html_file>"
+    assert split_redraw(document, layout) == ([], document)
