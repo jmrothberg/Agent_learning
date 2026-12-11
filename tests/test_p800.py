@@ -3080,6 +3080,7 @@ def test_repair_frames_show_the_reported_action_before_restart():
 
 
 def test_parallel_retest_uses_only_spare_batch_and_exact_revision(tmp_path, monkeypatch):
+    import json
     import hashlib
     from player_review import p800_player_retest, saved_p800_retest
 
@@ -3125,6 +3126,16 @@ def test_parallel_retest_uses_only_spare_batch_and_exact_revision(tmp_path, monk
 
     note = asyncio.run(run())
     assert note and saved_p800_retest(seed) == note
+    from player_review import p800_art_digest
+    sheet = tmp_path / "sheet.png"
+    sheet.write_bytes(b"original art")
+    receipt = folder / "player-retest.json"
+    data = json.loads(receipt.read_text())
+    data["art_sha256"] = p800_art_digest([sheet])
+    receipt.write_text(json.dumps(data))
+    assert saved_p800_retest(seed, [sheet]) == note
+    sheet.write_bytes(b"redrawn art")
+    assert saved_p800_retest(seed, [sheet]) == ""
     seed.write_text("new revision")
     assert saved_p800_retest(seed) == ""
 
@@ -3242,6 +3253,62 @@ def test_auto_delivers_player_feedback_once_for_a_runnable_saved_game(tmp_path, 
     asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, tmp_path, False, tmp_path / "storage",
                               True, True, 2, prepared=(seed, seed, "Saved controls"), seed_feedback=note,
                               seed_feedback_image=b"player capture"))
+
+
+def test_art_only_feedback_changes_the_named_pose_and_preserves_the_old_build(tmp_path, monkeypatch):
+    import json
+    import p800
+
+    seed = tmp_path / "PADDLE.html"
+    seed.write_text(re.search(r"```html\n(.*?)\n```", (machine_root() / "P800.md").read_text(), re.S)[1])
+    sheet = tmp_path / "PADDLE-0.png"
+    Image.new("RGBA", (128, 64), "blue").save(sheet)
+    layout = [{"file": sheet.name, "names": ["ball", "paddle"], "cell_w": 64, "cell_h": 64}]
+    seed.with_suffix(".p800-atlas.json").write_text(json.dumps(layout))
+    work = tmp_path / "review" / seed.name
+    note = "The paddle is invisible when I move."
+    class Backend:
+        info = SimpleNamespace(name="ollama", model="fixture")
+        async def stream_chat(self, messages, **kwargs):
+            assert note in messages[-1]["content"]
+            return SimpleNamespace(text='<redraw>[{"name":"paddle","view":"front","prompt":"red paddle"}]</redraw>')
+
+    def generate(specs, directory, **kwargs):
+        assert [s["name"] for s in specs] == ["paddle"]
+        directory.mkdir()
+        art = Image.new("RGBA", (64, 64))
+        art.paste("red", (8, 8, 56, 56))
+        art.save(directory / "paddle.png")
+        return {"paddle": directory / "paddle.png"}
+
+    async def validate(*args, observe, **kwargs):
+        for status in ({"kind":"p800_board_check", "model_status":"passed"},
+                       {"kind":"p800_browser_ready"}, {"kind":"p800_board_export"}):
+            observe(status)
+        return []
+
+    monkeypatch.setattr(p800, "generate_assets", generate)
+    monkeypatch.setattr(p800, "validate", validate)
+    agent = GameAgent(backend=Backend(), out_path=work, seed_file=seed, max_iters=2)
+    agent._p800_mode = True
+    agent._p800_resume_plan = '<probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
+    agent.set_step_mode(False)
+    async def run():
+        async for event in agent.run_with_restarts("Move the paddle."):
+            if event.kind == "test" and event.data["iteration"] == 1:
+                agent.add_user_feedback(note)
+            if event.kind == "test" and event.data["iteration"] == 2:
+                assert event.data["p800_review"]["redrawn_images"] == ["paddle"]
+            if event.kind == "error":
+                pytest.fail(event.text)
+    asyncio.run(run())
+    assert work.read_text() == seed.read_text()
+    with Image.open(work.parent / sheet.name) as updated:
+        assert updated.getpixel((12, 12)) == (0, 0, 255, 255)
+        assert updated.getpixel((100, 20)) == (255, 0, 0, 255)
+    archive = agent.snapshots_dir / "iter_01.p800-art"
+    assert (archive / sheet.name).read_bytes() == sheet.read_bytes()
+    assert not agent.best_path.with_suffix(".p800-art").exists()
 
 
 def test_canvas_helper_uses_callers_path_and_leaves_other_receivers_alone(monkeypatch):

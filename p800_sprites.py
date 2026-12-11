@@ -1,10 +1,100 @@
 """Check the actual pixels of each P800 sprite before it enters a shared sheet."""
 import os
 import re
+import json
+import shutil
+import tempfile
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageChops, ImageDraw
+
+
+def split_redraw(reply, layout):
+    """Read a writer's optional art request before its normal repair reply."""
+    from agent_helpers import _strip_thinking
+
+    visible = _strip_thinking(reply).lstrip()
+    if not visible.startswith("<redraw>"):
+        return [], reply
+    block, end, remaining = visible[len("<redraw>"):].partition("</redraw>")
+    if not end:
+        raise ValueError("Close the artwork request with </redraw>.")
+    entries = json.loads(block)
+    cells = {name: (sheet["cell_w"], sheet["cell_h"]) for sheet in layout for name in sheet["names"]}
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Supply a list of existing images to redraw.")
+    specs = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) and entry[k].strip()
+                                                   for k in ("name", "view", "prompt")):
+            raise ValueError("Each redraw needs its existing name, view and prompt.")
+        name = entry["name"]
+        if name not in cells:
+            raise ValueError(f"Unknown or repeated packed image in redraw: {name}")
+        specs.append(dict(name=name, view=entry["view"], prompt=entry["prompt"], size=list(cells.pop(name))))
+    return specs, remaining.strip()
+
+
+def redraw_sheets(source, layout, specs, generate, best, snapshots):
+    """Replace only requested atlas cells and keep saved builds paired with their art."""
+    directory = source.parent
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp)
+        errors = {}
+        poses = generate(specs, stage / "poses", cache_dir=directory / "_asset_cache", errors=errors)
+        surfaces = {s["name"] for s in specs if s["_p800_art"] in ("tile", "scene")}
+        poses = check_poses(poses, errors, opaque_surfaces=surfaces)
+        missing = [s["name"] for s in specs if s["name"] not in poses]
+        if missing:
+            raise ValueError("Could not redraw " + ", ".join(missing) + ".")
+        changed = []
+        changed_poses = []
+        for sheet in layout:
+            if not poses.keys() & set(sheet["names"]):
+                continue
+            name = sheet["file"]
+            with Image.open(directory / name) as original:
+                atlas = original.convert("RGBA")
+            size = (sheet["cell_w"], sheet["cell_h"])
+            before = len(changed_poses)
+            for i, pose in enumerate(sheet["names"]):
+                if pose in poses:
+                    with Image.open(poses[pose]) as image:
+                        replacement = image.convert("RGBA").resize(size, Image.Resampling.LANCZOS)
+                    left = i * size[0]
+                    cell = atlas.crop((left, 0, left + size[0], size[1]))
+                    if cell.tobytes() != replacement.tobytes():
+                        atlas.paste(replacement, (left, 0))
+                        changed_poses.append(pose)
+            if before == len(changed_poses):
+                continue
+            atlas.save(stage / name)
+            changed.append(name)
+        if not changed:
+            return []
+        archive = Path(tempfile.mkdtemp(prefix="art-", dir=directory))
+        manifest = source.with_suffix(".p800-atlas.json")
+        try:
+            shutil.copy2(manifest, archive / manifest.name)
+            for sheet in layout:
+                name = sheet["file"]
+                shutil.copy2(directory / name, archive / name)
+        except BaseException:
+            shutil.rmtree(archive)
+            raise
+        for revision in (*snapshots, best):
+            ref = revision.with_suffix(".p800-art")
+            if revision.is_file() and not ref.exists():
+                ref.symlink_to(os.path.relpath(archive, ref.parent), target_is_directory=True)
+        try:
+            for name in changed:
+                (stage / name).replace(directory / name)
+        except BaseException:
+            for name in changed:
+                shutil.copy2(archive / name, directory / name)
+            raise
+        return changed_poses
 
 
 def empty_first_person_view(frame):

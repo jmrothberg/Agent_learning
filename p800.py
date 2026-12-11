@@ -27,7 +27,7 @@ from assets import (
     parse_assets_block,
 )
 from gpu_status import run_media_job
-from p800_sprites import backdrop_warnings, check_poses, empty_first_person_view, scene_frames
+from p800_sprites import backdrop_warnings, check_poses, empty_first_person_view, redraw_sheets, scene_frames, split_redraw
 from patches import Patch, apply_patches, extract_patches
 
 
@@ -1534,7 +1534,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks):
     from agent import AgentEvent
     from backend import _mlx_cluster_prefix, classify_model_modality, managed_ada_model
-    from player_review import p800_feedback_frames, p800_player_retest, saved_p800_retest
+    from player_review import p800_art_digest, p800_feedback_frames, p800_player_retest, saved_p800_retest
 
     root = machine_root()
     path = agent.out_path
@@ -1646,15 +1646,20 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     if continuation or patch_only or agent.seed_file:
         seed = path if continuation else (agent.seed_file or path)
         source = seed.read_text()
-        if parallel_review and not plan_only:
-            seed_retest = saved_p800_retest(seed)
         if not sheets:
             seed_assets = getattr(agent, "_p800_seed_assets", seed)
-            sheets = seed_sheets(seed_assets, path.parent, stem)
+            art = seed_assets
+            archive = seed.with_suffix(".p800-art")
+            if archive.is_dir():
+                manifest, = archive.glob("*.p800-atlas.json")
+                art = archive / (manifest.name.removesuffix(".p800-atlas.json") + ".html")
+            sheets = seed_sheets(art, path.parent, stem)
             if seed_assets.parent != path.parent:
                 for wav in seed_assets.parent.glob("*"):
                     if wav.is_file() and wav.suffix.lower() == ".wav":
                         shutil.copyfile(wav, path.parent / wav.name)
+        if parallel_review and not plan_only:
+            seed_retest = saved_p800_retest(seed, sheets.values())
     brief = agent._goal if continuation else goal
     yield AgentEvent("phase", "Preparing P800 controls and art")
     request = brief.strip()
@@ -1807,8 +1812,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         spec["name"] = _safe_filename(spec["name"])
         if spec.get("from_image"):
             spec["from_image"] = _safe_filename(spec["from_image"])
-    scenes = scene_frames(specs)
-    tiles = {spec["name"] for spec in specs if is_repeating_surface(spec)}
+    existing_specs = parse_assets_block(plan, max_assets="all") if recheck_source and not native_art else specs
+    scenes = scene_frames(existing_specs)
+    tiles = {spec["name"] for spec in existing_specs if is_repeating_surface(spec)}
     opaque_surfaces = scenes | tiles
     specs = [spec for spec in specs if spec["name"] not in sheets]
     for spec in specs:
@@ -1901,6 +1907,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             prompt += "\nPrevious reply could not be used:\n" + reply_diagnostic
         if player_notes:
             prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
+            if layout:
+                prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
+                           "each with name, view and prompt, then </redraw>. An art-only repair needs no HTML.")
         if source or draft is not None:
             previous = agent._last_test_report if attempt > 1 else None
             checked = (previous or {}).get("p800_review", {})
@@ -1971,7 +1980,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     paths = [Path(frame["path"]) for frame in frames[-2:]]
                     digest = hashlib.sha256(path.read_bytes()).hexdigest()
                     review_task = asyncio.create_task(
-                        p800_player_retest(backend, brief, paths, sent_actions, digest, stop)
+                        p800_player_retest(backend, brief, paths, sent_actions, digest, stop, p800_art_digest(sheets.values()))
                     )
                     review_tasks.append(review_task)
                 sent_actions = []
@@ -2023,7 +2032,23 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
 
                 yield agent._activity_idle_event()
                 try:
-                    source = candidate(reply, draft if draft is not None else source, stem=stem)
+                    updates, body = split_redraw(reply, layout) if player_notes and layout else ([], reply)
+                    next_source = draft if draft is not None else source
+                    if body.strip() or not updates:
+                        next_source = candidate(body, next_source, stem=stem)
+                    if updates:
+                        for spec in updates:
+                            describe_asset(spec, art_reference, surface=spec["name"] in tiles, scene=spec["name"] in scenes)
+                        yield AgentEvent("activity", "generating_assets", {"role": "coder", "label": "Redrawing requested artwork"})
+                        prior = path.parent.glob(f"snapshots/{path.stem}__run_*/iter_*.html")
+                        try:
+                            changed = await asyncio.to_thread(run_media_job, redraw_sheets, path, layout, updates,
+                                                              generate_assets, agent.best_path, prior)
+                        except OSError as exc:
+                            raise ValueError(f"Could not stage the requested artwork: {exc}") from exc
+                        review["redrawn_images"] = changed
+                        yield AgentEvent("info", "Redrew " + ", ".join(changed) + "." if changed else "The requested artwork was already identical.")
+                    source = next_source
                 except UnmatchedModelEdits as exc:
                     draft = exc.draft
                     raise
@@ -2059,7 +2084,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         report["p800_run_status"] = p800_run_status(report)
         ready = p800_package_ready(report)
         if ready:
-            agent._save_best(source)
+            if best := agent._save_best(source):
+                best.with_suffix(".p800-art").unlink(missing_ok=True)
         if warnings or missed_checks:
             retest = seed_retest if replay_seed else ""
             if review_task is not None and review_task.done() and not review_task.cancelled() and review_task.exception() is None:

@@ -84,23 +84,34 @@ def p800_feedback_frames(review, feedback):
     return [frames[0], played]
 
 
-def saved_p800_retest(seed):
+def p800_art_digest(sheets):
+    """Fingerprint the ordered packed images used for this playthrough."""
+    files = list(dict.fromkeys(sheets))
+    if files:
+        digest = hashlib.sha256()
+        for sheet in files:
+            digest.update(hashlib.sha256(sheet.read_bytes()).digest())
+        return digest.hexdigest()
+
+
+def saved_p800_retest(seed, sheets=()):
     """Reuse a player's suggestion only for the exact revision seen in Chrome."""
     folder = seed.parents[2] if seed.parent.parent.name == "snapshots" else seed.parent
     receipts = sorted(folder.glob("play-*/player-retest.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     if receipts:
         digest = hashlib.sha256(seed.read_bytes()).hexdigest()
+        art_digest = p800_art_digest(sheets)
         for receipt in receipts:
             try:
                 data = json.loads(receipt.read_text())
             except (OSError, ValueError):
                 continue
-            if isinstance(data, dict) and data.get("source_sha256") == digest:
+            if isinstance(data, dict) and data.get("source_sha256") == digest and data.get("art_sha256") == art_digest:
                 return data.get("suggested_retest") or ""
     return ""
 
 
-async def p800_player_retest(backend, brief, frames, actions, digest, stop):
+async def p800_player_retest(backend, brief, frames, actions, digest, stop, art_digest=None):
     """Use one available review slot to choose the next physical player input."""
     import asyncio
     import fcntl
@@ -134,7 +145,7 @@ async def p800_player_retest(backend, brief, frames, actions, digest, stop):
         if not text or any(mark in text for mark in ("`", "<", "{", "=>")):
             return ""
         (frames[-1].parent / "player-retest.json").write_text(json.dumps({
-            "source_sha256": digest, "frames": [p.name for p in frames],
+            "source_sha256": digest, "art_sha256": art_digest, "frames": [p.name for p in frames],
             "inputs_sent": actions, "suggested_retest": text,
         }, indent=2))
         return text
