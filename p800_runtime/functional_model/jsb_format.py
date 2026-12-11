@@ -1121,6 +1121,8 @@ def _encode_v2(
                 end = raw.rfind("/")
                 if end > 0:
                     pat, fl = raw[1:end], raw[end + 1 :]
+            if len(pat) > 2 or any(ord(ch) > 255 for ch in pat):
+                raise ValueError(f"KU5P cannot encode the full regular expression {raw} in its two pattern bytes.")
             b0 = ord(pat[0]) if pat else 0
             b1 = ord(pat[1]) if len(pat) > 1 else 0
             packed = (

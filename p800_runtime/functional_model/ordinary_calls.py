@@ -1,8 +1,14 @@
 """Lower ordinary record and collection calls onto existing KU5P primitives."""
+import json
 import re
 
 
 _HELPERS = {
+    'removeSuffix': """
+function NAME(value, suffix) {
+    var end = value.length - suffix.length;
+    return end >= 0 && value.slice(end) === suffix ? value.slice(0, end) : value;
+}""",
     'entries': """
 function NAME(record) {
     var keys = Object.keys(record), pairs = [];
@@ -51,7 +57,7 @@ function NAME(value, width, fill) {
 
 def lower_record_calls(source):
     numeric = re.search(r"(?:[{,])\s*\d+\s*:", source)
-    if not numeric and not re.search(r'\bObject\s*\.\s*(?:entries|create)\s*\(|\.\s*(?:shift|toString|padStart|repeat)\s*\(', source):
+    if not numeric and not re.search(r'\bObject\s*\.\s*(?:entries|create)\s*\(|\.\s*replace\s*\(\s*/|\.\s*(?:shift|toString|padStart|repeat)\s*\(', source):
         return source
     import esprima
     try:
@@ -66,6 +72,7 @@ def lower_record_calls(source):
     stack = [(tree, None)]
     nodes = []
     shadows_object = False
+    shadows_string = False
     while stack:
         node, parent = stack.pop()
         nodes.append((node, parent))
@@ -80,6 +87,9 @@ def lower_record_calls(source):
             shadows_object = True
         if node.type == 'AssignmentExpression' and node.left.type == 'Identifier' and node.left.name == 'Object':
             shadows_object = True
+        if (any(b and (b.type != 'Identifier' or b.name == 'String') for b in bindings)
+                or node.type == 'AssignmentExpression' and node.left.type == 'Identifier' and node.left.name == 'String'):
+            shadows_string = True
         for value in vars(node).values():
             for item in value if isinstance(value, list) else (value,):
                 if isinstance(item, esprima.nodes.Node):
@@ -98,7 +108,27 @@ def lower_record_calls(source):
         receiver = node.callee.object
         method = node.callee.property.name
         argc = len(node.arguments)
-        if method in ('create', 'entries'):
+        args = [receiver, *node.arguments]
+        suffix = None
+        if method == 'replace':
+            if argc != 2 or node.arguments[1].type != 'Literal' or node.arguments[1].value != '':
+                continue
+            pattern = node.arguments[0].regex
+            string_receiver = (receiver.type == 'Literal' and isinstance(receiver.value, str)
+                               or not shadows_string and receiver.type == 'CallExpression'
+                               and receiver.callee.type == 'Identifier' and receiver.callee.name == 'String')
+            if not pattern or not string_receiver:
+                continue
+            if pattern.pattern == r'^\s+|\s+$' and pattern.flags == 'g':
+                edits.append((node.callee.property.range[0], node.range[1], 'trim()'))
+                continue
+            match = re.fullmatch(r'([A-Za-z0-9_ -]+)\$', pattern.pattern)
+            if not match or pattern.flags not in ('', 'g'):
+                continue
+            method = 'removeSuffix'
+            suffix = match[1]
+            args = [receiver, node.arguments[0]]
+        elif method in ('create', 'entries'):
             if shadows_object or receiver.type != 'Identifier' or receiver.name != 'Object' or argc != 1:
                 continue
             arg = node.arguments[0]
@@ -106,6 +136,7 @@ def lower_record_calls(source):
                 if arg.type == 'Literal' and arg.raw == 'null':
                     edits.append((*node.range, '({})'))
                 continue
+            args = node.arguments
         elif method == 'repeat':
             if argc != 1 or receiver.type != 'Literal' or not isinstance(receiver.value, str):
                 continue
@@ -117,8 +148,9 @@ def lower_record_calls(source):
                 name += '_'
             helpers[method] = name
         # Visit parents before children. Nested replacements are applied first.
-        args = node.arguments if method == 'entries' else [receiver, *node.arguments]
         edits.append((*node.range, (helpers[method], [arg.range for arg in args])))
+        if suffix is not None:
+            edits.append((*node.arguments[0].range, json.dumps(suffix)))
     replacements = {}
     for start, end, edit in reversed(edits):
         if isinstance(edit, str):

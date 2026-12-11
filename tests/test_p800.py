@@ -3447,6 +3447,34 @@ def test_artwork_view_can_explicitly_request_a_screen_backdrop():
         assert spec["_p800_art"] == expected
 
 
+def test_board_compiler_preserves_full_string_patterns():
+    import subprocess
+    import sys
+
+    driver = r"""
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+program = r'''<script>
+var label = String("  launch  ").replace(/^\s+|\s+$/g, "");
+var end = String("walk_ref").replace(/_ref$/, "");
+var middle = "walk_ref_2".replace(/_ref$/, "");
+var ok = label === "launch" && end === "walk" && middle === "walk_ref_2";
+</script>'''
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
+model.frame_tick()
+assert model.error is None and model.globals["ok"] is True
+try:
+    encode_html_chunk(compile_html_text('<script>var p=/abc.ef/;</script>'))
+except ValueError as error:
+    assert "two pattern bytes" in str(error)
+else:
+    raise AssertionError("An unsupported pattern was silently truncated.")
+"""
+    subprocess.run([sys.executable, "-c", driver], cwd=machine_root(), check=True)
+
+
 def test_resumed_player_repair_gets_only_the_partial_edits_for_its_tested_seed(tmp_path, monkeypatch):
     import json
     import p800
