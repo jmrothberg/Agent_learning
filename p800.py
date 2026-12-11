@@ -1461,7 +1461,7 @@ Use the resident KU5P Toolbox for input and timing. Keep play, HUD and original 
 Draw packed art directly on the board’s single framebuffer with one named 2D context. Screen snapshots support copying indexed pixels. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
 Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
-Use ordinary script for startup, drawing, input and live window.state. Ordinary script supports lists and records, including Object.keys and Object.entries. If you use versioned logic, keep window and canvas operations in ordinary script and exchange numbers or booleans between the two.
+Build new games in ordinary script. Keep drawing, sprites, input and live window.state together. When repairing an existing versioned logic block, only numbers and booleans can cross its boundary.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 
@@ -1931,14 +1931,18 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             prompt += "\nCurrent HTML:\n" + source
         if reply_diagnostic:
             prompt += "\nPrevious reply could not be used:\n" + reply_diagnostic
+        previous = agent._last_test_report if attempt > 1 else None
+        checked = (previous or {}).get("p800_review", {})
         if player_notes:
-            prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
+            feedback = "\n".join(player_notes)
+            prompt += "\nPlayer feedback, in order received:\n" + feedback
+            observations = dict.fromkeys(note for note in checked.get("player_observations", ()) if note not in feedback)
+            if observations:
+                prompt += "\nChrome replay: " + " ".join(observations)
             if layout:
                 prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
                            "using the fields name, view and prompt, then </redraw>. Describe the camera in view. An art-only repair needs no HTML.")
         if source or draft is not None:
-            previous = agent._last_test_report if attempt > 1 else None
-            checked = (previous or {}).get("p800_review", {})
             if (clock := checked.get("stopped_frame_clock")) is not None:
                 prompt += f"\nThe P800 frame counter stayed at {clock} throughout the inputs, with no next frame queued."
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."

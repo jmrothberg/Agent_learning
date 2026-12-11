@@ -3368,8 +3368,11 @@ unrelated(recorder);
     assert "_ku_begin(brush)" not in extended_canvas(mixed)
 
 
-@pytest.mark.parametrize(("finding", "attached"), [("p800_screen_static", False), ("p800_missing_art", True)])
-def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monkeypatch, finding, attached):
+@pytest.mark.parametrize(("finding", "attached", "manual"), [
+    ("p800_screen_static", False, ""), ("p800_missing_art", True, ""),
+    ("p800_missing_art", True, "While climbing I only see a green oval."),
+])
+def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monkeypatch, finding, attached, manual):
     import p800
 
     note = "The requested artwork never appeared." if finding == "p800_missing_art" else "The screen stayed frozen."
@@ -3406,12 +3409,19 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
         agent._p800_mode = True
         agent._p800_resume_plan = '<probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
         agent.set_step_mode(False)
-        return [event async for event in agent.run_with_restarts("Keep the full paddle game.")]
+        events = []
+        async for event in agent.run_with_restarts("Keep the full paddle game."):
+            events.append(event)
+            if manual and event.kind == "test" and event.data["iteration"] == 1:
+                agent.add_user_feedback(manual)
+        return events
 
     monkeypatch.setattr(p800, "validate", validate)
     events = asyncio.run(run())
-    assert [e.text for e in events if e.kind == "player_feedback"] == [note]
-    assert len(requests) == 1 and note in requests[0]
+    assert [e.text for e in events if e.kind == "player_feedback"] == ([] if manual else [note])
+    assert len(requests) == 1 and requests[0].count(note) == 1
+    if manual:
+        assert manual in requests[0]
     assert pictures == [[b"player capture" if attached else frame.read_bytes()]]
     assert ("Attached image from the player" if attached else "After ArrowRight") in requests[0]
     assert agent._next_image_bytes is None
