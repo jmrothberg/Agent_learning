@@ -1446,11 +1446,11 @@ def seed_sheets(seed, output, stem):
     return sheets
 
 
-P800_PROBE_RULES = """Return <probes> with a JSON array. Check the opening, original controls, progress and restart.
+P800_PROBE_RULES = """Return <probes> with a JSON array. Play one reachable sequence. Press the displayed start control, use the original controls to progress, then restart and check the starting state. Supply the inputs that reach each check.
 Each check needs a name and a boolean expr that confirms the behavior occurred. Read each gameplay value from its live field on window.state. Only assume starting values specified in the brief.
 Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
 For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
-Use before only for a starting value the check compares. Send the displayed start control to leave an opening screen. Check restart against the intended starting values. Use wait_frames for delays, wait_after_input for a delayed result and wait_until for an independent prerequisite."""
+Use before for a starting value the check compares. Use wait_until for a cue, wait_frames for delays and wait_after_input for the outcome. Check a brief animation during the action and later progress after the transition."""
 
 P800_ASSET_RULES = """Return <assets> with name, size, view and prompt for each image. In view, state where the camera is and which surface the player sees. For a moving subject, say where its front points on screen. Repeat the view on every pose, scenery image and tile. Use prompt for the subject, action and art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
