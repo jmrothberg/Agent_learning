@@ -779,7 +779,7 @@ async def replay_unobserved_controls(page, game, checked, capture, require_runni
             observe(evidence)
         if evidence.get("input_sent"):
             sent = True
-            await capture("Played " + ", ".join(evidence["sent_actions"]))
+            await capture("Played " + ", ".join(evidence["sent_actions"]), evidence["sent_actions"])
             await require_running()
     return sent
 
@@ -968,7 +968,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 data = await page.evaluate("document.querySelector('#screen').toDataURL('image/png')")
                 return base64.b64decode(data.split(",", 1)[1])
 
-            async def capture(label, confirmed_actions=()):
+            async def capture(label, sent_actions=(), *, passed=False):
                 nonlocal frames_dir, frame_count
                 if capture_root is None:
                     return
@@ -988,7 +988,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 frame_count += 1
                 if observe is not None:
                     observe({"kind": "p800_frame", "label": label, "path": str(path),
-                             "confirmed_actions": list(confirmed_actions)})
+                             "sent_actions": list(sent_actions), "confirmed_actions": list(sent_actions) if passed else []})
                 return pixels
 
             if capture_root is not None:
@@ -1002,9 +1002,9 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             all_input_frames_match = opening is not None
             opening_clock = await game.evaluate("window._tbSClock") if opening else None
 
-            async def capture_input(label, confirmed_actions=()):
+            async def capture_input(label, sent_actions=(), *, passed=False):
                 nonlocal blank_inputs, unchanged_inputs, all_input_frames_match
-                frame = await capture(label, confirmed_actions)
+                frame = await capture(label, sent_actions, passed=passed)
                 blank_inputs = blank_inputs + 1 if frame is not None and blank_playfield(frame) else 0
                 if frame is not None and frame == opening:
                     unchanged_inputs += 1
@@ -1068,7 +1068,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                             actions = ", ".join(evidence["sent_actions"])
                             unchanged_reading = (f"After {actions}, the sampled position stayed at "
                                                  f"{evidence['after_value']:.5g} and the picture was unchanged.")
-                    await capture_input(probe["name"], evidence["sent_actions"] if evidence["passed"] else ())
+                    await capture_input(probe["name"], evidence["sent_actions"], passed=evidence["passed"])
             replayed = await replay_unobserved_controls(page, game, checked, capture_input, require_running_game, observe)
             sent_any_input = sent_any_input or replayed
             warning = ""
@@ -1997,7 +1997,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             elif kind == "p800_frame":
                 review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
                 frames = review["frames"]
-                navigation = [key for key in event.get("confirmed_actions", ())
+                navigation = [key for key in event.get("sent_actions", event.get("confirmed_actions", ()))
                               if key in {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "W", "A", "S", "D"}]
                 if navigation and re.search(r"\bfirst[- ]person\b", brief, re.I) and not review.get("empty_world_frames"):
                     if empty_first_person_view(event["path"]):

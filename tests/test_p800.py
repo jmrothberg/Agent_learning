@@ -1724,7 +1724,8 @@ def test_saved_game_checks_read_published_fields_and_preserve_missing_results(tm
                 "controls": ["ArrowLeft", 8]}]
     blocked.extend([dict(blocked[0], name="second left check"),
                     dict(blocked[0], name="blocked right", controls=["ArrowRight", 4]),
-                    {"name": "working right", "expr": "p800.moveRight"}])
+                    {"name": "working right", "expr": "p800.moveRight"},
+                    {"name": "no points for left", "controls": ["ArrowLeft", 2], "expr": "score > 0"}])
     asyncio.run(playtest(preview_path(source), blocked, "PADDLE", ready, [], evidence.append,
                          capture_root=tmp_path))
     checks = [e for e in evidence if e["kind"] == "p800_player_check"]
@@ -1732,7 +1733,10 @@ def test_saved_game_checks_read_published_fields_and_preserve_missing_results(tm
     assert checks[3]["sent_actions"] == ["ArrowRight"]
     [replay] = [e for e in evidence if e["kind"] == "p800_controls_only"]
     assert replay["sent_actions"] == ["ArrowLeft"] and "passed" not in replay
-    assert any(e.get("label") == "Played ArrowLeft" for e in evidence)
+    frames = {e["label"]: e for e in evidence if e["kind"] == "p800_frame"}
+    for label in ("Played ArrowLeft", "no points for left"):
+        assert frames[label]["sent_actions"] == ["ArrowLeft"] and not frames[label]["confirmed_actions"]
+    assert frames["working right"]["confirmed_actions"] == ["ArrowRight"]
 
 
 def test_vm_startup_fault_keeps_board_and_browser_diagnostics(tmp_path):
