@@ -2282,10 +2282,17 @@ def test_ku5p_raster_progress_requires_new_valid_rows_per_frame():
     import sys
 
     program = """
-from functional_model.machine import Machine
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
 from tools.p800_preview import VerificationMedia
-m = Machine()
-media = VerificationMedia()
+vm = JsHwVm()
+m = vm._m
+m._media_factory = VerificationMedia
+image = ProgramImage(encode_html_chunk(compile_html_text("<script>var first = toolbox(16,0,0,0);</script>")))
+vm.load_image(image)
+media = m._media
+assert isinstance(media, VerificationMedia)
 for _ in range(2):
     for y in range(100):
         media.execute(m, 24, y << 16, 1, 0xff000001)
@@ -3448,6 +3455,7 @@ def test_redraw_tool_accepts_writer_preamble_and_skips_requests_inside_documents
     action = '<redraw>[{"name":"sail","view":"side","prompt":"billowing sail"}]</redraw>'
     specs, body = split_redraw("The sail faces the wrong direction.\n\n" + action, layout)
     assert [s["name"] for s in specs] == ["sail"] and not body
+    assert split_redraw(action.replace('"view"', '"camera"'), layout) == (specs, body)
     assert split_redraw("The scene is too dark.\n\n<redraw>\n[]\n</redraw>\n<patch>edit</patch>", layout) == ([], "<patch>edit</patch>")
     document = "<html_file><html>\n" + action + "\n</html></html_file>"
     assert split_redraw(document, layout) == ([], document)

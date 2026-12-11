@@ -52,13 +52,14 @@ def _redraw_specs(entries, layout):
         raise ValueError("Supply a list of existing images to redraw.")
     specs = []
     for entry in entries:
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) and entry[k].strip()
-                                                   for k in ("name", "view", "prompt")):
+        view = entry.get("view", entry.get("camera")) if isinstance(entry, dict) else None
+        if (not isinstance(view, str) or not view.strip()
+                or not all(isinstance(entry.get(k), str) and entry[k].strip() for k in ("name", "prompt"))):
             raise ValueError("Each redraw needs its existing name, camera view in words and image description in prompt.")
         name = entry["name"]
         if name not in cells:
             raise ValueError(f"Unknown or repeated packed image in redraw: {name}")
-        specs.append(dict(name=name, view=entry["view"], prompt=entry["prompt"], size=list(cells.pop(name))))
+        specs.append(dict(name=name, view=view, prompt=entry["prompt"], size=list(cells.pop(name))))
     return specs
 
 

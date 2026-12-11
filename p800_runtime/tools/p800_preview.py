@@ -506,15 +506,14 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
     model = JsHwVm(storage_root=stage.parent)
     if full_model_check:
         model.step_budget = float("inf")
-        coverage = VerificationMedia()
-        model._m._media = coverage
+        model._m._media_factory = VerificationMedia
     model.load_image(image)
     if full_model_check:
         print("KU5P model loaded the image.", file=sys.stderr, flush=True)
 
     def tick():
-        if full_model_check:
-            coverage.next_frame()
+        if full_model_check and hasattr(model._m, "_media"):
+            model._m._media.next_frame()
         model.frame_tick()
         if full_model_check and not model.error:
             print("KU5P model completed a frame.", file=sys.stderr, flush=True)

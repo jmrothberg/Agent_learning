@@ -22,7 +22,7 @@ def execute(machine, op, a, b, c):
     if 16 <= op <= 27:
         from .media import Media
         if not hasattr(machine, "_media"):
-            machine._media = Media()
+            machine._media = getattr(machine, "_media_factory", Media)()
         return machine._media.execute(machine,op,a,b,c)
     if op == 0:
         return VERSION

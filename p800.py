@@ -1935,7 +1935,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
             if layout:
                 prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
-                           "each with name, camera view in words and image prompt, then </redraw>. An art-only repair needs no HTML.")
+                           "using the fields name, view and prompt, then </redraw>. Describe the camera in view. An art-only repair needs no HTML.")
         if source or draft is not None:
             previous = agent._last_test_report if attempt > 1 else None
             checked = (previous or {}).get("p800_review", {})
