@@ -275,10 +275,18 @@ def lower_game_logic(html, *, chrome_float32=False, trace_unbound_reads=False):
         attrs = _script_attributes(match)
         if (attrs.get("data-host") or "").lower() == "chrome" or "src" in attrs:
             return match[0]
-        if not _versioned_logic(attrs) and not DIRECTIVE.match(match[2]):
-            return match[0]
         body = match[2]
-        if not DIRECTIVE.match(body):
+        directive = DIRECTIVE.match(body)
+        if not _versioned_logic(attrs):
+            if not directive:
+                return match[0]
+            if "data-ku5p-canvas" in attrs:
+                # An explicitly ordinary drawing block stays ordinary when the
+                # combined scripts are compiled again. Preserve source positions.
+                start = match.start(2) - match.start()
+                end = start + directive.end()
+                return match[0][:start] + re.sub(r"[^\r\n]", " ", directive[0]) + match[0][end:]
+        if not directive:
             raise ValueError('Start data-ku5p-logic with "use ku5p 1";')
         try:
             lowered = lower_source(body, chrome_float32=chrome_float32, trace_unbound_reads=trace_unbound_reads)

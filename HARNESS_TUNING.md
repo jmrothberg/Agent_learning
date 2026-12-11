@@ -38,6 +38,10 @@ On December 10 the saved Pac-Man and Tetris games published their score on the g
 
 Preserve the original checks when comparing saved revisions. A seeded repair needs the original brief, current build and player observation. The vision-capable P800 writer can inspect the captured frames in that same turn. The Doom replay confirmed forward movement and turning while both sides of the weapon stayed black. Record this as a visual defect separately from KU5P execution.
 
+When a previously runnable build stops before startup, replay its unchanged source through the compiler before spending a writer turn. The explicit ordinary drawing tag takes precedence over a copied logic directive. This restored an archived build with all nine original controls. A rejected board build can also produce a Chrome draft. Record whether that draft actually opens and keep its board verdict.
+
+Check artwork after real inputs even when an assertion cannot confirm the outcome. Dig Dug moved through the dirt while all four assertions missed. Its packed character artwork never loaded.
+
 ### 2. Harness vs memory — where to put a fix
 
 | Question | Put the fix in… |

@@ -64,7 +64,7 @@ def write_report(folder, requested=(), *, progress=False):
         report = (tests[-1].get("data") or {}) if tests else {}
         notes = [e["text"] for e in events if e["kind"] == "player_feedback"]
         chrome_verified = any(
-            review.get("browser_ready") or review.get("preview") == "ready"
+            review.get("browser_ready") or review.get("preview") == "ready" or review.get("chrome_draft_startup") == "opened"
             for event in tests
             if (review := (event.get("data") or {}).get("p800_review"))
         )
@@ -98,7 +98,10 @@ def write_report(folder, requested=(), *, progress=False):
             traces = sorted((case / "traces").glob("*.jsonl"))
             if traces:
                 counts.append(f"[Trace]({case.name}/traces/{traces[-1].name})")
-        if "inputs_replayed" in (review := report.get("p800_review", {})):
+        review = report.get("p800_review", {})
+        if startup := review.get("chrome_draft_startup"):
+            counts.insert(0, f"Chrome draft {startup}")
+        if "inputs_replayed" in review:
             counts.insert(0, f"Chrome controls {review['inputs_passed']}/{review['inputs_replayed']}")
         detail = last["text"] if last["kind"] in ("error", "exception") else " ".join(report.get("soft_warnings", []))
         if board_diagnostic := review.get("board_diagnostic"):

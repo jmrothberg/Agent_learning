@@ -841,14 +841,14 @@ var AC = window.AudioContext || window.webkitAudioContext;
     assert result.stderr.count("is a browser API") == 1 and "Worker" not in result.stderr
 
 
-@pytest.mark.parametrize("request_kind", ["unused", "wrong_path", "retry"])
+@pytest.mark.parametrize("request_kind", ["unused", "unconfirmed", "wrong_path", "retry"])
 def test_card_preview_reports_unloaded_packed_art_after_play(tmp_path, request_kind):
     from p800 import validate
 
     root = machine_root()
     starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
     loader = 'var address="jmr:spr:0";var image=new Image();'
-    if request_kind != "unused":
+    if request_kind in ("wrong_path", "retry"):
         loader += 'image.src="spr_"+0+".png";'
     if request_kind == "retry":
         loader += "image.src=address;"
@@ -857,14 +857,22 @@ def test_card_preview_reports_unloaded_packed_art_after_play(tmp_path, request_k
     sheet = tmp_path / "PADDLE-0.png"
     Image.new("RGBA", (2, 2), "red").save(sheet)
     events = []
-    warnings = asyncio.run(validate(source, "PADDLE", [{"name": "move", "expr": "p800.moveRight"}],
-                                    root, [sheet.name], observe=events.append))
+    probe = {"name": "move", "expr": "p800.moveRight"}
+    if request_kind == "unconfirmed":
+        probe = {"name": "move", "expr": "false", "controls": ["ArrowRight", 4]}
+    warnings = asyncio.run(validate(source, "PADDLE", [probe], root, [sheet.name], observe=events.append))
+    unloaded = ["None of the supplied artwork loaded during the replayed controls."]
     expected = {
-        "unused": ["The controls responded, but none of the supplied artwork loaded during play."],
+        "unused": unloaded,
+        "unconfirmed": unloaded,
         "wrong_path": ["The game requested spr_0.png, but none of its image requests loaded from the packed artwork."],
         "retry": [],
     }[request_kind]
-    assert warnings == expected
+    if request_kind == "unconfirmed":
+        assert unloaded[0] in warnings
+        assert any(e.get("input_sent") and not e["passed"] for e in events if e["kind"] == "p800_player_check")
+    else:
+        assert warnings == expected
     assert [e["observation"] for e in events if e["kind"] == "p800_missing_art"] == expected
 
 
@@ -1332,6 +1340,7 @@ def test_catalog_counts_verified_chrome_startup_from_events(tmp_path):
 
     for name, review in (
         ("board-rejected", {"preview": "draft", "board": "rejected"}),
+        ("draft-opened", {"preview": "draft", "board": "rejected", "chrome_draft_startup": "opened"}),
         ("controls-failed", {"preview": "draft", "browser_ready": True}),
     ):
         case = tmp_path / name
@@ -1342,7 +1351,8 @@ def test_catalog_counts_verified_chrome_startup_from_events(tmp_path):
         }) + "\n")
 
     report = write_report(tmp_path, [{"n": 66, "name": "quake"}]).read_text()
-    assert "Chrome startup verified 1" in report
+    assert "Chrome startup verified 2" in report
+    assert "[draft-opened](draft-opened/events.jsonl) | In progress | Yes | Chrome draft opened |" in report
     assert "| 66-quake | Not started |" in report
     assert "[board-rejected](board-rejected/events.jsonl) | In progress | — |" in report
     assert "[controls-failed](controls-failed/events.jsonl) | In progress | Yes |" in report
@@ -1643,11 +1653,14 @@ def test_failed_native_build_remains_playable_in_chrome(tmp_path):
     html = starter.replace("var ctx", literals + "\nvar ctx", 1)
     source = tmp_path / "PADDLE.HTML"
     source.write_text(html)
+    startup = []
     with pytest.raises(P800ValidationError, match=r"name count \d+ > NAME_CAP 2048") as rejected:
-        asyncio.run(validate(source, "PADDLE", [], root))
+        asyncio.run(validate(source, "PADDLE", [], root, observe=startup.append))
 
     preview = failed_preview_path(source)
     assert rejected.value.preview == preview
+    assert {"kind": "p800_draft_startup", "status": "opened"} in startup
+    assert not any(e["kind"] == "p800_board_export" for e in startup)
     assert "KU5P validation failed" in preview.read_text()
     assert source.read_text() == html
     assert not preview_path(source).exists()
@@ -1842,6 +1855,19 @@ else:
 for tag in ('<script title="data-ku5p-logic">', '<script data-host="chrome" data-ku5p-logic>'):
     html = tag + 'window.init();</script>'
     assert lower_game_logic(html) == html
+
+body = '\n"use ku5p 1";\n(function () {})();\n'
+canvas = '<script data-ku5p-canvas>' + body + '</script>'
+ordinary = lower_game_logic(canvas)
+assert 'use ku5p 1' not in ordinary and '(function () {})();' in ordinary
+assert len(ordinary) == len(canvas) and ordinary.splitlines()[2:] == canvas.splitlines()[2:]
+for tag in ('<script>', '<script data-ku5p-logic data-ku5p-canvas>'):
+    try:
+        lower_game_logic(tag + body + '</script>')
+    except CompileError as error:
+        assert error.line == 3 and "cannot immediately invoke" in error.message
+    else:
+        raise AssertionError("Versioned logic bypassed validation")
 
 invalid = '<html>\n<script data-ku5p-logic>\n"use ku5p 1";\nvar x = :;\n</script></html>'
 try:

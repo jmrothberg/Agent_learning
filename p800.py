@@ -752,6 +752,7 @@ def player_action(check):
 async def replay_unobserved_controls(page, game, probes, capture, require_running, observe):
     """Capture the real controls when every planned input was blocked by its check."""
     seen = set()
+    sent = False
     for probe in probes:
         if not player_action(probe):
             continue
@@ -771,8 +772,10 @@ async def replay_unobserved_controls(page, game, probes, capture, require_runnin
         if observe is not None:
             observe(evidence)
         if evidence.get("input_sent"):
+            sent = True
             await capture("Played " + ", ".join(evidence["sent_actions"]))
             await require_running()
+    return sent
 
 
 def repair_observation(event):
@@ -989,7 +992,6 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             invisible_moves = 0
             unchanged_reading = ""
             sent_any_input = False
-            confirmed_input = False
             all_input_frames_match = opening is not None
             await require_running_game(PlayerStartupFault)
             await on_ready()
@@ -1037,7 +1039,6 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     observe(evidence)
                 if evidence.get("input_sent"):
                     sent_any_input = True
-                    confirmed_input |= evidence["passed"]
                     if before_move is not None:
                         await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                         same_frame = before_move == await screen_png()
@@ -1055,7 +1056,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     else:
                         all_input_frames_match = False
             if not sent_any_input:
-                await replay_unobserved_controls(page, game, probes, capture, require_running_game, observe)
+                sent_any_input = await replay_unobserved_controls(page, game, probes, capture, require_running_game, observe)
             warning = ""
             if blank_inputs >= 2:
                 await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -1102,12 +1103,12 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 warnings.append(warning)
                 if observe is not None:
                     observe({"kind": "p800_control_glyphs", "observation": warning})
-            missing_art = await game.evaluate("""confirmed => {
+            missing_art = await game.evaluate("""played => {
                 const ctx = document.querySelector('canvas').getContext('2d');
                 if (ctx._packedImageLoaded) return null;
                 if (ctx._missingPng) return `The game requested ${ctx._missingPng}, but none of its image requests loaded from the packed artwork.`;
-                if (confirmed && ctx._packedImageLoaded === false) return "The controls responded, but none of the supplied artwork loaded during play.";
-            }""", confirmed_input)
+                if (played && ctx._packedImageLoaded === false) return "None of the supplied artwork loaded during the replayed controls.";
+            }""", sent_any_input)
             if missing_art:
                 warnings.append(missing_art)
                 if observe is not None:
@@ -1307,15 +1308,20 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                 matches = named_array_locations(source.read_text(), int(size[1]))
                 if matches:
                     diagnostic += "\nMatching native array literals: " + ", ".join(matches)
-            if preview.is_file() and not pending_feature and "Compiled KU5P game fault" in diagnostic:
+            if preview.is_file() and not pending_feature:
                 try:
                     await asyncio.wait_for(playtest(preview, [], stem, None, [], startup_only=True), 15)
                 except PlayerStartupFault as exc:
                     diagnostic += f"\nChrome startup: {exc}"
+                    if observe is not None:
+                        observe({"kind": "p800_draft_startup", "status": "stopped"})
                 except Exception as exc:
                     # An optional browser diagnostic must preserve the original board fault.
                     if observe is not None:
                         observe({"kind": "p800_diagnostic_unavailable", "detail": str(exc)})
+                else:
+                    if observe is not None:
+                        observe({"kind": "p800_draft_startup", "status": "opened"})
             board_error = P800ValidationError("KU5P compile/model: " + diagnostic)
             board_error.stage = "board"
             save_failed_preview(board_error, preview, "Chrome only · KU5P validation failed")
@@ -1456,7 +1462,7 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Load sheets at their listed card addresses. Use each crop for its named pose or scene.")
+        lines.append("Set each sheet image’s source to its listed card address. Draw each crop for its named pose or scene.")
     return "\n".join(lines) + "\n"
 
 
@@ -1927,6 +1933,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 review["preview"] = "ready"
                 review["browser_ready"] = True
                 review["inputs_replayed"] = review["inputs_passed"] = 0
+            elif kind == "p800_draft_startup":
+                review["chrome_draft_startup"] = event["status"]
             elif kind in ("p800_screen_static", "p800_missing_art"):
                 review.setdefault("player_observations", []).append(event["observation"])
             elif kind == "p800_board_export":
