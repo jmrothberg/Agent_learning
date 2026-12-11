@@ -560,6 +560,8 @@ class Lowerer:
         self.fail(n, "Unsupported KU5P language construct: " + t)
 
     def call_member(self, receiver, key, arguments, out):
+        if key == '"toString"' and not arguments:
+            return f"_ku_toString({receiver})"
         # Resolve the callable before evaluating arguments, including nested calls.
         target, saved, result = self.temp(), self.temp(), self.temp()
         out.append(f"if(!_ku_pending){target}=_ku_get({receiver},{key});")

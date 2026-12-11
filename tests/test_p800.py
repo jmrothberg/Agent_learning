@@ -2106,6 +2106,29 @@ for html in (program, program.replace('script data-ku5p-logic', 'script type="da
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_versioned_to_string_preserves_numbers_and_custom_receivers():
+    import subprocess
+
+    source = '''from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+
+program = """<script data-ku5p-logic>"use ku5p 1";
+var calls = 0;
+function score() { calls++; return -12; }
+var record = {value: 5, toString: function() { return this.value; }};
+var ok = score().toString() === "-12" && calls === 1 && record.toString() === 5
+    && true.toString() === "true" && ("a" + "b").toString() === "ab";
+</script>"""
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
+model.frame_tick()
+assert model.error is None, model.error
+assert model.globals['ok'] is True
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
 def test_versioned_do_while_checks_after_the_body_on_ku5p():
     import subprocess
 

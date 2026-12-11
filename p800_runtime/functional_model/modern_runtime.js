@@ -534,6 +534,19 @@ function _ku_text(value) {
 }
 function _ku_number(value) {return Number(_ku_flat(_ku_primitive(value)));}
 
+function _ku_toString(value) {
+    if (typeof value === "number" || typeof value === "boolean" || _ku_isText(value))
+        return _ku_text(value);
+    var method = _ku_get(value, "toString");
+    if (_ku_pending) return undefined;
+    if (typeof method !== "function") return _ku_fail("TypeError");
+    var saved = _ku_receiver;
+    _ku_receiver = value;
+    var result = method();
+    _ku_receiver = saved;
+    return result;
+}
+
 function _ku_present(a, i) {
     if (a.kind !== 1) return i >= 0 && i < a.length;
     var p = _ku_page(a, i, false);
