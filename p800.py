@@ -749,21 +749,27 @@ def player_action(check):
         or check["expr"] == "p800.moveRight")
 
 
-async def replay_unobserved_controls(page, game, probes, capture, require_running, observe):
-    """Capture the real controls when every planned input was blocked by its check."""
-    seen = set()
-    sent = False
-    for probe in probes:
+async def replay_unobserved_controls(page, game, checked, capture, require_running, observe):
+    """Play each distinct control sequence that no original check reached."""
+    played = set()
+    blocked = {}
+    for event in checked:
+        probe = event["probe"]
         if not player_action(probe):
             continue
         actions = {key: probe[key] for key in ("controls", *P800_POINTER_ACTIONS, "type_from") if key in probe}
         if probe["expr"] == "p800.moveRight" and not actions:
             actions = {"controls": ["ArrowRight", 4]}
         signature = json.dumps(actions, sort_keys=True)
-        if not actions or signature in seen:
+        if event.get("input_sent"):
+            played.add(signature)
+        elif actions:
+            blocked.setdefault(signature, (actions, probe["name"]))
+    sent = False
+    for signature, (actions, name) in blocked.items():
+        if signature in played:
             continue
-        seen.add(signature)
-        evidence = {"kind": "p800_controls_only", "name": probe["name"]}
+        evidence = {"kind": "p800_controls_only", "name": name}
         try:
             frames = sum(actions.get("controls", [])[1::2])
             await asyncio.wait_for(check_probe(page, game, dict(actions, expr="null"), evidence), 12 + frames / 30)
@@ -805,11 +811,10 @@ def repair_observation(event):
                     "<": "less than ", ">": "more than ", "<=": "at most ", ">=": "at least "}[result["operator"]]
         return f"After {action}, {field} was {result['actual']:.5g}. The {label} check expected {relation}{result['target']}."
     if event.get("missing_start_value"):
-        return f"Chrome could not read the starting values for {label}. The input was not replayed."
+        return f"The original check for {label} could not read its starting values before input."
     if "waiting_for" in event:
         if action and not event.get("input_sent") and event["waiting_for"] == probe["expr"]:
-            return (f"The replay waited for {label} before sending {action}. "
-                    f"Try {action} in the P800 GUI and watch for {label}.")
+            return f"The original check waited for {label} before sending {action}. The result is unverified."
         return f"The replay never reached the starting condition for {label}. This behavior is unverified."
     if "The replay did not reach the condition for this check." in event.get("error", ""):
         return f"The replay did not reach the condition for {label}. This behavior is unverified."
@@ -996,6 +1001,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             await require_running_game(PlayerStartupFault)
             await on_ready()
             published_fields = await published_probe_fields(game, probes)
+            checked = []
             for probe in probes:
                 evidence = {"kind": "p800_player_check", "probe": probe, "passed": False}
                 before_move = await screen_png() if capture_root is not None and checks_visible_movement(probe) else None
@@ -1037,6 +1043,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     raise fault from exc
                 if observe is not None:
                     observe(evidence)
+                checked.append(evidence)
                 if evidence.get("input_sent"):
                     sent_any_input = True
                     if before_move is not None:
@@ -1055,8 +1062,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                         unchanged_inputs += 1
                     else:
                         all_input_frames_match = False
-            if not sent_any_input:
-                sent_any_input = await replay_unobserved_controls(page, game, probes, capture, require_running_game, observe)
+            replayed = await replay_unobserved_controls(page, game, checked, capture, require_running_game, observe)
+            sent_any_input = sent_any_input or replayed
             warning = ""
             if blank_inputs >= 2:
                 await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -1911,6 +1918,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                   "board": "not_checked", "exported": False,
                   "passed": 0, "unconfirmed": 0, "unusable": 0}
         missed_checks = []
+        separate_replays = []
 
         review_task = None
         sent_actions = []
@@ -1967,6 +1975,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 if event.get("input_sent"):
                     review["inputs_replayed"] += 1
                     review["controls_only_replays"] = review.get("controls_only_replays", 0) + 1
+                    separate_replays.extend(event["sent_actions"])
             elif kind == "p800_player_check":
                 sent_actions = (list(event.get("sent_actions") or [])
                                 if event.get("input_sent") and not event["passed"] else [])
@@ -2052,6 +2061,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             if review_task is not None and review_task.done() and not review_task.cancelled() and review_task.exception() is None:
                 retest = review_task.result() or retest
             notes = list(dict.fromkeys(warnings + [repair_observation(check) for check in missed_checks]))
+            if separate_replays:
+                notes.append("Chrome also replayed these controls separately: " + ", ".join(dict.fromkeys(separate_replays)) + ".")
             if retest:
                 notes.append("Suggested player retest: " + retest)
             notes_path = path.parent / "p800-improvement-notes.md"

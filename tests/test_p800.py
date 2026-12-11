@@ -1706,11 +1706,15 @@ def test_saved_game_checks_read_published_fields_and_preserve_missing_results(tm
     evidence.clear()
     blocked = [{"name": "unavailable position", "before": "state.absent", "expr": "false",
                 "controls": ["ArrowLeft", 8]}]
+    blocked.extend([dict(blocked[0], name="second left check"),
+                    dict(blocked[0], name="blocked right", controls=["ArrowRight", 4]),
+                    {"name": "working right", "expr": "p800.moveRight"}])
     asyncio.run(playtest(preview_path(source), blocked, "PADDLE", ready, [], evidence.append,
                          capture_root=tmp_path))
-    check = next(e for e in evidence if e["kind"] == "p800_player_check")
-    replay = next(e for e in evidence if e["kind"] == "p800_controls_only")
-    assert not check["passed"] and not check.get("input_sent")
+    checks = [e for e in evidence if e["kind"] == "p800_player_check"]
+    assert all(not check["passed"] and not check.get("input_sent") for check in checks[:3])
+    assert checks[3]["sent_actions"] == ["ArrowRight"]
+    [replay] = [e for e in evidence if e["kind"] == "p800_controls_only"]
     assert replay["sent_actions"] == ["ArrowLeft"] and "passed" not in replay
     assert any(e.get("label") == "Played ArrowLeft" for e in evidence)
 
@@ -3114,7 +3118,7 @@ def test_p800_advisory_control_keeps_runtime_pass_and_preserves_real_faults():
     assert p800_run_status({**report, "p800_review": {**review, "runtime_stopped": True}}) == "failed"
     probe = {"name": "block action", "expr": "state.blocking", "controls": ["l", 2]}
     note = repair_observation({"probe": probe, "waiting_for": probe["expr"]})
-    assert "before sending l" in note and "Try l in the P800 GUI" in note
+    assert "before sending l" in note and "unverified" in note
 
 
 def test_next_heap_and_ordinary_calls_execute_in_ku5p_model():
