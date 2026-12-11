@@ -1,5 +1,6 @@
 """Public KU5P game folders and private working files for the P800 writer."""
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -54,6 +55,34 @@ def read_case_events(path):
         if line.strip() and line.endswith("\n"):
             events.append(json.loads(line))
     return events
+
+
+def pending_repair_key(source, brief, plan, art_digest):
+    context = json.dumps([source, brief, plan, art_digest], ensure_ascii=False)
+    return hashlib.sha256(context.encode()).hexdigest()
+
+
+def read_pending_repair(path, key):
+    """Partial edits are private writer context for one exact checked revision."""
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(record, dict) and record.get("revision") == key
+            and isinstance(record.get("draft"), str) and isinstance(record.get("error"), str)):
+        return record["draft"], record["error"]
+    return None
+
+
+def save_pending_repair(path, key, draft, error):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            json.dump({"revision": key, "draft": draft, "error": error}, tmp)
+            tmp.flush()
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 def staged_package_present(event):

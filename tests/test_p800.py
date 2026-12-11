@@ -3432,3 +3432,57 @@ def test_artwork_view_can_explicitly_request_a_screen_backdrop():
         spec = {"name": "mountain_view", "view": view}
         describe_asset(spec, "", surface=False)
         assert spec["_p800_art"] == expected
+
+
+def test_resumed_player_repair_gets_only_the_partial_edits_for_its_tested_seed(tmp_path, monkeypatch):
+    import json
+    import p800
+    from p800_library import pending_repair_key, read_pending_repair
+
+    plan = '<probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
+    goal = "Move the paddle."
+    base = re.search(r"```html\n(.*?)\n```", (machine_root() / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "seed.html"
+    source.write_text(base.replace("</html>", "<!-- checked -->\n</html>"))
+    first = tmp_path / "first" / "PADDLE.html"
+    second = tmp_path / "second" / "PADDLE.html"
+    observed = []
+
+    async def validate(path, *args, observe, **kwargs):
+        observed.append(path.read_text())
+        for event in ({"kind": "p800_board_check", "model_status": "passed"},
+                      {"kind": "p800_browser_ready"}, {"kind": "p800_board_export"}):
+            observe(event)
+        return []
+
+    monkeypatch.setattr(p800, "validate", validate)
+
+    class Writer:
+        info = SimpleNamespace(name="ollama", model="fixture")
+        async def stream_chat(self, messages, **kwargs):
+            prompt = messages[-1]["content"]
+            if "Your unpublished draft" in prompt:
+                assert "<!-- first edit -->" in prompt and "missing second anchor" in prompt
+                return SimpleNamespace(text="<patch>\n<<<<<<< SEARCH\n<!-- first edit -->\n=======\n<!-- completed -->\n>>>>>>> REPLACE\n</patch>")
+            edits = [("<!-- checked -->", "<!-- first edit -->"), ("missing second anchor", "second edit")]
+            return SimpleNamespace(text="\n".join(f"<patch>\n<<<<<<< SEARCH\n{old}\n=======\n{new}\n>>>>>>> REPLACE\n</patch>" for old, new in edits))
+
+    async def run(seed, dest):
+        agent = GameAgent(backend=Writer(), out_path=dest, seed_file=seed, max_iters=2)
+        agent._p800_mode = True
+        agent._p800_resume_plan = plan
+        agent.set_step_mode(False)
+        async for event in agent.run_with_restarts(goal):
+            if event.kind == "test" and event.data["iteration"] == 1:
+                agent.add_user_feedback("I cannot see the paddle when I move.")
+        return agent._last_test_report
+
+    assert not asyncio.run(run(source, first))["ok"]
+    record = first.with_suffix(".p800-repair.json")
+    assert "<!-- first edit -->" in json.loads(record.read_text())["draft"]
+    assert not read_pending_repair(record, pending_repair_key(first.read_text(), "Another game", plan, None))
+    assert first.read_text() == source.read_text()
+    assert asyncio.run(run(first, second))["ok"]
+    assert "<!-- completed -->" in second.read_text()
+    assert observed == [source.read_text(), source.read_text(), second.read_text()]
+    assert not second.with_suffix(".p800-repair.json").exists()

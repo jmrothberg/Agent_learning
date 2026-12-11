@@ -812,5 +812,8 @@ def test_named_edits_keep_all_siblings_and_reject_an_incomplete_set():
     reply = "<patches>\n" + named("1-audio", body) + "\n" + named("2-art", body.replace("old", "older")) + "\n</patches>"
     edits = extract_patches(reply)
     assert [(p.search, p.replace) for p in edits] == [("old", "new"), ("older", "new")]
+    nested = reply.replace('<patch name="1-audio">', '<patch>\n<name>Repair the sound</name>')
+    assert extract_patches(nested) == edits
+    assert not extract_patches(nested.replace("</name>", ""))
     assert not extract_patches(reply.replace("2-art", "../other-file"))
     assert not extract_patches(reply.replace("older\n=======\nnew\n>>>>>>> REPLACE", "unfinished"))

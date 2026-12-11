@@ -1548,6 +1548,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks):
     from agent import AgentEvent
     from backend import _mlx_cluster_prefix, classify_model_modality, managed_ada_model
+    from p800_library import pending_repair_key, read_pending_repair, save_pending_repair
     from player_review import p800_art_digest, p800_feedback_frames, p800_player_retest, saved_p800_retest
 
     root = machine_root()
@@ -1902,6 +1903,13 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     reply_diagnostic = ""
     partial = ""
     draft = None
+    pending_path = path.with_suffix(".p800-repair.json")
+    pending = None
+    if recheck_source:
+        previous = getattr(agent, "_p800_seed_assets", seed).with_suffix(".p800-repair.json")
+        if previous.is_file():
+            key = pending_repair_key(source, brief, plan, p800_art_digest(sheets.values()))
+            pending = read_pending_repair(previous, key)
     attempt = 0
     attempts_available = agent.max_iters
     player_notes = []
@@ -1910,6 +1918,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         replay_seed = recheck_source and attempt == 1
         phase = "Rechecking saved P800 build" if replay_seed else f"P800 build {attempt}/{attempts_available}"
         yield AgentEvent("phase", phase)
+        if pending and not replay_seed:
+            draft, reply_diagnostic = pending
+            pending = None
         prompt = task
         if source_diagnostic:
             prompt += "\nCurrent build findings:\n" + source_diagnostic
@@ -2072,6 +2083,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     raise
             draft = None
             path.write_text(source)
+            if not replay_seed:
+                pending_path.unlink(missing_ok=True)
             wrote_source = True
             reply_diagnostic = ""
             source_diagnostic = ""
@@ -2095,6 +2108,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 source_diagnostic = getattr(exc, "player_observation", "") or diagnostic
             else:
                 reply_diagnostic = diagnostic
+                if draft is not None and draft != source:
+                    key = pending_repair_key(source, brief, plan, p800_art_digest(sheets.values()))
+                    save_pending_repair(pending_path, key, draft, reply_diagnostic)
             errors = [diagnostic]
         yield agent._activity_idle_event()
         report = {"ok": not errors and review["board"] != "rejected", "errors": errors, "soft_warnings": warnings,

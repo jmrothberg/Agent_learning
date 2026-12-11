@@ -804,9 +804,10 @@ def extract_patches(reply: str) -> list[Patch]:
     nested diagnose / second SEARCH (see `_salvage_contaminated_search`).
     """
     # A writer may label each edit by its purpose. A label never selects a file.
-    labeled = re.search(r"(?im)^[ \t]*<patch\s+name\s*=", reply)
+    labeled = re.search(r"(?im)^[ \t]*<patch(?:[ \t]+name\s*=|>\s*<name>)", reply)
     if labeled:
         reply = re.sub(r"""(?im)^([ \t]*)<patch[ \t]+name=["'][\w-]+["'][ \t]*>[ \t]*$""", r"\1<patch>", reply)
+        reply = re.sub(r"(?im)^([ \t]*<patch>)\s*<name>[^<>\r\n]+</name>\s*(?=<<<<<<< SEARCH)", r"\1\n", reply)
     reply = repair_reply(_fenced_edit_reply(reply))
     if labeled:
         # Reject the whole set if a malformed sibling would otherwise disappear.
