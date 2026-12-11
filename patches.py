@@ -803,7 +803,19 @@ def extract_patches(reply: str) -> list[Patch]:
     Also salvages SEARCH bodies contaminated by patch-first prefill +
     nested diagnose / second SEARCH (see `_salvage_contaminated_search`).
     """
+    # A writer may label each edit by its purpose. A label never selects a file.
+    labeled = re.search(r"(?im)^[ \t]*<patch\s+name\s*=", reply)
+    if labeled:
+        reply = re.sub(r"""(?im)^([ \t]*)<patch[ \t]+name=["'][\w-]+["'][ \t]*>[ \t]*$""", r"\1<patch>", reply)
     reply = repair_reply(_fenced_edit_reply(reply))
+    if labeled:
+        # Reject the whole set if a malformed sibling would otherwise disappear.
+        unmatched = _PATCH_RE.sub("", reply)
+        if re.search(r"(?im)^[ \t]*(?:</?patch\b|<<<<<<< SEARCH|>>>>>>> REPLACE)", unmatched):
+            return []
+        for match in _PATCH_RE.finditer(reply):
+            if _has_embedded_marker(match["search"]) or _has_embedded_marker(match["replace"]):
+                return []
     out: list[Patch] = []
     for m in _PATCH_RE.finditer(reply):
         # Models sometimes group several complete edits inside one wrapper.

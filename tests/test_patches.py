@@ -803,3 +803,14 @@ def test_separately_fenced_model_edits_are_one_complete_reply():
     assert apply_patches("dark left", edits).text == "bright right"
     assert not extract_patches(reply.replace(second, second.replace(">>>>>>> REPLACE", "")))
     assert not extract_patches(reply + "\n<<<<<<< SEARCH\nunfinished")
+
+
+def test_named_edits_keep_all_siblings_and_reject_an_incomplete_set():
+    body = "<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+    def named(label, text):
+        return f'<patch name="{label}">\n{text}\n</patch>'
+    reply = "<patches>\n" + named("1-audio", body) + "\n" + named("2-art", body.replace("old", "older")) + "\n</patches>"
+    edits = extract_patches(reply)
+    assert [(p.search, p.replace) for p in edits] == [("old", "new"), ("older", "new")]
+    assert not extract_patches(reply.replace("2-art", "../other-file"))
+    assert not extract_patches(reply.replace("older\n=======\nnew\n>>>>>>> REPLACE", "unfinished"))
