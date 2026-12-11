@@ -764,6 +764,34 @@ def _narrow_to_breadcrumb_scope(
 # ---------------------------------------------------------------------------
 
 
+def _fenced_edit_reply(reply: str) -> str:
+    """Accept a complete set of fenced edits interleaved with explanatory prose."""
+    if "```" not in reply or "<<<<<<< SEARCH" not in reply:
+        return reply
+    parts = re.split(r"(?m)^[ \t]*```([^\n`]*?)[ \t]*\r?$", reply)
+    if len(parts) < 5 or (len(parts) - 1) % 4:
+        return reply
+    wrappers = []
+    for i in range(1, len(parts), 4):
+        language, body, closing = parts[i:i + 3]
+        if language.strip().lower() not in {"", "diff", "patch", "html", "js", "javascript"} or closing.strip():
+            return reply
+        body = body.strip("\r\n")
+        wrapper = "<patch>\n" + body + "\n</patch>"
+        # Never apply a subset if any block, or an edit outside a block, is incomplete.
+        match = _PATCH_RE.fullmatch(wrapper)
+        if (not match or _has_embedded_marker(match["search"]) or _has_embedded_marker(match["replace"])
+                or re.search(r"</?(?:patch|html_file|filename)>", body, re.I)):
+            return reply
+        wrappers.append(wrapper)
+    if len(set(wrappers)) != len(wrappers):
+        return reply
+    prose = "\n".join(parts[::4])
+    if re.search(r"<<<<<<< SEARCH|>>>>>>> REPLACE|</?(?:patch|html_file|filename)>", prose, re.I):
+        return reply
+    return "\n".join(wrappers)
+
+
 def extract_patches(reply: str) -> list[Patch]:
     """Pull every <patch>...</patch> block out of a model reply, in order.
 
@@ -775,7 +803,7 @@ def extract_patches(reply: str) -> list[Patch]:
     Also salvages SEARCH bodies contaminated by patch-first prefill +
     nested diagnose / second SEARCH (see `_salvage_contaminated_search`).
     """
-    reply = repair_reply(reply)
+    reply = repair_reply(_fenced_edit_reply(reply))
     out: list[Patch] = []
     for m in _PATCH_RE.finditer(reply):
         # Models sometimes group several complete edits inside one wrapper.

@@ -5874,12 +5874,6 @@ class GameAgent(
                 # (~5090). Seed edits still match canvas-two-actors-facing etc.
                 # via goal — inject deterministic facing probes before iter 1.
                 self._maybe_inject_visual_playtest_auto_probes()
-                # First build = plan-stage equivalent: model is choosing
-                # the implementation shape, broad context helps.
-                pb_block = self._retrieve_playbook_block(
-                    goal, code=seed_html, stage="plan",
-                    ensure_ids=self._first_build_playbook_ensure_ids(goal),
-                )
                 # Seed retrieval: bias the outline match with structural
                 # tokens from the working file so a terse goal ("add a
                 # button") doesn't out-rank what the file actually is.
@@ -5915,25 +5909,24 @@ class GameAgent(
                         })
                     except Exception as exc:
                         self._trace_exception("seed_repair_baseline_error", exc)
-                # Component skill library — tested mechanics snippets, same
-                # as the skeleton path. The seed path previously skipped
-                # this, so a seed/continuation build lost the copy-paste-
-                # correct snippets exactly when a weak model needs them.
-                # Retrieved before assembly so the lean budget weighs all three.
-                components_block = self._retrieve_components_block(
-                    goal, stage="plan", k=3,
-                )
-                # Lean mode: cap the COMBINED size of the three memory blocks.
-                # protect_components: on a seed continuation the components
-                # are the snippets the weak model copies from — keep them
-                # even if the opening book already filled the budget.
-                opening_block, components_block, pb_block = (
-                    self._apply_lean_memory_budget(
+                # An explicit repair starts from the working source and its replay.
+                # Keep opening-book matches available to the verifier in both modes.
+                components_block = pb_block = ""
+                if _patch_only_seed:
+                    opening_block = ""
+                else:
+                    pb_block = self._retrieve_playbook_block(
+                        goal, code=seed_html, stage="plan",
+                        ensure_ids=self._first_build_playbook_ensure_ids(goal),
+                    )
+                    components_block = self._retrieve_components_block(
+                        goal, stage="plan", k=3,
+                    )
+                    opening_block, components_block, pb_block = self._apply_lean_memory_budget(
                         opening_block, components_block, pb_block,
                         protect_components=True,
                         protect_playbook=bool(self._session_assets),
                     )
-                )
                 pb_kwargs = {"playbook_block": pb_block} if pb_block else {}
                 # Cap inlined seed size so a large working file doesn't
                 # balloon iter-1 context into a repetition/deliberation loop

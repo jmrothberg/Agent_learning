@@ -7,6 +7,16 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageChops, ImageDraw
 
 
+def empty_first_person_view(frame):
+    """Check the world beside the foreground weapon, below the HUD and above the floor."""
+    with Image.open(frame) as image:
+        w, h = image.size
+        pixels = image.convert("RGB")
+        left = pixels.crop((w // 10, h // 3, 2 * w // 5, 2 * h // 3)).getextrema()
+        right = pixels.crop((3 * w // 5, h // 3, 9 * w // 10, 2 * h // 3)).getextrema()
+        return left == right and all(low == high for low, high in left)
+
+
 def scene_frames(specs):
     """Follow stage references for artwork explicitly requested as a cinematic frame."""
     from assets import _is_full_bleed_asset_name

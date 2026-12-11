@@ -793,3 +793,13 @@ def test_focused_slice_marker_strip_leaves_real_comments_alone():
         "state.score=0;\n"
     )
     assert patches._strip_focused_slice_markers(marked) == "state.score=0;\n"
+
+def test_separately_fenced_model_edits_are_one_complete_reply():
+    first = "```html\n<<<<<<< SEARCH\nleft\n=======\nright\n>>>>>>> REPLACE\n```"
+    second = first.replace("left", "dark").replace("right", "bright")
+    reply = f"Two edits follow.\n{first}\nThe second changes the other label.\n{second}\nDone."
+    edits = extract_patches(reply)
+    assert [(edit.search, edit.replace) for edit in edits] == [("left", "right"), ("dark", "bright")]
+    assert apply_patches("dark left", edits).text == "bright right"
+    assert not extract_patches(reply.replace(second, second.replace(">>>>>>> REPLACE", "")))
+    assert not extract_patches(reply + "\n<<<<<<< SEARCH\nunfinished")

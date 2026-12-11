@@ -1667,6 +1667,41 @@ def test_failed_native_build_remains_playable_in_chrome(tmp_path):
     assert warnings == ["Could not verify label gap. The check looked for MISSING_POSITION, which the game does not expose."]
 
 
+def test_saved_game_checks_read_published_fields_and_preserve_missing_results(tmp_path):
+    from p800 import playtest, validate
+
+    root = machine_root()
+    source = tmp_path / "PADDLE.HTML"
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source.write_text(starter)
+    asyncio.run(validate(source, "PADDLE", [], root))
+
+    async def ready():
+        pass
+
+    evidence = []
+    probes = [{"name": "original movement", "controls": ["ArrowLeft", 8], "before": "player.x",
+               "wait_until": "typeof score === 'number'", "expr": "player.x < before"},
+              {"name": "no added points", "expr": "score > 0"},
+              {"name": "missing statistic", "expr": "nonexistent_points > 0"}]
+    asyncio.run(playtest(preview_path(source), probes, "PADDLE", ready, [], evidence.append))
+    checks = [event for event in evidence if event["kind"] == "p800_player_check"]
+    assert [check["passed"] for check in checks] == [True, False, False]
+    assert checks[0]["sent_actions"] == ["ArrowLeft"]
+    assert "ReferenceError" in checks[2]["error"]
+
+    evidence.clear()
+    blocked = [{"name": "unavailable position", "before": "state.absent", "expr": "false",
+                "controls": ["ArrowLeft", 8]}]
+    asyncio.run(playtest(preview_path(source), blocked, "PADDLE", ready, [], evidence.append,
+                         capture_root=tmp_path))
+    check = next(e for e in evidence if e["kind"] == "p800_player_check")
+    replay = next(e for e in evidence if e["kind"] == "p800_controls_only")
+    assert not check["passed"] and not check.get("input_sent")
+    assert replay["sent_actions"] == ["ArrowLeft"] and "passed" not in replay
+    assert any(e.get("label") == "Played ArrowLeft" for e in evidence)
+
+
 def test_vm_startup_fault_keeps_board_and_browser_diagnostics(tmp_path):
     from p800 import P800ValidationError, validate
 
@@ -3156,16 +3191,22 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
     seed.write_text(game)
     requests = []
 
+    pictures = []
+    frame = tmp_path / "observed.png"
+    frame.write_bytes(b"recorded Chrome pixels")
+
     class Backend:
-        info = SimpleNamespace(name="ollama", model="fixture")
+        info = SimpleNamespace(name="vllm", model="DeepSeek-V4.1-Flash-1017-MLX-Serve-Lossless", endpoint="http://localhost:0")
         async def stream_chat(self, messages, **kwargs):
             assert agent.best_path.read_text() == game.strip()
             requests.append(messages[-1]["content"])
+            pictures.append(messages[-1].get("images"))
             return SimpleNamespace(text="<html_file>" + game + "</html_file>")
 
     async def validate(*args, observe, **kwargs):
         observe({"kind": "p800_board_check", "model_status": "passed"})
         observe({"kind": "p800_browser_ready"})
+        observe({"kind": "p800_frame", "label": "After ArrowRight", "path": str(frame)})
         observe({"kind": finding, "observation": note})
         observe({"kind": "p800_board_export"})
         return [note]
@@ -3182,4 +3223,5 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
     events = asyncio.run(run())
     assert [e.text for e in events if e.kind == "player_feedback"] == [note]
     assert len(requests) == 1 and note in requests[0]
+    assert pictures == [[frame.read_bytes()]] and "After ArrowRight" in requests[0]
     assert events[-1].kind == "done"

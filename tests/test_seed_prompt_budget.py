@@ -183,6 +183,7 @@ def test_local_saved_game_repair_has_one_consistent_output_contract(tmp_path):
     backend = Mock(info=BackendInfo(name="mlx", model="local", source="test", endpoint="http://localhost:0"))
     agent = GameAgent(backend=backend, out_path=tmp_path / "result.html", seed_file=seed)
     goal = "Repair the original controls. Keep all five floors and the ladders."
+    agent._retrieve_components_block = Mock(return_value="Starter snippets from another build")
 
     async def assemble():
         return [event async for event in agent._run_phase_a_and_first_build(
@@ -194,3 +195,5 @@ def test_local_saved_game_repair_has_one_consistent_output_contract(tmp_path):
     instruction = agent._messages[-1]["content"]
     assert "<patch>" in instruction and seed.read_text() in instruction
     assert "first output tag must be `<html_file>`" not in instruction
+    assert "Starter snippets from another build" not in instruction
+    agent._retrieve_components_block.assert_not_called()
