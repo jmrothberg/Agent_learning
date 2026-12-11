@@ -27,6 +27,14 @@ def split_redraw(reply, layout, *, warnings=None):
         return [], reply
     block, end, remaining = visible[block_start.end():].partition("</redraw>")
     if not end:
+        # An empty action has no images to change. An independently valid edit
+        # can still run through the ordinary source and board checks.
+        empty = re.match(r"\s*\[\s*\]\s*", block)
+        if empty:
+            from patches import extract_patches
+            remaining = block[empty.end():]
+            if extract_patches(remaining):
+                return [], remaining
         raise ValueError("Close the artwork request with </redraw>.")
     try:
         specs = _redraw_specs(json.loads(block), layout)

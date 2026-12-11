@@ -19,6 +19,7 @@ from hardware_model.js_vm import JsHwVm, _NATIVE_NAME_BY_ID
 from tools.check_port import NATIVE_ENUMERATION_ERROR, check
 from tools.make_sd_image import audio_files_in_html
 from functional_model.canvas_source import extended_canvas, _rgb_assignment
+from functional_model.media import Media
 from functional_model.jsb_format import read_artx
 from tools.compile_js import (
     compile_html_text,
@@ -419,6 +420,31 @@ def resident_session_fault(chunk, detail):
     return detail
 
 
+class VerificationMedia(Media):
+    """Report bounded raster progress during a long host-side frame."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = set()
+        self.last_row = None
+
+    def execute(self, machine, op, a, b, c):
+        result = super().execute(machine, op, a, b, c)
+        if op in (21, 23, 24, 27) and result > 0:
+            row = a >> 16
+            if row != self.last_row:
+                self.last_row = row
+                if row not in self.rows:
+                    self.rows.add(row)
+                    if len(self.rows) % 100 == 0:
+                        print("KU5P model advanced across 100 new scanlines.", file=sys.stderr, flush=True)
+        return result
+
+    def next_frame(self):
+        self.rows.clear()
+        self.last_row = None
+
+
 def exercise_first_input(model, action, *, tick=None):
     """Dispatch one planned player input on the model's public input surface."""
     tick = tick or model.frame_tick
@@ -480,11 +506,15 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
     model = JsHwVm(storage_root=stage.parent)
     if full_model_check:
         model.step_budget = float("inf")
+        coverage = VerificationMedia()
+        model._m._media = coverage
     model.load_image(image)
     if full_model_check:
         print("KU5P model loaded the image.", file=sys.stderr, flush=True)
 
     def tick():
+        if full_model_check:
+            coverage.next_frame()
         model.frame_tick()
         if full_model_check and not model.error:
             print("KU5P model completed a frame.", file=sys.stderr, flush=True)

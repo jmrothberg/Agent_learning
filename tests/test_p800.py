@@ -2263,7 +2263,8 @@ def test_full_board_check_waits_for_each_frame_and_stops_on_stall():
         async def frames():
             for _ in range(5):
                 await asyncio.sleep(0.06)
-                stderr.feed_data(b"KU5P model completed a frame.\n")
+                stderr.feed_data(b"KU5P model advanced across 100 new scanlines.\n")
+            stderr.feed_data(b"KU5P model completed a frame.\n")
             stderr.feed_data(b"actual diagnostic\n")
             stderr.feed_eof()
 
@@ -2274,6 +2275,29 @@ def test_full_board_check_waits_for_each_frame_and_stops_on_stall():
             await full_model_output(proc, idle_seconds=0.01)
 
     asyncio.run(run())
+
+
+def test_ku5p_raster_progress_requires_new_valid_rows_per_frame():
+    import subprocess
+    import sys
+
+    program = """
+from functional_model.machine import Machine
+from tools.p800_preview import VerificationMedia
+m = Machine()
+media = VerificationMedia()
+for _ in range(2):
+    for y in range(100):
+        media.execute(m, 24, y << 16, 1, 0xff000001)
+    for y in range(100):
+        media.execute(m, 24, y << 16, 1, 0xff000001)
+    for y in range(600, 800):
+        media.execute(m, 24, y << 16, 1, 0xff000001)
+    media.next_frame()
+"""
+    result = subprocess.run([sys.executable, "-c", program], cwd=machine_root(), check=True,
+                            capture_output=True, text=True)
+    assert result.stderr.splitlines() == ["KU5P model advanced across 100 new scanlines."] * 2
 
 
 def test_plan_normalizes_nested_actions_and_excludes_constant_checks():
@@ -3434,6 +3458,10 @@ def test_redraw_tool_accepts_writer_preamble_and_skips_requests_inside_documents
     assert len(warnings) == 1 and "camera view in words" in warnings[0]
     with pytest.raises(ValueError, match="camera view in words"):
         split_redraw(bad_art, layout, warnings=[])
+    change = "<patch>\n<<<<<<< SEARCH\nfirst\n=======\nsecond\n>>>>>>> REPLACE\n</patch>"
+    assert split_redraw("<redraw>\n[]\nPlayer repair follows.\n" + change, layout) == ([], "Player repair follows.\n" + change)
+    with pytest.raises(ValueError, match="Close the artwork request"):
+        split_redraw("<redraw>\n[]\nThe reply ended here.", layout)
 
 
 def test_artwork_view_can_explicitly_request_a_screen_backdrop():

@@ -1245,7 +1245,8 @@ async def full_model_output(proc, *, idle_seconds=120):
 
     output, error = await asyncio.gather(proc.stdout.read(), read_diagnostics())
     return output, b"\n".join(line for line in error.splitlines() if line not in {
-        b"KU5P model loaded the image.", b"KU5P model completed a frame."
+        b"KU5P model loaded the image.", b"KU5P model completed a frame.",
+        b"KU5P model advanced across 100 new scanlines."
     })
 
 
