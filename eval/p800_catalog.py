@@ -148,9 +148,11 @@ def stage_storage_package(case, destination, report):
     return True
 
 
-def held_revision(root, folder_name, goal, stem):
-    """Find a saved revision for a new check of its unchanged brief."""
-    batches = [root, *sorted(root.glob("batch-*"), reverse=True)]
+def held_revision(roots, folder_name, goal, stem):
+    """Resume the strongest checked revision, including a failed build for repair."""
+    if isinstance(roots, (str, Path)):
+        roots = (Path(roots),)
+    batches = (batch for root in roots for batch in (root, *sorted(root.glob("batch-*"), reverse=True)))
     candidates = []
     for batch in batches:
         case = batch / folder_name
@@ -176,6 +178,9 @@ def held_revision(root, folder_name, goal, stem):
                 review = report.get("p800_review", {})
                 board_score = {"passed": 2, "inconclusive": 1}.get(review.get("board"), 0)
                 playable = not report.get("errors") and (review.get("board_diagnostic") or (report.get("ok") and board_score))
+                paths = list(case.glob(f"snapshots/*/iter_{snapshots:02d}.html"))
+                if len(paths) != 1:
+                    continue
                 if playable and review.get("browser_ready"):
                     frames = [Path(frame["path"]) for frame in review.get("frames", [])[-2:]]
                     try:
@@ -184,13 +189,15 @@ def held_revision(root, folder_name, goal, stem):
                     except OSError:
                         blank = False
                     visual_note = any(str(note).startswith("Visual check:") for note in report.get("soft_warnings", []))
-                    paths = list(case.glob(f"snapshots/*/iter_{snapshots:02d}.html"))
-                    if len(paths) == 1:
-                        # A later timeout cannot erase evidence from another saved revision.
-                        # Art observations break ties among runnable candidates.
-                        rank = (p800_run_status(report) == "passed", board_score, not blank, not visual_note,
-                                review.get("inputs_passed", 0), snapshots)
-                        candidates.append((rank, paths[0], case / (stem + ".html"), plans[-1]))
+                    rank = (2, p800_run_status(report) == "passed", board_score, not blank, not visual_note,
+                            review.get("inputs_passed", 0), snapshots)
+                elif review.get("failure") in {"board", "browser", "gameplay"}:
+                    # A failed reply produced no revision. Only measured game failures can seed repair.
+                    opened = bool(review.get("browser_ready") or review.get("chrome_draft_startup") == "opened")
+                    rank = (1, opened, board_score, review.get("inputs_passed", 0), snapshots)
+                else:
+                    continue
+                candidates.append((rank, paths[0], case / (stem + ".html"), plans[-1]))
     if candidates:
         return max(candidates, key=lambda row: row[0])[1:]
     return None
@@ -204,9 +211,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
         stem = jmr_title_stem(row["name"])
         goal = effective_prompt(row, p800_mode=True)
         (folder / "request.txt").write_text(goal)
-        resume = prepared or next(
-            (seed for prior in resume_from if (seed := held_revision(prior, folder.name, goal, stem))), None
-        )
+        resume = prepared or held_revision(resume_from, folder.name, goal, stem)
         agent = GameAgent(backend=make_backend(info), out_path=folder / (stem + ".html"),
                           max_iters=max_iters, seed_file=resume[0] if resume else None)
         if resume:
@@ -344,7 +349,7 @@ if __name__ == "__main__":
     parser.add_argument("--parallel", type=int)
     parser.add_argument("--max-iters", type=int, help="Build attempts per game for a controlled comparison.")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],
-                        help="Recheck a playable revision from a previous P800 batch before repairing it.")
+                        help="Recheck the best saved revision from prior batches and repair it if needed.")
     parser.add_argument("--board-manifest", type=Path,
                         help="Check the linked game against this installed KU5P release's capabilities.json.")
     parser.add_argument("--report", action="store_true", help="Summarize an existing run without starting the local model.")

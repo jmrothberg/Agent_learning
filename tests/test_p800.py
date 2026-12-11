@@ -1493,6 +1493,16 @@ def test_catalog_reuses_the_playable_snapshot_only_for_the_same_brief(tmp_path):
     (case / "events.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
     assert held_revision(tmp_path, case.name, "Same brief", "TEST") == (chrome_only, case / "TEST.html", plan)
 
+    (newer / "request.txt").write_text("Same brief")
+    failed = {"kind": "test", "data": {"ok": False, "errors": ["KU5P stopped"],
+              "p800_review": {"failure": "board", "board": "rejected", "chrome_draft_startup": "opened"}}}
+    (newer / "events.jsonl").write_text("\n".join(map(json.dumps, [rows[0], rows[1], failed, rows[-1]])) + "\n")
+    assert held_revision(newer.parent, case.name, "Same brief", "TEST")[0] == newer_snapshot
+    assert held_revision([newer.parent, batch], case.name, "Same brief", "TEST")[0] == chrome_only
+    failed["data"]["p800_review"]["failure"] = "reply"
+    (newer / "events.jsonl").write_text("\n".join(map(json.dumps, [rows[0], rows[1], failed, rows[-1]])) + "\n")
+    assert held_revision(newer.parent, case.name, "Same brief", "TEST") is None
+
 
 def test_p800_candidate_keeps_one_complete_document_after_stream_restarts():
     from p800 import candidate
