@@ -3421,3 +3421,14 @@ def test_redraw_tool_accepts_writer_preamble_and_skips_requests_inside_documents
     assert split_redraw("The scene is too dark.\n\n<redraw>\n[]\n</redraw>\n<patch>edit</patch>", layout) == ([], "<patch>edit</patch>")
     document = "<html_file><html>\n" + action + "\n</html></html_file>"
     assert split_redraw(document, layout) == ([], document)
+
+
+def test_artwork_view_can_explicitly_request_a_screen_backdrop():
+    from p800 import describe_asset
+
+    for view, expected in [("opening-screen backdrop silhouette of a mountain", "scene"),
+                           ("full-screen background viewed from the coast", "scene"),
+                           ("side view of a horse against a mountain backdrop", "sprite")]:
+        spec = {"name": "mountain_view", "view": view}
+        describe_asset(spec, "", surface=False)
+        assert spec["_p800_art"] == expected

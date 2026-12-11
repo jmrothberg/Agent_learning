@@ -1487,7 +1487,9 @@ def build_game_task(request, probes, layout, *, continuing):
 
 def describe_asset(spec, art_reference, *, surface, scene=False):
     """Select the right art pipeline without copying scene props into every pose."""
-    spec["_p800_art"] = "tile" if surface else "scene" if scene or spec["name"].startswith("bg_") else "sprite"
+    backdrop = re.match(r"(?:(?:opening|title|menu|loading|ending|full)[- ]screen |full[- ]bleed )"
+                        r"(?:backdrop|background)\b", spec.get("view", ""), re.I)
+    spec["_p800_art"] = "tile" if surface else "scene" if scene or backdrop or spec["name"].startswith("bg_") else "sprite"
     if art_reference:
         spec["art_reference"] = art_reference
 

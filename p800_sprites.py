@@ -51,7 +51,8 @@ def redraw_sheets(source, layout, specs, generate, best, snapshots):
         poses = check_poses(poses, errors, opaque_surfaces=surfaces)
         missing = [s["name"] for s in specs if s["name"] not in poses]
         if missing:
-            raise ValueError("Could not redraw " + ", ".join(missing) + ".")
+            details = [name + ": " + errors.get(name, "no image returned") for name in missing]
+            raise ValueError("Could not redraw " + " | ".join(details))
         changed = []
         changed_poses = []
         for sheet in layout:
