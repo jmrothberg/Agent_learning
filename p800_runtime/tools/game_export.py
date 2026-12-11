@@ -7,6 +7,8 @@ def prepare_game(html, stem, sheets):
     import esprima
     names = {name.casefold(): i for i, name in enumerate(sheets)}
     scripts = list(re.finditer(r'<script\b([^>]*)>(.*?)</script>', html, re.I | re.S))
+    canvases = list(re.finditer(r'<canvas\b[^>]*>', html, re.I))
+    canvas_id = re.search(r"""\bid\s*=\s*(["'])([^"']+)\1""", canvases[0][0], re.I) if len(canvases) == 1 else None
     edits, contexts = [], []
     renamed_startup = False
     for script in scripts:
@@ -106,8 +108,6 @@ def prepare_game(html, stem, sheets):
             session_calls = [(name,args) for name,args in session_calls if name != 'tbSessionProgram']
         # A card name identifies the program, whereas session properties take
         # its screen context. Resolve an unambiguous single canvas at call time.
-        canvas_tags = re.findall(r'<canvas\b[^>]*>', html, re.I)
-        canvas_id = re.search(r"""\bid\s*=\s*(["'])([^"']+)\1""", canvas_tags[0], re.I) if len(canvas_tags) == 1 else None
         if canvas_id:
             context_expr = 'document.getElementById(' + json.dumps(canvas_id[2]) + ').getContext("2d")'
             for name, args in session_calls:
@@ -147,7 +147,7 @@ def prepare_game(html, stem, sheets):
             method = member.get('property', {}).get('name')
             selector = args[0].get('value')
             return ((method == 'getElementById' and canvas_id and selector == canvas_id[2])
-                    or (method == 'querySelector' and len(canvas_tags) == 1 and
+                    or (method == 'querySelector' and len(canvases) == 1 and
                         (selector == 'canvas' or (canvas_id and selector == '#' + canvas_id[2]))))
 
         def find_startup_contexts(body, screen_names):
@@ -202,6 +202,16 @@ def prepare_game(html, stem, sheets):
             if guarded:
                 registration = f'if ({ctx}) {{\n{registration}\n}}'
             edits.append((pos,pos,';\n'+registration+'\n'))
+    elif not contexts and canvas_id and not re.search(r'\btbSession(?:Program|Property)\s*\(', html):
+        # A game may acquire its only screen inside a deferred startup helper.
+        # Register the declared canvas at load time, before its drawing script.
+        entry = next((script for script in scripts if script.start() >= canvases[0].end()
+                      and not re.search(r'data-host|data-ku5p-logic|\bsrc\s*=', script[1], re.I)), None)
+        if entry:
+            ctx = 'document.getElementById(' + json.dumps(canvas_id[2]) + ').getContext("2d")'
+            setup = (f'<script>tbSessionProperty({ctx},0,8);tbSessionProperty({ctx},1,0);'
+                     f'tbSessionProgram("{stem}.HTM");</script>\n')
+            edits.append((entry.start(), entry.start(), setup))
     for a,b,text in sorted(edits, reverse=True):
         html = html[:a]+text+html[b:]
     return html

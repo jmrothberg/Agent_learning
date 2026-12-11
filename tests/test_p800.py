@@ -3379,3 +3379,17 @@ def test_auto_repairs_observed_screen_problem_once_within_budget(tmp_path, monke
     assert ("Attached image from the player" if attached else "After ArrowRight") in requests[0]
     assert agent._next_image_bytes is None
     assert events[-1].kind == "done"
+
+
+def test_export_registers_a_single_screen_before_deferred_startup():
+    from p800_runtime.tools.game_export import prepare_game
+
+    screen = '<canvas id="display" width="800" height="600"></canvas>'
+    script = "<script>function openViewer(){return document.getElementById('display').getContext('2d');}</script>"
+    exported = prepare_game(screen + script, "DISPLAY", [])
+    assert exported.startswith(screen) and exported.endswith(script)
+    assert exported.count('tbSessionProgram("DISPLAY.HTM")') == 1
+    assert 'tbSessionProperty(document.getElementById("display").getContext("2d"),0,8)' in exported
+    assert prepare_game(exported, "DISPLAY", []) == exported
+    assert prepare_game(script + screen, "DISPLAY", []) == script + screen
+    assert prepare_game(screen + '<canvas id="other"></canvas>' + script, "DISPLAY", []) == screen + '<canvas id="other"></canvas>' + script
