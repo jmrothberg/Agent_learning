@@ -1527,7 +1527,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks):
     from agent import AgentEvent
     from backend import _mlx_cluster_prefix, classify_model_modality, managed_ada_model
-    from player_review import p800_player_retest, saved_p800_retest
+    from player_review import p800_feedback_frames, p800_player_retest, saved_p800_retest
 
     root = machine_root()
     path = agent.out_path
@@ -1988,9 +1988,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     frames = []
                     if attempt > 1 and player_notes and not draft and not reply_diagnostic:
                         prior_review = (agent._last_test_report or {}).get("p800_review", {})
-                        captured = prior_review.get("empty_world_frames") or prior_review.get("frames", [])
-                        if captured:
-                            frames = [captured[0], captured[-1]] if len(captured) > 1 else captured
+                        frames = p800_feedback_frames(prior_review, player_notes)
                     reply = await ask(prompt, board_rules, stream=True, stage="p800_build",
                                       retry=needs_reasoning, frames=frames)
                     partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""

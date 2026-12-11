@@ -4554,8 +4554,10 @@ def format_report_for_model(report: dict[str, Any]) -> str:
             tag = "ok " if check.get("ok") else "FAIL"
             err = f"  ({check['err']})" if check.get("err") else ""
             evidence = check.get("type", "")
-            if evidence in {"asset_usage", "asset_stats"}:
+            if evidence == "asset_usage":
                 evidence += " (source inspection only)"
+            if evidence == "asset_stats" and "decoded" in check:
+                evidence += f" ({check['decoded']} observed images decoded)"
             lines.append(f"  {tag} {check.get('id', 'recipe')}: {evidence}{err}")
     if report["logs"] and not report["errors"]:
         # Only show logs when there are no errors - otherwise the model focuses
@@ -6837,20 +6839,27 @@ class LiveBrowser:
                     "err": "" if ok else "generated assets present but neither a drawImage call nor a WebGL texture binding uses them",
                 })
             elif rtype == "asset_stats":
-                has_assets = _declares_generated_assets(html_text)
-                # Fix round: `img.onload` is just as valid a load path as
-                # `img.decode()` — requiring decode() flagged correct
-                # onload-based loaders (fight trace 20260611_145321).
-                ok = (not has_assets) or (
-                    "new Image" in html_text
-                    and ("decode" in html_text or "onload" in html_text)
-                )
-                check.update({
-                    "ok": ok,
-                    "hard": has_assets,
-                    "skipped": not has_assets,
-                    "err": "" if ok else "asset loader does not clearly decode generated images (no decode() or onload handler)",
-                })
+                # A library or DOM element can load a PNG without an inline loader.
+                stats = await self._safe_eval(r"""(() => {
+                    const pack = new Map(Object.entries(window.CODING_BOX_TEXTURES || {})
+                        .map(([name, url]) => [url, name]));
+                    const images = new Set(document.images);
+                    if (typeof ASSETS === 'object' && ASSETS)
+                        for (const img of Object.values(ASSETS)) images.add(img);
+                    const decoded = new Set(), failed = new Set();
+                    for (const img of images) {
+                        if (!(img instanceof HTMLImageElement) || !img.complete) continue;
+                        const src = img.currentSrc || img.src;
+                        const name = pack.get(src) || src.match(/\/[^/]*_assets\/([^/?#]+\.png)(?:[?#]|$)/i)?.[1];
+                        if (name) (img.naturalWidth > 0 ? decoded : failed).add(name);
+                    }
+                    return {decoded: decoded.size, failed: [...failed]};
+                })()""") or {}
+                failed = stats.get("failed", [])
+                decoded = stats.get("decoded", 0)
+                check.update(ok=not failed, hard=bool(failed), decoded=decoded,
+                             skipped=not decoded and not failed,
+                             err="Chrome could not load: " + ", ".join(failed) if failed else "")
             elif rtype in {"before_mid_after", "event_window"}:
                 # Honest signal, not a RAF-in-source rubber-stamp: a responsive
                 # action that renders a single HELD pose (static_action, set by

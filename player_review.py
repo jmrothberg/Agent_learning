@@ -1,6 +1,7 @@
 """Answer an unattended coding-agent question from browser play evidence."""
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -61,6 +62,26 @@ async def answer_from_play(backend, browser, folder: Path, build: Path | None,
     if not answer or len(answer) > 800 or any(mark in answer for mark in ("`", "<", "{", "=>")):
         return fallback
     return answer
+
+
+def p800_feedback_frames(review, feedback):
+    """Keep the opening and a replay frame that illustrates the player's note."""
+    if review.get("empty_world_frames"):
+        return review["empty_world_frames"]
+    frames = review.get("frames") or []
+    if len(frames) < 3:
+        return frames
+    words = set(re.findall(r"[a-z]+", " ".join(feedback).lower()))
+    reset = {"reset", "restart", "restarts", "resets"}
+
+    def relevance(frame):
+        label = set(re.findall(r"[a-z]+", frame["label"].lower()))
+        after_reset = bool(label & reset) or label == {"played", "r"}
+        want_reset = bool(words & reset)
+        return (after_reset == want_reset, len((label & words) - {"after", "the", "and", "to", "at", "in"}))
+
+    played = max(reversed(frames[1:]), key=relevance)
+    return [frames[0], played]
 
 
 def saved_p800_retest(seed):

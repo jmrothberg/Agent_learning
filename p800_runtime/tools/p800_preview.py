@@ -373,6 +373,7 @@ def prepare_preview(path, stage, expected_sheets=None):
 
 def resident_session_fault(chunk, detail):
     """Describe native calls and failures in the resident session code."""
+    from functional_model.bytecode import Op
     from tools.toolbox_linker import WORDS
 
     if re.search(r"unsupported CALL_METHOD kind 1\.addColorStop\b", detail):
@@ -386,6 +387,16 @@ def resident_session_fault(chunk, detail):
         return detail
     ip = int(address[1])
     if ip >= WORDS:
+        if ("CALL_VAL requires a function handle" in detail and ip < len(chunk.code)
+                and chunk.code[ip][0] == Op.CALL_VAL):
+            # Identify a direct name only when the stack has one unconditional
+            # load per argument. Computed and conditional calls remain unnamed.
+            load = ip - chunk.code[ip][1] - 1
+            if (load >= WORDS and chunk.code[load][0] == Op.LOAD_VAR
+                    and all(i[0] in (Op.LOAD_VAR, Op.LOAD_CONST) for i in chunk.code[load+1:ip])
+                    and not any(i[0] in (Op.JUMP, Op.JUMP_IF_FALSE) and load < i[1] <= ip
+                                for i in chunk.code)):
+                detail += f" The value of '{chunk.names[chunk.code[load][1]]}' was not callable."
         candidates = [(entry, name) for name, (entry, _) in (chunk.functions or {}).items()
                       if WORDS <= entry <= ip]
         if candidates:

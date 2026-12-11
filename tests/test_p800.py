@@ -2003,6 +2003,13 @@ game_fault = f'array length 129 > 128 at IP {WORDS}'
 assert resident_session_fault(chunk, game_fault) == game_fault
 native = f'native ID 57 argument error at IP {WORDS}: tagged Value is not a Number'
 assert resident_session_fault(chunk, native) == native.replace('native ID 57', 'Math.ceil')
+from functional_model.bytecode import Op
+direct = compile_linked('registerPad("left", 2);')
+call = next(ip for ip in range(WORDS, len(direct.code)) if direct.code[ip][0] == Op.CALL_VAL)
+fault = f'CALL_VAL requires a function handle at IP {call}'
+assert "'registerPad' was not callable" in resident_session_fault(direct, fault)
+direct.code.append((Op.JUMP, call))
+assert 'was not callable' not in resident_session_fault(direct, fault)
 try:
     compile_linked('function tbSessionProgram() {}')
 except ValueError as error:
@@ -3022,6 +3029,17 @@ def test_batch_status_reports_active_games(tmp_path):
     (case / "review.json").write_text("{}")
     assert "Waiting for you: 01-racer" in batch_status(tmp_path)
     assert "Writing" not in batch_status(tmp_path)
+
+
+def test_repair_frames_show_the_reported_action_before_restart():
+    from player_review import p800_feedback_frames
+
+    frames = [{"label": label} for label in ("Opening", "launch_ball_upward", "steer_left", "Played R")]
+    review = {"frames": frames}
+    assert p800_feedback_frames(review, ["I cannot launch the ball."]) == [frames[0], frames[1]]
+    assert p800_feedback_frames(review, ["After restart the ball stays put."]) == [frames[0], frames[3]]
+    review["empty_world_frames"] = frames[1:3]
+    assert p800_feedback_frames(review, ["The corridor is blank."]) == frames[1:3]
 
 
 def test_parallel_retest_uses_only_spare_batch_and_exact_revision(tmp_path, monkeypatch):

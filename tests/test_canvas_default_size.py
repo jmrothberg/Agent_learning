@@ -8,7 +8,7 @@ Covered, all pure-function / source-pinned — no model, no Chromium:
   2. Pre-browser micro-probe warning for unsized <canvas>
   3. Skeleton-preservation line in the first-build prompt
   4. Pre-commit patch bracket validation (reject, keep baseline)
-  5. Noise gates: perf criteria advisory-only; asset_stats accepts onload
+  5. Noise gates: perf criteria advisory-only; image checks use browser evidence
   5b. Orientation audit selection / verdict parse / mirror flip
 """
 
@@ -323,9 +323,22 @@ def test_perf_gap_skipped_in_synthesis():
     assert "_apply_coverage_gap_gate" in loader_src
 
 
-def test_asset_stats_accepts_onload():
-    src = inspect.getsource(LiveBrowser._run_opening_book_recipes)
-    assert '"onload" in html_text' in src
+@pytest.mark.parametrize(("decoded", "failed", "skipped"), [(1, [], False), (0, [], True), (0, ["ship.png"], False)])
+def test_asset_stats_uses_observed_image_loads(tmp_path, decoded, failed, skipped):
+    from unittest.mock import AsyncMock
+
+    page = tmp_path / "index.html"
+    page.write_text('<img src="game_assets/ship.png">')
+    browser = LiveBrowser()
+    browser._safe_eval = AsyncMock(return_value={"decoded": decoded, "failed": failed})
+    [check] = asyncio.run(browser._run_opening_book_recipes(
+        page, [{"recipe": {"type": "asset_stats"}}], input_test={}, canvas_info={}, frozen=None,
+    ))
+    assert check["skipped"] is skipped
+    assert check["hard"] is bool(failed)
+    assert check["ok"] is (not failed)
+    if failed:
+        assert failed[0] in check["err"]
 
 
 # ---------------------------------------------------------------------------
