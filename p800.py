@@ -27,7 +27,7 @@ from assets import (
     parse_assets_block,
 )
 from gpu_status import run_media_job
-from p800_sprites import backdrop_warnings, check_poses, empty_first_person_view, redraw_sheets, scene_frames, split_redraw
+from p800_sprites import RedrawUnavailable, backdrop_warnings, check_poses, empty_first_person_view, redraw_sheets, scene_frames, split_redraw
 from patches import Patch, apply_patches, extract_patches
 
 
@@ -1934,7 +1934,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             prompt += "\nPlayer feedback, in order received:\n" + "\n".join(player_notes)
             if layout:
                 prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
-                           "each with name, view and prompt, then </redraw>. An art-only repair needs no HTML.")
+                           "each with name, camera view in words and image prompt, then </redraw>. An art-only repair needs no HTML.")
         if source or draft is not None:
             previous = agent._last_test_report if attempt > 1 else None
             checked = (previous or {}).get("p800_review", {})
@@ -2061,7 +2061,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
 
                 yield agent._activity_idle_event()
                 try:
-                    updates, body = split_redraw(reply, layout) if player_notes and layout else ([], reply)
+                    artwork_warnings = []
+                    updates, body = split_redraw(reply, layout, warnings=artwork_warnings) if player_notes and layout else ([], reply)
                     next_source = draft if draft is not None else source
                     if body.strip() or not updates:
                         next_source = candidate(body, next_source, stem=stem)
@@ -2073,10 +2074,19 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                         try:
                             changed = await asyncio.to_thread(run_media_job, redraw_sheets, path, layout, updates,
                                                               generate_assets, agent.best_path, prior)
+                        except RedrawUnavailable as exc:
+                            if not body.strip():
+                                raise
+                            artwork_warnings.append(str(exc))
                         except OSError as exc:
                             raise ValueError(f"Could not stage the requested artwork: {exc}") from exc
-                        review["redrawn_images"] = changed
-                        yield AgentEvent("info", "Redrew " + ", ".join(changed) + "." if changed else "The requested artwork was already identical.")
+                        else:
+                            review["redrawn_images"] = changed
+                            yield AgentEvent("info", "Redrew " + ", ".join(changed) + "." if changed else "The requested artwork was already identical.")
+                    if artwork_warnings:
+                        review["artwork_issue"] = artwork_warnings[0]
+                        warnings.extend(artwork_warnings)
+                        yield AgentEvent("info", artwork_warnings[0])
                     source = next_source
                 except UnmatchedModelEdits as exc:
                     draft = exc.draft
@@ -2173,6 +2183,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if not errors:
             if not agent._step_mode and not agent._user_force_done and attempt < attempts_available:
                 if player_review:
+                    continue
+                if review.get("artwork_issue"):
+                    source_diagnostic = review["artwork_issue"]
                     continue
                 if ready and not player_notes and review.get("player_observations"):
                     observation = "\n".join(review["player_observations"])

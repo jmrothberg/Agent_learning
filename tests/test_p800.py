@@ -3427,6 +3427,13 @@ def test_redraw_tool_accepts_writer_preamble_and_skips_requests_inside_documents
     assert split_redraw("The scene is too dark.\n\n<redraw>\n[]\n</redraw>\n<patch>edit</patch>", layout) == ([], "<patch>edit</patch>")
     document = "<html_file><html>\n" + action + "\n</html></html_file>"
     assert split_redraw(document, layout) == ([], document)
+    bad_art = action.replace('"side"', '[0,0,16,24]')
+    warnings = []
+    edits = "<patch>writer edits</patch>"
+    assert split_redraw(bad_art + "\n" + edits, layout, warnings=warnings) == ([], edits)
+    assert len(warnings) == 1 and "camera view in words" in warnings[0]
+    with pytest.raises(ValueError, match="camera view in words"):
+        split_redraw(bad_art, layout, warnings=[])
 
 
 def test_artwork_view_can_explicitly_request_a_screen_backdrop():

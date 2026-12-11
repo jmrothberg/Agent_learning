@@ -10,7 +10,11 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageChops, ImageDraw
 
 
-def split_redraw(reply, layout):
+class RedrawUnavailable(ValueError):
+    """The requested images could not be prepared. The current sheets are intact."""
+
+
+def split_redraw(reply, layout, *, warnings=None):
     """Read a writer's optional art request before its normal repair reply."""
     from agent_helpers import _strip_thinking
 
@@ -24,7 +28,17 @@ def split_redraw(reply, layout):
     block, end, remaining = visible[block_start.end():].partition("</redraw>")
     if not end:
         raise ValueError("Close the artwork request with </redraw>.")
-    entries = json.loads(block)
+    try:
+        specs = _redraw_specs(json.loads(block), layout)
+    except ValueError as exc:
+        if warnings is None or not remaining.strip():
+            raise
+        warnings.append(f"Artwork request was not applied: {exc}")
+        specs = []
+    return specs, remaining.strip()
+
+
+def _redraw_specs(entries, layout):
     cells = {name: (sheet["cell_w"], sheet["cell_h"]) for sheet in layout for name in sheet["names"]}
     if not isinstance(entries, list):
         raise ValueError("Supply a list of existing images to redraw.")
@@ -32,12 +46,12 @@ def split_redraw(reply, layout):
     for entry in entries:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) and entry[k].strip()
                                                    for k in ("name", "view", "prompt")):
-            raise ValueError("Each redraw needs its existing name, view and prompt.")
+            raise ValueError("Each redraw needs its existing name, camera view in words and image description in prompt.")
         name = entry["name"]
         if name not in cells:
             raise ValueError(f"Unknown or repeated packed image in redraw: {name}")
         specs.append(dict(name=name, view=entry["view"], prompt=entry["prompt"], size=list(cells.pop(name))))
-    return specs, remaining.strip()
+    return specs
 
 
 def redraw_sheets(source, layout, specs, generate, best, snapshots):
@@ -52,7 +66,7 @@ def redraw_sheets(source, layout, specs, generate, best, snapshots):
         missing = [s["name"] for s in specs if s["name"] not in poses]
         if missing:
             details = [name + ": " + errors.get(name, "no image returned") for name in missing]
-            raise ValueError("Could not redraw " + " | ".join(details))
+            raise RedrawUnavailable("Could not redraw " + " | ".join(details))
         changed = []
         changed_poses = []
         for sheet in layout:
