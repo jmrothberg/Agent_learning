@@ -74,7 +74,9 @@ def write_report(folder, requested=(), *, progress=False):
             status = {"unverified": "P800 execution unverified", "failed": "P800 execution failed",
                       "passed": "Package unavailable"}.get(last.get("data", {}).get("p800_run_status"), "Held by harness")
         elif last["kind"] == "done":
-            if (last.get("data") or {}).get("held") or report.get("p800_review", {}).get("board_diagnostic"):
+            if (last.get("data") or {}).get("retained_iteration"):
+                status = "Completed with warnings"
+            elif (last.get("data") or {}).get("held") or report.get("p800_review", {}).get("board_diagnostic"):
                 status = "Held by harness"
             else:
                 status = "Completed with warnings" if report.get("soft_warnings") else "Completed cleanly"
@@ -98,13 +100,19 @@ def write_report(folder, requested=(), *, progress=False):
             traces = sorted((case / "traces").glob("*.jsonl"))
             if traces:
                 counts.append(f"[Trace]({case.name}/traces/{traces[-1].name})")
-        review = report.get("p800_review", {})
+        retained = (last.get("data") or {}).get("retained_iteration")
+        selected = next((e["data"] for e in reversed(tests)
+                         if retained and (e.get("data") or {}).get("iteration") == retained), report)
+        review = selected.get("p800_review", {})
         if startup := review.get("chrome_draft_startup"):
             counts.insert(0, f"Chrome draft {startup}")
         if "inputs_replayed" in review:
             counts.insert(0, f"Chrome controls {review['inputs_passed']}/{review['inputs_replayed']}")
         detail = last["text"] if last["kind"] in ("error", "exception") else " ".join(report.get("soft_warnings", []))
-        if board_diagnostic := review.get("board_diagnostic"):
+        if retained:
+            status_note = f"Kept verified build {retained}. Latest attempt {p800_run_status(report)}."
+            detail = " ".join([status_note, *report.get("errors", []), detail])
+        if board_diagnostic := report.get("p800_review", {}).get("board_diagnostic"):
             detail = " ".join(part for part in (board_diagnostic, detail) if part)
         player_observation = case / "player-observation.json"
         if player_observation.is_file():
@@ -165,6 +173,7 @@ def held_revision(roots, folder_name, goal, stem):
         events = read_case_events(log)
         if not events or events[-1]["kind"] not in {"done", "error", "exception", "storage_package"}:
             continue
+        delivery = events[-1].get("data") or {}
         plans = []
         snapshots = 0
         for event in events:
@@ -179,6 +188,13 @@ def held_revision(roots, folder_name, goal, stem):
                 board_score = {"passed": 2, "inconclusive": 1}.get(review.get("board"), 0)
                 playable = not report.get("errors") and (review.get("board_diagnostic") or (report.get("ok") and board_score))
                 paths = list(case.glob(f"snapshots/*/iter_{snapshots:02d}.html"))
+                asset_source = case / (stem + ".html")
+                if (delivery.get("retained_iteration") and delivery["retained_iteration"] == report.get("iteration")
+                        and p800_package_ready(report)):
+                    saved = case / Path(delivery["retained_source"]).parent.name / asset_source.name
+                    if saved.is_file():
+                        paths = [saved]
+                        asset_source = saved
                 if len(paths) != 1:
                     continue
                 if playable and review.get("browser_ready"):
@@ -197,7 +213,7 @@ def held_revision(roots, folder_name, goal, stem):
                     rank = (1, opened, board_score, review.get("inputs_passed", 0), snapshots)
                 else:
                     continue
-                candidates.append((rank, paths[0], case / (stem + ".html"), plans[-1]))
+                candidates.append((rank, paths[0], asset_source, plans[-1]))
     if candidates:
         return max(candidates, key=lambda row: row[0])[1:]
     return None
@@ -205,7 +221,7 @@ def held_revision(roots, folder_name, goal, stem):
 
 async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready,
                 max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None, seed_feedback="",
-                seed_feedback_image=None):
+                seed_feedback_image=None, player_review=None):
     async with active:
         folder = output / f"{row['n']:02d}-{row['name']}"
         folder.mkdir(exist_ok=True, parents=True)
@@ -222,6 +238,10 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
             agent._p800_public_folder = destination
             destination.mkdir(exist_ok=True, parents=True)
             work_readme(folder, destination)
+        if player_review:
+            if not (resume and resume[0] and resume[2] and auto_finish and max_iters):
+                raise ValueError("Player review needs a saved game, controls, Auto and a finite round count.")
+            agent._p800_review_title = row["title"]
         agent._p800_mode = True
         agent._p800_board_capabilities = board_capabilities
         agent.set_step_mode(not auto_finish)
@@ -236,6 +256,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     stream_state = state
                     record("batch_stream", state)
             agent.set_token_callback(lambda _: activity("Writing"), lambda _: activity("Thinking"))
+            accepted_report = None
             try:
                 if resume and resume[0]:
                     record("info", "Rechecking the saved revision.", {"seed": str(resume[0])})
@@ -246,6 +267,17 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                         stream_state = None
                     if event.kind not in ("token", "thinking", "heartbeat"):
                         record(event.kind, event.text, event.data)
+                    if event.kind == "test" and p800_package_ready(event.data):
+                        accepted_report = event.data
+                    if player_review and event.kind == "test" and event.data["iteration"] < max_iters:
+                        try:
+                            note = await player_review(agent, row, event.data, folder, record)
+                        except Exception as exc:
+                            record("review_unavailable", str(exc))
+                            note = ""
+                        if note:
+                            record("player_feedback", note, {"iteration": event.data["iteration"]})
+                            agent.add_user_feedback(note)
                     if (seed_feedback and resume and resume[0] and event.kind == "test"
                             and event.data.get("iteration") == 1):
                         record("player_feedback", seed_feedback, {"seed": str(resume[0])})
@@ -253,9 +285,18 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                         if seed_feedback_image:
                             agent._next_image_bytes = seed_feedback_image
                     if storage_ready and event.kind == "done":
-                        staged = stage_storage_package(folder, destination, agent._last_test_report)
+                        package = folder
+                        verdict = agent._last_test_report
+                        delivery = {}
+                        if retained := (event.data or {}).get("retained_iteration"):
+                            if not accepted_report or retained != accepted_report["iteration"]:
+                                raise ValueError("Missing verification for the retained package.")
+                            package = Path(event.data["retained_source"]).parent
+                            verdict = accepted_report
+                            delivery = event.data
+                        staged = stage_storage_package(package, destination, verdict)
                         record("storage_package", str(destination) if staged else "Harness checks did not clear.",
-                               {"ready": staged, "p800_run_status": p800_run_status(agent._last_test_report)})
+                               {"ready": staged, "p800_run_status": p800_run_status(verdict), **delivery})
                     if event.kind != "await_user":
                         continue
                     report = agent._last_test_report
@@ -279,7 +320,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     if feedback:
                         record("player_feedback", feedback)
                         if max_iters is not None and report["iteration"] >= max_iters:
-                            if p800_run_status(report) == "passed":
+                            if accepted_report or p800_run_status(report) == "passed":
                                 with (folder / "p800-improvement-notes.md").open("a") as notes:
                                     notes.write(f"\n- Player feedback: {feedback}\n")
                                 agent.signal_step_continue()

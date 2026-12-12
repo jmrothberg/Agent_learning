@@ -350,6 +350,18 @@ def test_apply_unique_search_passes():
 # ---------------------------------------------------------------------------
 
 
+def test_repeated_edit_with_more_context_has_one_exact_effect():
+    source = "first second third last"
+    small = Patch("second", "middle word")
+    for large in (Patch("first second", "first middle word"), Patch("second third", "middle word third")):
+        for pair in ([small, large], [large, small]):
+            result = apply_patches(source, pair + [Patch("last", "end")])
+            assert not result.failed and result.applied == 2
+            assert result.text == "first middle word third end"
+    result = apply_patches(source, [Patch("first second third", "changed"), small, Patch("third", "other")])
+    assert len(result.failed) == 3 and result.text == source
+
+
 def test_apply_overlapping_patches_rejected():
     """Two patches whose SEARCH matches overlap in the source must both fail
     with a 'merge' instruction; surviving non-overlap patches still apply."""

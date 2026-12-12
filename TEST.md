@@ -6,10 +6,10 @@ Three layers, fastest first. **Batch runs and “what command do I run?”** →
 
 ## Layer 1 — unit suite (`tests/`)
 
-Pure-function, deterministic: stub backend, mock browser, `tmp_path` memory. **Run after every harness/agent change. The full suite must pass (~2343 tests / 195 files) before push.**
+Pure-function, deterministic: stub backend, mock browser, `tmp_path` memory. **Run after every harness/agent change. The full suite must pass before push.**
 
 ```bash
-.venv/bin/python -m pytest tests/ -q                  # full suite (~2343 tests, ~1 min)
+.venv/bin/python -m pytest tests/ -q                  # full suite
 .venv/bin/python -m pytest tests/test_patches.py -v   # one file
 .venv/bin/python -m pytest tests/test_patches.py::test_apply_smart_quote_match -v
 ```
@@ -31,6 +31,8 @@ Do **not** grep `inspect.getsource(agent)` or `inspect.getsource(GameAgent)` for
 
 | Subsystem | Primary tests | What must stay true |
 |-----------|---------------|---------------------|
+| **Repair evidence** | `test_action_frame_capture.py`, `test_post_clean_feedback_truth_source.py`, `test_post_clean_truth_source.py` | Input selection, transient captures and one current source per correction |
+| **800png delivery** | `test_p800.py` | Replay frames, failed repairs, retained source, card staging and resume |
 | **Patch engine** | `test_patches.py`, `test_materialize_msg.py`, `test_format_rejection.py` | 4-tier match, non-overlap, repair_reply |
 | **Verifier / gates** | `test_probe_gate.py`, `test_static_action_gate.py`, `test_microprobes.py`, `test_drawn_asset_detector.py`, `test_dead_animation_gate.py`, `test_run18_quality_gates.py` | `ok=False` on real behavioral gaps; cosmetic sprite warnings non-gating; **run_18**: screenshot EMPTY-3D-VIEW / DIM-VECTOR / OBSTACLE-DEPTH-STALL / OPAQUE-SPRITE-SCENERY (character stems only — skip `keyart`/`title`/`intro`/`cutscene` plates; scan **this HTML’s** `{stem}_assets/` only); WebGL skips drawImage undrawn nag; **run_19**: probe keyboard/pointer patches must stay a single expression for `_run_probe`; **`test_microprobes.py`**: bare `...` before `}` `)` `]` `;` in stripped JS is an elision error, real spread syntax is not |
 | **Feedback routing** | `test_feedback_router.py`, `test_blocker_first_feedback.py`, `test_scoped_feedback.py`, `test_golden_feedback_flows.py`, `test_auto_revert_user_feedback.py` | User feedback authoritative; art vs code vs scope locks |

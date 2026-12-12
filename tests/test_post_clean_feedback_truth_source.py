@@ -107,3 +107,16 @@ def test_post_clean_feedback_empty_current_file_no_inline(tmp_path: Path) -> Non
     assert "USER FEEDBACK" in out
     # No file → no inline block.
     assert "CURRENT FILE ON DISK" not in out
+
+
+def test_clean_answer_carries_one_source_and_no_finish_instruction(tmp_path):
+    from prompts_v1 import post_clean_instruction
+
+    a = _make_agent(tmp_path, "UNIQUE_CURRENT_BUILD")
+    a.add_user_answer("The second jump is still missing.")
+    out = a._flush_user_injections(post_clean_instruction("clean report"))
+    assert "second jump" in out and "STRONGLY prefer" not in out
+    assert out.count("UNIQUE_CURRENT_BUILD") == 1
+    a.add_user_answer("Only in the second room.")
+    out = a._flush_user_injections("Unconfirmed jump. UNIQUE_CURRENT_BUILD")
+    assert out.count("UNIQUE_CURRENT_BUILD") == 1

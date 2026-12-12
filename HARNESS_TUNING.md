@@ -1,15 +1,14 @@
 # HARNESS_TUNING.md — improving the verification harness
 
-You are fixing a coding agent that drives a **local ~27–35B model** (qwen3.6 via MLX/Ollama) to
-build single-file HTML5 games verified in real Chromium. Read **`DEV.md`** next (commands, env,
-binding rules). Use **`HARNESS_DEBUG.md`** when debugging a bad session trace.
-
----
+Local models author the games. The harness builds the request, replays controls and keeps the evidence for each attempt. See [DEV.md](DEV.md) for commands and [HARNESS_DEBUG.md](HARNESS_DEBUG.md) for trace fields.
 
 ## New agent — harness improvement (read this first)
 
-You are **not** building games in `games/*.html`. You are improving the **loop that builds and
-verifies** games. A fresh Cursor agent should follow this path before editing code.
+### Repair and delivery
+
+- For a browser repair, start with the failing check and the source under test. Keep planning outlines and examples out of the repair request. Specific observations can select playbook entries. The browser still runs its original checks.
+- A captured input proves which key was sent. Review the visible result separately. Compare the before and held frames for brief poses. Automatic captures belong to one request. A player reference takes priority.
+- For 800png, require KU5P execution and P800 startup in Chrome for the same revision. The last `test` describes the latest attempt. When a later attempt fails, `retained_iteration` identifies the earlier accepted build and `retained_source` locates its source, matching art, Chrome preview and storage package. Use that folder to resume. Keep `latest_status` visible in reports.
 
 ### 1. Read order (≈30 min)
 

@@ -60,6 +60,29 @@ def jmr_target_forbids_webgl(goal: str) -> bool:
     return "target=/640" in gl or "jmr native" in gl
 
 
+def camera_brief(goal: str) -> str:
+    """Visible depth cues for moving viewpoints. This never chooses a renderer."""
+    text = strip_negated_webgl_threejs(goal or "").lower()
+    if re.search(r"\b(?:fixed camera|top[- ]down|overhead view|side[- ]scroll(?:er|ing)|isometric)\b", text):
+        return ""
+    if re.search(r"\b(?:coast-road|road|track|circuit|traffic|drift|car|driving)\b", text) and re.search(
+        r"\b(?:rac(?:e|er|ing)|mode 7|chase camera|receding|cockpit)\b", text
+    ):
+        return ("Keep the requested driving view. Show turns ahead, road markings sweeping past, "
+                "and traffic growing on approach. The visible lane edges must match where I can drive.")
+    if re.search(r"\b(?:no|without|avoid) (?:a )?(?:first|third)[- ]person\b", text):
+        return ""
+    if re.search(r"\b(?:first[- ]person|voxel sandbox|raycast(?:ing|er))\b", text) or (
+        "pointer-lock" in text and re.search(r"\b(?:voxel|center-ray)\b", text)
+    ):
+        return ("Show the world from eye level. Turning reveals new scenery. Moving forward brings nearby "
+                "edges past me faster than distant landmarks. Solid surfaces hide what is behind them.")
+    if re.search(r"\b(?:third[- ]person|follow camera|chase camera)\b", text):
+        return ("Keep the player and the next destination in view through turns. Show height and distance "
+                "with ground contact, changing scale and nearby objects passing the camera.")
+    return ""
+
+
 def detect_3d_intent(goal: str) -> list[str]:
     """Return a list of 3D-modality keywords found in `goal`. Empty list
     means the goal is plain 2D / DOM-only and needs no 3D nudge.

@@ -8,6 +8,7 @@ import re
 from shutil import copyfile
 import sys
 import tempfile
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -372,11 +373,16 @@ def prepare_preview(path, stage, expected_sheets=None):
     return html, art
 
 
-def resident_session_fault(chunk, detail):
+def resident_session_fault(chunk, detail, *, checkpoint_ip=None):
     """Describe native calls and failures in the resident session code."""
     from functional_model.bytecode import Op
     from tools.toolbox_linker import WORDS
 
+    # An explicit runtime fault can omit the instruction address. The VM
+    # records the last dispatched operation, including on a failed frame.
+    if (type(checkpoint_ip) is int and 0 <= checkpoint_ip < len(chunk.code)
+            and re.search(r"\bVM software fault \d+\b", detail) and "at IP " not in detail):
+        detail += f" at IP {checkpoint_ip}"
     if re.search(r"unsupported CALL_METHOD kind 1\.addColorStop\b", detail):
         return (detail + ". The gradient was unavailable. Create it on the named 2D screen context "
                 "where it was acquired, or draw the background from the packed art.")
@@ -418,6 +424,22 @@ def resident_session_fault(chunk, detail):
         return (f"The resident drawing call has no canvas drawing context at IP {ip}. "
                 "Set the game role using the canvas drawing context before rendering.")
     return detail
+
+
+def heap_observation(model):
+    """After a failed collection, identify common field sets without exposing values."""
+    names = getattr(model, "_value_strings", ())
+    counts = Counter()
+    for obj in getattr(model, "_value_objects", ()):
+        if not obj:
+            continue
+        fields = tuple(sorted(names[k] for k in obj if 0 <= k < len(names)
+                              and re.fullmatch(r"[A-Za-z_$][A-Za-z_$0-9]{0,31}", names[k])))
+        if len(fields) == len(obj):
+            counts[fields] += 1
+    groups = [f"{count} with fields " + ", ".join(fields[:6]) + (", …" if len(fields) > 6 else "")
+              for fields, count in counts.most_common(3) if count >= 8]
+    return " Live objects at failure: " + ". ".join(groups) + "." if groups else ""
 
 
 class VerificationMedia(Media):
@@ -522,7 +544,8 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
         tick()
     if not model.error and first_input is not None and exercise_first_input(model, first_input, tick=tick):
         report["first_input"] = first_input
-    fault = model.checkpoint()["error_code"]
+    checkpoint = model.checkpoint()
+    fault = checkpoint["error_code"]
     report["model_native_names"] = model.native_names_used
     report["model_status"] = "passed"
     detail = str(model.error or "").strip()
@@ -532,7 +555,9 @@ def verify_game(stage, html, art, *, full_model_check=False, first_input=None):
                                    "watchdog. The compiled image fits. Full verification can continue "
                                    "with --full-model-check.")
     elif fault:
-        detail = resident_session_fault(chunk, detail)
+        detail = resident_session_fault(chunk, detail, checkpoint_ip=checkpoint.get("ip"))
+        if "object heap overflow" in detail:
+            detail += heap_observation(model)
         phase = f"after player input {first_input!r}" if "first_input" in report else "during startup or first frames"
         raise ValueError(f"Compiled KU5P game fault {fault} {phase}."
                          + (f" {detail}" if detail else ""))

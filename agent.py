@@ -2224,7 +2224,7 @@ class GameAgent(
         Ctrl+D / 'done' set _user_force_done without queuing feedback; the
         wait loop must wake so the top-of-iter ship check can exit.
         """
-        if self._user_force_done:
+        if not self._step_mode or self._user_force_done:
             return False
         if self._step_continue:
             return False
@@ -8905,6 +8905,9 @@ class GameAgent(
             after_bytes: bytes | None = None
             after_path: str | None = None
             stock_capture = (report.get("strict_file_runtime") or {}).get("screenshot")
+            if self._next_image_bytes is self._last_screenshot_after:
+                self._next_image_bytes = None
+            self._last_screenshot_after = self._last_screenshot_after_path = None
             if shot_path is not None and report.get("screenshot"):
                 after_path = str(stock_capture or report["screenshot"])
                 try:
@@ -8930,20 +8933,14 @@ class GameAgent(
                     _attach_shot = bool(not report.get("ok") and (_visual_sw or stock_capture))
                     self._last_screenshot_after = after_bytes
                     self._last_screenshot_after_path = after_path if after_bytes else None
-                    if _attach_shot:
+                    if _attach_shot and not self._next_image_bytes:
                         self._next_image_bytes = after_bytes
-                    else:
-                        self._next_image_bytes = None
-                        if after_bytes:
-                            self._trace({
-                                "kind": "image_attach_skipped",
-                                "reason": "no_vlm_critic_or_visual_gate",
-                                "bytes": len(after_bytes),
-                            })
-                elif after_bytes is None:
-                    self._next_image_bytes = None
-                    self._last_screenshot_after = None
-                    self._last_screenshot_after_path = None
+                    elif after_bytes and not self._use_double_screenshot:
+                        self._trace({
+                            "kind": "image_attach_skipped",
+                            "reason": "reference_queued" if self._next_image_bytes else "no_vlm_critic_or_visual_gate",
+                            "bytes": len(after_bytes),
+                        })
 
             before_bytes: bytes | None = None
             before_path: str | None = None
@@ -9213,17 +9210,8 @@ class GameAgent(
                         "iteration": iteration,
                         "error": str(exc),
                     })
-            if (
-                self._use_double_screenshot
-                and before_path is not None
-                and before_bytes is not None
-            ):
-                try:
-                    self._last_screenshot_before = before_bytes
-                    self._last_screenshot_before_path = before_path
-                except Exception:
-                    self._last_screenshot_before = None
-                    self._last_screenshot_before_path = None
+            self._last_screenshot_before = before_bytes
+            self._last_screenshot_before_path = before_path if before_bytes else None
 
             # Stop-Losing-To-OneShot todo #4 — auto-revert on regression.
             # Mid-tier models often "polish" a working build into a worse
@@ -9617,6 +9605,7 @@ class GameAgent(
                     self._use_vlm_critique
                     and self._is_vlm
                     and self._last_screenshot_after
+                    and (not self._next_image_bytes or self._next_image_bytes is self._last_screenshot_after)
                 ):
                     critique_msg = critique_msg + (
                         "\n\nA SCREENSHOT of the final game state is "

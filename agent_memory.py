@@ -387,6 +387,7 @@ class MemoryRetrievalMixin:
         code: str = "",
         stage: str = "code",
         ensure_ids: list[str] | None = None,
+        pinned_only: bool = False,
     ) -> str:
         """Get top-K bullets and render them as a `<playbook>` block.
 
@@ -457,7 +458,7 @@ class MemoryRetrievalMixin:
             else:
                 feedback_weighted = feedback_text
             query = goal if not feedback_text else f"{goal} {feedback_weighted}"
-            hits = self._playbook.retrieve(
+            hits = [] if pinned_only else self._playbook.retrieve(
                 query, code=code, k=k, stage=stage,
                 modality_tokens=mod_toks,
             )
@@ -475,7 +476,7 @@ class MemoryRetrievalMixin:
                 hits = [h for h in hits if h.bullet.id not in suppressed]
             # Cross-modality suppression can drop the only k=1 hit (small
             # models) — widen retrieval and take the next in-modality bullets.
-            if suppressed and not hits:
+            if suppressed and not hits and not pinned_only:
                 wide_k = max(k * 6, 8)
                 hits = self._playbook.retrieve(
                     query, code=code, k=wide_k, stage=stage,

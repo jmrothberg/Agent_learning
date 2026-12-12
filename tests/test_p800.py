@@ -866,7 +866,7 @@ def test_card_preview_reports_unloaded_packed_art_after_play(tmp_path, request_k
         "unused": unloaded,
         "unconfirmed": unloaded,
         "wrong_path": ["The game requested spr_0.png, but none of its image requests loaded from the packed artwork."],
-        "retry": [],
+        "retry": ["Artwork loaded, but no sprite pixels were drawn directly to the display before or during the replay."],
     }[request_kind]
     if request_kind == "unconfirmed":
         assert unloaded[0] in warnings
@@ -899,7 +899,9 @@ def test_standard_p800_exports_float32_and_sprite_metadata(tmp_path, versioned):
     ]
 
     assert "Float32Array" in P800_BUILD_RULES and "naturalWidth" in P800_BUILD_RULES
-    assert asyncio.run(validate(source, "PADDLE", probes, root, ["PADDLE-0.png"], observe=evidence.append)) == []
+    # This metadata-only fixture loads the image but never displays it.
+    assert asyncio.run(validate(source, "PADDLE", probes, root, ["PADDLE-0.png"], observe=evidence.append)) == [
+        "Artwork loaded, but no sprite pixels were drawn directly to the display before or during the replay."]
     board = next(e for e in evidence if e["kind"] == "p800_board_check")
     assert board["model_status"] == "passed"
     assert all(e["passed"] for e in evidence if e["kind"] == "p800_player_check")
@@ -1622,14 +1624,40 @@ def test_p800_reads_complete_tagged_edits_without_applying_an_incomplete_reply()
     assert (edit.search, edit.replace) == ("Before", "After")
     assert extract_p800_edits(loose + "\n>>>>>>> REPLACE") == [edit]
     raw = loose.replace("<SEARCH>", "<<<<<<< SEARCH")
+    assert extract_p800_edits(raw.replace(">>>>>>>", "</=======\n>>>>>>>")) == [edit]
     group = "Two edits.\n<patches>\n" + raw + "\n" + raw.replace("Before", "Earlier") + "\n</patches>\nDone."
     assert [p.search for p in extract_p800_edits(group)] == ["Before", "Earlier"]
+    deletion = raw.replace("After\n", "")
+    assert extract_p800_edits("<toolbox>\n" + raw + "\n</toolbox>") == [edit]
+    assert extract_p800_edits(("<toolbox>\n" + raw + "\n</toolbox>\n") * 3) == [edit] * 3
+    assert extract_p800_edits("<toolbox>\n" + raw + "\n</toolbox>\n" + raw) == []
+    assert extract_p800_edits("<toolbox>\n" + raw) == []
+    for first in (True, False):
+        edits = extract_p800_edits(group.replace(raw if first else raw.replace("Before", "Earlier"), deletion))
+        assert len(edits) == 2
+        assert edits[0 if first else 1].replace == ""
+        assert edits[1 if first else 0].replace == "After"
+    assert extract_p800_edits(deletion.replace(">>>>>>> REPLACE", "") + raw) == []
     assert extract_p800_edits(group.replace("</patches>", "<<<<<<< SEARCH\nincomplete\n</patches>")) == []
     assert extract_p800_edits(group + "\n<<<<<<< SEARCH\nincomplete") == []
     named = "<patch>\n<filename>GAME.HTM</filename>\n" + raw + "\n</patch>"
     assert extract_p800_edits(named, stem="GAME") == [edit]
     assert extract_p800_edits(named + named.replace("GAME.HTM", "OTHER.HTM"), stem="GAME") == []
     assert extract_p800_edits(named + named.removesuffix("</patch>"), stem="GAME") == []
+    closed = "<patch>\n<<<<<<< SEARCH\nBefore\n=======\nAfter\n</patch>"
+    pair = closed + "\n" + closed.replace("Before", "Earlier")
+    assert extract_p800_edits(pair) == [edit, type(edit)("Earlier", "After")]
+    echoed = pair.replace("</patch>", "=======\n</patch>")
+    assert extract_p800_edits(echoed) == extract_p800_edits(pair)
+    assert not extract_p800_edits(echoed.removesuffix("</patch>"))
+    assert not extract_p800_edits(echoed.replace("After", ""))
+    assert not extract_p800_edits(echoed.replace("After", "After\n=======\nOther"))
+    assert extract_p800_edits("A brief explanation.\n" + pair) == extract_p800_edits(pair)
+    assert not extract_p800_edits("<<<<<<< SEARCH\npartial\n" + pair)
+    assert not extract_p800_edits(pair.removesuffix("</patch>"))
+    assert not extract_p800_edits(closed.replace("After", ""))
+    assert not extract_p800_edits(closed.replace("After", "After\n>>>>>>> REP"))
+    assert not extract_p800_edits(closed + "\nstray text\n" + closed)
     assert extract_p800_edits(raw + "\n" + raw.replace("Before", "Earlier") + "\n</patch>") == [
         edit, type(edit)("Earlier", "After"),
     ]
@@ -1725,14 +1753,24 @@ def test_saved_game_checks_read_published_fields_and_preserve_missing_results(tm
     blocked.extend([dict(blocked[0], name="second left check"),
                     dict(blocked[0], name="blocked right", controls=["ArrowRight", 4]),
                     {"name": "working right", "expr": "p800.moveRight"},
-                    {"name": "no points for left", "controls": ["ArrowLeft", 2], "expr": "score > 0"}])
+                    {"name": "no points for left", "controls": ["ArrowLeft", 2], "expr": "score > 0"},
+                    dict(blocked[0], name="blocked pair", controls=["ArrowUp", 4, "ArrowDown", 4])])
     asyncio.run(playtest(preview_path(source), blocked, "PADDLE", ready, [], evidence.append,
-                         capture_root=tmp_path))
+                         capture_root=tmp_path, camera=True))
     checks = [e for e in evidence if e["kind"] == "p800_player_check"]
     assert all(not check["passed"] and not check.get("input_sent") for check in checks[:3])
     assert checks[3]["sent_actions"] == ["ArrowRight"]
-    [replay] = [e for e in evidence if e["kind"] == "p800_controls_only"]
+    replay, pair = [e for e in evidence if e["kind"] == "p800_controls_only"]
     assert replay["sent_actions"] == ["ArrowLeft"] and "passed" not in replay
+    assert pair["sent_actions"] == ["ArrowUp", "ArrowDown"] and "passed" not in pair
+    held = [e for e in evidence if e["kind"] == "p800_held_frame"]
+    assert [frame["sent_actions"] for frame in held[-2:]] == [["ArrowUp"], ["ArrowDown"]]
+    assert all(Path(frame["path"]).is_file() for frame in held)
+    sequence = [e for e in evidence if e["kind"] in ("p800_before_key", "p800_held_frame")]
+    assert [e["label"] for e in sequence[-4:]] == ["Before ArrowUp", "Holding ArrowUp",
+                                                   "Before ArrowDown", "Holding ArrowDown"]
+    from player_review import p800_feedback_frames
+    assert p800_feedback_frames({"play_sequence": sequence}, ["ArrowDown turned the view."]) == sequence[-2:]
     frames = {e["label"]: e for e in evidence if e["kind"] == "p800_frame"}
     for label in ("Played ArrowLeft", "no points for left"):
         assert frames[label]["sent_actions"] == ["ArrowLeft"] and not frames[label]["confirmed_actions"]
@@ -1825,7 +1863,14 @@ def test_replay_reports_only_persistent_clipped_control_labels(tmp_path):
 
 
 def test_capacity_feedback_distinguishes_resources():
-    from p800 import capacity_feedback
+    from p800 import board_headroom, capacity_feedback
+
+    certification = {"usage": {"variables": 1018, "names": 1618, "code_bytes_including_trailers": 181148},
+                     "limits": {"variables": 1024, "names": 2048, "code_bytes_including_trailers": 196608}}
+    warning = board_headroom(certification)
+    assert "6 variable slots left" in warning and "15460 program bytes left" in warning
+    assert "names" not in warning and not board_headroom({})
+    assert "2 over the 1024 limit" in capacity_feedback("n_vars 1026 > MAX_VARS 1024")
 
     feedback = capacity_feedback("name count 2083 > NAME_CAP 2048")
     assert "35 over" in feedback and "2048" in feedback
@@ -1840,6 +1885,28 @@ def test_capacity_feedback_distinguishes_resources():
     assert "indexed collection" in capacity_feedback("object slots 33 > 32 writing key '32'")
     assert "array elements" in capacity_feedback("array length 136 > 128")
     assert not capacity_feedback("Compilation succeeded")
+
+
+def test_export_preserves_plain_records_used_by_an_ordinary_script():
+    import subprocess
+    from textwrap import dedent
+    source = r"""
+    from tools.game_export import prepare_game
+    from tools.compile_js import lower_game_logic
+
+    record = '<script data-ku5p-logic>var entry = {count: 12}, values = [1];</script>'
+    for use in ("entry.count", "values[0]"):
+        plain = prepare_game(record + f"<script>var observed = {use};</script>", "CHECK", [])
+        assert 'use ku5p 1' not in plain and 'data-ku5p-logic' not in plain
+        assert "_ku_set(" not in lower_game_logic(plain)
+    explicit = record.replace(">var", '>"use ku5p 1"; var')
+    assert explicit in prepare_game(explicit + '<script>var observed = entry.count;</script>', "CHECK", [])
+    for unrelated in ('<script>var label = "entry.count";</script>',
+                      '<script data-host="chrome">var observed = entry.count;</script>',
+                      '<script>var observed = table.entry.count;</script>'):
+        assert '"use ku5p 1";' in prepare_game(record + unrelated, "CHECK", [])
+    """
+    subprocess.run([sys.executable, "-c", dedent(source)], cwd=machine_root(), check=True)
 
 
 def test_versioned_call_diagnostic_reports_the_original_html_line():
@@ -1907,11 +1974,22 @@ else:
 def test_resident_session_diagnostics_distinguish_about_and_input_faults():
     import subprocess
 
-    source = """from tools.p800_preview import check_browser_services, enumeration_diagnostic, resident_session_fault
+    source = """from tools.p800_preview import check_browser_services, enumeration_diagnostic, resident_session_fault, heap_observation
 from tools.toolbox_linker import WORDS, compile_linked
+from types import SimpleNamespace
+
+heap = SimpleNamespace(_value_strings=["x", "y", "next", "unknown value"],
+                       _value_objects=[None, {}] + [{0: 42, 2: 17, 1: 0}, {1: 8, 2: 7, 0: 4}] * 8
+                                      + [{3: 777}, {55: 456}] * 20)
+assert heap_observation(heap) == " Live objects at failure: 16 with fields next, x, y."
+assert heap_observation(SimpleNamespace()) == ""
 
 chunk = compile_linked('var ready = true;')
 about = chunk.functions['tbSessionProperty'][0]
+missing = 'ERROR: HM VALUE64: VM software fault 3'
+assert resident_session_fault(chunk, missing, checkpoint_ip=about) == f'{missing} at IP {about}'
+assert resident_session_fault(chunk, missing, checkpoint_ip=-1) == missing
+assert resident_session_fault(chunk, missing + ' at IP 1', checkpoint_ip=about) == missing + ' at IP 1'
 controls = chunk.functions['_tbSessionList'][0]
 transform = chunk.functions['tbSessionTransform'][0]
 port = chunk.functions['tbPortPush'][0]
@@ -2069,6 +2147,64 @@ for options in ({}, {"chrome_float32": True}):
 preview = lower_game_logic(html, chrome_float32=True, trace_unbound_reads=True)
 assert '_ku_noteUnbound(_ku_fail("ReferenceError"),_ku_error,"missingName",3)' in preview
 '''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_ordinary_canvas_reads_typed_coordinates_returned_from_versioned_logic():
+    import subprocess
+
+    source = """from tools.compile_js import lower_game_logic, compile_html_text, encode_html_chunk
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+logic = '''<script data-ku5p-logic>"use ku5p 1";
+var points=null;
+function setup(){points=new Int16Array(3);points[1]=-18;}
+function coords(){return points;}
+</script>'''
+draw = '''<script data-ku5p-canvas>
+var result=0;
+function sample(){var points=null; points=coords(); var i=0; result=points[i+1]/2;}
+setup();sample();
+</script>'''
+for chrome in (True,False):
+    out=lower_game_logic(logic+draw,chrome_float32=chrome)
+    assert '_ku_get(points,(i+1))' in out
+    for shadow in ('var points=[10,20];','var points=null;', 'var points=other();',
+                   'var points=coords();points[1]=3;'):
+        other=draw.replace('var points=null; points=coords();',shadow)
+        assert lower_game_logic(logic+other,chrome_float32=chrome).endswith(other)
+model=JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text(logic+draw))))
+assert not model.error, model.error
+assert model.globals['result']==-9
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
+def test_integer_lookup_uses_array_pool_without_changing_record_semantics():
+    import subprocess
+
+    source = """from functional_model.compiler import compile_source
+from functional_model.game_layout import layout
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+
+program = '''var table={};
+function mark(x){var index=x|0; var old=table[index]; table[index]=x+1; return old;}
+for(var i=0;i<300;i++)mark(i);
+var ok=mark(214)===215 && mark(1023)===undefined && mark(1024)===undefined
+    && mark(-1)===undefined && mark(1023)===1024 && mark(1024)===1025 && mark(-1)===0;'''
+lowered = layout(program)
+assert '_ku_index_table' in lowered
+model = JsHwVm()
+model.load_image(ProgramImage.from_chunk(compile_source(lowered), v2=True, value64=True))
+assert not model.error, model.error
+assert model.globals['ok'] is True
+for other in (program+'var alias=table;', program+'var keys=Object.keys(table);',
+              program.replace('x|0','x'),program.replace('return old','index++; return old'),
+              program+'var z=table[0];',program.replace('var old','delete table[index];var old')):
+    assert layout(other)==other
+"""
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
@@ -3352,6 +3488,53 @@ def test_art_only_feedback_changes_the_named_pose_and_preserves_the_old_build(tm
     assert not agent.best_path.with_suffix(".p800-art").exists()
 
 
+def test_single_sheet_copy_preserves_crop_and_cannot_read_neighboring_cells(monkeypatch):
+    import subprocess
+    monkeypatch.syspath_prepend(str(machine_root()))
+    from functional_model.canvas_source import extended_canvas
+
+    fixture = """
+var main = display.getContext('2d');
+function surface(w,h){
+    var s=document.createElement('canvas'); s.width=w; s.height=h; return s;
+}
+function crop(image){
+    var tile=surface(12,16);
+    var paint=tile.getContext('2d');
+    paint.drawImage(image,24,8,12,16,0,0,12,16);
+    return tile;
+}
+main.scale(1,1);
+main.drawImage(tile,20,40);
+"""
+    out = extended_canvas(fixture)
+    assert "_ku_stageSheet(paint,tile,image" in out and "_ku_sheetImage(main,tile" in out
+    for invalid in (fixture.replace("return tile", "paint.fillRect(0,0,4,4);return tile"),
+                    fixture.replace("return tile", "tile.width=16;return tile"),
+                    fixture.replace("surface(12,16)", "getDisplay(12,16)")):
+        assert "_ku_stageSheet(" not in extended_canvas(invalid)
+    runtime = (machine_root() / "functional_model/media_canvas.js").read_text()
+    probe = """
+    const assert = require("node:assert/strict");
+    const draws = [];
+    function _ku_image(...args){ draws.push(args); }
+    const sheet = {width:48,height:32,src:'jmr:spr:1'}, tile={width:12,height:16};
+    _ku_stageSheet(1,tile,sheet,24,8,12,16,0,0,12,16);
+    _ku_sheetImage(2,tile,20,40);
+    _ku_sheetImage(2,tile,20,40,6,8);
+    _ku_sheetImage(2,tile,2,3,8,9,20,40,80,90);
+    _ku_sheetImage(2,tile,10,3,8,9,20,40,80,90);
+    assert.deepEqual(draws.slice(1), [
+        [2,sheet,24,8,12,16,20,40,12,16],
+        [2,sheet,24,8,12,16,20,40,6,8],
+        [2,sheet,26,11,8,9,20,40,80,90]]);
+    const scaled={width:24,height:32};
+    _ku_stageSheet(1,scaled,sheet,24,8,12,16,0,0,24,32);
+    assert.equal(scaled._kuSheet,undefined);
+    """
+    subprocess.run(["node", "-e", runtime + probe], check=True)
+
+
 def test_canvas_helper_uses_callers_path_and_leaves_other_receivers_alone(monkeypatch):
     monkeypatch.syspath_prepend(str(machine_root()))
     from functional_model.canvas_source import extended_canvas
@@ -3369,7 +3552,16 @@ unrelated(recorder);
     assert "_ku_begin(brush)" in lowered and "_ku_pathRect(brush,1, 2, 3, 4)" in lowered
     assert "_ku_fill(ctx)" in lowered and "function unrelated(brush) { brush.beginPath(); }" in lowered
     mixed = drawing + "var tile = offscreen.getContext('2d'); shape(tile);"
-    assert "_ku_begin(brush)" not in extended_canvas(mixed)
+    # Each receiver owns its geometry. Only the caller paints the result.
+    assert "_ku_begin(brush)" in extended_canvas(mixed)
+    paints = mixed.replace("brush.beginPath();", "brush.beginPath(); brush.fill();")
+    assert "_ku_begin(brush)" not in extended_canvas(paints)
+    assert "_ku_fill(brush)" not in extended_canvas(paints)
+    assert "_ku_begin(brush)" not in extended_canvas(mixed + "shape(recorder);")
+    aliased = mixed.replace("shape(ctx);", "var pen = ctx; shape(pen);")
+    assert "_ku_pathRect(brush," in extended_canvas(aliased)
+    forwarded = mixed + "function paint(other) { shape(other); other.fill(); } paint(tile);"
+    assert "_ku_begin(brush)" not in extended_canvas(forwarded)
 
 
 @pytest.mark.parametrize(("finding", "attached", "manual"), [
@@ -3577,3 +3769,346 @@ def test_resumed_player_repair_gets_only_the_partial_edits_for_its_tested_seed(t
     assert "<!-- completed -->" in second.read_text()
     assert observed == [source.read_text(), source.read_text(), second.read_text()]
     assert not second.with_suffix(".p800-repair.json").exists()
+
+
+def test_feedback_prefers_actual_input_over_a_probe_name():
+    from player_review import p800_feedback_frames
+
+    frames = [
+        {"label": "Opening"}, {"label": "Right", "sent_actions": ["Enter"]},
+        {"label": "First turn", "sent_actions": ["ArrowRight"]},
+        {"label": "Second turn", "sent_actions": ["ArrowLeft"]},
+        {"label": "Restart", "sent_actions": ["R"]},
+    ]
+    review = {"frames": frames}
+    assert p800_feedback_frames(review, ["Press Enter", "I turned right."]) == frames[1:3]
+    review["empty_world_frames"] = frames[2:4]
+    assert p800_feedback_frames(review, ["The view went blank."]) == frames[1:3]
+
+
+@pytest.mark.parametrize(("failure", "wait"), [("reply", False), ("stream", False), ("runtime", False), ("runtime", True)])
+def test_failed_repair_keeps_verified_package_and_distinct_latest_verdict(tmp_path, monkeypatch, failure, wait):
+    import p800
+    from eval import p800_catalog as catalog
+    from p800_library import read_case_events
+
+    game = re.search(r"```html\n(.*?)\n```", (machine_root() / "P800.md").read_text(), re.S)[1]
+    seed = tmp_path / "seed.html"
+    seed.write_text(game)
+    output = tmp_path / "round"
+    case = output / "01-paddle"
+    storage = tmp_path / "storage"
+    plan = '<probes>[{"name":"right","expr":"p800.moveRight"}]</probes>'
+
+    class Writer:
+        info = SimpleNamespace(name="ollama", model="fixture")
+
+        async def stream_chat(self, *args, **kwargs):
+            if wait:
+                (case / "reply.txt").write_text("The game stopped after I moved.")
+            (case / "PADDLE.p800.html").write_bytes(b"later preview")
+            (case / "for_storage/PADDLE.HTML").write_bytes(b"later export")
+            return SimpleNamespace(stalled=failure == "stream",
+                                   text="<html_file>" + game + "</html_file>" if failure == "runtime" else "")
+
+    async def validate(path, *args, observe, **kwargs):
+        if (case / "for_storage").exists():
+            observe({"kind": "p800_browser_ready"})
+            error = p800.P800ValidationError("Game stopped")
+            error.runtime_stopped = True
+            raise error
+        (case / "for_storage").mkdir()
+        (case / "for_storage/PADDLE.HTML").write_bytes(b"verified export")
+        path.with_suffix(".p800.html").write_bytes(b"verified Chrome")
+        observe({"kind": "p800_board_check", "model_status": "passed"})
+        observe({"kind": "p800_browser_ready"})
+        observe({"kind": "p800_board_export"})
+        return []
+
+    monkeypatch.setattr(p800, "validate", validate)
+    monkeypatch.setattr(catalog, "make_backend", lambda info: Writer())
+    row = {"n": 1, "name": "paddle", "prompt": "Move the paddle."}
+    asyncio.run(catalog.build(row, asyncio.Semaphore(1), None, output, True, storage,
+                              not wait, True, 2, prepared=(seed, seed, plan), seed_feedback="I lost sight of the paddle."))
+    events = read_case_events(case / "events.jsonl")
+    tests = [event["data"] for event in events if event["kind"] == "test"]
+    assert [t["p800_run_status"] for t in tests] == ["passed", "failed" if failure == "runtime" else "unverified"]
+    last = events[-1]["data"]
+    assert last["ready"] and last["retained_iteration"] == 1
+    assert last["latest_status"] == tests[-1]["p800_run_status"]
+    catalog.write_report(output)
+    assert "Kept verified build 1" in (output / "harness-review.md").read_text()
+    if wait:
+        assert "stopped after I moved" in (case / "p800-improvement-notes.md").read_text()
+    assert Path(last["retained_source"]).with_suffix(".p800.html").read_bytes() == b"verified Chrome"
+    assert (storage / "paddle/PADDLE.HTML").read_bytes() == b"verified export"
+    resumed = catalog.held_revision(output, case.name, (case / "request.txt").read_text(), "PADDLE")
+    assert resumed[:2] == (Path(last["retained_source"]),) * 2
+
+
+def test_p800_play_sequence_records_holds_before_release_and_keeps_chords():
+    from p800 import check_probe
+    from player_review import p800_feedback_frames
+
+    down = set()
+    observations = [{"label": "Opening"}]
+
+    class Keys:
+        async def down(self, key):
+            down.add(key)
+
+        async def up(self, key):
+            down.remove(key)
+
+    class Realm:
+        async def evaluate(self, *args):
+            return True
+
+    async def held(keys):
+        assert {key.removeprefix("Key") for key in down} == set(keys)
+        observations.append({"sent_actions": list(keys), "held": True})
+
+    check = {"expr": "true", "controls": ["ArrowUp", 4, None, 1, {"keys": ["Shift", "KeyK"]}, 4]}
+    assert asyncio.run(check_probe(SimpleNamespace(keyboard=Keys()), Realm(), check, observe_hold=held))
+    assert not down
+    assert [o.get("sent_actions") for o in observations] == [None, ["ArrowUp"], ["Shift", "K"]]
+    review = {"frames": [observations[0], {"label": "Replay"}], "play_sequence": observations}
+    assert p800_feedback_frames(review, ["I pressed K while holding Shift."]) == observations[1:]
+
+
+def test_drag_review_shows_pointer_before_release_and_clicks_match_the_target():
+    from p800 import check_probe
+    from player_review import p800_feedback_frames
+    from unittest.mock import AsyncMock
+
+    mouse = AsyncMock()
+    screen = SimpleNamespace(scroll_into_view_if_needed=AsyncMock(),
+                             bounding_box=AsyncMock(return_value=dict(x=0, y=0, width=400, height=300)))
+    page = SimpleNamespace(mouse=mouse, locator=lambda selector: screen)
+    observations = [{"label": "Opening"}]
+
+    async def held(keys):
+        mouse.move.assert_awaited_with(23, 250, steps=8)
+        mouse.up.assert_not_awaited()
+        observations.append({"label": "Holding", "sent_actions": list(keys), "held": True})
+
+    asyncio.run(check_probe(page, AsyncMock(), {"expr": "true", "drag": [[100, 450], [46, 500]]},
+                            observe_hold=held))
+    mouse.up.assert_awaited_once()
+    frames = [observations[0], {"label": "target", "sent_actions": ["click at (300, 260)"]},
+              {"label": "score", "sent_actions": ["click at (300, 300)"]}]
+    report = {"frames": frames, "play_sequence": observations + frames[1:]}
+    assert p800_feedback_frames(report, ["After I drag back, keep the score."]) == observations
+    assert p800_feedback_frames(report, ["I clicked the target."]) == frames[:2]
+    assert p800_feedback_frames(report, ["I clicked at 300,260."]) == frames[:2]
+
+
+def test_player_evidence_follows_the_reported_chord_or_primary_press():
+    from player_review import p800_feedback_frames
+
+    sequence = [{"label": "Opening"}]
+    for keys in (["ArrowUp"], ["J"], ["K"], ["C"], ["ArrowUp", "ArrowLeft"], ["ArrowUp", "ArrowRight"]):
+        sequence.extend([{"label": "Before"}, {"held": True, "sent_actions": keys}])
+    review = {"play_sequence": sequence, "frames": [sequence[0], {"label": "Finish", "sent_actions": ["C"]}]}
+    assert p800_feedback_frames(review, ["Holding Up and Left I lose the car."]) == sequence[9:11]
+    assert p800_feedback_frames(review, ["When I hold Up the block splits. Keep C working."]) == sequence[1:3]
+    assert p800_feedback_frames(review, ["When I press J my arm vanishes. Keep both J and K."]) == sequence[3:5]
+
+
+def test_player_review_uses_only_the_requested_turn_and_preserves_visible_input(tmp_path):
+    from eval.p800_player_batch import review
+    import json
+
+    logs = []
+    frame = tmp_path / "held.png"
+    frame.touch()
+    turn = {"iteration": 2, "p800_review": {"play_sequence": [
+        {"label": "Holding J", "path": str(frame), "sent_actions": ["J"], "held": True}
+    ]}}
+    (tmp_path / "play-1.txt").write_text("Previous attempt.")
+    (tmp_path / "play-2.txt").write_text("After pressing J the screen went black.")
+    note = asyncio.run(review(None, {"title": "Test"}, turn, tmp_path, lambda *args: logs.append(args)))
+    assert note == "After pressing J the screen went black."
+    assert json.loads((tmp_path / "play-2.json").read_text())["frames"][0]["held"]
+    assert logs[-1][0] == "player_observation"
+    from PIL import Image
+    agent = SimpleNamespace(_next_image_bytes=None)
+    capture = tmp_path / "play-2.png"
+    Image.new("RGB", (800, 600)).save(capture)
+    asyncio.run(review(agent, {"title": "Test"}, turn, tmp_path, lambda *args: logs.append(args)))
+    assert agent._next_image_bytes == capture.read_bytes()
+    assert logs[-1][2]["player_capture"] == str(capture)
+    agent._next_image_bytes = None
+    capture.rename(tmp_path / "play-1.png")
+    asyncio.run(review(agent, {"title": "Test"}, turn, tmp_path, lambda *args: logs.append(args)))
+    assert agent._next_image_bytes is None
+
+
+def test_p800_fault_names_only_live_managed_fields_without_running_getters():
+    import subprocess
+
+    runtime = (machine_root() / "web/native.js").read_text()
+    check = runtime[runtime.index("function recordReadHint"):runtime.index("function fault(")] + r"""
+    const buckets = [{key:"other", next:{key:"value", value:"private"}}];
+    const item = {kind:2, buckets};
+    const win = {item, get stale() { throw Error("getter called"); }};
+    const prog = {name:"TEST.HTM", code:"stale.value\nitem.value\n", frame:{contentWindow:win}};
+    const read = line => recordReadHint(prog, "at load (jmr/TEST.HTM:" + line + ":4)");
+    const assert = require('node:assert/strict');
+    assert.equal(read(1), "");
+    assert.match(read(3), /item\.value exists only inside a versioned record/);
+    assert.doesNotMatch(read(3), /private/);
+    item.value = undefined;
+    assert.equal(read(3), "");
+    delete item.value;
+    buckets[0].next = buckets[0];
+    assert.equal(read(3), "");
+    """
+    subprocess.run(["node", "-e", check], check=True)
+
+
+def test_p800_sprite_review_counts_only_packed_pixels_written_on_display():
+    import subprocess
+
+    runtime = (machine_root() / "web/native.js").read_text()
+    start = runtime.index("  drawImage(img,")
+    check = """
+    const bundle = true;
+    const display = {_w:2, _h:2, _b:new Uint8Array(4), _clip:()=>[0,0,2,2],
+                     _sx:1, _sy:1, _tx:0, _ty:0, _packedImageDrawn:false,
+    """ + runtime[start:runtime.index("  save()", start)] + """
+    };
+    const sprite = {_s:{w:2,h:1,pix:[0,5]}};
+    display.drawImage(sprite, 1, 0);
+    display.drawImage(sprite, 0, 0, 1, 1, 0, 0, 2, 2);
+    display.drawImage({_ctx:{_w:1,_h:1,_b:[7]}}, 0, 0);
+    console.log(display._packedImageDrawn);
+    display.drawImage(sprite, 2, 1, -2, 1);
+    console.log(display._packedImageDrawn, display._b.join());
+    """
+    assert subprocess.check_output(["node", "-e", check], text=True).splitlines() == [
+        "false", "true 7,0,5,0"]
+
+
+def test_p800_hud_review_requires_stable_overlapping_text_runs():
+    import subprocess
+
+    runtime = (machine_root() / "web/native.js").read_text()
+    method = runtime[runtime.index("  _reviewText("):runtime.index("  fillText(", runtime.index("  _reviewText("))]
+    check = """
+    const M = {prog:{frameNumber:0}};
+    const display = {_w:800, _h:600, _controlLabelReview:new Map(),
+    """ + method + """
+    };
+    for (let i = 0; i < 12; i++) {
+      M.prog.frameNumber++;
+      display._reviewText("SCORE", 20, 32, 3);
+      display._reviewText(String(i), 100, 32, 3);
+      display._reviewText("LIVES", 260, 32, 3);
+      display._reviewText("LIVES", 261, 33, 3);
+      display._reviewText("3", 390, 32, 3);
+      display._reviewText("MOVING", 500, 60, 2);
+      display._reviewText("12", 524 + i, 60, 2);
+      display._reviewText("COVER", 520, 24, 2);
+      display._reviewText("EXIT", 560, 32, 2);
+      display._reviewText("SOUTH", 200, 540, 2);
+      display._reviewText("WEST", 224, 556, 2);
+    }
+    console.log([...display._controlLabelReview.values()].filter(row => row.confirmed)
+      .map(row => [row.label, row.width, row.height].join(" ")).join());
+    """
+    assert subprocess.check_output(["node", "-e", check], text=True).strip() == "SCORE / 7 24 24,COVER / EXIT 40 8"
+
+
+def test_alignment_note_uses_actual_clear_space_on_the_requested_pose(tmp_path):
+    from PIL import Image
+    from scene_review import sprite_padding
+    atlas = Image.new("RGBA", (16, 8))
+    atlas.paste("white", (9, 2, 13, 7))
+    path = tmp_path / "pose.png"
+    atlas.save(path)
+    saved = path.read_bytes()
+    layout = [dict(cell_w=8, cell_h=8, file=path.name, names=["hero_idle", "hero_walk"])]
+    assert sprite_padding(tmp_path, layout, "Walking on air").endswith("hero_walk 1/2/3/1")
+    assert not sprite_padding(tmp_path, layout, "Score cut off")
+    assert saved == path.read_bytes()
+    path.unlink()
+    assert not sprite_padding(tmp_path, layout, "Hero feet")
+
+
+def test_scene_guide_uses_the_recorded_atlas_cell_and_screen_position():
+    from scene_review import needs_guide, stage_crop
+
+    sheet = dict(names=["bg_woods", "bg_port", "actor"], cell_w=600, cell_h=520, file="stage.png")
+    recorded = [0, 605, 5, 590, 500, 7, 22, 780, 440]
+    assert stage_crop([sheet], recorded) == ("stage.png", "bg_port", recorded[1:])
+    assert stage_crop([sheet], [1, *recorded[1:]]) is None
+    assert stage_crop([sheet], [0, 599, *recorded[2:]]) is None
+    assert stage_crop([sheet], [0, 1200, *recorded[2:]]) is None
+    assert needs_guide("Timed reactions in an illustrated world", [])
+    assert needs_guide("A point-and-click adventure", [])
+    assert needs_guide("Platform game", ["The feet float above the floor"])
+    assert not needs_guide("A racing game with a score overlay", [])
+
+
+def test_scene_guide_does_not_guess_a_background_without_replay_evidence(tmp_path):
+    from scene_review import scene_reference
+
+    layout = [dict(names=["bg_woods"], cell_w=640, cell_h=420, file="stage.png")]
+    assert asyncio.run(scene_reference(tmp_path, layout, [{"label": "Played"}])) is None
+
+
+def test_player_capture_only_uses_the_matching_scene(tmp_path, monkeypatch):
+    import scene_review
+    from unittest.mock import AsyncMock
+    image = tmp_path / "frame.png"
+    image.write_bytes(b"jump")
+    frames = [{"path": str(image), "backdrop": [1]}]
+    background = AsyncMock(return_value=(b"bridge", "Bridge"))
+    ruler = AsyncMock(return_value=b"grid")
+    monkeypatch.setattr(scene_review, "scene_reference", background)
+    monkeypatch.setattr(scene_review, "ruler_view", ruler)
+    assert asyncio.run(scene_review.capture_reference(tmp_path, [], frames, b"run"))[0] == b"grid"
+    ruler.assert_awaited_once_with(b"run")
+    background.assert_not_awaited()
+    assert asyncio.run(scene_review.capture_reference(tmp_path, [], frames, b"jump"))[0] == b"bridge"
+    background.assert_awaited_once_with(tmp_path, [], frames)
+
+
+def test_compact_canvas_boxes_preserve_edges_winding_and_continuation():
+    """Compare native fill spans and stroke edges with the explicit closed path."""
+    import subprocess
+
+    media = (machine_root() / "functional_model/media_canvas.js").read_text()
+    checks = """
+    const assert = require("assert");
+    function _ku_view(){ return [1,1,0,0]; }
+    let spans, edges;
+    _ku_span = (paint,y,x,end) => spans.push([y,x,end]);
+    _ku_paint = () => ({active:true});
+    _ku_outline = (c,a,b,p,w) => edges.push([a.x,a.y,b.x,b.y,w]);
+    function sample(explicit, rule, matrix) {
+        const ctx = {};
+        _ku_begin(ctx);
+        _ku_canvas(ctx).m = matrix;
+        for (const [x,y,w,h] of [[2,3,18,12],[11,10,-4,-5],[12,4,4,8],[10,8,2,0]]) {
+            if (explicit) {
+                _ku_move(ctx,x,y); _ku_line(ctx,x+w,y); _ku_line(ctx,x+w,y+h);
+                _ku_line(ctx,x,y+h); _ku_close(ctx);
+            } else _ku_pathRect(ctx,x,y,w,h);
+        }
+        const first = _ku_canvas(ctx).path;
+        if (!explicit && matrix[1]===0) assert.strictEqual(first.head,first.tail);
+        _ku_line(ctx,9,4); _ku_line(ctx,14,9); _ku_close(ctx);
+        spans=[]; edges=[];
+        _ku_fill(ctx,rule); _ku_stroke(ctx);
+        assert(spans.length && edges.length);
+        return [spans, edges];
+    }
+    for (const rule of ["nonzero","evenodd"]) {
+        for (const matrix of [[1,0,0,1,0,0],[-1,0,0,-1,26,19],[1,0.5,0,1,0,2]]) {
+            assert.deepStrictEqual(sample(false,rule,matrix),sample(true,rule,matrix));
+        }
+    }
+    """
+    subprocess.run(["node", "-e", media + checks], check=True)

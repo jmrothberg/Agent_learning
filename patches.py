@@ -981,8 +981,8 @@ def apply_patches(source: str, patches: list[Patch]) -> PatchResult:
       * Each non-prepend patch must match EXACTLY ONCE in the source. >1
         match returns an "ambiguous" failure so the model adds more
         surrounding context.
-      * Patches must not overlap in source. Overlapping pairs return a
-        "merge edits N and M" failure for both members.
+      * Nested edits producing identical text count once. Other overlapping
+        pairs return a "merge edits N and M" failure for both members.
       * Surviving patches are applied in REVERSE source-order so earlier
         offsets stay valid (pi-mono's edit-diff engine pattern).
 
@@ -1102,14 +1102,26 @@ def apply_patches(source: str, patches: list[Patch]) -> PatchResult:
         spans.append((i, start, end, replace_text, layer))
 
     # --- non-overlap validation across surviving spans ----------------
-    # Sort by start; any pair with prev.end > next.start is an overlap.
+    # A writer may repeat a change with more leading or trailing context.
+    # Collapse it only when both produce exactly the same text in that span.
     if len(spans) >= 2:
-        sorted_spans = sorted(spans, key=lambda s: s[1])
+        sorted_spans = sorted(spans, key=lambda s: (s[1], -s[2]))
         bad_indices: set[int] = set()
-        for a, b in zip(sorted_spans, sorted_spans[1:]):
+        spans = []
+        for b in sorted_spans:
+            if spans and spans[-1][2] > b[1]:
+                a = spans[-1]
+                if b[2] <= a[2] and source[a[1]:b[1]] + b[3] + source[b[2]:a[2]] == a[3]:
+                    continue
+            spans.append(b)
+        # The furthest-reaching edit can span several shorter ones.
+        a = spans[0]
+        for b in spans[1:]:
             if a[2] > b[1]:
                 bad_indices.add(a[0])
                 bad_indices.add(b[0])
+            if b[2] > a[2]:
+                a = b
         if bad_indices:
             for (orig_i, start, end, rep, layer) in list(spans):
                 if orig_i in bad_indices:

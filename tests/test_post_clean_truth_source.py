@@ -200,7 +200,11 @@ def test_post_clean_failed_branch_unchanged(tmp_path):
     # (Our new block uses the literal phrase "if you emit a <patch>".)
     assert "if you emit a <patch>" not in prompt
     # The failed branch still gets the file body via fix_instruction.
-    assert "FAILED_BRANCH_SENTINEL" in prompt
+    assert prompt.count("FAILED_BRANCH_SENTINEL") == 1
+    assert "something blew up" in prompt
+    assert "<opening_book>" not in prompt and "<components>" not in prompt
+    assert "REPLY FORMAT FOR THIS TURN" not in prompt
+    assert prompt.count("<<<<<<< SEARCH") == 1
 
 
 def test_partial_patch_advisory_only_when_probes_green_and_no_page_errors():

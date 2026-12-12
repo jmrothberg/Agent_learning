@@ -77,7 +77,9 @@ def batch_status(folder):
             else:
                 unavailable.append(name)
         elif last["kind"] == "done":
-            report = next((event["data"] for event in reversed(events) if event["kind"] == "test"), None) or {}
+            retained = (last.get("data") or {}).get("retained_iteration")
+            report = next((event["data"] for event in reversed(events) if event["kind"] == "test"
+                           and (not retained or event["data"].get("iteration") == retained)), None) or {}
             passed = not (last.get("data") or {}).get("held") and p800_package_ready(report)
             (ready if passed else held).append(name)
         elif name not in reviews:

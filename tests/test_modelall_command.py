@@ -91,20 +91,10 @@ def test_modelall_works_by_index_from_list():
     assert app._next_role3 == "architect"
 
 
-def test_modelall_help_text_lists_the_command():
-    """The full command reference lists the optional model slots."""
+def test_command_reference_has_one_model_selection():
     app = _bare_app()
-    # _cmd_help writes via self._log(...) which is itself a no-op stub
-    # path. We just need to ensure the help-line table includes the
-    # expected text; cheapest check is the source of _cmd_help itself
-    # which we already grep at build time — but a runtime check that
-    # nothing throws is also worth keeping.
-    rendered: list[str] = []
-    app._log = lambda *args, **kwargs: rendered.append(" ".join(str(a) for a in args))  # type: ignore[assignment]
-    app._status_manual_body = None
-    # _cmd_help also sets _status_manual_body and calls _update_status;
-    # both are safe with the stubs above.
+    lines = []
+    app._render_help_lines = lines.extend
     app._cmd_help("commands")
-    assert any("/modelall" in line for line in rendered), (
-        "the full command reference must mention /modelall"
-    )
+    assert any("/model N" in line for line in lines)
+    assert not any("/modelall" in line for line in lines)

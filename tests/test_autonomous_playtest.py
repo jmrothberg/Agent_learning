@@ -77,9 +77,7 @@ def test_feedback_off_propagates_to_active_agent():
     assert agent_stub._use_autonomous_feedback is False
 
 
-def test_critique_and_aliases_dispatch_to_no_vision_reviewer():
-    """/critique is the primary name; /playtest and /feedback are silent
-    aliases. All three must route to the no-vision reviewer toggle."""
+def test_legacy_playtest_commands_leave_automatic_checks_enabled():
     import asyncio
 
     for name in ("critique", "playtest", "feedback"):
@@ -87,7 +85,8 @@ def test_critique_and_aliases_dispatch_to_no_vision_reviewer():
         app._log = lambda *a, **k: None  # type: ignore[assignment]
         app._use_autonomous_feedback = True
         asyncio.run(app._handle_slash(f"/{name} off"))
-        assert app._use_autonomous_feedback is False, name
+        assert app._use_autonomous_feedback is True, name
+        assert "/mode auto" in app._log_info.call_args.args[0]
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ Layout (Claude-Code-style):
 The actual playable game opens in a real Chromium window beside the terminal
 (LiveBrowser, headless=False). You arrange the windows side by side.
 
-Type /help for the normal workflow and /help commands for the full reference.
+Use /help for the controls and /help commands for shortcuts.
 
 Model selection (when you press Enter on your game idea):
   1. backend.detect_backend() defaults to MLX on macOS (Apple GPU) unless
@@ -116,7 +116,6 @@ from agent import (
     GameAgent,
     default_num_ctx,
     parse_num_ctx_arg,
-    resolve_code_critic_mode,
 )
 from tools import (
     LiveBrowser,
@@ -126,7 +125,7 @@ from tools import (
 from assets import unique_game_folder_name
 
 # Shown in the Textual window header (top bar). Bump when verifying a fresh git pull.
-CHAT_APP_VERSION = "1.1"
+CHAT_APP_VERSION = "1.2"
 CHAT_APP_TITLE = f"Coding Agent v{CHAT_APP_VERSION}"
 
 # xterm SGR uses 2 for right press; some stacks report 3.
@@ -1031,9 +1030,6 @@ class CodingBoxApp(App):
         # Plain lines mirrored from the log pane for right-click copy.
         self._log_mirror_lines: list[str] = []
         self._status_plain: str = ""
-        # Optional manual status body (e.g. /help). When set, it is shown
-        # in the status panel until the next user input.
-        self._status_manual_body: str | None = None
         self._context_menu: ContextMenuOverlay | None = None
         self._context_menu_origin: str = ""
         # Input selection snapshot for Cut/Copy — OptionList focus clears
@@ -1274,7 +1270,7 @@ class CodingBoxApp(App):
         # higher Chromium score (cap 2/session). Opt in via /bestof on.
         self._stuck_bon_enabled: bool = False
         # Source review is opt-in. Chromium and the playtest still run.
-        self._code_critic_mode = resolve_code_critic_mode(default="off")
+        self._code_critic_mode = "off"
         # Phase 1.5 — autonomous self-feedback loop. After each clean
         # iter, runs a short scripted playtest, captures multi-window
         # screenshots, evaluates genre-free behavior recipes, and queues
@@ -1358,97 +1354,11 @@ class CodingBoxApp(App):
                 f"Will use [b]{preview.name.upper()}[/b] · "
                 f"[b]{_esc(preview.model)}[/b] [dim]({_esc(preview.source)})[/dim]"
             )
-            # MLX-on-Mac caveat — Apple Silicon's Metal wired-memory cap.
-            # Big models + long context routinely cross the default cap
-            # and OOM mid-generation. README has the sysctl + recovery
-            # steps. Fires only when MLX is actually selected.
-            import sys as _sys
-            if preview.name == "mlx" and _sys.platform == "darwin":
-                self._log_info(
-                    "[dim]MLX tip: model runs in-process. If prompt eval "
-                    "OOMs on a 27B+ model, raise the Metal cap via "
-                    "[b]sudo sysctl iogpu.wired_limit_mb=$N[/b] (README "
-                    "§MLX memory limit on Apple Silicon), or drop "
-                    "MLX_PREFILL_STEP_SIZE to 512.[/dim]"
-                )
         except RuntimeError as e:
             self._log_error(str(e))
-        if _KNOWN_BROKEN_TAGS:
-            self._log_info(
-                f"[dim]Skipping known-broken tags: {sorted(_KNOWN_BROKEN_TAGS)}. "
-                "Set OLLAMA_MODEL=<tag> to override.[/dim]"
-            )
-        self._log_info("Type your game idea in the input box below and press Enter.")
-        try:
-            import videos as _videos
-            _ve = _videos.resolve_video_engine()
-            _ok, _why = _videos.video_backend_status()
-            if _ve == "ltx":
-                self._log_info(
-                    f"[dim]Cutscenes: [b]LTX-2.5[/b] (Mac default) — {_esc(_why)}[/dim]"
-                )
-            elif _videos.find_ltx_model() and _videos.ltx_bin() is None:
-                self._log_info(
-                    "[dim]Cutscenes: [b]Wan[/b] — LTX-2.5 weights are on disk but "
-                    "the [b]ltx-2-mlx[/b] CLI is missing, so Wan is used. "
-                    "/help videos[/dim]"
-                )
-            else:
-                self._log_info(
-                    f"[dim]Cutscenes: [b]{_esc(_ve)}[/b] — {_esc(_why)}[/dim]"
-                )
-        except Exception:
-            pass
-        self._log_info(
-            "[dim]Keys: Ctrl+D ship · Ctrl+L show log file paths · Ctrl+S select "
-            "in log · Ctrl+Q quit · if the shell stops echoing after exit, run "
-            "`reset`.[/dim]"
-        )
-        self._log_info(
-            "[dim]Type [b]/help[/b] to get started or [b]/help commands[/b] for the full list.[/dim]"
-        )
-        self._log_info(
-            "[dim]Right-click the input for Cut/Copy/Paste; right-click the log "
-            "or status panel to copy text or enable drag-select (same as "
-            "Ctrl+S). Paste in input: Ctrl+V (or terminal Edit→Paste / Cmd+V on macOS).[/dim]"
-        )
-        # Short prompt-engineering tips for medium-skilled local models
-        # (qwen3.6:27b/35b). Long-form guidance lives in the README;
-        # these are the four lines that move the success rate the most.
-        self._log("")
-        self._log("[bold]── how to write a prompt that ships a playable game ──[/bold]")
-        self._log(
-            "  • [b]Be specific about controls + win/lose:[/b] "
-            "\"WASD to move, mouse to aim, space to shoot, lose at 0 HP, "
-            "restart with R\". Vague goals → vague games."
-        )
-        self._log(
-            "  • [b]Name what's on screen:[/b] enemies, projectiles, terrain. "
-            "The agent uses these to request sprite art automatically."
-        )
-        self._log(
-            "  • [b]Ask for art directly:[/b] words like [italic]"
-            "\"sprite art\", \"pixel-art\", \"cool graphics\"[/italic] "
-            "trigger the Z-Image-Turbo pipeline. Skip them for DOM-only "
-            "apps (todo, calculator)."
-        )
-        self._log(
-            "  • [b]Mark mixed graphics explicitly:[/b] "
-            "\"sprites for X, but procedural for Y because Y gets destroyed "
-            "brick-by-brick\" — the model honors this and keeps state-rich "
-            "entities procedural."
-        )
-        self._log(
-            "  • [b]For 3D, just say \"3D\" or \"first-person\":[/b] the agent "
-            "detects this and switches to three.js via CDN. Don't ask for a "
-            "raycaster from scratch unless you really mean it."
-        )
-        self._log(
-            "  • [b]Iterate via plain text:[/b] after [b]<done/>[/b] just "
-            "type changes ([italic]\"the gun is sideways, rotate 90°\"[/italic]) "
-            "— it auto-extends. Use [b]/new <goal>[/b] only for unrelated games."
-        )
-        self._log("")
+        self._log_info("[b]/chrome[/b] regular browser · [b]/800png[/b] P800 desktop and KU5P")
+        self._log_info("[b]/mode wait[/b] review each build · [b]/mode auto[/b] continue automatically")
+        self._log_info("Type an idea or choose [b]/games[/b] · [b]/help[/b] for controls")
         self.query_one(Input).focus()
 
     # ----------------------------- helpers --------------------------------
@@ -1731,20 +1641,7 @@ class CodingBoxApp(App):
              stored block instead of wiping it. New test replaces it;
              session reset clears it.
         """
-        if self._status_manual_body is not None:
-            # Always prepend live activity + mode so the user can still
-            # see what the agent is doing while /help is on screen. The
-            # pre-fix behavior replaced the entire panel with help text
-            # — a session in flight became invisible and the user
-            # couldn't tell whether to wait, ship, or quit.
-            live_prefix = self._render_activity_line() + self._render_mode_row()
-            body = live_prefix + "\n" + self._status_manual_body
-            if extra is not None:
-                self._last_test_block = extra
-            self._status_plain = self._MARKUP_RE.sub("", body)
-            self.query_one("#status-body", Static).update(body)
-            self._update_mode_bar()
-            return
+
         if extra is not None:
             self._last_test_block = extra
         body = self._render_activity_line()
@@ -2082,12 +1979,12 @@ class CodingBoxApp(App):
         if step_on:
             mode_badge = (
                 "[black on yellow] WAIT [/]  "
-                "[yellow]pause after each iter — Enter or feedback to continue[/yellow]"
+                "[yellow]play, then press Enter or type feedback[/yellow]"
             )
         else:
             mode_badge = (
                 "[black on green] AUTO [/]  "
-                "[green dim]continuous run — /wait on to pause per-iter[/green dim]"
+                "[green dim]automatic checks and repairs[/green dim]"
             )
         if self._ask_in_flight:
             mode_badge += (
@@ -2115,69 +2012,15 @@ class CodingBoxApp(App):
         if lora_dir:
             # MULTI-LORA: project/stamp so two LoRA projects are told apart.
             lora_hint = f"  [cyan]+ LoRA {_esc(backend_mod.lora_label(lora_dir.rstrip('/')))}[/cyan]"
-        review_hint = ""
-        if not self._p800_workflow() and self._run_profile == "local_plus_review" and self._profile_review_model:
-            apply_hint = "auto-apply" if self._profile_review_auto_apply else "manual-apply"
-            review_hint = (
-                f"\n[bold]Review model:[/bold] {_esc(self._profile_review_model)} "
-                f"[dim]({apply_hint})[/dim]"
-            )
-        runtime = self.agent if self.agent is not None else self
-        visual_on = getattr(runtime, "_use_vlm_critique", False)
-        visual_auto = getattr(runtime, "_vlm_critique_auto", self._vlm_critique_auto)
-        architect_on = getattr(runtime, "_use_architect_split", False)
-        if self._p800_workflow():
-            replay = ("WAIT · pause for player feedback" if self._effective_step_mode()
-                      else "AUTO · replay controls and repair a failed check")
-            roles_line = f"\n[bold]P800 playtest:[/bold] {replay}"
-        elif getattr(runtime, "_all_roles_enabled", self._all_roles_enabled):
-            role_detail = (
-                "uses staged slots where assigned"
-                if self._session_backend2 or self._session_backend3
-                else "uses one loaded LLM"
-            )
-            roles_line = f"\n[bold]Roles:[/bold] /allroles ON · {role_detail}"
-        else:
-            if visual_on:
-                visual_status = "vlm-critique ON"
-            elif visual_auto:
-                visual_status = (
-                    "Automatic · paused in WAIT" if self._effective_step_mode()
-                    else "Automatic · local vision"
-                )
-            else:
-                visual_status = "Off"
-            roles_line = f"\n[bold]Visual review:[/bold] {visual_status}"
-            if architect_on:
-                roles_line += "\n[bold]Planning:[/bold] separate model if assigned"
-        media_line = ""
-        if getattr(self, "_p800_mode", False):
-            media_line = "\n[bold]Next target:[/bold] /800png · 800×600 KU5P"
-        elif getattr(self, "_jmr_png_mode", False):
-            media_line = (
-                "\n[bold]Next target:[/bold] [yellow]/640png[/yellow] "
-                "[dim]— 640×480 JMR V1 + generated STEM-N.png sheets "
-                "( /media on to restore full pipeline )[/dim]"
-            )
-        elif self._simulator_mode:
-            media_line = (
-                "\n[bold]Next target:[/bold] [yellow]/640 simulator[/yellow] "
-                "[dim]— 640×480 JMR V1 native, no sidecar media ( /media on to restore )[/dim]"
-            )
+        current = "800png" if self._p800_workflow() else "Chrome"
+        staged = "800png" if getattr(self, "_p800_mode", False) else "Chrome"
+        media_line = f"\n[bold]Target:[/bold] {current}"
+        if staged != current:
+            media_line += f" · Next game {staged}"
         return (
             f"[bold]Mode:[/bold] {mode_badge}{vlm_hint}{lora_hint}"
-            f"{review_hint}{roles_line}{media_line}\n"
+            f"{media_line}\n"
         )
-
-    def _format_run_profile(self) -> str:
-        """Human-readable label for the active run profile."""
-        labels = {
-            "custom": "custom",
-            "local_manual": "local_manual",
-            "local_auto": "local_auto",
-            "local_plus_review": "local_plus_review",
-        }
-        return labels.get(self._run_profile, self._run_profile)
 
     def _p800_workflow(self) -> bool:
         agent = getattr(self, "agent", None)
@@ -2187,7 +2030,7 @@ class CodingBoxApp(App):
 
     def _effective_step_mode(self) -> bool:
         """UI truth for WAIT mode before and after a GameAgent exists."""
-        if self.agent is not None:
+        if self.agent is not None and not getattr(self, "_session_done", False):
             return bool(getattr(self.agent, "_step_mode", False))
         return self._wait_mode_requested
 
@@ -3493,19 +3336,9 @@ class CodingBoxApp(App):
         """
         text = (message.value or "").strip()
         message.input.value = ""
-        # Clear manual /help status content on the next non-help input.
-        if self._status_manual_body is not None:
-            lower = text.lower()
-            if not lower.startswith("/help") and lower not in {"/h", "/?"}:
-                self._status_manual_body = None
 
-        # Step-mode (Stop-Losing-To-OneShot todo #1): when the agent has
-        # paused between iters, empty Enter means "continue" and any
-        # non-empty text falls through to the normal feedback path
-        # (which also unblocks the agent-side wait via
-        # has_pending_user_input becoming True). Either way we exit
-        # step-state so the next event resets routing.
-        if self._awaiting_kind == "step":
+        # Help, status and other commands leave the current pause intact.
+        if self._awaiting_kind == "step" and not text.startswith("/"):
             self._awaiting_kind = "feedback"
             message.input.placeholder = "feedback · 'done' or Ctrl+D to ship · /help"
             self._update_mode_bar()
@@ -3629,13 +3462,14 @@ class CodingBoxApp(App):
         arg = parts[1].strip() if len(parts) > 1 else ""
         # Echo the command so the trace shows what was typed.
         self._log(f"[bold cyan]>[/bold cyan] /{cmd}{(' ' + arg) if arg else ''}")
-        if self._p800_workflow() and cmd in {
+        if cmd in {
             "model2", "model3", "modelall", "loadall", "architect", "arch", "critic", "codecritic",
             "code-critic", "review", "allroles", "all-roles", "solo", "vlm-critique", "vlmcritique",
             "vc", "judge", "watch", "vision", "critique", "playtest", "feedback", "play",
             "bestof", "best-of-n", "bon", "bestofn",
         }:
-            self._log_info("P800 uses one model with gameplay checks. Use /mode wait or /mode auto.")
+            target = "P800" if self._p800_workflow() else "Chrome"
+            self._log_info(f"{target} uses one model to plan, build and repair. Choose /mode wait or /mode auto.")
             return
         try:
             if cmd in ("help", "h", "?"):
@@ -3644,12 +3478,6 @@ class CodingBoxApp(App):
                 self._cmd_list_models()
             elif cmd in ("model", "load"):
                 self._cmd_set_model(arg)
-            elif cmd == "model2":
-                self._cmd_set_model2(arg)
-            elif cmd == "model3":
-                self._cmd_set_model3(arg)
-            elif cmd in ("modelall", "loadall"):
-                self._cmd_set_model_all(arg)
             elif cmd == "retry":
                 await self._cmd_retry(arg)
             elif cmd == "backend":
@@ -3697,6 +3525,8 @@ class CodingBoxApp(App):
                 await self._cmd_reset()
             elif cmd == "status":
                 self._cmd_status()
+            elif cmd == "auto" and not arg:
+                self._cmd_set_mode("auto")
             elif cmd == "wait":
                 self._cmd_toggle_wait(arg)
             elif cmd in ("showthinking", "show-thinking"):
@@ -3731,34 +3561,20 @@ class CodingBoxApp(App):
                 self._cmd_attach_ref_image(arg)
             elif cmd == "prefill":
                 self._cmd_toggle_prefill(arg)
-            elif cmd in ("architect", "arch"):
-                self._cmd_toggle_architect(arg)
             elif cmd in ("double-screenshot", "doublescreenshot", "ds"):
                 self._cmd_toggle_double_screenshot(arg)
-            elif cmd in ("vlm-critique", "vlmcritique", "vc", "judge", "watch", "vision"):
-                self._cmd_toggle_vlm_critique(arg)
-            elif cmd in ("bestof", "best-of-n", "bon", "bestofn"):
-                self._cmd_toggle_bestof(arg)
-            elif cmd in ("allroles", "all-roles", "solo"):
-                self._cmd_toggle_allroles(arg)
-            elif cmd in ("critic", "codecritic", "code-critic", "review"):
-                self._cmd_set_code_critic(arg)
             elif cmd in ("leanprompt", "lean-prompt", "lean"):
                 self._cmd_set_leanprompt(arg)
-            elif cmd in ("800png", "png800"):
-                self._cmd_set_media("800png")
+            elif cmd in ("chrome", "800png", "png800"):
+                self._cmd_set_media("on" if cmd == "chrome" else "800png")
+            elif cmd == "media" and arg.lower() in ("on", "full", "pipeline", "800png", "png800"):
+                self._cmd_set_media(arg)
             elif cmd in ("media", "640", "sim", "simulator", "640png", "640-png"):
-                self._cmd_set_media(
-                    arg if cmd == "media" else (
-                        "png" if cmd in ("640png", "640-png") else "off"
-                    )
-                )
+                self._log_info("Choose /chrome for regular HTML and JavaScript or /800png for KU5P.")
             elif cmd == "ltx":
                 self._cmd_set_video_engine("ltx")
             elif cmd == "wan":
                 self._cmd_set_video_engine("wan")
-            elif cmd in ("critique", "playtest", "feedback", "play"):
-                self._cmd_toggle_autonomous_feedback(arg)
             elif cmd in ("rawfeedback", "raw-feedback", "raw"):
                 self._cmd_toggle_raw_feedback(arg)
             else:
@@ -3769,233 +3585,25 @@ class CodingBoxApp(App):
     def _cmd_help(self, arg: str = "") -> None:
         import tui_help as _tui_help
 
-        topic = arg.strip().casefold()
-        if topic == "batch":
-            self._render_help_lines(_tui_help.batch_help_lines())
+        topic = _tui_help.normalize_help_topic(arg) if arg.strip() else "getting-started"
+        if topic is None:
+            self._render_help_lines(_tui_help.format_unknown_topic_message(arg))
             return
-        if self._p800_workflow() and topic in {"", "commands", "mode", "roles", "allroles", "p800", "wait", "batch"}:
-            self._render_help_lines([
-                "[bold cyan]P800[/bold cyan] · one model builds and repairs after Chrome playtests",
-                "[b]/games[/b] choose a brief · [b]/new[/b] start a game · [b]/model[/b] choose the model",
-                "[b]/mode wait[/b] open the build, play it, then Enter or type feedback",
-                "[b]/mode auto[/b] replay the controls and repair a failed check",
-                *_tui_help.batch_help_lines(),
-                "[b]/open[/b] play in Chrome · [b]/status[/b] show the current build and checks",
-            ])
-            return
-        if not topic:
-            self._render_help_lines(_tui_help.quick_start_lines())
-            return
-        if topic != "commands":
-            topic_id = _tui_help.normalize_help_topic(arg)
-            if topic_id is None:
-                for line in _tui_help.format_unknown_topic_message(arg):
-                    self._log_info(line)
-            else:
-                self._render_help_lines(_tui_help.help_topic_lines(topic_id) or [])
-            return
-
-        lines = [
-            "[bold cyan]── everyday ──[/bold cyan]",
-            "  Type a game idea, then Enter. Type changes with no slash. [b]done[/b] or Ctrl+D ships.",
-            "  [b]/wait[/b] is ON (pause each iter — you look). [b]/wait off[/b] to run unattended.",
-            "  [b]/look[/b]  glance at the screenshot once (= /check)   [b]/games[/b]  curated prompts",
-            "  [b]/assets[/b]  your PNGs    [b]/seed[/b]  continue an HTML    [b]/sim[/b]  640×480, no art pipeline",
-            "  [b]/800png[/b] or [b]/png800[/b]  800×600 KU5P native Chrome, resident Toolbox and board checks",
-            "  [b]/640png[/b]  640×480 + generated STEM-N.png sheets (jmr:spr:N)",
-            "  [b]HTML LoRA[/b]  /model Qwen3.8-27B, /server off, /lora latest, then /new <goal>",
-            "                                  [dim]/640png stays as you set it. bare /new does not change /model, /lora, or /640png[/dim]",
-            "  One loaded VLM (Qwen 27B class) is enough. Extra models: [b]/help roles[/b]",
-            "  Full command list below — old names still work. [b]/help topics[/b] for detail pages.",
-            "",
-            "[bold cyan]── what to type when ──[/bold cyan]",
-            "  [b]first run[/b]                  describe the game you want, press Enter",
-            "  [b]small change to shipped game[/b]  just type it — no slash needed",
-            "                                  e.g. [italic]ship is too slow, double the thrust[/italic]",
-            "  [b]ship as-is, stop[/b]              type [b]done[/b] / [b]looks good[/b] / [b]ship[/b] (or Ctrl+D)",
-            "                                  [dim]Ctrl+D wins: any queued feedback (incl. autonomous playtest) is dropped — re-send after ship if still wanted[/dim]",
-            "  [b]brand-new unrelated game[/b]      [b]/new <goal>[/b]",
-            "  [b]start from an existing .html[/b]  [b]/seed[/b] (picker) then type what to change",
-            "                                  [dim]existing sprites/sounds are reused — the planner won't regenerate them[/dim]",
-            "  [b]new game + your PNGs[/b]          [b]/assets <png-or-folder>[/b] then [b]/new <goal>[/b]",
-            "                                  [dim]copies into session _assets/; tell the goal to use those names — see /help assets[/dim]",
-            "  [b]paste in input[/b]                [b]Ctrl+V[/b] or terminal Edit→Paste ([b]Cmd+V[/b] on macOS)",
-            "",
-            "[bold cyan]── redraw ONE asset (no code change) ──[/bold cyan]",
-            "  [dim]Use the asset name + a media verb + a code-lock phrase.[/dim]",
-            "  [b]template[/b]  redraw the [italic]<name>[/italic] asset as [italic]<new visual>[/italic], no code changes",
-            "  [b]examples[/b]  redraw the [italic]player_ship[/italic] asset as a pink heart with sparkles, only the asset",
-            "                  remake the [italic]centipede_tail[/italic] sprite — rounder, two animated legs, no code changes",
-            "                  regenerate the [italic]mushroom[/italic] art — taller, deep red cap, just the asset",
-            "  [dim]Triggers MEDIA-CHANGE DIRECTIVE; agent emits <assets> with the same name —[/dim]",
-            "  [dim]PNG is replaced in place, drawSprite() is left alone, code-rewrite gate is closed.[/dim]",
-            "",
-            "[bold cyan]── remake ONE sound (no code change) ──[/bold cyan]",
-            "  [b]template[/b]  remake the [italic]<name>[/italic] sound as [italic]<new audio>[/italic], no code changes",
-            "  [b]examples[/b]  remake the [italic]laser[/italic] sound — deeper, punchier 8-bit, only the audio",
-            "                  regenerate the [italic]explosion[/italic] sfx as a wet thud, just the sound",
-            "                  redo the [italic]music[/italic] track — slower chiptune, no code changes",
-            "  [dim]Triggers <sounds> re-render with same name; new Audio() call already in the file picks it up.[/dim]",
-            "",
-            "[dim]After <done/> the input box reads [b]'feedback to extend, /new <goal>"
-            " for a fresh game'[/b] — that's the trigger for auto-extend.[/dim]",
-            "",
-            "[bold cyan]── images, animation, sound ──[/bold cyan]",
-            "  [dim]The agent decides per session; you nudge by what you write in the goal.[/dim]",
-            "  [b]sprites (txt2img)[/b]        model emits [b]<assets>[/b] in Phase A → FLUX2-klein (macOS, 4 steps)",
-            "                                  else Qwen-Image-2.1; Z-Image-Turbo (Linux). PNGs saved next to the .html.",
-            "                                  Encourage with [italic]sprite[/italic], [italic]pixel-art[/italic], [italic]icon[/italic],",
-            "                                  [italic]texture[/italic], [italic]cool art[/italic] in your goal.",
-            "  [b]pose frames (txt2img)[/b]    named action poses share one character prompt + fixed seed",
-            "                                  (img2img cannot change a pose — from_image is recolor/restyle only).",
-            "                                  Encourage with [italic]walk cycle[/italic], [italic]punch[/italic], [italic]animated[/italic] in your goal.",
-            "  [b]sound effects (txt2audio)[/b] model emits [b]<sounds>[/b] in Phase A → Stable Audio Open",
-            "                                  OGGs saved next to the .html. Encourage with [italic]sound[/italic],",
-            "                                  [italic]audio[/italic], [italic]sfx[/italic], [italic]music[/italic], [italic]chiptune[/italic] in your goal.",
-            "  [b]cutscenes[/b]               [b]/ltx[/b] Mac default (LTX-2.5 when installed) · [b]/wan[/b] Wan2.2",
-            "                                  [dim]/help videos · HF: PocketAiHub/LTX-2.5-MLX[/dim]",
-            "  [b]opt out[/b]                  launch with [b]SKIP_DIFFUSER_PRELOAD=1[/b] env var to skip",
-            "                                  the ~15-30 s diffuser preload on startup; sessions that",
-            "                                  don't request assets/sounds are unaffected either way.",
-            "  [b]smoke tests[/b]              [b]scripts/_smoke_doom.py[/b] (sprite), [b]_smoke_img2img.py[/b]",
-            "                                  (animation), [b]_smoke_audio.py[/b] (sound) — run after install.",
-            "",
-            # =====================================================================
-            # SLASH COMMANDS — grouped by purpose so the user can scan one section
-            # instead of hunting through a flat list. Aliases shown in [dim] after
-            # the canonical name; bare command (no args) usually shows current
-            # state or clears, where relevant.
-            # =====================================================================
-            "[bold cyan]── session lifecycle ──[/bold cyan]",
-            "  [b]/new[/b]                       reset to a clean slate — type your game idea next",
-            "  [b]/new <goal>[/b]                start a fresh game with the /model already picked (and /lora if staged)",
-            "                                  [dim]bare /new clears the game and waits. It does not change /model, /lora, or /640png[/dim]",
-            *_tui_help.batch_help_lines(),
-            "  [b]/publish[/b]                   publish both game libraries · /publish 800png or /publish regular",
-            "  [b]/games [N][/b]                 list curated prompts · /games N loads #N into the input box",
-            "                                  [dim]aliases /library /prompts · ship first if a session is running[/dim]",
-            "  [b]/goodgame[/b]                  copy the game folder (HTML + sprites/sounds) → goodgame/ [dim](not gitignored)[/dim]",
-            "  [b]/ship[/b]                      ship current build [dim](= Ctrl+D, or type 'done' / 'looks good')[/dim]",
-            "  [b]/revert [N][/b]               roll the game file back to the last clean iter [dim](or iter N specifically; aliases /rewind)[/dim]",
-            "                                  [dim]use this when the model breaks something — one keystroke beats typing 'undo that'[/dim]",
-            "  [b]/unqueue[/b]                   drop your last typed feedback only (accidental queue) [dim](/dequeue)[/dim]",
-            "                                  [dim]older queued lines stay; /unqueue all or /unqueue N for more[/dim]",
-            "  [b]/retry[/b]                     re-run after a bad model (keeps game file + trace)",
-            "  [b]/reset[/b]                     same as bare [b]/new[/b] — clear staging + wait for a goal",
-            "  [b]/open[/b]                      open the current game in your default browser",
-            "  [b]/edit[/b]                      open Asset Studio in your default browser",
-            "  [b]/clear[/b]                     clear the agent log pane (no effect on staged state)",
-            "  [b]/quit[/b]                      quit the TUI [dim](= Ctrl+Q)[/dim]",
-            "",
-            "[bold cyan]── models ──[/bold cyan]",
-            "  [b]/list[/b]                      unified Ollama + MLX (+ cloud if keys set) list with numbers [dim](alias /models)[/dim]",
-            "  [b]/load <N|name> [server][/b]    pick model #N from /list; sticky across /new [dim](alias /model)[/dim]",
-            "                                  [dim]add [b]server[/b] to run an MLX model on oMLX[/dim]",
-            "  [b]/model2 <N|name> [--role critic|architect][/b]   stage sidecar slot 2",
-            "                                  [dim]omit N to inherit staged model 1: /model2 --role critic or /model2 --critic[/dim]",
-            "  [b]/model3 <N|name> [--role critic|architect][/b]   stage sidecar slot 3",
-            "                                  [dim]omit N to inherit model 1: /model3 --role architect or /model3 --architect[/dim]",
-            "  [b]/modelall <N|name>[/b]         stage SAME model on all 3 slots (coder + critic + architect) [dim](alias /loadall)[/dim]",
-            "  [b]/backend <auto|ollama|mlx|vllm|openai|anthropic>[/b]  default backend when no specific model is staged",
-            "                                  [dim]cloud backends require OPENAI_API_KEY / ANTHROPIC_API_KEY in shell env[/dim]",
-            "  [b]/server [on|off][/b]           run MLX on oMLX (parallel) instead of inside this process [dim](alias /omlx)[/dim]",
-            "                                  [dim]The setting carries across games. /help server[/dim]",
-            "  [b]/launch <N|name|path> [server][/b]  stage an MLX model for next /new",
-            "                                  [dim]in-process unless /server on or you add [b]server[/b] · MLX stalls do not fall back to Ollama[/dim]",
-            "  [b]/lora [latest|N|off][/b]     HTML-game LoRA on the Qwen3.8-27B you picked with /model",
-            "                                  [dim]/lora lists them. /lora latest = newest dated checkpoint. Then /new <goal>[/dim]",
-            "                                  [dim]/server off or it is ignored. /640png and the other controls stay as they are[/dim]",
-            "  [b]/unload [N|name|all|mlx][/b]  free VRAM · bare = active session · all = every Ollama · mlx = drop in-process MLX",
-            "",
-            "[bold cyan]── run knobs (all sticky across /new) ──[/bold cyan]",
-            "  [b]/seed[/b] / [b]/seed <path>[/b]   stage baseline .html · bare = file picker · [b]/seed clear[/b]",
-            "  [b]/assets <png|folder>[/b]      stage your PNGs for next /new (real sprites, not VLM) · bare = clear",
-            "                                  [dim]alias /asset — see /help assets for /seed vs /ref vs /assets[/dim]",
-            "  [b]/iters <N>[/b]                 max iterations per session",
-            "  [b]/ctx [N|100k|131k|262k|full][/b]   Ollama context window · default 100k · bare = show current",
-            "                                  [dim]raises KV VRAM; Ollama reloads on next request — preload with[/dim]",
-            "                                  [dim]`ollama run --ctx-size N <model>` to avoid a stall[/dim]",
-            "  [b]/restarts <N>[/b]              independent full restarts when iter-1 score < 60 · default 2 · 1=off",
-            "  [b]/model-class <auto|small|mid|large>[/b]   prompt detail · auto uses the full prompt on two-Mac models",
-            "  [b]/leanprompt [on|off|auto][/b]  compact system prompt · default auto (lean for local backends)",
-            "  [b]/media [on|off][/b]            full pipeline vs simulator · default on · [b]/640[/b] / [b]/sim[/b] = off · [b]/640png[/b] = JMR + PNG sheets",
-            "                                  [dim]simulator: 640×480 native canvas, no sidecar sprites/sounds/videos[/dim]",
-            "                                  [dim]/640png: same JMR walls, packed STEM-N.png strips (≤16, blitSpr / 9-arg crop)[/dim]",
-            "  [b]/ltx[/b] / [b]/wan[/b]              pin video engine (sticky) · [dim]/help videos[/dim]",
-            "  [b]/help mode[/b]                reference for legacy /mode presets",
-            "",
-            "[bold cyan]── feature toggles ──[/bold cyan]",
-            "  [b]/wait [on|off][/b]             step-mode: pause after each iter; Enter or feedback to continue",
-            "                                  [dim]TUI default ON · automatic visual review runs only with /wait off[/dim]",
-            "  [b]/showthinking [on|off][/b]    print hidden CoT to the log · default OFF (Activity still counts thinking tok)",
-            "                                  [dim]display-only — does not slow the model; long CoT can flood the log pane[/dim]",
-            "  [b]/thinking [low|medium|high|max|off][/b]  CoT effort · default [b]medium[/b] · aliases [b]/low /medium /high /max[/b]",
-            "                                  [dim]Qwen3.8: low / medium / xhigh (there is no native high) · GLM-5.3: low / high / max (omit=max)[/dim]",
-            "  [b]/vlm-critique [auto|on|off][/b]  screenshot review · default AUTO during unattended runs",
-            "                                  [dim]ON also reviews in WAIT · /help roles[/dim]",
-            "  [b]/bestof [on|off][/b]          auto sample 2 fixes when stuck 2+ iters \u00b7 default off",
-            "                                  [dim]aliases: /bon /best-of-n · candidates saved under candidates/iter_NN/[/dim]",
-            "  [b]/critic [on|off|auto][/b]     optional source review · default OFF",
-            "  [b]/critique [on|off][/b]        plays the game + reads the report, tells the coder \u00b7 default ON",
-            "                                  [dim]aliases: /play /playtest /feedback · frozen loops / dead controls[/dim]",
-            "                                  [dim]harness tests still run when this is off[/dim]",
-            "  [b]/rawfeedback [on|off][/b]     YOUR typed feedback goes to the model verbatim · default ON",
-            "                                  [dim]flip OFF to opt-in to MEDIA-CHANGE / ORIENTATION / SCOPE wrappers on your feedback[/dim]",
-            "                                  [dim]machine bug feedback (test reports, console errors, probes) is UNAFFECTED[/dim]",
-            "  [b]/playbook [on|off][/b]        playbook bullet injection · default ON [dim](alias /memory)[/dim]",
-            "                                  [dim]A/B vs one-shot when iters feel worse than no agent[/dim]",
-            "  [b]/architect [on|off][/b]       use an assigned planner for the first turn [dim](alias /arch)[/dim]",
-            "                                  [dim]assign one with /model2 … --role architect[/dim]",
-            "  [b]/help allroles[/b]             reference for the legacy review bundle",
-            "  [b]/prefill [on|off][/b]         force assistant prefill tags · default ON [dim](XML syntax compliance)[/dim]",
-            "  [b]/double-screenshot [on|off][/b]  capture before and after input · default ON",
-            "  [b]/iter-detail [on|off][/b]    extra blocker details after each iter decision · default off",
-            "",
-            "[bold cyan]── inspection ──[/bold cyan]",
-            "  [b]/status[/b]                    model, phase, iteration, paths, what's staged",
-            "  [b]/log[/b]                       print all session artifact paths [dim](= Ctrl+L; aliases /paths /files)[/dim]",
-            "  [b]/audit[/b]                     per-playbook-bullet earnings (fires, pass-rate, avg-iter) from trace history",
-            "  [b]/check [<N|name>][/b]         visual review on latest screenshot · bare uses active session VLM",
-            "                                  [dim]aliases: /look /glance · WAIT ON: suggestion in input · WAIT OFF: auto-queues[/dim]",
-            "  [b]/ask <question>[/b]            talk to the model anytime — pre-game advice or current game Q&A",
-            "                                  [dim]e.g. /ask which 80s game benefits most from rich art?[/dim]",
-            "  [b]/ref[/b] / [b]/ref <path>[/b]    attach reference image to NEXT turn · bare = picker · [b]/ref clear[/b]",
-            "                                  [dim]not for copying sprites — use /assets or /seed · /help assets[/dim]",
-            "  [b]/help[/b]                     command list [dim](aliases /h /?)[/dim]",
-            "  [b]/help <topic>[/b]             detail pages — [b]/help topics[/b] for the full index",
-            "",
-            "[bold cyan]── visual playtest recipes (auto-applied) ──[/bold cyan]",
-            "  Hand-curated MECHANISM-keyed checklists the VLM critic uses. The matcher",
-            "  picks a recipe from your goal + the model's <plan> text + asset names so",
-            "  it works even when you don't name the game ([italic]'collect dots while avoiding[/italic]",
-            "  [italic]ghosts in corridors'[/italic] → canvas-grid-navigation). ~11 mechanism recipes",
-            "  cover the top-100 games — Pacman, Doom, fighters, Mario, chess, Tetris, etc.",
-            "  Three of them also carry [b]auto-probes[/b] — deterministic JS assertions that",
-            "  catch state-shape regressions even if the VLM misses them (two-actor",
-            "  facing flip, player-in-wall, player off-screen). Trace events:",
-            "  [b]visual_playtest_recipe_used[/b], [b]visual_playtest_auto_probes_injected[/b].",
-            "  Library file: [b]memory/visual_playtests.jsonl[/b] (hand-edited data file, tracked in git).",
-            "  Adding a new recipe = append one JSONL line — no Python code change, matches next session.",
-            "",
-            "[bold cyan]── sticky staging ──[/bold cyan]",
-            "  Run-knob commands (/seed, /load, /server, /iters, /ctx, /restarts, /model-class, /leanprompt, /media, /mode, /ltx, /wan)",
-            "  PERSIST across multiple /new calls. Set once, reuse forever. Clear individually",
-            "  with the bare command (e.g. [b]/seed[/b] alone), or wipe everything with [b]/reset[/b].",
-            "",
-            "[dim]Example: /seed games/asteroids.html  →  type "
-            "[italic]add multiplayer[/italic]  →  type [italic]add boss[/italic]  "
-            "▸ both use asteroids.html and its existing assets/sounds[/dim]",
-        ]
-        lines.extend(_tui_help.help_topics_index_lines())
+        lines = _tui_help.help_topic_lines(topic) or []
+        if topic == "getting-started":
+            lines = [self._workflow_heading(), *lines]
         self._render_help_lines(lines)
+
+    def _workflow_heading(self) -> str:
+        target = "800png" if self._p800_workflow() else "Chrome"
+        mode = "WAIT" if self._effective_step_mode() else "AUTO"
+        staged = "800png" if getattr(self, "_p800_mode", False) else "Chrome"
+        suffix = f" · Next game {staged}" if staged != target else ""
+        return f"[bold cyan]{target} · {mode}[/bold cyan]{suffix}"
 
     def _render_help_lines(self, lines: list[str]) -> None:
         for line in lines:
             self._log(line)
-        # Mirror /help in the right status panel so command guidance is
-        # visible there immediately.
-        self._status_manual_body = "\n".join(lines)
-        self._update_status()
 
     def _refresh_listing(self) -> list[tuple[str, str]]:
         """Build a unified (backend, model) list across both daemons.
@@ -4056,11 +3664,7 @@ class CodingBoxApp(App):
             "[magenta]VLM[/magenta] = can read screenshots (vision-language) · "
             "[dim]text[/dim] = text-only[/dim]"
         )
-        p800 = self._p800_workflow()
         staged_backend_1 = self._next_backend or "ollama"
-        staged_backend_2 = self._next_backend2 or "ollama"
-        staged_backend_3 = self._next_backend3 or "ollama"
-        
         for i, (b, name) in enumerate(listing, 1):
             if b == "ollama":
                 tag = "O"
@@ -4089,49 +3693,9 @@ class CodingBoxApp(App):
                 and self._session_backend_info.name == b
                 and name == self._session_model
             )
-            is_active_2 = (
-                self._session_backend_info2 is not None
-                and self._session_backend_info2.name == b
-                and name == self._session_model2
-            )
-            is_active_3 = (
-                self._session_backend_info3 is not None
-                and self._session_backend_info3.name == b
-                and name == self._session_model3
-            )
-
             is_staged_1 = name == self._next_model and staged_backend_1 == b
-            is_staged_2 = name == self._next_model2 and staged_backend_2 == b
-            is_staged_3 = name == self._next_model3 and staged_backend_3 == b
-
-            active_roles = []
-            if is_active_1:
-                active_roles.append("coder")
-            if is_active_2 and not p800:
-                active_roles.append(f"model2: {self._session_role2 or 'critic'}")
-            if is_active_3 and not p800:
-                active_roles.append(f"model3: {self._session_role3 or 'architect'}")
-
-            staged_roles = []
-            if is_staged_1:
-                staged_roles.append("coder")
-            if is_staged_2 and not p800:
-                staged_roles.append(f"model2: {self._next_role2 or 'critic'}")
-            if is_staged_3 and not p800:
-                staged_roles.append(f"model3: {self._next_role3 or 'architect'}")
-
-            mark_active = ""
-            if active_roles:
-                roles_str = ", ".join(active_roles)
-                mark_active = f"  [yellow]← active ({roles_str})[/yellow]"
-
-            mark_staged = ""
-            if staged_roles:
-                roles_str = ", ".join(staged_roles)
-                mark_staged = f"  [magenta]← staged ({roles_str})[/magenta]"
-            if p800:
-                mark_active = "  [yellow]← active[/yellow]" if is_active_1 else ""
-                mark_staged = "  [magenta]← staged[/magenta]" if is_staged_1 else ""
+            mark_active = "  [yellow]← active[/yellow]" if is_active_1 else ""
+            mark_staged = "  [magenta]← staged[/magenta]" if is_staged_1 else ""
 
             # Show MLX entries by short basename when they're disk paths
             if b == "mlx" and "/" in name:
@@ -4202,7 +3766,7 @@ class CodingBoxApp(App):
                 )
             self._log_info("[dim](MLX untouched — /unload mlx for that.)[/dim]")
             self._log_info(
-                "[dim]← active in /list = this session's model picks (coder/model2/model3); "
+                "[dim]← active in /list = this session's model; "
                 "that does not change after unload. Use * to see VRAM residency; "
                 "run /list again.[/dim]"
             )
@@ -6684,107 +6248,20 @@ class CodingBoxApp(App):
         await self._fresh_start()
 
     def _cmd_status(self) -> None:
-        if self._p800_workflow():
-            mode = "WAIT" if self._effective_step_mode() else "AUTO"
-            model = self._session_model or self._next_model or "—"
-            self._log_info(f"[b]P800 · {mode}[/b] · {_esc(model)} · {_esc(self._phase_label)}")
-            review = (getattr(self.agent, "_last_test_report", None) or {}).get("p800_review", {})
-            if review:
-                board = review.get("board", "not checked").replace("_", " ")
-                self._log_info(f"KU5P {board} · Chrome controls {review.get('inputs_passed', 0)}/{review.get('inputs_replayed', 0)}")
-            return
-        # Step-mode shows up here so users can confirm whether the
-        # agent will pause between iters or run continuously.
-        step_label = "ON" if self._effective_step_mode() else "off"
-        # Prefer the live agent's feature flags when a session is
-        # running — the agent can AUTO-staff vlm-critique on local-VLM
-        # detection (agent.py:5355) and architect-split on complex
-        # first-builds without touching the App's flags. Without this
-        # `/status` shows the stale chat-level value while the right-
-        # side status panel (which already reads from the agent)
-        # correctly shows "vlm-critique ON".
-        if self.agent is not None:
-            eff_vlm_critique = bool(getattr(self.agent, "_use_vlm_critique", self._use_vlm_critique))
-            eff_vlm_auto = bool(getattr(self.agent, "_vlm_critique_auto", self._vlm_critique_auto))
-        else:
-            eff_vlm_critique = self._use_vlm_critique
-            eff_vlm_auto = self._vlm_critique_auto
-        if getattr(self, "_mlx_force_inprocess", False):
-            _omlx_status = "off"
-        else:
-            _omlx_status = "ON"
-        lines = [
-            "[bold cyan]── status ──[/bold cyan]",
-            f"  backend (active):     {_esc(self._session_backend_info.name if self._session_backend_info else '—')}",
-            f"  backend (next /new):  {_esc(self._next_backend or '(auto)')}",
-            f"  MLX via oMLX:         {_omlx_status}  [dim](/server on|off · /model N local)[/dim]",
-            f"  model (active):       {_esc(self._session_model or '—')}",
-            f"  model (next /new):    {_esc(self._next_model or '(auto-detect)')}",
-            f"  LoRA (next /new):     {_esc(self._lora_status_label())}",
-        ]
-        
-        if self._session_backend_info2 or self._next_model2:
-            lines.append(f"  model2 (active):      {_esc(self._session_model2 or '—')} [dim]({self._session_role2 or 'critic'})[/dim]")
-            lines.append(f"  model2 (next /new):   {_esc(self._next_model2 or '—')} [dim]({self._next_role2 or 'critic'})[/dim]")
-            
-        if self._session_backend_info3 or self._next_model3:
-            lines.append(f"  model3 (active):      {_esc(self._session_model3 or '—')} [dim]({self._session_role3 or 'architect'})[/dim]")
-            lines.append(f"  model3 (next /new):   {_esc(self._next_model3 or '—')} [dim]({self._next_role3 or 'architect'})[/dim]")
-
-        planner_label = "same model as coding"
-        prompt_detail = self._model_class or "auto"
-        if self.agent is not None:
-            active_detail = getattr(self.agent, "_model_class", None)
-            if active_detail:
-                prompt_detail = f"{active_detail} (active), {prompt_detail} (next game)"
-        planning_enabled = getattr(self.agent, "_use_architect_split", self._use_architect_split)
-        for model, backend, role in (
-            (self._session_model2, self._session_backend2, self._session_role2),
-            (self._session_model3, self._session_backend3, self._session_role3),
-        ):
-            if planning_enabled and backend is not None and backend is not self._session_backend and role == "architect":
-                planner_label = f"{_esc(model or 'secondary model')} (separate planner)"
-                break
-        lines.extend([
-            f"  goal:                 {_esc(self._goal or '—')}",
-            f"  phase:                {_esc(self._phase_label)}",
-            f"  iteration:            {_esc(self._iteration_label)}",
-            f"  max iters:            {self._max_iters}",
-            f"  Ollama ctx (next):    {self._num_ctx:,}",
-            f"  restart-N:            {self._restart_n if self._restart_n > 1 else '1 (off)'}",
-            f"  prompt detail:        {prompt_detail}",
-            f"  target (next game):   {self._media_pipeline_status_label()}",
-            f"  video engine:         {self._video_engine_label()}",
-            f"  step-mode (/wait):    {step_label}",
-            f"  show thinking:        {'ON' if self._show_thinking else 'off'}  [dim](/showthinking — print hidden CoT; default off)[/dim]",
-            f"  thinking effort:      {self._thinking_status_label()}",
-            f"  prefill:              {'ON' if self._use_prefill else 'off'}",
-            f"  planning:             {planner_label}",
-            f"  double-screenshot:    {'ON' if self._use_double_screenshot else 'off'}",
-            f"  visual review:         {'AUTO (unattended)' if eff_vlm_auto else 'ON' if eff_vlm_critique else 'off'}  [dim](/vlm-critique auto|on|off)[/dim]",
-            f"  stuck best-of-2:      {'ON' if self._stuck_bon_enabled else 'off'}  [dim](/bestof on — auto sample 2 fixes when stuck; candidates/iter_NN/)[/dim]",
-            f"  /allroles bundle:     {'ON' if self._all_roles_enabled else 'off'}",
-            f"  code critic:          {_esc(self._code_critic_label())}  [dim](/critic on|off|auto — reads the source each iter)[/dim]",
-            f"  critique (no vision): {'ON' if self._use_autonomous_feedback else 'OFF'}  [dim](reviews without looking; sends problems to the agent; /critique off to disable)[/dim]",
-            f"  raw user feedback:    {'ON · directives suppressed (default)' if not self._use_feedback_directives else 'off · classifier wrapping ACTIVE'}  [dim](/rawfeedback on|off — bypass MEDIA-CHANGE / ORIENTATION / SCOPE wrappers; machine bug feedback always on)[/dim]",
-            f"  iter detail:          {self._iter_decision_verbose}",
-            f"  run profile:          {self._format_run_profile()}",
-            f"  review hook:          {self._profile_review_model or '—'}",
-            f"  review auto-apply:    {self._profile_review_auto_apply}",
-            f"  seed in use:          {_esc(str(self._session_seed) if self._session_seed else '—')}",
-            f"  staged seed:          {_esc(str(self._next_seed) if self._next_seed else '—')}",
-            f"  staged /ref image:    {_esc(self._staged_ref_image_name or '—')}",
-            (
-                f"  staged /assets:       {len(self._staged_asset_paths)} file(s)"
-                if self._staged_asset_paths
-                else "  staged /assets:       —"
-            ),
-            f"  session done:         {self._session_done}",
-            f"  game file:            {self._out_path or '—'}",
-            f"  log file:             {self._log_file_path or '—'}",
-        ])
-        for line in lines:
-            self._log(line)
+        model = self._session_model or self._next_model or "default model"
+        self._log_info(f"{self._workflow_heading()} · {_esc(model)} · {_esc(self._phase_label)}")
+        if self._next_model and self._session_model and self._next_model != self._session_model:
+            self._log_info(f"Next model · {_esc(self._next_model)}")
+        result = getattr(self.agent, "_last_test_report", None) or {}
+        if review := result.get("p800_review"):
+            board = review.get("board", "not checked").replace("_", " ")
+            chrome = "opened" if review.get("browser_ready") else "unverified"
+            if review.get("runtime_stopped") or review.get("failure") == "gameplay":
+                chrome = "stopped"
+            self._log_info(f"KU5P {board} · Chrome {chrome} · "
+                           f"{review.get('inputs_passed', 0)}/{review.get('inputs_replayed', 0)} checks confirmed")
+        elif result:
+            self._log_info("Browser checks passed." if result.get("ok") else "Browser checks need attention.")
 
     def _cmd_iter_detail(self, arg: str) -> None:
         """/iter-detail [on|off] — toggle optional expanded iter blocker info."""
@@ -6803,105 +6280,12 @@ class CodingBoxApp(App):
         self._update_status()
 
     def _cmd_set_mode(self, arg: str) -> None:
-        """/mode — apply a run profile.
-
-        Profiles:
-          - local_manual: local-first + wait mode ON
-          - local_auto: local-first + wait mode OFF
-          - local_plus_review with <model> [--auto-apply]:
-                local-first + wait mode OFF + reviewer hook model
-                (auto-apply only runs when NOT in wait mode)
-          - custom: clear profile and keep manual command control
-        """
-        raw = (arg or "").strip()
-        if self._p800_workflow():
-            choice = raw.casefold()
-            if choice in {"wait", "local_manual", "auto", "local_auto"}:
-                self._cmd_toggle_wait("on" if choice in {"wait", "local_manual"} else "off")
-            else:
-                self._log_info("P800 uses /mode wait for feedback or /mode auto for automatic repair.")
-            return
-        if not raw:
-            self._log_info(
-                f"[b]/wait {'on' if self._effective_step_mode() else 'off'}[/b] is active. "
-                "Use /wait to choose when you review a build. /help mode lists legacy presets."
-            )
-            return
-        parts = raw.split()
-        profile = parts[0].lower()
-        rest = parts[1:]
-        if profile == "custom":
-            self._run_profile = "custom"
-            self._profile_review_model = None
-            self._profile_review_auto_apply = False
-            self._log_info("run profile → [b]custom[/b] (manual /wait, /backend, /check workflow)")
-            self._update_status()
-            self._update_mode_bar()
-            return
-        if profile not in {"local_manual", "local_auto", "local_plus_review"}:
-            self._log_error(
-                "unknown /mode profile. Use local_manual, local_auto, local_plus_review, or custom."
-            )
-            return
-
-        # Local-first contract: clear staged cloud backend so next /new
-        # resolves through the local auto policy.
-        if self._next_backend in {"openai", "anthropic"}:
-            self._next_backend = None
-            self._next_model = None
-            self._log_info(
-                "[yellow]cleared staged cloud backend/model[/yellow] to honor local-first mode"
-            )
-
-        if profile == "local_plus_review":
-            auto_apply = False
-            cleaned: list[str] = []
-            for tok in rest:
-                if tok == "--auto-apply":
-                    auto_apply = True
-                else:
-                    cleaned.append(tok)
-            if cleaned and cleaned[0].lower() == "with":
-                cleaned = cleaned[1:]
-            review_model = " ".join(cleaned).strip()
-            if not review_model:
-                self._log_error(
-                    "/mode local_plus_review needs a model. Example: "
-                    "/mode local_plus_review with gpt-5 --auto-apply"
-                )
-                return
-            self._profile_review_model = review_model
-            self._profile_review_auto_apply = auto_apply
+        """Both targets share the same pause policy, including active games."""
+        choice = arg.strip().casefold()
+        if choice in {"wait", "local_manual", "auto", "local_auto"}:
+            self._cmd_toggle_wait("on" if choice in {"wait", "local_manual"} else "off")
         else:
-            self._profile_review_model = None
-            self._profile_review_auto_apply = False
-
-        self._run_profile = profile
-        self._wait_mode_requested = profile == "local_manual"
-        if self.agent is not None:
-            self.agent.set_step_mode(self._wait_mode_requested)
-            self.agent.set_auto_step_on_failure(self._wait_mode_requested)
-        mode_bits = [f"profile → [b]{profile}[/b]"]
-        if profile == "local_plus_review":
-            mode_bits.append(f"review model: [b]{_esc(self._profile_review_model or '')}[/b]")
-            mode_bits.append(
-                "auto-apply ON (AUTO mode only)" if self._profile_review_auto_apply
-                else "auto-apply OFF (manual apply)"
-            )
-            try:
-                from vision_judge import _cloud_vendor
-                vendor = _cloud_vendor(self._profile_review_model or "")
-            except Exception:
-                vendor = ""
-            if vendor:
-                mode_bits.append("[yellow]explicit cloud review can incur cost[/yellow]")
-        elif profile == "local_manual":
-            mode_bits.append("wait mode ON")
-        elif profile == "local_auto":
-            mode_bits.append("wait mode OFF")
-        self._log_info(" · ".join(mode_bits))
-        self._update_status()
-        self._update_mode_bar()
+            self._log_info(f"{self._workflow_heading()} · /mode wait for your feedback · /mode auto to continue")
 
     def _cmd_toggle_wait(self, arg: str) -> None:
         """Show or set whether the loop pauses after each pass."""
@@ -6911,8 +6295,7 @@ class CodingBoxApp(App):
         elif arg_lc in ("off", "false", "0"):
             new_state = False
         elif not arg_lc:
-            current = "on" if self._effective_step_mode() else "off"
-            self._log_info(f"[b]/wait {current}[/b] is active. Set it with /wait on or /wait off.")
+            self._log_info(f"{self._workflow_heading()} · Choose /mode wait or /mode auto.")
             return
         else:
             self._log_error("usage: /wait on|off")
@@ -6922,17 +6305,15 @@ class CodingBoxApp(App):
         elif self._run_profile == "local_auto" and new_state:
             self._run_profile = "custom"
         self._wait_mode_requested = new_state
+        if not new_state and getattr(self, "_awaiting_kind", None) == "step":
+            self._awaiting_kind = "feedback"
+            if self.is_running:
+                self.query_one("#user-input", Input).placeholder = "Type feedback or done to finish"
         if self.agent is not None:
             self.agent.set_step_mode(new_state)
             self.agent.set_auto_step_on_failure(new_state)
-        if new_state:
-            self._log_info(
-                "[yellow]step-mode ON[/yellow] — agent will pause after each "
-                "iter. Press Enter to continue, or type feedback to inject "
-                "before the next turn."
-            )
-        else:
-            self._log_info("step-mode off — agent will run iterations continuously.")
+        self._log_info("[yellow]WAIT[/yellow] · Play each build, then press Enter or type feedback."
+                       if new_state else "[green]AUTO[/green] · Checks and repairs continue automatically.")
         self._update_status()
         # Surface the new mode in the bottom bar immediately, not only
         # at the next iter-pause event.
@@ -7404,11 +6785,11 @@ class CodingBoxApp(App):
         if a in ("800png", "png800"):
             self._simulator_mode = False
             self._jmr_png_mode = False
-            label = "P800 native Chrome + KU5P resident Toolbox, compiler and model"
+            label = "800png · P800 desktop in Chrome and KU5P software model"
         elif a in ("on", "full", "pipeline"):
             self._simulator_mode = False
             self._jmr_png_mode = False
-            label = "on (full media pipeline)"
+            label = "Chrome · regular HTML and JavaScript"
         elif a in ("off", "sim", "simulator", "640"):
             self._simulator_mode = True
             self._jmr_png_mode = False
@@ -7426,7 +6807,7 @@ class CodingBoxApp(App):
             )
             return
         self._p800_mode = a in ("800png", "png800")
-        self._log_info(f"Next game target: {label}. Start with /new.")
+        self._log_info(f"Next game · {label}. Choose /games or start with /new.")
         self._update_status()
 
     def _media_pipeline_status_label(self) -> str:
@@ -7636,175 +7017,29 @@ class CodingBoxApp(App):
                 self._session_done = True
                 return
 
-        # Resolve staged model2 and model3
-        self._session_backend2 = None
-        self._session_backend_info2 = None
-        self._session_model2 = None
-        self._session_role2 = self._next_role2
-        if not self._p800_mode and self._next_backend2 and self._next_model2:
-            endpoint2 = None
-            if self._next_backend2 == "ollama":
-                endpoint2 = backend_mod.ollama_endpoint_url(2)
-            elif self._next_backend2 == "vllm":
-                endpoint2 = backend_mod.vllm_endpoint_url(2)
-            can_reuse_slot2 = (
-                self._next_backend2 == info.name
-                and self._next_model2 == info.model
-                and (
-                    self._next_backend2 not in ("ollama", "vllm")
-                    or (endpoint2 or "").rstrip("/") == (info.endpoint or "").rstrip("/")
-                )
-            )
-            if can_reuse_slot2:
-                self._session_backend2 = self._session_backend
-                self._session_backend_info2 = info
-                self._session_model2 = info.model
-            else:
-                if self._next_backend2 == "mlx":
-                    try:
-                        endpoint = self._mlx_endpoint_for_chosen(self._next_model2)
-                    except RuntimeError:
-                        endpoint = None
-                elif self._next_backend2 == "vllm":
-                    endpoint = backend_mod.vllm_endpoint_url(2)
-                elif self._next_backend2 == "openai":
-                    endpoint = backend_mod.openai_endpoint_url()
-                elif self._next_backend2 == "anthropic":
-                    endpoint = backend_mod.anthropic_endpoint_url()
-                else:
-                    endpoint = backend_mod.ollama_endpoint_url(2)
-                if endpoint is None:
-                    self._log_error("could not initialize backend2: oMLX unavailable")
-                else:
-                    info2 = backend_mod.BackendInfo(
-                        name=self._next_backend2, model=self._next_model2,
-                        source=f"/model2 staged: {self._next_backend2} (sticky)",
-                        endpoint=endpoint,
-                    )
-                    try:
-                        self._session_backend2 = backend_mod.make_backend(info2)
-                        self._session_backend_info2 = info2
-                        self._session_model2 = info2.model
-                    except Exception as e:
-                        self._log_error(f"could not initialize backend2: {e}")
-
-        self._session_backend3 = None
-        self._session_backend_info3 = None
-        self._session_model3 = None
-        self._session_role3 = self._next_role3
-        if not self._p800_mode and self._next_backend3 and self._next_model3:
-            endpoint3 = None
-            if self._next_backend3 == "ollama":
-                endpoint3 = backend_mod.ollama_endpoint_url(3)
-            elif self._next_backend3 == "vllm":
-                endpoint3 = backend_mod.vllm_endpoint_url(3)
-            can_reuse_primary_for_slot3 = (
-                self._next_backend3 == info.name
-                and self._next_model3 == info.model
-                and (
-                    self._next_backend3 not in ("ollama", "vllm")
-                    or (endpoint3 or "").rstrip("/") == (info.endpoint or "").rstrip("/")
-                )
-            )
-            can_reuse_slot2_for_slot3 = (
-                self._session_backend_info2
-                and self._next_backend3 == self._session_backend_info2.name
-                and self._next_model3 == self._session_backend_info2.model
-                and (
-                    self._next_backend3 not in ("ollama", "vllm")
-                    or (endpoint3 or "").rstrip("/") == (
-                        self._session_backend_info2.endpoint or ""
-                    ).rstrip("/")
-                )
-            )
-            if can_reuse_primary_for_slot3:
-                self._session_backend3 = self._session_backend
-                self._session_backend_info3 = info
-                self._session_model3 = info.model
-            elif can_reuse_slot2_for_slot3:
-                self._session_backend3 = self._session_backend2
-                self._session_backend_info3 = self._session_backend_info2
-                self._session_model3 = self._session_backend_info2.model
-            else:
-                if self._next_backend3 == "mlx":
-                    try:
-                        endpoint = self._mlx_endpoint_for_chosen(self._next_model3)
-                    except RuntimeError:
-                        endpoint = None
-                elif self._next_backend3 == "vllm":
-                    endpoint = backend_mod.vllm_endpoint_url(3)
-                elif self._next_backend3 == "openai":
-                    endpoint = backend_mod.openai_endpoint_url()
-                elif self._next_backend3 == "anthropic":
-                    endpoint = backend_mod.anthropic_endpoint_url()
-                else:
-                    endpoint = backend_mod.ollama_endpoint_url(3)
-                if endpoint is None:
-                    self._log_error("could not initialize backend3: oMLX unavailable")
-                else:
-                    info3 = backend_mod.BackendInfo(
-                        name=self._next_backend3, model=self._next_model3,
-                        source=f"/model3 staged: {self._next_backend3} (sticky)",
-                        endpoint=endpoint,
-                    )
-                    try:
-                        self._session_backend3 = backend_mod.make_backend(info3)
-                        self._session_backend_info3 = info3
-                        self._session_model3 = info3.model
-                    except Exception as e:
-                        self._log_error(f"could not initialize backend3: {e}")
+        # A chat session has a single model, regardless of the target.
+        self._session_backend2 = self._session_backend3 = None
+        self._session_backend_info2 = self._session_backend_info3 = None
+        self._session_model2 = self._session_model3 = None
+        self._session_role2 = self._session_role3 = None
 
         self.title = f"{CHAT_APP_TITLE} — {info.name.upper()} · {model_name}"
         self._log_info(
             f"Using [b]{info.name.upper()}[/b] · [b]{_esc(model_name)}[/b] "
             f"[dim]({_esc(info.source)})[/dim]"
         )
-        if self._session_backend2:
-            self._log_info(
-                f"Using Model 2 [b]{self._session_backend_info2.name.upper()}[/b] · [b]{_esc(self._session_model2)}[/b] "
-                f"as [cyan]{self._session_role2}[/cyan]"
-            )
-        if self._session_backend3:
-            self._log_info(
-                f"Using Model 3 [b]{self._session_backend_info3.name.upper()}[/b] · [b]{_esc(self._session_model3)}[/b] "
-                f"as [cyan]{self._session_role3}[/cyan]"
-            )
-
-        for bi in (
-            self._session_backend_info,
-            self._session_backend_info2,
-            self._session_backend_info3,
-        ):
-            if (
-                bi is not None
-                and bi.name == "ollama"
-                and not bi.context_length
-            ):
-                cl = backend_mod.ollama_context_length(bi.endpoint, bi.model)
-                if cl:
-                    bi.context_length = cl
-
-        # Large workstation: auto-unload tensor-split Ollama VRAM on /new so
-        # the user does not need manual /unload or Ollama service env edits.
-        # Probe each distinct Ollama endpoint (3-slot runs use HOST/HOST2/HOST3).
-        seen_endpoints: set[str] = set()
-        for bi in (
-            self._session_backend_info,
-            self._session_backend_info2,
-            self._session_backend_info3,
-        ):
-            if bi is None or bi.name != "ollama":
-                continue
-            ep = (bi.endpoint or "").rstrip("/")
-            if not ep or ep in seen_endpoints:
-                continue
-            seen_endpoints.add(ep)
-            try:
-                fixed, fix_msg = backend_mod.auto_fix_ollama_tensor_split(ep)
-                if fixed and fix_msg:
-                    self._log_info(f"[dim]{_esc(fix_msg)}[/dim]")
-            except Exception:
-                pass
+        if info.name == "ollama":
+            if not info.context_length:
+                length = backend_mod.ollama_context_length(info.endpoint, info.model)
+                if length:
+                    info.context_length = length
+            if info.endpoint:
+                try:
+                    fixed, message = backend_mod.auto_fix_ollama_tensor_split(info.endpoint.rstrip("/"))
+                    if fixed and message:
+                        self._log_info(f"[dim]{_esc(message)}[/dim]")
+                except Exception:
+                    pass
 
         self._update_status()
 
@@ -7932,14 +7167,10 @@ class CodingBoxApp(App):
             # when bullets actually retrieved.
             playbook_writeback=True,
             use_prefill=self._use_prefill,
-            use_vlm_critique=not p800_session and (self._all_roles_enabled or self._use_vlm_critique),
-            code_critic_mode="off" if p800_session else ("on" if self._all_roles_enabled else self._code_critic_mode),
+            use_vlm_critique=False,
+            code_critic_mode="off",
             use_double_screenshot=self._use_double_screenshot,
-            use_architect_split=not p800_session and self._use_architect_split,
-            backend2=self._session_backend2,
-            model2_role=self._session_role2,
-            backend3=self._session_backend3,
-            model3_role=self._session_role3,
+            use_architect_split=False,
         )
         # Real session owns the coder slot — drop pre-game ask-only agent.
         self._ask_only_agent = None
@@ -7952,16 +7183,9 @@ class CodingBoxApp(App):
         if not p800_session:
             self.agent._use_autonomous_feedback = self._use_autonomous_feedback
             self.agent._use_feedback_directives = self._use_feedback_directives
-            self.agent._all_roles_enabled = self._all_roles_enabled
-            self.agent._vlm_critique_auto = self._vlm_critique_auto
+            self.agent._all_roles_enabled = False
+            self.agent._vlm_critique_auto = True
             self.agent.set_stuck_bon_enabled(self._stuck_bon_enabled)
-        # Code critic sidecar: one line so the user knows whether a
-        # reviewer is on this session and why (see /critic).
-        if not self.agent._p800_mode:
-            try:
-                self._log_info(f"[dim]code critic: {self.agent._code_critic_status_label()}  (/critic on|off|auto · /server on for parallel auto)[/dim]")
-            except Exception:
-                pass
         # Lean system-prompt override (None = agent auto-decides: on for
         # local backends). Only set when the user explicitly toggled it.
         if self._lean_prompt is not None:
@@ -8672,7 +7896,7 @@ class CodingBoxApp(App):
             self._awaiting_kind = "step"
             self._log(f"\n[bold magenta]\u23f8[/bold magenta]  [bold]{text_safe}[/bold]")
             inp = self.query_one("#user-input", Input)
-            inp.placeholder = "step-mode · Enter to continue, or type feedback"
+            inp.placeholder = "WAIT · Enter to continue, or type feedback"
             inp.focus()
             self._update_mode_bar()
 

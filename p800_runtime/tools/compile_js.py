@@ -266,6 +266,82 @@ def game_script_blocks(html, *, ordinary_only=False):
             yield block
 
 
+def _shared_buffer_reads(html):
+    """Bridge read-only references from ordinary canvas scripts to managed typed buffers."""
+    import esprima
+    from functional_model.game_layout import walk
+    from functional_model.game_source import CONSTRUCTOR, PACKED
+
+    shared = set()
+    ordinary = []
+    getters = {}
+    for block in game_script_blocks(html):
+        attrs = _script_attributes(block)
+        if "src" in attrs:
+            continue
+        if not _versioned_logic(attrs):
+            ordinary.append(block)
+            continue
+        if not CONSTRUCTOR.search(block[2]):
+            continue
+        try:
+            tree = esprima.parseScript(block[2])
+        except (esprima.Error, RecursionError):
+            continue
+        globals_ = {d.id.name for stmt in tree.body if stmt.type == "VariableDeclaration"
+                    and stmt.kind == "var" for d in stmt.declarations if d.id.type == "Identifier"}
+        for node, parent, _ in walk(tree):
+            if node.type != "NewExpression" or node.callee.name not in PACKED:
+                continue
+            target = (parent.id if parent.type == "VariableDeclarator" else
+                      parent.left if parent.type == "AssignmentExpression" and parent.right is node else None)
+            if target and target.name in globals_:
+                shared.add(target.name)
+        for fn in tree.body:
+            if fn.type == "FunctionDeclaration" and not fn.params and len(fn.body.body) == 1:
+                stmt = fn.body.body[0]
+                if stmt.type == "ReturnStatement" and stmt.argument and stmt.argument.type == "Identifier":
+                    getters[fn.id.name] = stmt.argument.name
+    if not shared:
+        return html
+    # Permit a binding to an explicit getter, but reject ambiguous shadows or writes.
+    reads = {name: [] for name in shared}
+    declared, bound = set(), set()
+    for block in ordinary:
+        if not any(name in block[2] for name in shared):
+            continue
+        try:
+            tree = esprima.parseScript(block[2], range=True)
+        except (esprima.Error, RecursionError):
+            return html
+        for n,m,o in walk(tree):
+            if n.type != "Identifier" or n.name not in reads:
+                continue
+            if m.type == "VariableDeclarator" and m.id is n and n.name not in declared:
+                declared.add(n.name)
+                if not m.init or m.init.type == "Literal" and m.init.value is None:
+                    continue
+            if (m.type == "AssignmentExpression" and m.left is n and m.operator == "="
+                    and m.right.type == "CallExpression" and not m.right.arguments
+                    and getters.get(m.right.callee.name) == n.name and not reads[n.name]):
+                bound.add(n.name)
+                continue
+            if (m.type != "MemberExpression" or m.object is not n or o.callee is m
+                    or (o.type == "AssignmentExpression" and o.left is m)
+                    or o.type == "UpdateExpression" or o.operator == "delete"):
+                del reads[n.name]
+            elif m.computed:
+                base = block.start(2)
+                a,b = m.range
+                x,y = m.property.range
+                reads[n.name].extend([(base+a,base+x,"_ku_get("+n.name+",("), (base+y,base+b,"))")])
+    for name in declared - bound:
+        reads.pop(name, None)
+    for start,end,replacement in sorted((edit for group in reads.values() for edit in group), reverse=True):
+        html = html[:start] + replacement + html[end:]
+    return html
+
+
 def lower_game_logic(html, *, chrome_float32=False, trace_unbound_reads=False):
     """Prepare an explicitly marked versioned module in a mixed Canvas game."""
     from functional_model.compiler import CompileError
@@ -295,7 +371,12 @@ def lower_game_logic(html, *, chrome_float32=False, trace_unbound_reads=False):
             raise CompileError(error.message, line) from error
         return '<script>\n' + lowered + '\n</script>'
 
-    return _SCRIPT_BLOCK.sub(lower, html)
+    result = _SCRIPT_BLOCK.sub(lower, html)
+    if "function _ku_get(" in result and "function _ku_packedRead(" in result:
+        bridged = _shared_buffer_reads(html)
+        if bridged != html:
+            result = _SCRIPT_BLOCK.sub(lower, bridged)
+    return result
 
 
 def _original_error_line(html, error):

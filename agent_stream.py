@@ -820,27 +820,53 @@ class StreamMaterializeMixin:
             except Exception:
                 pass
 
-        if (
-            is_vlm_active
-            and self._messages
-            and self._messages[-1].get("role") == "user"
-        ):
-            # Multi-image attach: prefer the before/after pair when the
-            # double-screenshot feature is on and both are present.
-            imgs: list[bytes] = []
-            sources: list[str] = []
-            if self._use_double_screenshot:
-                if self._last_screenshot_before:
+        capture = None
+        if is_vlm_active and self._messages and self._messages[-1].get("role") == "user":
+            imgs, sources, labels = [], [], []
+            explicit = self._next_image_bytes and self._next_image_bytes is not self._last_screenshot_after
+            if explicit:
+                # A user reference belongs to the conversation. Test captures
+                # below are evidence for this request only.
+                imgs.append(self._next_image_bytes)
+                sources.append("<reference>")
+                self._messages[-1]["images"] = imgs
+            elif self._use_double_screenshot or self._next_image_bytes:
+                from player_review import browser_feedback_action
+
+                report = self._last_test_report or {}
+                if self._use_double_screenshot and self._last_screenshot_before:
                     imgs.append(self._last_screenshot_before)
                     sources.append(self._last_screenshot_before_path or "<before>")
+                    labels.append("before input")
                 if self._last_screenshot_after:
-                    imgs.append(self._last_screenshot_after)
-                    sources.append(self._last_screenshot_after_path or "<after>")
-            elif self._next_image_bytes:
-                imgs.append(self._next_image_bytes)
-                sources.append(self._last_screenshot_after_path or "<queued>")
+                    pixels, path = self._last_screenshot_after, self._last_screenshot_after_path
+                    label = "after play"
+                    if path and str(report.get("screenshot")) == path:
+                        notes = self._last_drained_feedback or report.get("soft_warnings") or []
+                        if action := browser_feedback_action(report, notes):
+                            key, frame = action
+                            try:
+                                pixels, path, label = frame.read_bytes(), str(frame), f"holding {key}"
+                                prior = (report.get("before_key_frames") or {}).get(key)
+                                if prior and imgs and labels == ["before input"]:
+                                    imgs[0] = Path(prior).read_bytes()
+                                    sources[0], labels[0] = prior, f"before {key}"
+                            except OSError:
+                                pass
+                    imgs.append(pixels)
+                    sources.append(path or "<after>")
+                    labels.append(label)
+                    if path and str(report.get("screenshot")) == self._last_screenshot_after_path:
+                        from scene_review import needs_guide, ruler_view
+
+                        if needs_guide(self._goal, self._last_drained_feedback or ()):
+                            guide = await ruler_view(pixels)
+                            if guide:
+                                imgs[-1] = guide
+                                labels[-1] += " (review rulers only, keep them out of the game)"
+                if imgs:
+                    capture = len(self._messages) - 1, imgs, labels
             if imgs:
-                self._messages[-1]["images"] = imgs
                 self._trace({
                     "kind": "image_attached",
                     "iteration": self._snapshot_n,
@@ -1296,8 +1322,15 @@ class StreamMaterializeMixin:
                     opts.update(_gs.ollama_chat_load_options())
                 except Exception:
                     pass
+            wire_messages = self._messages
+            if capture:
+                index, images, labels = capture
+                wire_messages = list(self._messages)
+                turn = wire_messages[index]
+                caption = "Browser captures in order: " + " → ".join(labels) + "."
+                wire_messages[index] = {**turn, "images": images, "content": caption + "\n" + turn["content"]}
             result = await active_backend.stream_chat(
-                self._messages,
+                wire_messages,
                 on_token=_heartbeat_on_token,
                 options=opts,
                 keep_alive=self._keep_alive_for_backend(active_backend),

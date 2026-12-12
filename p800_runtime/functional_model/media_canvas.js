@@ -92,6 +92,14 @@ function _ku_close(c){
     if(part && part.head!==part.tail)_ku_pushPoint(s,[part.head.x,part.head.y],false);
 }
 function _ku_pathRect(c,x,y,w,h){
+    // A closed axis-aligned box needs only two corners. The current
+    // point stays at the start so a following line or curve works as usual.
+    var s=_ku_canvas(c);
+    if(!s.m[1] && !s.m[2]){
+        _ku_move(c,x,y);
+        s.sub.box=_ku_coord(c,x+w,y+h);
+        return;
+    }
     _ku_move(c,x,y);_ku_line(c,x+w,y);_ku_line(c,x+w,y+h);_ku_line(c,x,y+h);_ku_close(c);
 }
 function _ku_ellipse(c,x,y,rx,ry,rotation,start,end,ccw){
@@ -307,32 +315,46 @@ function _ku_span(p,y,l,r){
     }
     toolbox(p.mode,y*65536+x,end-x,v);
 }
-function _ku_edge(head,a,b,y){
-    if((a.y<=y && b.y>y)||(b.y<=y && a.y>y)){
-        var hit={x:a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y),w:b.y>a.y?1:-1,next:null};
-        if(!head || hit.x<head.x){hit.next=head;return hit;}
-        var prev=head;while(prev.next && prev.next.x<=hit.x)prev=prev.next;
-        hit.next=prev.next;prev.next=hit;
-    }
-    return head;
+// Intersections are transient numeric triples [x, winding, next]. Keep a
+// tail for left-to-right geometry to avoid rescanning the full list.
+function _ku_hit(list,x,w){
+    var hit=[x,w,null];
+    if(!list[0]){list[0]=hit;list[1]=hit;return;}
+    if(x>=list[1][0]){list[1][2]=hit;list[1]=hit;return;}
+    if(x<list[0][0]){hit[2]=list[0];list[0]=hit;return;}
+    var prev=list[0];while(prev[2] && prev[2][0]<=x)prev=prev[2];
+    hit[2]=prev[2];prev[2]=hit;
+}
+function _ku_edge(list,a,b,y){
+    if((a.y<=y && b.y>y)||(b.y<=y && a.y>y))
+        _ku_hit(list,a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y),b.y>a.y?1:-1);
 }
 function _ku_scan(path,paint,even){
     if(!paint.active || !path)return;
     var ymin=600,ymax=0,sub,pt;
-    for(sub=path;sub;sub=sub.next)for(pt=sub.head;pt;pt=pt.next){ymin=Math.min(ymin,pt.y);ymax=Math.max(ymax,pt.y);}
+    for(sub=path;sub;sub=sub.next){
+        if(sub.box){ymin=Math.min(ymin,sub.box[1]);ymax=Math.max(ymax,sub.box[1]);}
+        for(pt=sub.head;pt;pt=pt.next){ymin=Math.min(ymin,pt.y);ymax=Math.max(ymax,pt.y);}
+    }
     var top=Math.max(0,Math.ceil(ymin-0.5)),bottom=Math.min(600,Math.ceil(ymax-0.5));
     for(var y=top;y<bottom;y++){
-        var hits=null;
+        var hits=[null,null];
         for(sub=path;sub;sub=sub.next){
-            for(pt=sub.head;pt && pt.next;pt=pt.next)hits=_ku_edge(hits,pt,pt.next,y+0.5);
-            if(sub.tail && sub.head)hits=_ku_edge(hits,sub.tail,sub.head,y+0.5);
+            if(sub.box && (sub.head.y<=y+0.5)!==(sub.box[1]<=y+0.5)){
+                var sign=sub.box[1]>sub.head.y?1:-1;
+                _ku_hit(hits,sub.box[0],sign);
+                _ku_hit(hits,sub.head.x,-sign);
+            }
+            for(pt=sub.head;pt && pt.next;pt=pt.next)_ku_edge(hits,pt,pt.next,y+0.5);
+            if(sub.tail && sub.head)_ku_edge(hits,sub.tail,sub.head,y+0.5);
         }
         var winding=0,left=0;
+        hits=hits[0];
         while(hits){
-            var old=winding;winding=even?(winding?0:1):winding+hits.w;
-            if(!old && winding)left=hits.x;
-            if(old && !winding)_ku_span(paint,y,left,hits.x);
-            hits=hits.next;
+            var old=winding;winding=even?(winding?0:1):winding+hits[1];
+            if(!old && winding)left=hits[0];
+            if(old && !winding)_ku_span(paint,y,left,hits[0]);
+            hits=hits[2];
         }
     }
 }
@@ -396,7 +418,14 @@ function _ku_outline(c,a,b,p,width){
 function _ku_stroke(c){
     var s=_ku_canvas(c),p=_ku_paint(c,c.strokeStyle),m=s.m,width=(c.lineWidth || 1)*Math.sqrt(Math.abs(m[0]*m[3]-m[1]*m[2]));
     if(s.oval)_ku_expandOval(s);
-    for(var part=s.path;part;part=part.next)for(var a=part.head;a && a.next;a=a.next)_ku_outline(c,a,a.next,p,width);
+    for(var part=s.path;part;part=part.next){
+        if(part.box){
+            var h=part.head,b={x:part.box[0],y:h.y},d={x:h.x,y:part.box[1]},r={x:b.x,y:d.y};
+            _ku_outline(c,h,b,p,width);_ku_outline(c,b,r,p,width);
+            _ku_outline(c,r,d,p,width);_ku_outline(c,d,h,p,width);
+        }
+        for(var a=part.head;a && a.next;a=a.next)_ku_outline(c,a,a.next,p,width);
+    }
 }
 function _ku_strokeBox(c,x,y,w,h){
     var thickness=c.lineWidth || 1,p=_ku_paint(c,c.strokeStyle),half=thickness/2;
@@ -430,6 +459,23 @@ function _ku_blit(_ku_native,img,sx,sy,sw,sh,a,b,d,width,height){
         }
     }
     return false;
+}
+// Preserve a direct 1:1 sheet view without allocating another framebuffer.
+function _ku_stageSheet(c,surface,img,sx,sy,sw,sh,dx,dy,dw,dh){
+    _ku_image(c,img,sx,sy,sw,sh,dx,dy,dw,dh);
+    if(dx===0 && dy===0 && dw===sw && dh===sh && sw===surface.width && sh===surface.height &&
+       sx>=0 && sy>=0 && sx+sw<=img.width && sy+sh<=img.height && typeof img.src==="string"){
+        surface._kuSheet=img;surface._kuLeft=sx;surface._kuTop=sy;
+    }
+}
+function _ku_sheetImage(c,img,sx,sy,sw,sh,dx,dy,dw,dh){
+    if(!img._kuSheet)return _ku_image(c,img,sx,sy,sw,sh,dx,dy,dw,dh);
+    if(dx===undefined){
+        dx=sx;dy=sy;dw=sw===undefined?img.width:sw;dh=sh===undefined?img.height:sh;
+        sx=0;sy=0;sw=img.width;sh=img.height;
+    }
+    if(sx<0 || sy<0 || sw<=0 || sh<=0 || sx+sw>img.width || sy+sh>img.height)return;
+    _ku_image(c,img._kuSheet,img._kuLeft+sx,img._kuTop+sy,sw,sh,dx,dy,dw,dh);
 }
 function _ku_image(_ku_native,img,sx,sy,sw,sh,dx,dy,dw,dh){
     var ref=img.src;

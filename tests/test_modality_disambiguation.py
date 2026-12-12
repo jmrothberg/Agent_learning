@@ -94,3 +94,15 @@ def test_waves_alone_without_td_or_brawler_tokens():
     assert _detect_beat_em_up_intent("survive endless waves of attackers") == [
         "waves"
     ]
+
+
+def test_camera_direction_tracks_the_requested_view_independent_of_renderer():
+    from modality import camera_brief
+
+    assert "eye level" in camera_brief("First person wireframe flight, no WebGL.")
+    assert "lane edges" in camera_brief("Driving with traffic in a Mode 7 racer")
+    assert "ground contact" in camera_brief("A third-person 3D platformer")
+    for goal in ("Top-down car race", "An isometric racing board", "No first person", "Three rounds at 60 FPS"):
+        assert not camera_brief(goal)
+    goal = "Explore from a first-person viewpoint."
+    assert camera_brief(goal) in prompts_v1.first_build_instruction("", goal=goal)

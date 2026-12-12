@@ -1987,10 +1987,8 @@ class FeedbackRoutingMixin:
         """
         if not base_message:
             return False
-        return (
-            "No errors. The game works. STRONGLY prefer ending with <done/>"
-            in base_message
-        )
+        return any(prefix + " STRONGLY prefer ending with <done/>" in base_message
+                   for prefix in ("Automated checks passed.", "No errors. The game works."))
 
 
 
@@ -2864,7 +2862,6 @@ class FeedbackRoutingMixin:
             if post_clean_feedback:
                 parts.append(
                     "================ POST-CLEAN FEEDBACK CONTRACT ================\n"
-                    f"{self._compact_post_clean_context()}\n"
                     "The user is asking for a follow-up on a working game.\n"
                     "Make ONLY the requested change. Do not refactor,\n"
                     "rewrite, rebalance, or address stale coaching unless\n"
@@ -3624,8 +3621,7 @@ class FeedbackRoutingMixin:
                 self._pending_coaching.clear()
         post_clean_with_feedback = bool(
             base_message
-            and self._last_turn_contract
-            and self._last_turn_contract.get("had_feedback")
+            and (answer_was_consumed or (self._last_turn_contract or {}).get("had_feedback"))
             and self._is_post_clean_instruction(base_message)
         )
         if base_message:
@@ -3648,7 +3644,9 @@ class FeedbackRoutingMixin:
         # "I genuinely do not have the file contents in my context this
         # turn" and giving up. Mirrors the file block from
         # continuation_instruction.
-        if (post_clean_with_feedback or answer_was_consumed) and self._current_file:
+        if (post_clean_with_feedback or answer_was_consumed) and self._current_file and (
+            post_clean_with_feedback or self._current_file not in (base_message or "")
+        ):
             parts.append(
                 "CURRENT FILE ON DISK (this is the SOURCE OF TRUTH — patch "
                 "against THIS exact text, character-for-character; earlier "

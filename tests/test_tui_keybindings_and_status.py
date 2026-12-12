@@ -44,52 +44,40 @@ def test_ctrl_d_binding_has_priority_to_beat_input_widget():
         assert b.action == "ship_it"
 
 
-def test_status_manual_body_does_not_swallow_live_activity():
-    """When /help sets _status_manual_body, _update_status must still
-    show the live activity line and mode row above the help text so the
-    user can see what the agent is doing."""
+def test_help_leaves_live_status_in_place():
     from unittest.mock import MagicMock
 
     app = CodingBoxApp()
+    app._log = MagicMock()
+    app._update_status = MagicMock()
+    app._last_test_block = "Latest result"
+    app._cmd_help()
+    assert app._log.call_count == 10
+    assert app._last_test_block == "Latest result"
+    app._update_status.assert_not_called()
 
-    # Stub out the widget-update path so we can inspect what got rendered.
-    rendered: list[str] = []
-    fake_status_static = MagicMock()
-    fake_status_static.update = lambda content: rendered.append(content)
-    fake_mode_bar = MagicMock()
-    fake_mode_bar.update = lambda content: None
-    fake_mode_bar.add_class = lambda *a, **kw: None
-    fake_mode_bar.remove_class = lambda *a, **kw: None
 
-    def _fake_query_one(selector, *args, **kwargs):
-        if selector == "#status-body":
-            return fake_status_static
-        return fake_mode_bar
+def test_help_during_wait_preserves_enter_and_auto_wakes_the_agent(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from agent import GameAgent
 
-    app.query_one = _fake_query_one  # type: ignore[assignment]
+    app = CodingBoxApp()
+    app._session_done = False
+    app._log = app._log_info = app._update_status = app._update_mode_bar = MagicMock()
+    app.agent = GameAgent(backend=MagicMock(), out_path=tmp_path / "check.html")
 
-    # Inject the live activity content. The exact rendering of these
-    # depends on a lot of session state — for the test we just stub
-    # them to return distinct sentinel strings.
-    app._render_activity_line = lambda: "[ACTIVITY-LINE]"  # type: ignore[assignment]
-    app._render_mode_row = lambda: "[MODE-ROW]"  # type: ignore[assignment]
-    app._update_mode_bar = lambda: None  # type: ignore[assignment]
+    def enter(text):
+        asyncio.run(app.on_input_submitted(SimpleNamespace(input=SimpleNamespace(), value=text)))
 
-    # Manual body simulates /help being on screen.
-    app._status_manual_body = "[HELP-BODY] type /list for models"
-
-    app._update_status()
-
-    assert rendered, "status panel was never updated"
-    body = rendered[-1]
-    # All three components must be present — the live activity must NOT
-    # be swallowed by the manual body.
-    assert "[ACTIVITY-LINE]" in body, (
-        "live activity line must appear in status even when /help body "
-        "is set"
-    )
-    assert "[MODE-ROW]" in body
-    assert "[HELP-BODY]" in body
-    # And the activity line must come BEFORE the help body so the user
-    # sees it first.
-    assert body.index("[ACTIVITY-LINE]") < body.index("[HELP-BODY]")
+    for p800, resume in [(False, "/mode auto"), (True, "/wait off"), (False, "")]:
+        app.agent._p800_mode = p800
+        app.agent.set_step_mode(True)
+        app._awaiting_kind = "step"
+        enter("/help")
+        assert app._awaiting_kind == "step" and app.agent._step_pause_should_wait()
+        enter(resume)
+        assert app._awaiting_kind == "feedback"
+        assert not app.agent._step_pause_should_wait()
+        assert app._effective_step_mode() == (resume == "")

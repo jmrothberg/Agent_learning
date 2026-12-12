@@ -3,6 +3,28 @@ import json
 import re
 
 
+def _shared_plain_records(tree, scripts):
+    """An unversioned record read by a drawing script needs ordinary field access."""
+    import esprima
+    names = {decl["id"]["name"] for stmt in tree["body"]
+             if stmt["type"] == "VariableDeclaration" and stmt["kind"] == "var"
+             for decl in stmt["declarations"] if decl["id"]["type"] == "Identifier"
+             and (decl.get("init") or {}).get("type") in ("ObjectExpression", "ArrayExpression")}
+    if not names:
+        return False
+    for block in scripts:
+        if re.search(r'data-host|data-ku5p-logic|\bsrc\s*=|application/json|text/plain', block[1], re.I):
+            continue
+        try:
+            tokens = [token.value for token in esprima.tokenize(block[2])]
+        except esprima.Error:
+            continue
+        if any(name in names and tokens[i+1] in (".", "[") and (not i or tokens[i-1] != ".")
+               for i, name in enumerate(tokens[:-1])):
+            return True
+    return False
+
+
 def prepare_game(html, stem, sheets):
     import esprima
     names = {name.casefold(): i for i, name in enumerate(sheets)}
@@ -16,12 +38,19 @@ def prepare_game(html, stem, sheets):
         if re.search(r'data-host|\bsrc\s*=', attrs, re.I):
             continue
         versioned = 'data-ku5p-logic' in attrs
-        if versioned and not re.match(r"""\s*["']use ku5p 1["']\s*;""", body):
-            edits.append((script.start(2), script.start(2), '"use ku5p 1";\n'))
         try:
             tree = esprima.parseScript(body, range=True, loc=True).toDict()
         except esprima.Error:
             continue  # Let the compiler issue its normal source diagnostic.
+        if versioned and not re.match(r"""\s*["']use ku5p 1["']\s*;""", body):
+            # Auto-adding a version directive changes the representation of
+            # records. Never do that across a shared ordinary script boundary.
+            explicit = any(stmt.get("directive") == "use ku5p 1" for stmt in tree["body"])
+            if attrs.strip() == "data-ku5p-logic" and not explicit and _shared_plain_records(tree, scripts):
+                edits.append((script.start(1), script.end(1), ""))
+                versioned = False
+            else:
+                edits.append((script.start(2), script.start(2), '"use ku5p 1";\n'))
         base = script.start(2)
 
         def bind_sheet(node):

@@ -32,9 +32,11 @@ On a fresh Mac, setup downloads FLUX2-klein for sprites. On Ubuntu it downloads 
 
 ## Make and play a game
 
-1. **Choose the target.** Type `/media on` for a browser game or `/800png` for KU5P. Both platforms include the [KU5P runtime](p800_runtime/README.md). Older JMR V1 targets use `/640` or `/640png`.
-2. **Give it a brief.** Type `/games` to pick a numbered prompt, or enter your own, for example `/new Race on a frozen lake. Use the arrow keys to steer and Space to brake.` Describe the game, controls and visuals. The harness adds the platform instructions.
-3. **Choose feedback.** In `/mode wait`, use `/open` when the build pauses. Type what you saw and what should change, or press Enter to continue. Choose `/mode auto` before building for unattended gameplay checks and repair.
+One model plans, builds and repairs. Start with two choices.
+
+1. **Choose the target.** Use `/chrome` for regular HTML and JavaScript or `/800png` for the P800 desktop in Chrome and the [KU5P software model](p800_runtime/README.md). This sets the next game.
+2. **Choose feedback.** In `/mode wait`, use `/open` to play, then type what you saw or press Enter. In `/mode auto`, checks and repairs continue on their own. The shortcuts `/wait on` and `/wait off` still work.
+3. **Choose a brief.** Use `/games` and `/games N` to load a numbered brief, or type `/new` followed by your idea. Use `/status` to check progress.
 4. **Find the files.** Open the local `games/` folder. For a browser game, open the accepted `*.best.html` and keep its media and texture packs alongside it. For KU5P, double-click `*.p800.html` to play the standalone preview in Chrome.
 
 **If a build pauses:** An explicit WAIT prompt needs input. Browser JavaScript syntax repairs run automatically before gameplay checks, up to twice per build loop. On Ubuntu, artwork can queue while both media GPUs are busy. A retry can wait up to five minutes for 28 GiB free on either card. A missing image gets up to two retries. Visual feedback sends at most two screenshots per vLLM request.

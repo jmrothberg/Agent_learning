@@ -166,12 +166,9 @@ def test_qwen36_27b_is_detected_as_vlm():
     assert classify_model_modality("qwen2.5-coder-32b-instruct") != "vlm"
 
 
-def test_allroles_help_no_longer_claims_separate_architect_pass():
+def test_legacy_role_help_explains_one_model():
     import tui_help
-    arch = "\n".join(tui_help.help_topic_lines("architect") or [])
-    assert "separate planner still uses that one turn" in arch
-    allroles = "\n".join(tui_help.help_topic_lines("allroles") or []).lower()
-    assert "/critic" in allroles
-    assert "vlm-critique" in allroles or "vision" in allroles
-    assert "architect" in allroles
-
+    for name in ("architect", "allroles"):
+        lines = tui_help.help_topic_lines(name)
+        assert "One model plans, builds and repairs" in lines[0]
+        assert not any("/critic" in line or "/architect" in line for line in lines)

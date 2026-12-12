@@ -2751,7 +2751,10 @@ def first_build_instruction(
         f"{seed_html}\n"
         "```\n"
     )
-    return base
+    from modality import camera_brief
+    from scene_review import scene_brief
+    view = "\n".join(filter(None, (camera_brief(goal), scene_brief(goal))))
+    return view + "\n" + base if view else base
 
 
 def seed_build_instruction(
@@ -2829,20 +2832,10 @@ def seed_build_instruction(
 # from the actual error report so the model sees the role/format reminder
 # right before its turn.
 PATCH_REMINDER = (
-    # Stop-Losing-To-OneShot todo #5 — relaxed for mid-tier models that
-    # naturally rewrite. Auto-revert (todo #4) catches any rewrite that
-    # regresses probes / introduces page errors, so a full <html_file>
-    # is now safe; punishing it was a tax we no longer need to collect.
-    "Reply with <patch> SEARCH/REPLACE blocks against the file currently "
-    "saved on disk (shown above) when the change is local. For structural "
-    "changes that patches cannot cleanly express, send a complete "
-    "<html_file> — the harness auto-reverts any iter that regresses on "
-    "probes / page-errors / criteria coverage, so a rewrite that loses "
-    "something will be rolled back. This is a code turn: first non-"
-    "whitespace token must be <patch> or <html_file>, with no prose "
-    "before it. Aim for the SMALLEST footprint that "
-    "fixes every ERROR and ISSUE. Always include a <notes> tag explaining "
-    "what changed."
+    "Repair the cause of the observed failure. Preserve the original brief and working controls. "
+    "Use <patch> with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE for exact edits to this revision. "
+    "If a rewrite is explicitly permitted, a complete <html_file> is also accepted. "
+    "Summarize the change in <notes>."
 )
 
 
@@ -2930,8 +2923,7 @@ def fix_instruction(
     """Combined diagnose + fix turn.
 
     `stuck_streak` is the count of consecutive failed iterations before
-    this one. When it's ≥ 2, the prompt forces the model to commit to
-    ONE root cause + ONE patch (no shotgun hypothesis lists).
+    this one. After repeated misses, ask for a single diagnosis.
 
     `playbook_block` is the rendered <playbook> retrieved against the
     current goal + file; when empty the section is omitted.
@@ -2957,83 +2949,22 @@ def fix_instruction(
             "PAST FIXES THAT WORKED FOR SIMILAR BUGS:\n"
             f"{mistakes_hints}\n\n"
         )
-    pb = ""
-    if playbook_block:
-        pb = (
-            f"{playbook_block}\n\n"
-            "If a playbook entry above matches this failure, apply it "
-            "literally — the bullet is here because it has worked before.\n\n"
-        )
-    crit = ""
-    if criteria_block:
-        crit = (
-            "YOUR OWN ACCEPTANCE CRITERIA (you wrote these in Phase A — "
-            "the working game must satisfy ALL of them, including the "
-            "edge and stress cases):\n"
-            f"<criteria>\n{criteria_block}\n</criteria>\n\n"
-            "When you patch, make sure the change brings the game closer "
-            "to satisfying these criteria, not just to silencing the "
-            "current report.\n\n"
-        )
+    pb = f"{playbook_block}\n\n" if playbook_block else ""
+    crit = f"<criteria>\n{criteria_block}\n</criteria>\n\n" if criteria_block else ""
     stuck = ""
     if stuck_streak >= 2:
-        # A3: brevity pressure without a rigid schema. An earlier draft
-        # required `LINE:N — VAR is TYPE because REASON` but that format
-        # only fits "X is undefined" bugs — control-flow bugs like
-        # "loop continues past splice" don't have a single misbehaving
-        # variable. Conversation.md from
-        # game-of-space-invaders_20260512_084906 shows the 27B writes
-        # good 2-sentence diagnoses on its own once the source slice
-        # (A1) is in the report. The deliberation guard (A2) handles
-        # the rambling-before-tags case independently.
         stuck = (
-            "STUCK-LOOP CHECK — you have ≥2 failed iterations on this "
-            "issue. The report above includes SOURCE NEAR ERROR with "
-            "the literal offending line. Inside <diagnose>: ONE root "
-            "cause in ≤2 sentences. Name the specific function or "
-            "variable or control-flow site responsible. Do NOT "
-            "enumerate hypotheses; do NOT emit a numbered or bulleted "
-            "list of possibilities. Then ONE <patch> targeting that "
-            "site. No prose before <diagnose>.\n\n"
+            "The previous repair missed this issue. Recheck the evidence, identify one "
+            "root cause and target it directly.\n\n"
         )
     if context_pressure:
-        # Context-pressure escape hatch (Wolfenstein 2026-05-24 trace
-        # lesson): the prior stream's prompt_tokens hit >=85% of the
-        # model's context window. Including the full CURRENT FILE
-        # block on top of that leaves the model no token budget to
-        # emit a complete reply — output truncates, parser rejects,
-        # the agent falls into an identical-reply loop. Drop the file
-        # entirely and force a minimal patch. The matcher applies
-        # SEARCH against the on-disk file regardless of whether the
-        # model saw it inline; the model only needs enough context
-        # to write a unique 3-5 line anchor.
         file_block = (
-            "CONTEXT IS FULL: the previous turn used >=85% of the "
-            "context window, so the CURRENT FILE ON DISK block has "
-            "been OMITTED from this prompt to give your reply room "
-            "to fit. Recovery shape for this turn:\n"
-            "  - Emit ONE <patch>...</patch> with at most 3-5 lines "
-            "of SEARCH context.\n"
-            "  - Do NOT emit <html_file> — re-emitting the full file "
-            "with this little headroom WILL truncate mid-stream and "
-            "the parser will reject the result.\n"
-            "  - Do NOT re-emit <probes> / <assets> / <sounds>; "
-            "those live in session state.\n"
-            "  - The patch matcher applies SEARCH against the file "
-            "on disk regardless of whether you can see it here, so "
-            "write a short distinctive anchor from memory.\n\n"
+            "CONTEXT IS FULL. Use a short, unique match from the observed source.\n\n"
         )
     elif focused_slice:
         file_block = (
-            "FOCUSED SLICE OF THE CURRENT FILE (the regions implicated by "
-            "the failing report, biased by your own <criteria>). Patch "
-            "anchors will be matched against the FULL file on disk; this "
-            "slice is for reasoning. If the slice doesn't show what you "
-            "need, send a SEARCH/REPLACE block anyway — the matcher will "
-            "find it on disk.\n"
-            "```js\n"
-            f"{focused_slice}\n"
-            "```\n\n"
+            "FOCUSED SLICE OF THE CURRENT FILE. Edits apply to the full file on disk.\n"
+            f"```js\n{focused_slice}\n```\n\n"
         )
     else:
         file_block = (
@@ -3063,7 +2994,7 @@ def post_clean_instruction(report_text: str) -> str:
     # strongly-preferred answer; code only if you have a concrete win.
     return (
         f"{report_text}\n\n"
-        "No errors. The game works. STRONGLY prefer ending with "
+        "Automated checks passed. STRONGLY prefer ending with "
         "<done/>.\n"
         "Only send code if you have ONE small concrete improvement and are "
         "confident it will not regress. A targeted <patch> is best; for "

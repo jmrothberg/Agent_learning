@@ -13,7 +13,7 @@ def walk(node, parent=None, owner=None):
 
 def layout(source):
     # Most small scripts and the resident modules do not need an AST pass.
-    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]|\.\s*sort\s*\(", source):
+    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]|\.\s*sort\s*\(|=\s*\{\s*\}", source):
         return source
     import esprima
     try:
@@ -122,11 +122,50 @@ def layout(source):
             for m,index in uses:
                 edits.append((m.object.range[1],m.range[1],f'[{index}]'))
 
+    indexed_caches(tree, source, refs, edits)
     sorted_copies(source, refs, edits)
     compact_rows(source, refs, grid_names(refs), edits)
     for a,b,text in sorted(edits,reverse=True):
         source=source[:a]+text+source[b:]
     return source
+
+
+def indexed_caches(tree, source, refs, edits):
+    """Use the array pool for private integer lookups. Keep other keys on the record."""
+    tables = {d.id.name: d for stmt in tree.body if stmt.type == 'VariableDeclaration'
+              for d in stmt.declarations if d.id.type == 'Identifier' and d.init
+              and d.init.type == 'ObjectExpression' and not d.init.properties}
+    for name, decl in tables.items():
+        store = '_ku_index_' + name
+        if store in source or name.startswith('_ku_'):
+            continue
+        uses = [(n,m,o) for n,m,o in refs if n.type == 'Identifier'
+                and n.name == name and n is not decl.id]
+        if not uses or any(m.type != 'MemberExpression' or m.object is not n or not m.computed
+                           or m.property.type != 'Identifier' or o.callee is m or o.operator == 'delete'
+                           for n,m,o in uses):
+            continue
+        # Only one local key, initialized unconditionally and never reassigned.
+        key = uses[0][1].property.name
+        keys = {id(m.property) for _,m,_ in uses if m.property.name == key}
+        if len(keys) != len(uses):
+            continue
+        fn = next((f for f in tree.body if f.type == 'FunctionDeclaration'
+                   and all(f.range[0] < n.range[0] < f.range[1] for n,_,_ in uses)), None)
+        if not fn:
+            continue
+        index = next((d for s in fn.body.body if s.type == 'VariableDeclaration'
+                      for d in s.declarations if d.id.name == key and d.init
+                      and d.init.type == 'BinaryExpression' and d.init.operator in ('|','&','^','<<','>>','>>>')), None)
+        if not index or any(n.range[0] < index.range[1] for n,_,_ in uses):
+            continue
+        if any(n.type == 'Identifier' and n.name == key and n is not index.id and id(n) not in keys
+               for n,_,_ in walk(fn)):
+            continue
+        pos = decl.range[1]
+        edits.append((pos, pos, ',' + store + '=[]'))
+        for n,_,_ in uses:
+            edits.append((*n.range, f'({key}>=0&&{key}<1024?{store}:{name})'))
 
 
 def compact_rows(source, refs, grids, edits):

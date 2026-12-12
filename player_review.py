@@ -64,11 +64,76 @@ async def answer_from_play(backend, browser, folder: Path, build: Path | None,
     return answer
 
 
+def _input_match(text, action):
+    """Prefer exact keys over directions in phrases such as 'J lights up'."""
+    if action.startswith(("drag from ", "drag to ", "click at ", "tap at ")):
+        verb = action.split()[0]
+        coords = r"\b(\d+),\s*(\d+)\b"
+        if set(re.findall(coords, action)).intersection(re.findall(coords, text)):
+            return 4
+        pattern = {"drag": "drag(?:ged|ging)?", "click": "click(?:ed|ing)?", "tap": "tap(?:ped|ping)?"}[verb]
+        return 2 if re.search(rf"\b{pattern}\b", text, re.I) else 0
+    pressed = r"\b(?:key *|press(?:ed|ing)? |held |hold(?:ing)? |tap(?:ped|ping)? )"
+    if re.fullmatch(r"(?:Key)?[A-Z]", action):
+        key = action[-1]
+        if re.search(rf"{pressed}{key}\b", text, re.I):
+            return 3
+        return 2 if key not in ("I", "A") and re.search(rf"\b{key}\b", text) else 0
+    if action.startswith("Arrow"):
+        direction = re.escape(action[5:])
+        if re.search(rf"{pressed}(?:arrow *)?{direction}\b", text, re.I):
+            return 3
+        if re.search(rf"\b(?:arrow *{direction}|{direction} arrow)\b", text, re.I):
+            return 2
+        if re.search(rf"\b{direction}\b", text):
+            return 2
+        return int(bool(re.search(rf"\b{direction}\b", text, re.I)))
+    if action and re.search(rf"{pressed}{re.escape(action)}\b", text, re.I):
+        return 3
+    return 2 if action and re.search(rf"\b{re.escape(action)}\b", text, re.I) else 0
+
+
+def browser_feedback_action(report, feedback):
+    """Only use action captures from the report being corrected."""
+    frames = {**(report.get("camera_frames") or {}), **(report.get("action_frames") or {})}
+    if not frames or (report.get("strict_file_runtime") or {}).get("screenshot"):
+        return None
+    for note in reversed(feedback):
+        key = max(frames, key=lambda key: _input_match(note, key))
+        if _input_match(note, key):
+            return key, Path(frames[key])
+    return None
+
+
 def p800_feedback_frames(review, feedback):
-    """Keep the opening and a replay frame that illustrates the player's note."""
-    if review.get("empty_world_frames"):
-        return review["empty_world_frames"]
+    """Pair a reported input with the preceding view, falling back to probe labels."""
     frames = review.get("frames") or []
+    if empty := review.get("empty_world_frames"):
+        if empty[0].get("sent_actions") and empty[0] in frames and (i := frames.index(empty[0])):
+            return [frames[i - 1], empty[0]]
+        return empty
+    sequence = review.get("play_sequence") or frames
+    if len(sequence) < 3:
+        return sequence
+    for note in reversed(feedback):
+        # A named chord beats its individual keys. Avoid unrelated extra
+        # buttons when a single press was reported.
+        candidates = []
+        for i, frame in enumerate(sequence):
+            if i and frame.get("held") and frame.get("sent_actions"):
+                scores = [_input_match(note, key) for key in frame["sent_actions"]]
+                if max(scores) >= 2:
+                    candidates.append((max(scores), sum(scores), -len(scores), -i))
+        if candidates:
+            index = -max(candidates)[-1]
+            return sequence[index - 1:index + 1]
+        scored = [(max((_input_match(note, a) for a in f.get("sent_actions", ())), default=0), i)
+                  for i, f in enumerate(frames[1:], 1)]
+        match, index = max(scored, default=(0, 0))
+        # A click shared by several probes needs the target words below.
+        pointer = any(a.startswith(("tap at ", "click at ")) for a in frames[index].get("sent_actions", ())) if match else False
+        if match and (not pointer or match > 2 or sum(score == match for score, _ in scored) == 1):
+            return frames[index - 1:index + 1]
     if len(frames) < 3:
         return frames
     words = set(re.findall(r"[a-z]+", " ".join(feedback).lower()))

@@ -15,7 +15,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
-from p800_library import p800_package_ready, p800_run_status
+from p800_library import p800_package_ready, p800_run_status, retain_package
 from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS, require_observed_branch
 from assets import (
     _safe_filename,
@@ -118,10 +118,14 @@ _TAGGED_EDIT = re.compile(
 )
 _UNWRAPPED_EDIT = re.compile(
     r"\s*(?:<search>|<<<<<<< SEARCH)[ \t]*\r?\n(?P<search>.*?)\r?\n=======[ \t]*\r?\n"
-    r"(?P<replace>.*?)\r?\n>>>>>>> REPLACE[ \t]*(?=\r?\n|$)",
+    # A deletion ends on the very next line. Do not swallow the next edit.
+    r"(?P<replace>(?=>>>>>>> REPLACE)|.*?\r?\n)>>>>>>> REPLACE[ \t]*(?=\r?\n|$)",
     re.IGNORECASE | re.DOTALL,
 )
-_EDIT_BOUNDARY = re.compile(r"</?(?:patch|search|replace)>", re.IGNORECASE)
+_EDIT_BOUNDARY = re.compile(
+    r"</?(?:patch|search|replace)>|^[ \t]*(?:<<<<<<< SEARCH|=======|>>>>>>> REPLACE)[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _MODEL_PATCH_ENVELOPE = re.compile(
     r"<｜DSML｜ calls>(.*?)</｜DSML｜ calls>\s*$",
     re.DOTALL,
@@ -145,6 +149,9 @@ _MODEL_JSON_DOCUMENT = re.compile(
 
 def extract_p800_edits(reply, *, stem=None):
     """Also accept complete tagged edits emitted by the local model."""
+    # A stray closing separator is protocol text. Only remove it immediately
+    # before the real end marker, never from arbitrary source lines.
+    reply = re.sub(r"(?m)^[ \t]*</=======>?[ \t]*\r?\n(?=>>>>>>> REPLACE)", "", reply)
     if re.search(r"<patch>\s*<filename>", reply, re.I):
         if not stem:
             return []
@@ -156,6 +163,30 @@ def extract_p800_edits(reply, *, stem=None):
             return []
         edits = extract_patches(reply)
         return edits if len(edits) == named else []
+    # Some replies close every replacement with the outer tag alone.
+    # Require a uniform, fully closed sequence. Never infer a deletion,
+    # a filename or the end of a truncated stream.
+    text = reply.strip().replace("\r\n", "\n")
+    prefix, opener, rest = text.partition("<patch>")
+    if opener and prefix and not re.search(r"[<>]|=======|~~~|```", prefix):
+        text = opener + rest
+    if re.match(r"<patch>\s*<<<<<<< SEARCH\n", text) and ">>>>>>> REPLACE" not in text:
+        if not text.endswith("</patch>"):
+            return []
+        edits = []
+        body = text.removeprefix("<patch>").removesuffix("</patch>")
+        for block in re.split(r"</patch>\s*<patch>", body):
+            block = block.strip("\n")
+            if not block.startswith("<<<<<<< SEARCH\n"):
+                return []
+            old, sep, new = block.removeprefix("<<<<<<< SEARCH\n").partition("\n=======\n")
+            # Some closed replies echo the separator immediately before </patch>.
+            new = new.removesuffix("\n=======")
+            if (not sep or not old.strip() or not new.strip() or _EDIT_BOUNDARY.search(old)
+                    or _EDIT_BOUNDARY.search(new) or re.search(r"(?m)^\s*>{3,}", new)):
+                return []
+            edits.append(Patch(old, new))
+        return edits
     edits = extract_patches(reply)
     if edits:
         return edits
@@ -166,6 +197,18 @@ def extract_p800_edits(reply, *, stem=None):
                 and body.startswith("<<<<<<< SEARCH") and body.rstrip().endswith(">>>>>>> REPLACE")
                 and not re.search(r"<<<<<<< SEARCH|>>>>>>> REPLACE|</?(?:patch|html_file)>", prefix + suffix, re.I)):
             reply = body
+    # The writer sometimes names the enclosing block after the platform.
+    # Read only a complete sequence of edits, never toolbox commands.
+    if reply.strip().startswith("<toolbox>"):
+        blocks = re.split(r"</toolbox>\s*<toolbox>", reply.strip())
+        if not blocks[-1].endswith("</toolbox>"):
+            return []
+        blocks[0] = blocks[0].removeprefix("<toolbox>")
+        blocks[-1] = blocks[-1].removesuffix("</toolbox>")
+        if not all(block.strip().startswith("<<<<<<< SEARCH") and block.strip().endswith(">>>>>>> REPLACE")
+                   and not re.search(r"</?toolbox>", block) for block in blocks):
+            return []
+        reply = "\n".join(block.strip() for block in blocks)
     if reply.count("<patches>") == reply.count("</patches>") == 1:
         prefix, _, tail = reply.partition("<patches>")
         body, closing, suffix = tail.partition("</patches>")
@@ -244,6 +287,8 @@ def candidate(reply, source, *, stem=None):
         if result.failed:
             raise UnmatchedModelEdits(result)
         html = result.text
+    elif source:
+        raise ValueError("No complete edits were recognized. Return each change in a closed <patch> with exact SEARCH and REPLACE sections.")
     else:
         raise ValueError("Return a complete HTML document inside <html_file>.")
     if "jmr-toolbox: resident-v2" not in html:
@@ -583,7 +628,7 @@ def probe_writes_game(expression):
     return False
 
 
-async def check_probe(page, game, probe, evidence=None, *, published_fields=()):
+async def check_probe(page, game, probe, evidence=None, *, published_fields=(), observe_hold=None, observe_before=None):
     from tools import _normalize_probe_expr, _probe_has_side_effects
 
     if probe.get("input_error"):
@@ -676,12 +721,17 @@ async def check_probe(page, game, probe, evidence=None, *, published_fields=()):
             input_sent(f"tap at {tuple(action['tap'])}")
         if "drag" in action:
             start, end = action["drag"]
+            gesture = (f"drag from {tuple(start)} to {tuple(end)}",)
+            if observe_before:
+                await observe_before(gesture)
             await page.mouse.move(*screen_xy(start))
             await page.mouse.down()
             try:
                 input_sent(f"press at {tuple(start)}")
                 await page.mouse.move(*screen_xy(end), steps=8)
                 input_sent(f"drag to {tuple(end)}")
+                if observe_hold:
+                    await observe_hold(gesture)
             finally:
                 await page.mouse.up()
 
@@ -711,6 +761,8 @@ async def check_probe(page, game, probe, evidence=None, *, published_fields=()):
                     await send_pointer(action)
             else:
                 keys = (action,) if action is not None else ()
+            if keys and observe_before:
+                await observe_before(tuple(key.removeprefix("Key") for key in keys))
             for key in keys:
                 if key.startswith("${") and key.endswith("}") and _STATE_FIELD.fullmatch(key[2:-1]):
                     key = await game.evaluate(key[2:-1])
@@ -723,6 +775,8 @@ async def check_probe(page, game, probe, evidence=None, *, published_fields=()):
                 held.append(key)
                 input_sent("Space" if key == " " else key.removeprefix("Key"))
             await wait_frames(frames)
+            if held and observe_hold:
+                await observe_hold(tuple(key.removeprefix("Key") for key in held))
         if probe.get("wait_frames") or probe.get("wait_after_input"):
             await release_keys()
         await wait_for_condition("wait_after_input", "waiting_after_input", before)
@@ -749,7 +803,8 @@ def player_action(check):
         or check["expr"] == "p800.moveRight")
 
 
-async def replay_unobserved_controls(page, game, checked, capture, require_running, observe):
+async def replay_unobserved_controls(page, game, checked, capture, require_running, observe, *,
+                                     observe_hold=None, observe_before=None):
     """Play each distinct control sequence that no original check reached."""
     played = set()
     blocked = {}
@@ -772,7 +827,11 @@ async def replay_unobserved_controls(page, game, checked, capture, require_runni
         evidence = {"kind": "p800_controls_only", "name": name}
         try:
             frames = sum(actions.get("controls", [])[1::2])
-            await asyncio.wait_for(check_probe(page, game, dict(actions, expr="null"), evidence), 12 + frames / 30)
+            await asyncio.wait_for(
+                check_probe(page, game, dict(actions, expr="null"), evidence,
+                            observe_hold=observe_hold, observe_before=observe_before),
+                12 + frames / 30,
+            )
         except Exception as exc:
             evidence["error"] = str(exc) or "Timed out replaying controls."
         if observe is not None:
@@ -885,7 +944,7 @@ def checks_visible_movement(probe):
 
 
 async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None,
-                   startup_only=False):
+                   startup_only=False, camera=False):
     """Run probes in the game realm, where the resident Toolbox is linked."""
     from playwright.async_api import async_playwright, Error as BrowserError
 
@@ -964,8 +1023,14 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             frames_dir = None
             frame_count = 0
 
-            async def screen_png():
-                data = await page.evaluate("document.querySelector('#screen').toDataURL('image/png')")
+            async def screen_png(metadata=None):
+                data, scene = await page.evaluate("""() => {
+                    const surface = document.querySelector('iframe')?.contentDocument?.querySelector('canvas');
+                    return [document.querySelector('#screen').toDataURL('image/png'),
+                            surface?.getContext('2d')?._reviewBackdrop];
+                }""")
+                if metadata is not None and scene:
+                    metadata["backdrop"] = scene
                 return base64.b64decode(data.split(",", 1)[1])
 
             async def capture(label, sent_actions=(), *, passed=False):
@@ -973,7 +1038,8 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 if capture_root is None:
                     return
                 try:
-                    pixels = await screen_png()
+                    metadata = {}
+                    pixels = await screen_png(metadata)
                     if frame_count >= 9:
                         return pixels
                     if frames_dir is None:
@@ -987,7 +1053,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     return
                 frame_count += 1
                 if observe is not None:
-                    observe({"kind": "p800_frame", "label": label, "path": str(path),
+                    observe({"kind": "p800_frame", "label": label, "path": str(path), **metadata,
                              "sent_actions": list(sent_actions), "confirmed_actions": list(sent_actions) if passed else []})
                 return pixels
 
@@ -1011,6 +1077,42 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 else:
                     all_input_frames_match = False
 
+            captured_holds = set()
+            before_view = None
+
+            async def observe_before(keys):
+                nonlocal before_view
+                before_view = None
+                if frames_dir is None or keys in captured_holds:
+                    return
+                movement = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "W", "A", "S", "D", "w", "a", "s", "d"}
+                if not keys[0].startswith("drag from ") and not (camera and movement.intersection(keys)):
+                    return
+                try:
+                    before_view = await screen_png()
+                except (BrowserError, OSError, ValueError, IndexError):
+                    pass
+
+            async def observe_hold(keys):
+                # A sample after a whole sequence can hide an earlier input.
+                # Capture before release without sending any extra controls.
+                if frames_dir is None or observe is None or keys in captured_holds:
+                    return
+                try:
+                    frame = frames_dir / f"held-{len(captured_holds):02d}.png"
+                    metadata = {}
+                    frame.write_bytes(await screen_png(metadata))
+                    if before_view:
+                        start = frames_dir / f"before-{len(captured_holds):02d}.png"
+                        start.write_bytes(before_view)
+                        observe({"kind": "p800_before_key", "path": str(start), "sent_actions": [],
+                                 "label": "Before " + " + ".join(keys), "held": False})
+                except (BrowserError, OSError, ValueError, IndexError):
+                    return
+                captured_holds.add(keys)
+                observe({"kind": "p800_held_frame", "path": str(frame), "sent_actions": list(keys), **metadata,
+                         "label": "Holding " + " + ".join(keys), "held": True})
+
             await require_running_game(PlayerStartupFault)
             await on_ready()
             published_fields = await published_probe_fields(game, probes)
@@ -1020,8 +1122,10 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                 before_move = await screen_png() if capture_root is not None and checks_visible_movement(probe) else None
                 try:
                     frames = sum(probe.get("controls", [])[1::2]) + probe.get("wait_frames", 0)
-                    passed = await asyncio.wait_for(check_probe(page, game, probe, evidence, published_fields=published_fields),
-                                                    12 + frames / 30)
+                    passed = await asyncio.wait_for(
+                        check_probe(page, game, probe, evidence, published_fields=published_fields,
+                                    observe_hold=observe_hold, observe_before=observe_before), 12 + frames / 30,
+                    )
                     evidence["passed"] = passed is True
                     if passed is False:
                         warnings.append(f"Gameplay check did not confirm {probe['name']}.")
@@ -1069,7 +1173,10 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                             unchanged_reading = (f"After {actions}, the sampled position stayed at "
                                                  f"{evidence['after_value']:.5g} and the picture was unchanged.")
                     await capture_input(probe["name"], evidence["sent_actions"], passed=evidence["passed"])
-            replayed = await replay_unobserved_controls(page, game, checked, capture_input, require_running_game, observe)
+            replayed = await replay_unobserved_controls(
+                page, game, checked, capture_input, require_running_game, observe,
+                observe_hold=observe_hold, observe_before=observe_before,
+            )
             sent_any_input = sent_any_input or replayed
             warning = ""
             if blank_inputs >= 2:
@@ -1096,14 +1203,19 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             labels = await game.evaluate("""() => Array.from(
                 document.querySelector('canvas').getContext('2d')._controlLabelReview || []
             ).filter(([, reading]) => reading.confirmed)
-              .map(([label, reading]) => [label, reading.issue, reading.x, reading.y])""")
+              .map(([label, reading]) => [reading.label || label, reading.issue, reading.x, reading.y,
+                                         reading.width, reading.height])""")
             menu_labels = set()
             direction_positions = set()
-            for label, issue, x, y in labels:
+            for label, issue, x, y, *size in labels:
                 if issue == "direction":
                     direction_positions.add((x, y))
                     continue
-                if issue in ("menu", "systemIcon"):
+                if issue == "overlap":
+                    warning = f'The HUD labels "{label}" overlap during play.'
+                    if len(size) == 2 and all(size):
+                        warning = f'The HUD labels "{label}" overlap in a {size[0]} × {size[1]} pixel area.'
+                elif issue in ("menu", "systemIcon"):
                     position_and_caption = (x, y, re.sub(r"\d+", "#", label))
                     if position_and_caption in menu_labels:
                         continue
@@ -1124,7 +1236,11 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
                     observe({"kind": "p800_control_glyphs", "observation": warning})
             missing_art = await game.evaluate("""played => {
                 const ctx = document.querySelector('canvas').getContext('2d');
-                if (ctx._packedImageLoaded) return null;
+                if (ctx._packedImageLoaded) {
+                    if (played && ctx._packedImageDrawn === false)
+                        return "Artwork loaded, but no sprite pixels were drawn directly to the display before or during the replay.";
+                    return null;
+                }
                 if (ctx._missingPng) return `The game requested ${ctx._missingPng}, but none of its image requests loaded from the packed artwork.`;
                 if (played && ctx._packedImageLoaded === false) return "None of the supplied artwork loaded during the replayed controls.";
             }""", sent_any_input)
@@ -1172,9 +1288,24 @@ def named_array_locations(html, length):
     return matches
 
 
+def board_headroom(certification):
+    """Give repairs the current build's nearly exhausted resources, never a new cap."""
+    usage = certification.get("usage", {})
+    limits = certification.get("limits", {})
+    tight = []
+    for key, label in (("variables", "variable slots"), ("names", "compiled names"),
+                       ("code_bytes_including_trailers", "program bytes"), ("name_bytes", "name bytes")):
+        used, limit = usage.get(key), limits.get(key)
+        if type(used) is int and type(limit) is int and limit > 0 and 9 * limit <= 10 * used <= 10 * limit:
+            tight.append(f"{limit - used} {label} left out of {limit}")
+    return "KU5P has " + ", ".join(tight) + "." if tight else ""
+
+
 def capacity_feedback(diagnostic):
     """Send precise resource failures back through the local agent's repair loop."""
     limits = (
+        (r"n_vars (\d+) > MAX_VARS (\d+)", "variable slots",
+         "The limit includes the resident Toolbox. Preserve the game and its original controls."),
         (r"name count (\d+) > NAME_CAP (\d+)", "compiled names", "Reuse names and constant labels."),
         (r"string table overflow \((\d+) > (\d+)\)", "native name-table entries",
          "Reuse a fixed palette." if "part of an RGB color" in diagnostic else "Reuse text values generated during play."),
@@ -1188,8 +1319,6 @@ def capacity_feedback(diagnostic):
     if heap := re.search(r"object heap overflow \((\d+) > (\d+)\)", diagnostic):
         return (f"\nThe live-object pool was full at {heap[2]}. Allocation {heap[1]} was the first to fail. "
                 "The run stopped before the total demand could be measured. "
-                "Look for a loop that creates a record per tile or particle. "
-                "Store numeric fields in packed typed arrays, or draw fixed scenery from a tile image. "
                 "Keep the original scene and gameplay.")
     for pattern, unit, advice in limits:
         if match := re.search(pattern, diagnostic):
@@ -1234,7 +1363,12 @@ def opening_input(probes):
     return {"click": action["tap"]} if isinstance(action, dict) and "tap" in action else action
 
 
-async def full_model_output(proc, *, idle_seconds=120):
+# A real 800png opening completed the model and first input in about
+# three minutes with no scanline heartbeat during its slowest interval.
+FULL_MODEL_IDLE_SECONDS = 480
+
+
+async def full_model_output(proc, *, idle_seconds=FULL_MODEL_IDLE_SECONDS):
     """Give each completed KU5P frame its own time to run on the host CPU."""
     async def read_diagnostics():
         chunks = []
@@ -1250,7 +1384,8 @@ async def full_model_output(proc, *, idle_seconds=120):
     })
 
 
-async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, board_capabilities=None):
+async def validate(source, stem, probes, root, sheets=(), *, browser=None, observe=None, board_capabilities=None,
+                   camera=False):
     """Open the portable game on startup. Run gameplay probes in a separate browser."""
     from tools import native_canvas_runtime_error
 
@@ -1330,15 +1465,20 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                     diagnostic += "\nMatching native array literals: " + ", ".join(matches)
             if preview.is_file() and not pending_feature:
                 try:
-                    await asyncio.wait_for(playtest(preview, [], stem, None, [], startup_only=True), 15)
+                    # Let Chrome finish its 30-second role check and report
+                    # the status it saw, even if the KU5P model failed first.
+                    await asyncio.wait_for(playtest(preview, [], stem, None, [], startup_only=True), 45)
                 except PlayerStartupFault as exc:
                     diagnostic += f"\nChrome startup: {exc}"
                     if observe is not None:
                         observe({"kind": "p800_draft_startup", "status": "stopped"})
                 except Exception as exc:
                     # An optional browser diagnostic must preserve the original board fault.
+                    detail = str(exc) or type(exc).__name__
+                    if detail.startswith("P800 startup did not reach game role 8."):
+                        diagnostic += f"\nChrome startup unverified: {detail}"
                     if observe is not None:
-                        observe({"kind": "p800_diagnostic_unavailable", "detail": str(exc)})
+                        observe({"kind": "p800_diagnostic_unavailable", "detail": detail})
                 else:
                     if observe is not None:
                         observe({"kind": "p800_draft_startup", "status": "opened"})
@@ -1352,10 +1492,11 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             certification = json.loads(out.decode())
             if full_check_stalled:
                 certification["model_warning"] = (
-                    "KU5P startup unverified: full verification made no reported progress for 120 seconds."
+                    f"KU5P startup unverified: full verification made no reported progress for {FULL_MODEL_IDLE_SECONDS} seconds."
                 )
         if observe is not None:
             observe({"kind": "p800_board_check", "model_status": certification["model_status"],
+                     "headroom": board_headroom(certification),
                      "usage": certification.get("usage", {}),
                      "first_input": certification.get("first_input"),
                      "model_native_names": certification.get("model_native_names"),
@@ -1382,7 +1523,7 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             warnings.append(release_warning)
         try:
             await playtest(preview, probes, stem, publish, warnings, observe,
-                           capture_root=source.parent if observe is not None else None)
+                           capture_root=source.parent if observe is not None else None, camera=camera)
         except GameplayFault as exc:
             if board_error:
                 exc.preview = target
@@ -1536,9 +1677,12 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 
     tasks = []
     try:
-        async with aclosing(_run_game(agent, goal, continuation, plan_only, patch_only, tasks)) as events:
-            async for event in events:
-                yield event
+        agent.out_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=agent.out_path.parent) as scratch:
+            run = _run_game(agent, goal, continuation, plan_only, patch_only, tasks, Path(scratch))
+            async with aclosing(run) as events:
+                async for event in events:
+                    yield event
     finally:
         for task in tasks:
             task.cancel()
@@ -1546,7 +1690,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks):
+async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks, scratch):
     from agent import AgentEvent
     from backend import _mlx_cluster_prefix, classify_model_modality, managed_ada_model
     from p800_library import pending_repair_key, read_pending_repair, save_pending_repair
@@ -1554,7 +1698,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
 
     root = machine_root()
     path = agent.out_path
-    path.parent.mkdir(parents=True, exist_ok=True)
     stem = jmr_title_stem(path.stem)
     if stem == "FINDER":
         stem = "FINDGAME"
@@ -1570,7 +1713,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     token_callback = agent._role_token_cb("coder")
     token_callback.on_thinking = agent._thinking_cb_wrapper
 
-    async def ask(task, instructions, *, stream=False, stage="p800_probe", retry=False, frames=()):
+    async def ask(task, instructions, *, stream=False, stage="p800_probe", retry=False, frames=(),
+                  player_edit=False):
         nonlocal retry_empty_build
         if stop.is_set():
             raise asyncio.CancelledError
@@ -1579,9 +1723,16 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if attachment and not ada_qwen and classify_model_modality(info.model) == "vlm":
             message["images"] = [attachment]
             message["content"] += "\nAttached image from the player."
+            if player_notes and needs_guide(brief, player_notes[-1:]):
+                reference = await capture_reference(path.parent, layout, frames, attachment)
+                if reference:
+                    guide, caption = reference
+                    message["images"] = [guide, attachment]
+                    message["content"] += "\nFirst image: " + caption + " Second image: original player view."
+                    agent._trace({"kind": "scene_guide", "label": caption})
             agent._next_image_bytes = None
             agent._trace({"kind": "p800_player_image", "stage": stage})
-        elif frames and classify_model_modality(info.model) == "vlm" and not ada_qwen:
+        elif stage == "p800_build" and classify_model_modality(info.model) == "vlm" and not ada_qwen:
             pictures = []
             labels = []
             for frame in frames:
@@ -1590,10 +1741,20 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 except OSError:
                     continue
                 pictures.append(pixels)
-                labels.append(frame["label"])
+                actions = frame.get("sent_actions")
+                labels.append("After " + ", ".join(actions) if actions and not frame.get("held") else frame["label"])
+            if layout and (pictures or not source and attempt == 1) and needs_guide(brief, player_notes):
+                reference = await scene_reference(path.parent, layout, frames)
+                if reference:
+                    guide, caption = reference
+                    pictures = [guide, *pictures[-1:]]
+                    labels = ["Backdrop guide", *labels[-1:]]
+                    message["content"] += "\n" + caption
+                    agent._trace({"kind": "scene_guide", "label": caption})
             if pictures:
                 message["images"] = pictures
-                message["content"] += "\nChrome frames in order: " + " → ".join(labels) + "."
+                if frames:
+                    message["content"] += "\nChrome frames in order: " + " → ".join(labels) + "."
                 agent._trace({"kind": "p800_repair_frames", "labels": labels})
         messages = [dict(role="system", content=instructions), message]
         if ada_qwen and stream:
@@ -1615,7 +1776,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     raise ValueError("The model returned no visible code.")
             return text
         options = {"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}
-        if retry:
+        if player_edit:
+            options["_p800_player_edit"] = True
+        elif retry:
             options["_p800_retry"] = True
         if (stage in ("p800_plan", "p800_plan_retry", "p800_probe")
                 and (limit := agent._plan_stage_max_tokens(use_default=False))):
@@ -1656,14 +1819,16 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         agent._goal = goal
         agent._p800_sheets = {}
         agent._p800_poses = {}
+        agent._p800_retained_source = None
     source = ""
     seed_retest = ""
     sheets = dict(getattr(agent, "_p800_sheets", {}))
     if continuation or patch_only or agent.seed_file:
-        seed = path if continuation else (agent.seed_file or path)
+        kept = getattr(agent, "_p800_retained_source", None) if continuation else None
+        seed = (kept or path) if continuation else (agent.seed_file or path)
         source = seed.read_text()
-        if not sheets:
-            seed_assets = getattr(agent, "_p800_seed_assets", seed)
+        if kept or not sheets:
+            seed_assets = kept or getattr(agent, "_p800_seed_assets", seed)
             art = seed_assets
             archive = seed.with_suffix(".p800-art")
             if archive.is_dir():
@@ -1703,7 +1868,11 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     plan = getattr(agent, "_p800_resume_plan", "")
     recheck_source = bool(source and plan)
     native_art = not continuation and "Artwork method: native drawing." in brief
+    from scene_review import capture_reference, needs_guide, scene_brief, scene_reference, sprite_padding
+    alignment = scene_brief(brief)
     planning_rules = P800_PROBE_RULES if native_art else P800_PROBE_RULES + "\n" + P800_ASSET_RULES
+    if alignment and not native_art:
+        planning_rules += "\n" + alignment
     if art_view and not native_art:
         planning_rules += "\n" + art_view
     if not plan:
@@ -1890,7 +2059,20 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         path.with_suffix(".p800-atlas.json").write_text(json.dumps(layout, indent=2))
     sheet_names = [item["file"] for item in layout]
     plan_warnings.extend(backdrop_warnings(layout, path.parent, opaque_surfaces=opaque_surfaces))
+    review_title = getattr(agent, "_p800_review_title", None)
+    if review_title and recheck_source:
+        game_request = (
+            f"Repair the supplied game, {review_title}. Keep its name, original controls, scenes, "
+            "characters and style. Make only the requested repairs to this revision. "
+            "Preserve the supplied artwork. Do not recreate another game or copy outside assets."
+        )
+    from modality import camera_brief
+    view = camera_brief(brief)
     task = build_game_task(game_request, probes, layout, continuing=bool(source))
+    if alignment:
+        task += alignment + "\n"
+    if view:
+        task += view + "\n"
     if layout and art_view:
         task += art_view + "\n"
     missing = [item["name"] for item in specs if item["name"] not in sheets]
@@ -1914,7 +2096,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     attempt = 0
     attempts_available = agent.max_iters
     player_notes = []
+    retained = None
     while attempt < attempts_available:
+        previous = agent._last_test_report if attempt else None
         attempt += 1
         replay_seed = recheck_source and attempt == 1
         phase = "Rechecking saved P800 build" if replay_seed else f"P800 build {attempt}/{attempts_available}"
@@ -1931,22 +2115,33 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             prompt += "\nCurrent HTML:\n" + source
         if reply_diagnostic:
             prompt += "\nPrevious reply could not be used:\n" + reply_diagnostic
-        previous = agent._last_test_report if attempt > 1 else None
         checked = (previous or {}).get("p800_review", {})
+        if checked.get("headroom") and draft is None:
+            prompt += "\n" + checked["headroom"]
         if player_notes:
-            feedback = "\n".join(player_notes)
+            if issue := checked.get("board_diagnostic"):
+                if issue != source_diagnostic:
+                    prompt += "\nKU5P rejected this build. " + issue
+            feedback = "\n".join(dict.fromkeys(player_notes))
             prompt += "\nPlayer feedback, in order received:\n" + feedback
+            if layout and needs_guide(brief, player_notes[-1:]):
+                if padding := sprite_padding(path.parent, layout, player_notes[-1]):
+                    prompt += "\n" + padding
             observations = dict.fromkeys(note for note in checked.get("player_observations", ()) if note not in feedback)
             if observations:
                 prompt += "\nChrome replay: " + " ".join(observations)
-            if layout:
+            if layout and not review_title:
                 prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
                            "using the fields name, view and prompt, then </redraw>. Describe the camera in view. An art-only repair needs no HTML.")
         if source or draft is not None:
             if (clock := checked.get("stopped_frame_clock")) is not None:
                 prompt += f"\nThe P800 frame counter stayed at {clock} throughout the inputs, with no next frame queued."
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
-            if previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
+            if review_title:
+                prompt += ("\nKeep working features and original content. Return only edits in this format. "
+                           "Each SEARCH must match once in the original. Keep edits separate.\n"
+                           "<patch>\n<<<<<<< SEARCH\nexact original text\n=======\nreplacement text\n>>>>>>> REPLACE\n</patch>")
+            elif previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
                 prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
             else:
                 prompt += ("\nRepair the supplied source. For a focused change, return " + edits
@@ -1975,7 +2170,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             kind = event["kind"]
             if kind == "p800_board_check":
                 review["board"] = event["model_status"]
-                for field in ("program_sha256", "verifier_sha256", "model_warning"):
+                for field in ("program_sha256", "verifier_sha256", "model_warning", "headroom"):
                     if event.get(field):
                         review[field] = event[field]
                 if event.get("diagnostic"):
@@ -1988,14 +2183,21 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 review["inputs_replayed"] = review["inputs_passed"] = 0
             elif kind == "p800_draft_startup":
                 review["chrome_draft_startup"] = event["status"]
-            elif kind in ("p800_screen_static", "p800_missing_art"):
+            elif kind in ("p800_screen_static", "p800_missing_art", "p800_hud_label",
+                          "p800_control_glyphs", "p800_clipped_control"):
                 review.setdefault("player_observations", []).append(event["observation"])
                 if event.get("stopped_frame_clock") is not None:
                     review["stopped_frame_clock"] = event["stopped_frame_clock"]
             elif kind == "p800_board_export":
                 review["exported"] = True
+            elif kind in ("p800_held_frame", "p800_before_key"):
+                review.setdefault("play_sequence", []).append(
+                    {key: event[key] for key in ("label", "path", "sent_actions", "held", "backdrop") if key in event}
+                )
             elif kind == "p800_frame":
-                review.setdefault("frames", []).append({"label": event["label"], "path": event["path"]})
+                frame = {key: event[key] for key in ("label", "path", "sent_actions", "backdrop") if key in event}
+                review.setdefault("frames", []).append(frame)
+                review.setdefault("play_sequence", []).append(frame)
                 frames = review["frames"]
                 navigation = [key for key in event.get("sent_actions", event.get("confirmed_actions", ()))
                               if key in {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "W", "A", "S", "D"}]
@@ -2045,8 +2247,12 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     if attempt > 1 and player_notes and not draft and not reply_diagnostic:
                         prior_review = (agent._last_test_report or {}).get("p800_review", {})
                         frames = p800_feedback_frames(prior_review, player_notes)
+                    # A reviewer already isolated one visible issue in this
+                    # verified revision. Keep reasoning on for failed builds.
+                    player_edit = bool(review_title and player_notes and previous and
+                                       p800_package_ready(previous) and not draft and not reply_diagnostic)
                     reply = await ask(prompt, board_rules, stream=True, stage="p800_build",
-                                      retry=needs_reasoning, frames=frames)
+                                      retry=needs_reasoning, frames=frames, player_edit=player_edit)
                     partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""
                 while partial:
                     yield AgentEvent("info", "Continuing the saved P800 source from its last line.")
@@ -2109,9 +2315,14 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             yield AgentEvent("activity", "testing", {"role": "coder", "label": "Checking P800 build and controls"})
             warnings.extend(await validate(path, stem, probes, root, sheet_names, browser=agent.browser,
                                            observe=record_check,
+                                           **({"camera": True} if view else {}),
                                            board_capabilities=getattr(agent, "_p800_board_capabilities", None)))
             errors = []
-        except (ValueError, TimeoutError) as exc:
+        except (ValueError, TimeoutError, P800ModelStreamError) as exc:
+            if isinstance(exc, P800ModelStreamError):
+                if not retained:
+                    raise
+                attempts_available = attempt
             diagnostic = f"P800 check: {str(exc) or 'timed out'}"
             failure_preview = getattr(exc, "preview", None)
             review["failure"] = getattr(exc, "stage", "browser") if wrote_source else "reply"
@@ -2152,6 +2363,15 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             review["preview"] = "draft"
             report["failed_preview"] = str(failure_preview)
             agent._p800_published_preview = failure_preview
+        # Freeze before yielding control. A redraw can replace art even if the
+        # next model response never produces a testable document.
+        if ready and (agent._step_mode or attempt < attempts_available):
+            retained = None
+            try:
+                if saved := retain_package(path, report, sheet_names, stem, scratch):
+                    retained = (saved, report)
+            except OSError as exc:
+                yield AgentEvent("info", f"Could not preserve a copy of this verified build: {exc}")
         agent._last_test_report = report
         agent._trace({"kind": "p800_validation", **report})
         result = "\n".join(errors or warnings)
@@ -2171,12 +2391,14 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             if stop.is_set():
                 raise asyncio.CancelledError
             agent._step_continue = False
-            if agent._user_force_done and errors:
+            if agent._user_force_done and errors and not retained:
                 yield AgentEvent("error", "Stopped before this build passed startup.",
                                  {"p800_run_status": p800_run_status(report)})
                 return
         player_review = agent.has_pending_user_input() and not agent._user_force_done
         if player_review and (agent._step_mode or attempt < attempts_available):
+            if review_title:
+                player_notes.clear()
             player_notes.extend(agent._pending_feedback)
             if agent._pending_answer:
                 player_notes.append(agent._pending_answer)
@@ -2185,7 +2407,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             if agent._step_mode:
                 attempts_available = max(attempts_available, attempt + 1)
                 continue
-        if not errors:
+        if errors and attempt < attempts_available and not agent._user_force_done:
+            continue
+        if not errors or retained:
             if not agent._step_mode and not agent._user_force_done and attempt < attempts_available:
                 if player_review:
                     continue
@@ -2203,16 +2427,31 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     ) or "P800 execution could not be verified."
                     yield AgentEvent("info", "Retrying the P800 execution check.")
                     continue
-            label = "P800 preview with warnings" if warnings else "P800 preview"
-            preview = failed_preview_path(path) if review.get("board_diagnostic") else preview_path(path)
+            selected = path
+            delivery = {}
+            if not ready and retained:
+                saved, accepted = retained
+                # Only a selected fallback survives cleanup of the run's scratch files.
+                folder = path.parent / ("verified-" + scratch.name)
+                saved.parent.rename(folder)
+                selected = folder / saved.name
+                delivery = {"retained_iteration": accepted["iteration"], "retained_source": str(selected),
+                            "latest_status": report["p800_run_status"]}
+                label = (f"Build {attempt} {report['p800_run_status']}. "
+                         f"Kept verified build {accepted['iteration']}")
+                ready = True
+            else:
+                label = "P800 preview with warnings" if warnings else "P800 preview"
+            preview = failed_preview_path(path) if not ready and review.get("board_diagnostic") else preview_path(selected)
             directory = getattr(agent, "_p800_public_folder", None)
-            working_export = path.parent / "for_storage"
+            working_export = selected.parent / "for_storage"
             if ready and directory is not None:
                 from p800_library import publish as publish_game
 
-                publish_game(working_export, directory, path, sheets=sheet_names)
+                publish_game(working_export, directory, selected, sheets=sheet_names)
                 preview = directory.with_suffix(".p800.html")
             agent._p800_published_preview = preview
+            agent._p800_retained_source = selected if delivery else None
             message = f"{label}: {preview}"
             if ready:
                 message += f"\nFiles to copy to storage: {directory or working_export}"
@@ -2224,7 +2463,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 message += "\nHeld by the harness. The installed KU5P compiler rejected this build."
             else:
                 message += f"\nP800 execution {report['p800_run_status']}. See the build checks for details."
-            yield AgentEvent("done", message)
+            yield AgentEvent("done", message, delivery)
             return
     yield AgentEvent("error", "P800 reached its iteration count. " + "\n".join(errors),
                      {"p800_run_status": p800_run_status(agent._last_test_report)})

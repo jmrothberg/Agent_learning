@@ -105,7 +105,11 @@ def _rgb_assignment(expression):
 
 
 
-def _context_parameters(source, contexts):
+_PATH_BUILDERS = {"beginPath", "moveTo", "lineTo", "closePath", "rect", "arc", "arcTo",
+                  "ellipse", "quadraticCurveTo", "bezierCurveTo"}
+
+
+def _context_parameters(source, contexts, *, paths_only=False):
     """Find arguments passed a named drawing context at every direct call."""
     import esprima
     try:
@@ -143,18 +147,85 @@ def _context_parameters(source, contexts):
             for i, param in enumerate(fn.params):
                 if param.type != "Identifier" or (id(fn), param.name) in writes:
                     continue
+                # In a multi-surface program an intermediate helper may still
+                # paint through a native context. Keep its whole path native.
                 if all(i < len(call.arguments) and call.arguments[i].type == "Identifier"
-                       and (call.arguments[i].name in contexts or (id(caller),call.arguments[i].name) in known)
+                       and (call.arguments[i].name in contexts or
+                            (not paths_only and (id(caller), call.arguments[i].name) in known))
                        for _,call,caller in uses):
                     known.add((id(fn),param.name))
         if len(known) == before:
             break
     positions = set()
+    members = {}
     for name, uses in refs.items():
         for node, parent, owner in uses:
-            if (id(owner),name) in known and parent.type == "MemberExpression" and parent.object is node:
-                positions.add(node.range[0])
+            key = (id(owner), name)
+            if key in known and parent.type == "MemberExpression" and parent.object is node:
+                method = None if parent.computed else parent.property.name
+                members.setdefault(key, []).append((method, node.range[0]))
+    for uses in members.values():
+        if paths_only:
+            methods = {method for method, _ in uses}
+            if "beginPath" not in methods or not methods <= _PATH_BUILDERS:
+                continue
+        positions.update(pos for _, pos in uses)
     return positions
+
+
+def _sheet_copies(source):
+    """Recognize a fresh scratch surface whose only paint is one full-size crop."""
+    if 'createElement' not in source or 'drawImage' not in source:
+        return {}
+    import esprima
+    from .game_layout import walk
+    try:
+        nodes = list(walk(esprima.parseScript(source, range=True)))
+    except (RecursionError, esprima.Error):
+        return {}
+
+    def declaration(stmt):
+        if stmt.type == 'VariableDeclaration' and len(stmt.declarations) == 1:
+            d = stmt.declarations[0]
+            if d.init and d.init.type == 'CallExpression' and d.id.type == 'Identifier':
+                return d.id.name, d.init
+        return None, None
+
+    factories = set()
+    for f, _, _ in nodes:
+        if f.type != 'FunctionDeclaration' or len(f.body.body) != 4 or len(f.params) != 2:
+            continue
+        make, width, height, ret = f.body.body
+        name, call = declaration(make)
+        if (call and call.callee.type == 'MemberExpression' and call.callee.object.name == 'document'
+                and call.callee.property.name == 'createElement' and call.arguments and call.arguments[0].value == 'canvas'
+                and ret.type == 'ReturnStatement' and ret.argument and ret.argument.name == name
+                and all(s.type == 'ExpressionStatement' and s.expression.type == 'AssignmentExpression'
+                        and s.expression.operator == '=' and s.expression.left.type == 'MemberExpression'
+                        and s.expression.left.object.name == name and s.expression.left.property.name == prop
+                        and s.expression.right.name == param.name
+                        for s, prop, param in zip((width,height), ('width','height'), f.params))):
+            factories.add(f.id.name)
+    copies = {}
+    for block, _, _ in nodes:
+        if block.type != 'BlockStatement' or not factories:
+            continue
+        for i, stmt in enumerate(block.body[:-2]):
+            surface, alloc = declaration(stmt)
+            if not alloc or alloc.callee.name not in factories:
+                continue
+            ctx, get = declaration(block.body[i+1])
+            draw = block.body[i+2].expression
+            if (not get or get.callee.type != 'MemberExpression' or get.callee.object.name != surface
+                    or get.callee.property.name != 'getContext' or not draw or draw.type != 'CallExpression'
+                    or draw.callee.type != 'MemberExpression' or draw.callee.object.name != ctx
+                    or draw.callee.property.name != 'drawImage' or len(draw.arguments) != 9):
+                continue
+            if any(m.type == 'MemberExpression' and m.object.name in (surface,ctx)
+                   for later in block.body[i+3:] for m,_,_ in walk(later)):
+                continue
+            copies[draw.range[0]] = surface
+    return copies
 
 
 def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
@@ -192,13 +263,16 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
             contexts.add(words[i])
     indirect = set()
     # A helper and its caller must draw on the same path and transform state.
-    # Extended paint targets the framebuffer. With multiple surfaces, keep
-    # the established gradient handling until offscreen paths have a target.
+    # Geometry is local to each context. A path-only helper can build the
+    # caller's path on several surfaces without redirecting offscreen paint.
     members = (CANVAS_CALLS.keys() | {"globalAlpha", "globalCompositeOperation", "font"}
                if single_surface else {"createLinearGradient", "createRadialGradient"})
     if any(words[i+1] == "." and words[i+2] in members and name not in contexts
            for i, name in enumerate(words[:-2])):
         indirect = _context_parameters(source, contexts)
+    elif not single_surface and any(words[i+1:i+3] == [".", "beginPath"] and name not in contexts
+                                    for i, name in enumerate(words[:-2])):
+        indirect = _context_parameters(source, contexts, paths_only=True)
     if not explicit and not hsl:
         depths = {}
         for i in range(len(words)-3):
@@ -240,13 +314,20 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
                 if v.strip("'\"") in styles and words[i+1:i+2] != ["="]}
     rgb = False
     edits = []
+    copies = _sheet_copies(source) if not single_surface else {}
     for i, name in enumerate(words):
         if (name not in contexts and tokens[i].start() not in indirect) or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
             continue
         method = words[i+2]
         if method in CANVAS_CALLS and words[i+3:i+4]==["("]:
             comma = "" if words[i+4:i+5]==[")"] else ","
-            edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{CANVAS_CALLS[method]}({name}{comma}"))
+            helper = CANVAS_CALLS[method]
+            if method == 'drawImage' and copies:
+                surface = copies.get(tokens[i].start())
+                helper = 'stageSheet' if surface else 'sheetImage'
+                if surface:
+                    name += ',' + surface
+            edits.append((tokens[i].start(), tokens[i+3].end(), f"_ku_{helper}({name}{comma}"))
         elif (method in styles and method not in readable and i+4 < len(words) and words[i+3:i+4] == ["="]
               and words[i+4][1:].startswith(("rgb(", "hsl(", "hsla(")) and (not i or words[i-1] in (";", "{", "}"))):
             end = next((j for j in range(i+5, len(words)) if words[j] == ";"), None)

@@ -128,77 +128,30 @@ def test_slot1_header_stays_coder_when_coder_streams() -> None:
 # --- Change 2: /allroles ON indicator -------------------------------------
 
 
-def test_mode_line_shows_allroles_on_single_backend() -> None:
-    """When both architect-split and vlm-critique are on AND no slot 2/3
-    is staged, the Mode area should show the /allroles indicator with
-    the multiplex explanation."""
+def test_mode_line_only_shows_active_target_and_wait_policy():
     app = CodingBoxApp()
-    app._all_roles_enabled = True
-    app._use_vlm_critique = True
+    app._all_roles_enabled = app._use_architect_split = app._use_vlm_critique = True
+    for p800 in (True, False):
+        for pause in (True, False):
+            app._p800_mode, app._wait_mode_requested = p800, pause
+            line = app._render_mode_row()
+            assert ("WAIT" if pause else "AUTO") in line
+            assert ("800png" if p800 else "Chrome") in line
+            assert all(word not in line.lower() for word in ("roles", "architect", "critic", "critique"))
 
-    line = app._render_mode_row()
-    assert "/allroles ON" in line
-    # The single-backend explanation should mention the slot-1 header
-    # behavior so the user knows what to look for.
-    assert "one loaded LLM" in line or "multiplexed" in line
 
-
-def test_mode_line_shows_allroles_with_staged_slots() -> None:
-    """When /allroles is on AND the user staged a dedicated critic slot,
-    the indicator phrasing should reflect the mixed setup (not pretend
-    everything multiplexes onto slot 1)."""
+def test_mode_line_distinguishes_live_from_staged_target():
+    from types import SimpleNamespace
     app = CodingBoxApp()
-    app._all_roles_enabled = True
-    app._use_vlm_critique = True
-    app._session_backend2 = object()
-    app._session_role2 = "critic"
-
+    app.agent = SimpleNamespace(_step_mode=True, _p800_mode=False)
+    app._session_done = False
+    app._wait_mode_requested = False
+    app._p800_mode = True
     line = app._render_mode_row()
-    assert "/allroles ON" in line
-    assert "staged" in line or "multiplex" in line.lower()
-
-
-def test_mode_line_omits_allroles_when_off() -> None:
-    app = CodingBoxApp()
-    app._use_architect_split = False
-    app._use_vlm_critique = False
-
+    assert "WAIT" in line and "Chrome" in line and "Next game 800png" in line
+    app._session_done = True
     line = app._render_mode_row()
-    assert "/allroles" not in line
-    assert "architect-split" not in line
-    assert "vlm-critique" not in line
-
-
-def test_mode_line_partial_features_shown_separately() -> None:
-    """If only one of the two features is on (e.g. user manually
-    toggled vlm-critique), surface that fact rather than implying
-    /allroles is active."""
-    app = CodingBoxApp()
-    app._use_architect_split = True
-    app._use_vlm_critique = True
-
-    line = app._render_mode_row()
-    assert "/allroles ON" not in line
-    assert "vlm-critique ON" in line
-
-
-def test_mode_line_prefers_agent_state_when_session_running() -> None:
-    """When a session is running, the live agent's feature flags are
-    the source of truth (the chat-level state may have changed but
-    the running session might have its own state). Verify the mode
-    line reads from the agent when available."""
-    app = CodingBoxApp()
-    app._use_architect_split = False
-    app._use_vlm_critique = False
-
-    class _Stub:
-        _all_roles_enabled = True
-        _use_vlm_critique = True
-        _is_vlm = None
-    app.agent = _Stub()
-
-    line = app._render_mode_row()
-    assert "/allroles ON" in line
+    assert "AUTO" in line and "Chrome" not in line and "Next game" not in line
 
 
 # --- Sept 2026: /critic command + status line ----------------------------

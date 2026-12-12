@@ -139,6 +139,4 @@ def test_help_server_topic_is_simple():
     text = "\n".join(tui_help.help_topic_lines("server") or []).lower()
     assert "/server on" in text
     assert "/model" in text and "server" in text
-    assert "critic" in text
-    critic = "\n".join(tui_help.help_topic_lines("critic") or []).lower()
-    assert "/server on" in critic
+    assert "critic" not in text and "Two-Mac".lower() in text

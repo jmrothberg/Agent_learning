@@ -2340,7 +2340,8 @@ class MLXServerBackend(Backend):
         if (
             cluster_prefix == "MLX_DEEPSEEK_CLUSTER"
             and opts.get("_p800_mode")
-            and stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
+            and (stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
+                 or (stage == "p800_build" and opts.get("_p800_player_edit")))
             and not opts.get("_p800_retry")
             and not any(os.environ.get(key) is not None for key in (
                 "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",

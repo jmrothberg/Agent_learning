@@ -1400,6 +1400,35 @@ def _parse_action_keys(*texts: str) -> list[str]:
     return seen
 
 
+def _player_shortcuts(*texts):
+    """Plain-language controls are replay hints, never a new shipping condition."""
+    actions, flow = [], set()
+    for text in texts:
+        # Keep adjacent actions separate, e.g. "J punch, K kick, R restart".
+        for clause in re.split(r"[,;.!?\n]|\b(?:and|but)\b", text or ""):
+            for match in re.finditer(
+                r"\b(?:(?i:press|tap|hold|use) +([A-Z])\b|"
+                r"([A-Z](?:\s*/\s*[A-Z])+)(?!\w)|"
+                r"([A-Z])\b(?=\s+[a-z]))", clause,
+            ):
+                letters = next(part for part in match.groups() if part)
+                if match[3]:
+                    # Avoid interpreting ordinary prose or a map legend as keys.
+                    if clause[:match.start()].strip() and not re.search(
+                        r"(?:controls?:|\bor)\s*$", clause[:match.start()], re.I
+                    ):
+                        continue
+                    if letters in ("A", "I") or re.match(r"\s+(?:is|means|marks|represents)\b", clause[match.end():]):
+                        continue
+                for letter in re.findall("[A-Z]", letters):
+                    key = "Key" + letter
+                    if re.search(r"\b(?:pauses?|resumes?|restarts?|resets?|reshuffles?|menu|help)\b", clause, re.I):
+                        flow.add(key)
+                    elif key not in actions:
+                        actions.append(key)
+    return [key for key in actions if key not in flow], flow
+
+
 # Phase 0 (Fieldrunners trace 20260626_102307): control verbs/nouns that mark
 # a declared key as NON-COMBAT (UI / flow / build), so it must not feed the
 # ACTION_DRAWN_NOT_SPRITED gate. Criteria like "Space starts a wave" named a
@@ -5000,17 +5029,28 @@ class LiveBrowser:
         # raw bytes; the report keeps paths only.
         action_frames_bytes = input_test.pop("action_frames_png_bytes", None) \
             if isinstance(input_test, dict) else None
+        before_keys = input_test.pop("before_key_png_bytes", {}) if isinstance(input_test, dict) else {}
+        camera_keys = input_test.pop("camera_png_bytes", {}) if isinstance(input_test, dict) else {}
+        camera_frame_paths = {}
+        before_key_paths = {}
         action_frame_paths: dict[str, str] = {}
         if isinstance(action_frames_bytes, dict) and screenshot_action_path is not None:
             base = Path(screenshot_action_path)
             stem = base.stem  # e.g. "iter_03_action"
-            for keycode, png in action_frames_bytes.items():
+            for keycode, png in {**camera_keys, **action_frames_bytes}.items():
                 if not png:
                     continue
                 try:
                     fp = base.with_name(f"{stem}_{keycode}.png")
                     fp.write_bytes(png)
-                    action_frame_paths[str(keycode)] = str(fp)
+                    if keycode in action_frames_bytes:
+                        action_frame_paths[str(keycode)] = str(fp)
+                    if keycode in camera_keys:
+                        camera_frame_paths[str(keycode)] = str(fp)
+                    if keycode in before_keys:
+                        prior = base.with_name(f"{stem}_before_{keycode}.png")
+                        prior.write_bytes(before_keys[keycode])
+                        before_key_paths[str(keycode)] = str(prior)
                 except Exception:
                     pass
         # NOTE: `action_frame_paths` is attached to the report AFTER
@@ -5345,6 +5385,10 @@ class LiveBrowser:
         # only exists from this point on (UnboundLocalError fix, 2026-06-10).
         if action_frame_paths:
             report["action_frames"] = action_frame_paths
+        if before_key_paths:
+            report["before_key_frames"] = before_key_paths
+        if camera_frame_paths:
+            report["camera_frames"] = camera_frame_paths
         report["action_key"] = (
             input_test.get("action_key") if isinstance(input_test, dict) else None
         )
@@ -7220,8 +7264,9 @@ class LiveBrowser:
                 r"\b(?:help|pause|restart|reset|menu|controls|wraparound)\b", description, re.I,
             ):
                 visible_flow.update(codes)
+        shortcuts, shortcut_flow = _player_shortcuts(criteria, goal)
         keys = list(dict.fromkeys(
-            default_keys + _parse_action_keys(criteria or "", goal or "") + visible_keys,
+            _parse_action_keys(criteria or "", goal or "") + shortcuts + visible_keys + default_keys,
         ))[:16]
         if not keys:
             keys = default_keys
@@ -7229,8 +7274,8 @@ class LiveBrowser:
         # responds, try an advertised launch/start control as a fallback.
         # This lets a waiting game show responsiveness without toggling
         # pause, restart, or menus during otherwise productive play.
-        restart_advertised = "KeyR" in keys
-        _non_combat = _non_combat_action_keys(criteria or "") | visible_flow
+        restart_advertised = "KeyR" in keys or "KeyR" in shortcut_flow
+        _non_combat = _non_combat_action_keys(criteria or "") | visible_flow | shortcut_flow
         entry_keys = _non_combat_action_keys(
             criteria or "", context=_PLAY_ENTRY_KEY_CONTEXT_RE,
         )
@@ -7344,6 +7389,10 @@ class LiveBrowser:
         # and TRANSIENT (revert after release), so a screen-wiping restart key
         # never becomes the "action" frame.
         action_candidates: dict[str, tuple[float, bytes]] = {}
+        from modality import camera_brief
+        moving_view = bool(camera_brief(goal or criteria or ""))
+        before_keys: dict[str, bytes] = {}
+        camera_keys: dict[str, bytes] = {}
         per_key_release_dist: dict[str, float | None] = {}
         # Per-key "in-hold motion": max pairwise canvas-hash distance across
         # frames sampled WHILE the key is held. A real animation keeps
@@ -7385,14 +7434,32 @@ class LiveBrowser:
         )
         per_key_fake_action: dict[str, dict] = {}
 
+        async def capture_pose(key, baseline, sample, prior_draws):
+            """Prefer the largest visible change during a short sprite action."""
+            delta = _canvas_hash_distance(baseline, sample)
+            if delta is None or delta <= max(ambient_floor, action_candidates.get(key, (0,))[0]):
+                return
+            current = await self._safe_eval(_DRAW_STATE_JS + "()")
+            if isinstance(current, dict) and set(current.get("recentSources") or ()) - prior_draws:
+                try:
+                    action_candidates[key] = (delta, await self._page.screenshot(full_page=False))
+                except Exception:
+                    pass
+
         for k in keys:
             if k in flow_fallback and any_change:
                 continue
+            if moving_view and k in _MOVEMENT_KEYS:
+                try:
+                    before_keys[k] = await self._page.screenshot(full_page=False)
+                except Exception:
+                    pass
             before = await self._safe_eval(_CANVAS_HASH_JS)
             before_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)
             draw_before = await self._safe_eval(_DRAW_STATE_JS + "()")
             if before is None:
                 return {"ran": False, "reason": "canvas not sampleable", "keys_tried": tried}
+            released = False
             try:
                 await self._page.keyboard.down(k)
                 # Sample the canvas 3× across the ~250ms hold (same total wall
@@ -7401,9 +7468,16 @@ class LiveBrowser:
                 # "in-hold motion" — whether the rendered scene keeps changing
                 # WHILE the key is held (real animation) vs holds one pose.
                 hold_hashes: list[str | None] = []
-                for _ in range(3):
-                    await asyncio.sleep(0.083)
+                # Sample relative to keydown so screenshot time does not
+                # delay the second observation past a brief pose.
+                started = time.monotonic()
+                prior_draws = set(draw_before.get("recentSources") or ()) if isinstance(draw_before, dict) else set()
+                for sample in range(3):
+                    await asyncio.sleep(max(0, started + 0.083 * (sample + 1) - time.monotonic()))
                     hold_hashes.append(await self._safe_eval(_CANVAS_HASH_JS))
+                    if (sample < 2 and prior_draws and k not in _MOVEMENT_KEYS
+                            and len(action_candidates) < _ACTION_FRAME_KEYCAP):
+                        await capture_pose(k, before, hold_hashes[-1], prior_draws)
                 after_held = hold_hashes[-1]
                 after_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)
                 _hold_pairs = [
@@ -7447,6 +7521,7 @@ class LiveBrowser:
                 if (
                     held_dist is not None
                     and held_dist > ambient_floor
+                    and k not in action_candidates
                     and len(action_candidates) < _ACTION_FRAME_KEYCAP
                 ):
                     try:
@@ -7454,8 +7529,23 @@ class LiveBrowser:
                         action_candidates[k] = (held_dist, _png)
                     except Exception:
                         pass
-                await self._page.keyboard.up(k)
+                # Animated scenery or a WebGL readback can mask a response
+                # in the canvas hash. These pairs are evidence for review
+                # only and never enter the action or movement pass counts.
+                if k in before_keys:
+                    camera_keys[k] = (action_candidates[k][1] if k in action_candidates
+                                      else await self._page.screenshot(full_page=False))
             except Exception:
+                after_held = None
+            finally:
+                try:
+                    await self._page.keyboard.up(k)
+                    released = True
+                except Exception:
+                    pass
+            if not released:
+                return {"ran": False, "reason": f"could not release {k}", "keys_tried": tried}
+            if after_held is None:
                 continue
             tried.append(k)
             # Wait one more frame for any post-release tween / momentum.
@@ -7954,6 +8044,8 @@ class LiveBrowser:
             # not just the single peak one. load_and_test saves each to disk
             # and pops this key before the report JSON is assembled.
             "action_frames_png_bytes": {k: png for k, (_d, png) in action_candidates.items()},
+            "before_key_png_bytes": {k: png for k, png in before_keys.items() if k in camera_keys},
+            "camera_png_bytes": camera_keys,
             # Per-key fake-action signal: {key: {new_sprite_src, code_draw_delta}}
             # for keys that changed the canvas. Used (only when the game uses
             # sprites) to flag a code-drawn limb pretending to be a sprite action.

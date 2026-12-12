@@ -160,3 +160,73 @@ def test_agent_warns_on_near_identical_derived_frame():
     # channel so they can't trip user-feedback detectors (the spurious
     # ASSET GENERATION REQUIRED loop, trace 20260612_004616).
     assert "self._queue_internal_feedback" in src
+
+
+def test_plain_controls_stay_separate_from_flow_and_map_legends():
+    keys, flow = tools._player_shortcuts("J jabs and K kicks, R restart, P pause. Press D/F/J/K.")
+    assert keys == ["KeyJ", "KeyK", "KeyD", "KeyF"]
+    assert flow == {"KeyR", "KeyP"}
+    assert tools._player_shortcuts("P is the player, H marks home. A room. Use X to jump.") == (["KeyX"], set())
+
+
+def test_browser_capture_belongs_to_one_request_and_yields_to_player(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from agent import GameAgent
+    from ollama_io import StreamResult
+
+    calls = []
+
+    class Backend:
+        info = SimpleNamespace(name="vllm", model="fixture", endpoint="http://fixture")
+
+        async def is_vlm(self):
+            return True
+
+        async def stream_chat(self, messages, **kwargs):
+            calls.append([dict(m) for m in messages])
+            return StreamResult("reply", 1, 0.1, False)
+
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "test.html")
+    agent._use_double_screenshot = True
+    agent._last_screenshot_before = b"opening"
+    agent._last_screenshot_after = b"final"
+    agent._last_screenshot_after_path = "current.png"
+    agent._last_drained_feedback = ["I pressed K but saw no kick."]
+    frame = tmp_path / "action_KeyK.png"
+    frame.write_bytes(b"held")
+    agent._last_test_report = {"screenshot": "current.png", "action_frames": {"KeyK": str(frame)}}
+    agent._messages = [{"role": "user", "content": "Look again."}]
+    asyncio.run(agent._stream(None, stage="fix", prefill="<patch>", prefill_force=True))
+    assert calls[0][0]["images"] == [b"opening", b"held"]
+    assert "holding KeyK" in calls[0][0]["content"] and "FORMAT:" in calls[0][0]["content"]
+    assert agent._messages == [{"role": "user", "content": "Look again."}]
+    frame.unlink()
+    agent._messages.append({"role": "user", "content": "Next."})
+    asyncio.run(agent._stream(None, stage="fix"))
+    assert "images" not in calls[1][0]
+    assert calls[1][-1]["images"] == [b"opening", b"final"]
+    agent._next_image_bytes = b"my reference"
+    agent._messages.append({"role": "user", "content": "Look here."})
+    asyncio.run(agent._stream(None, stage="fix"))
+    assert calls[2][-1]["images"] == [b"my reference"]
+    before = tmp_path / "before_KeyW.png"
+    before.write_bytes(b"view before forward")
+    frame.write_bytes(b"moving forward")
+    agent._next_image_bytes = None
+    agent._last_test_report = {"screenshot": "current.png", "camera_frames": {"KeyW": str(frame)},
+                               "before_key_frames": {"KeyW": str(before)}}
+    agent._last_drained_feedback = ["I held W and the view stayed still."]
+    agent._messages.append({"role": "user", "content": "Compare the view."})
+    asyncio.run(agent._stream(None, stage="fix"))
+    assert calls[-1][-1]["images"] == [b"view before forward", b"moving forward"]
+    assert "before KeyW" in calls[-1][-1]["content"]
+
+
+def test_exact_control_wins_over_direction_in_the_feedback(tmp_path):
+    from player_review import browser_feedback_action
+
+    report = {"action_frames": {"ArrowUp": tmp_path / "up.png", "KeyJ": tmp_path / "j.png"}}
+    assert browser_feedback_action(report, ["After J the pad should light up."]) == ("KeyJ", tmp_path / "j.png")
+    report["strict_file_runtime"] = {"screenshot": "separate-run.png"}
+    assert browser_feedback_action(report, ["Press J"]) is None

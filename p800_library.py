@@ -38,6 +38,26 @@ def p800_package_ready(report):
     return p800_run_status(report) == "passed" and bool(report["p800_review"].get("exported"))
 
 
+def retain_package(source, report, sheets, stem, scratch):
+    """Freeze a verified source, preview and card together before another edit."""
+    if not p800_package_ready(report):
+        return None
+    export = source.parent / "for_storage"
+    preview = source.with_suffix(".p800.html")
+    if not preview.is_file() or not (export / (stem + ".HTML")).is_file():
+        return None
+    files = [source, preview, *(source.parent / name for name in sheets)]
+    if (manifest := source.with_suffix(".p800-atlas.json")).is_file():
+        files.append(manifest)
+    files.extend(p for p in source.parent.iterdir() if p.suffix.lower() == ".wav" and p.is_file())
+    stage = scratch / f"verified-{report['iteration']}"
+    shutil.copytree(export, stage / "for_storage")
+    for path in files:
+        shutil.copy2(path, stage / path.name)
+    (stage / "verification.json").write_text(json.dumps(report, indent=2))
+    return stage / source.name
+
+
 def history_dir(games):
     return games.parent / "build-history"
 

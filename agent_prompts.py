@@ -1374,7 +1374,7 @@ class PromptBuildingMixin:
                     "open_count": n_open,
                     "nag_count": self._todo_nag_counts[_key],
                 })
-                base = self._p.post_clean_instruction(report_text)
+                base = report_text
                 contract = (
                     "\n\nCURRENT TASK (from your own <todos> list — "
                     f"{n_open} item(s) still open):\n"
@@ -1558,44 +1558,26 @@ class PromptBuildingMixin:
             })
             return self._p.startup_repair_instruction(report_text, self._goal)
 
-        # Failed: combined diagnose+fix prompt with memory hints inline.
-        sig = signature_for_report(report)
-        hints_list = self._memory.retrieve_mistakes(sig, k=3) if sig else []
+        # Keep the planning recipes active for the browser. Repeating the
+        # outline and component examples here competes with the tested source.
+        self._active_bullet_ids = []
         hints = ""
-        if hints_list:
-            hints = "\n".join(
-                f"- {h.fix_summary}" for h in hints_list
-            )
-
-        # ONE combined turn: diagnose → patches → notes. The format anchor
-        # goes BEFORE the report so it's the first thing the model sees,
-        # which dramatically increases the chance the model actually emits
-        # <diagnose>. (Empirical: when the format ask was below the report,
-        # gpt-oss skipped it ~100% of the time.)
-        # Fix-turn = code stage (narrow): only validated patterns,
-        # tighter char budget, no net-harmful bullets.
-        blocker_query = self._report_blocker_query(report)
-        fix_query = (
-            f"{self._goal} {blocker_query}".strip()
-            if blocker_query else self._goal
-        )
-        ensure_ids = self._playbook_ensure_ids_for_report(report) or None
-        pb_block = self._retrieve_playbook_block(
-            fix_query,
-            code=self._current_file,
-            stage="code",
-            ensure_ids=ensure_ids or None,
-        )
-        opening_block, opening_hits = self._retrieve_opening_book_block(
-            self._goal, stage="code",
-        )
-        self._active_opening_book_recipes = opening_hits
-        fix_kwargs: dict = {}
-        if pb_block:
-            fix_kwargs["playbook_block"] = pb_block
-        # Track stuck-streak so the fix prompt can switch to the
-        # 5-7-causes reflection ladder after repeated failures.
-        fix_kwargs["stuck_streak"] = self._stuck_streak
+        fix_kwargs = {"stuck_streak": self._stuck_streak}
+        if not getattr(self, "_context_pressure_pending", False):
+            if pins := self._playbook_ensure_ids_for_report(report):
+                fix_kwargs["playbook_block"] = self._retrieve_playbook_block(
+                    self._goal, code=self._current_file, stage="code",
+                    ensure_ids=pins, pinned_only=True,
+                )
+            elif self._stuck_streak >= 2:
+                sig = signature_for_report(report)
+                hits = self._memory.retrieve_mistakes(sig, k=1) if sig else []
+                if hits:
+                    hints = hits[0].fix_summary
+                else:
+                    fix_kwargs["playbook_block"] = self._retrieve_outline_traps_block(
+                        self._goal, report_text, failure_class=getattr(self, "_last_failure_class", None),
+                    )
         # Feed the model its own Phase-A acceptance criteria so each fix
         # is anchored to "what does the working game owe me?" instead of
         # only "what does the report say is wrong?".
@@ -1658,101 +1640,24 @@ class PromptBuildingMixin:
         fix = self._p.fix_instruction(
             report_text, self._current_file, hints, **fix_kwargs,
         )
-        if opening_block:
-            fix = (
-                f"{opening_block}\n\n"
-                "Use only opening-book recipes that directly match this failure; "
-                "do not add unrelated scope.\n\n"
-                + fix
-            )
-        traps_block = self._retrieve_outline_traps_block(
-            self._goal,
-            report_text,
-            failure_class=getattr(self, "_last_failure_class", None),
-        )
-        if traps_block:
-            fix = f"{traps_block}\n\n" + fix
-        # Capability-round item 1: fix-turn component injection. Query is
-        # the BLOCKER text (failed probes / errors), not the goal, so a
-        # snippet only appears when it matches the actual failure. k=1.
-        if blocker_query:
-            components_block = self._retrieve_components_block(
-                blocker_query, stage="code", k=1,
-            )
-            if components_block:
-                fix = (
-                    f"{components_block}\n\n"
-                    "The component above matches this failure — adapt it "
-                    "to your existing code via <patch>; do not bolt it on "
-                    "as-is.\n\n"
-                    + fix
-                )
         repeat_fastpath = self._repeat_error_fastpath_block(report)
         if partial_failed:
             fix += "\n\n" + self._partial_patch_recovery_block(partial_failed)
-        # Probe-sanity findings: surface tautological-probe or
-        # unassigned-property warnings so the model can fix the probes
-        # alongside the code. Without this the model often "fixes" the
-        # gameplay only to find the probe still false-fails.
         if self._probe_lint_findings:
-            fix += "\n\nPROBE LINT — these probes look broken:\n" + "\n".join(
-                f"  - {f['message']}" for f in self._probe_lint_findings
-            ) + (
-                "\nRe-emit `<probes>[...]</probes>` alongside your patch "
-                "this turn, rewriting the flagged probes so they actually "
-                "test the behavior they claim to test."
+            fix += "\n\nCheck issues:\n" + "\n".join(
+                f"- {finding['message']}" for finding in self._probe_lint_findings
             )
-        eval_error_count = sum(
-            1 for p in (report.get("probes") or [])
-            if p.get("kind") == "eval_error" and not p.get("ok")
-        )
-        if eval_error_count:
+        if failing_probes or self._probe_lint_findings:
             fix += (
-                "\n\nPROBES NEED REPAIR: "
-                f"{eval_error_count} probe(s) errored at eval time last iter. "
-                "You may emit `<probes>[...]</probes>` alongside your patch "
-                "this turn to replace them; the harness will adopt the new set."
-            )
-        if any(not probe.get("ok") for probe in report.get("probes") or []):
-            fix += (
-                "\n\nIf a failed check uses the wrong timing, controls, or state, "
-                "re-emit that check under its exact existing name. Carry out the "
-                "same player action and verify the same required outcome. Do not "
-                "add a differently named duplicate. If only the check needs a fix, "
-                "you can emit `<probes>` without a patch. The full browser suite "
-                "will run again on the unchanged build."
+                "\n\nIf a check itself is wrong, correct it in <probes> under its exact existing name. "
+                "Preserve the original controls and required outcome. A check-only correction needs no patch."
             )
         if self._is_vlm and self._next_image_bytes:
             fix += "\n\n" + self._p.VLM_REVIEW_NOTE
         if repeat_fastpath:
             fix += "\n\n" + repeat_fastpath
 
-        format_anchor = (
-            "REPLY FORMAT FOR THIS TURN — emit these tags IN THIS ORDER:\n"
-            "  1. <diagnose>EXACTLY ONE root cause in ≤2 sentences. Name the "
-            "function or variable. Required. Do NOT enumerate hypotheses; "
-            "do NOT emit a numbered or bulleted list.</diagnose>\n"
-            "  2. For a probe-only fix, emit <probes> with the corrected named check. "
-            "For a game fix, emit ONE <patch>...SEARCH/REPLACE...</patch> block against the "
-            "current file (or, only if patches truly cannot express the "
-            "change AND a baseline does not yet exist OR you are explicitly "
-            "permitted, a single <html_file>...</html_file>). Multiple "
-            "patches in one reply are allowed only when they target the "
-            "same root cause.\n"
-            "  3. <notes>one sentence</notes>\n\n"
-            "EXAMPLE:\n"
-            "<diagnose>The keyup handler is referencing `keys` instead of "
-            "`keys[k]`, so held keys never clear.</diagnose>\n"
-            "<patch>\n"
-            "<<<<<<< SEARCH\n"
-            'addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) keys = false; });\n'
-            "=======\n"
-            'addEventListener("keyup", e => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });\n'
-            ">>>>>>> REPLACE\n"
-            "</patch>\n"
-            "<notes>Fixed broken keyup so movement keys release.</notes>\n\n"
-        )
-        return format_anchor + fix
+        return fix
 
 
 

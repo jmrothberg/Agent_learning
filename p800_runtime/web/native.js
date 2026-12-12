@@ -691,6 +691,33 @@ class Ctx {
     const cw = 8 * scale, end = x + s.length * cw;
     if (end <= 0 || x >= this._w || y + cw <= 0 || y + cw > this._h) return;
     let issue;
+    // Compare the occupied cells of separate HUD runs in this frame. Keep
+    // only repeated collisions at fixed positions, ignoring shadow passes.
+    const frame = M.prog?.frameNumber;
+    if (Number.isInteger(frame) && (y < 100 || y >= this._h - 96) && y >= 22 &&
+        x >= 0 && end <= this._w && s.trim() && s.length <= 64) {
+      if (this._hudFrame !== frame) {
+        this._hudFrame = frame;
+        this._hudRuns = [];
+      }
+      const start = x + (s.length - s.trimStart().length) * cw;
+      const stop = x + s.trimEnd().length * cw;
+      for (const run of this._hudRuns) {
+        const width = Math.min(run.stop, stop) - Math.max(run.start, start);
+        const height = Math.min(run.y + run.cw, y + cw) - Math.max(run.y, y);
+        if (run.text === s || Math.abs(run.start - start) < 4 ||
+            Math.min(width, height) < Math.min(run.cw, cw) / 2 ||
+            !/[a-z]{2}/i.test(run.text + ' ' + s)) continue;
+        const id = 'overlap:' + run.start + ',' + run.y + ',' + start + ',' + y;
+        const prev = this._controlLabelReview.get(id);
+        if (prev?.confirmed || prev?.last === frame) continue;
+        const first = prev?.last === frame - 1 ? prev.first : frame;
+        this._controlLabelReview.set(id, {x, y, first, last: frame, issue: 'overlap', width, height,
+          label: run.text.trim() + ' / ' + s.trim(), confirmed: frame - first >= 7});
+        break;
+      }
+      this._hudRuns.push({start, stop, y, cw, text: s});
+    }
     if (y < 22 && y >= 0 && x >= 0 && end <= this._w && /[a-z]{2}/i.test(s)) {
       // Blank font rows can cross the menu boundary without hiding any lettering.
       let above = false, below = false, underIcon = false;
@@ -729,7 +756,7 @@ class Ctx {
       }
     }
     if (!issue) return;
-    const frame = M.prog?.frameNumber, prev = this._controlLabelReview.get(s);
+    const prev = this._controlLabelReview.get(s);
     if (prev && prev.issue === issue && prev.x === x && prev.y === y && prev.last === frame - 1) {
       prev.last = frame;
       if (frame - prev.first >= 7) prev.confirmed = true;
@@ -755,6 +782,7 @@ class Ctx {
     if (X1 <= X0 || Y1 <= Y0 || sw <= 0 || sh <= 0) return;
     const k = this._clip(), xa = Math.max(X0, k[0]), xb = Math.min(X1, k[2]), ya = Math.max(Y0, k[1]), yb = Math.min(Y1, k[3]);
     const fx = sw / (X1 - X0), fy = sh / (Y1 - Y0), pix = s.pix, b = this._b;
+    let wrote = false;
     for (let y = ya; y < yb; y++) {
       const v = Math.floor(sy + (flipY ? Y1 - 1 - y : y - Y0) * fy);
       if (v < 0 || v >= s.h) continue;
@@ -763,8 +791,16 @@ class Ctx {
         const u = Math.floor(sx + (flipX ? X1 - 1 - x : x - X0) * fx);
         if (u < 0 || u >= s.w) continue;
         const p = pix[row + u];
-        if (p) b[out + x] = p;
+        if (p) { b[out + x] = p; wrote = true; }
       }
+    }
+    // Offscreen surfaces and empty crops do not establish a display draw.
+    if (wrote && img._s && this._packedImageDrawn === false) this._packedImageDrawn = true;
+    // Only the review session needs the current large sheet crop. Retain
+    // placement, never copy the framebuffer or change the rendered scene.
+    if (wrote && img._s && this._controlLabelReview && !flipX && !flipY &&
+        (xb - xa) * (yb - ya) > this._w * this._h / 2) {
+      this._reviewBackdrop = [M.sprites.indexOf(s), sx, sy, sw, sh, X0, Y0, X1-X0, Y1-Y0];
     }
   }
   save() { this._stack.push([this._fi, this._fv, this._si, this._sv, this._px, this._align, this._base, this._lw, this._sx, this._sy, this._tx, this._ty]); }
@@ -942,7 +978,7 @@ class Program {
     const win = frame.contentWindow, doc = win.document, self = this;
     const canvas = makeCanvas(W, H, true);
     this.ctx = canvas._ctx;
-    if (M.sprites.length) this.ctx._packedImageLoaded = false;
+    if (M.sprites.length) this.ctx._packedImageLoaded = this.ctx._packedImageDrawn = false;
     if (bundle) {
       this.frameNumber = 0;
       const now = () => this.frameNumber * (1000 / 60);
@@ -1050,6 +1086,33 @@ function cdone(prog, code, outLen) {
   M.request = next && next !== 'FINDER.HTM' ? { cont: next } : { name: '', how: 8 };
 }
 
+// A plain script can see a versioned record but cannot read its managed
+// fields directly. Report only a confirmed field near the failing read.
+function recordReadHint(prog, stack) {
+  const row = stack.split('\n').find(s => s.includes('jmr/' + prog.name + ':'));
+  const line = Number(row?.match(/:(\d+):\d+\)?$/)?.[1]);
+  if (!line) return '';
+  const own = (o, k) => o == null ? undefined : Object.getOwnPropertyDescriptor(o, k)?.value;
+  const lines = prog.code.split('\n');
+  for (let i = line - 1; i >= Math.max(0, line - 5); --i) {
+    for (const [, name, key] of lines[i].matchAll(/(?<![\w$.])([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)/g)) {
+      const record = own(prog.frame.contentWindow, name);
+      if (own(record, 'kind') !== 2 || Object.hasOwn(record, key)) continue;
+      const buckets = own(record, 'buckets');
+      if (!Array.isArray(buckets)) continue;
+      for (let b = 0; b < 32; ++b) {
+        let entry = own(buckets, b);
+        for (let depth = 0; entry && depth < 32; ++depth, entry = own(entry, 'next')) {
+          if (own(entry, 'key') === key)
+            return '. Nearby read: ' + name + '.' + key + ' exists only inside a versioned record, not as an ordinary field.';
+        }
+      }
+    }
+    if (/^\s*function\b/.test(lines[i])) break;
+  }
+  return '';
+}
+
 function fault(prog, e) {
   if (prog.halted) return;
   prog.halted = true;
@@ -1064,6 +1127,9 @@ function fault(prog, e) {
   const where = calls.length ? " in " + calls.join(" called by ") : "";
   let detail = e && e.message ? e.message : e;
   const win = prog.frame?.contentWindow;
+  if (e?.name === 'TypeError' && /^Cannot read properties of (undefined|null)/.test(detail)) {
+    try { detail += recordReadHint(prog, String(e.stack)); } catch { /* Keep the original error. */ }
+  }
   if (/^_tbC\.(?:save|setTransform) is not a function$/.test(detail)) {
     const ctx = win?._tbC;
     const received = ctx === win ? 'the window' : typeof ctx === 'string' ? JSON.stringify(ctx.slice(0, 80))
@@ -1420,6 +1486,7 @@ function loop(t) {
     p.raf = [];
     if (kuMedia) kuMedia.tick();
     const stamp = bundle ? ++p.frameNumber * (1000 / 60) : t;
+    if (p.ctx?._reviewBackdrop && q.length) p.ctx._reviewBackdrop = null;
     for (const r of q) p.call(r.fn, [stamp]);
   }
   flushSound();
