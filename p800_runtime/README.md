@@ -14,7 +14,7 @@ From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On
 2. The agent compiles the game, runs its first frames on the hardware model and opens the playable `.p800.html` preview. Gameplay probes use Google Chrome when installed or the Chromium browser installed by setup. Use `/open` or double-click `games/<title>.p800.html` to reopen the preview.
 3. Copy the verified uppercase `.HTML`, matching `.ARTX` if present and referenced `.WAV` files into the FPGA project's `storage/`. For a direct microSD transfer in the FPGA host GUI, press **F8**, choose **KU5P microSD over FT2232 JTAG → Host file**, then select the uppercase `.HTML`.
 
-To bring the compiler fixes into the separate FPGA project, use the [FPGA compiler handoff](../docs/FPGA_COMPILER.md).
+Both repositories now include the shared compiler fixes. See the [FPGA compiler handoff](../docs/FPGA_COMPILER.md) for the matching board release and standalone compiler limits.
 
 Select `/media on`, `/640` or `/640png` before the next `/new` to leave P800 mode.
 

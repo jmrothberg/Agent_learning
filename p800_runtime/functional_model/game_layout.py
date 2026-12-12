@@ -11,9 +11,57 @@ def walk(node, parent=None, owner=None):
                 yield from walk(child, node, parent)
 
 
+def math_aliases(refs, edits):
+    """Bind simple aliases of built-ins without allocating a Math object.
+
+    A single unconditional binding, established before all uses, must be
+    visible throughout the script or its outer function. Leave shadowed,
+    reassigned, escaped and computed references alone.
+    """
+    supported = {"abs", "min", "max", "floor", "ceil", "round", "sqrt", "sin",
+                 "cos", "tan", "atan", "atan2", "asin", "acos", "hypot", "pow"}
+    parents = {id(n): p for n, p, _ in refs}
+    for n, p, _ in refs:
+        if n.type == "Identifier" and n.name == "Math":
+            if p.type != "MemberExpression" or p.object is not n:
+                return
+            owner = parents[id(p)]
+            if owner.type in ("AssignmentExpression", "UpdateExpression") and (
+                    owner.left is p or owner.argument is p):
+                return
+    for decl, stmt, block in refs:
+        if decl.type != "VariableDeclarator" or decl.id.type != "Identifier":
+            continue
+        init = decl.init
+        if (not init or init.type != "MemberExpression" or init.computed
+                or init.object.type != "Identifier" or init.object.name != "Math"
+                or init.property.name not in supported
+                or block.type not in ("Program", "BlockStatement")):
+            continue
+        if block.type != "Program" and parents[id(block)].type not in (
+                "FunctionExpression", "FunctionDeclaration", "ArrowFunctionExpression"):
+            continue
+        uses = []
+        for node, parent, _ in refs:
+            if node.type != "Identifier" or node.name != decl.id.name or node is decl.id:
+                continue
+            if parent.type == "MemberExpression" and not parent.computed and parent.property is node:
+                continue
+            if (parent.type != "CallExpression" or parent.callee is not node
+                    or not decl.range[1] <= node.range[0] < block.range[1]):
+                break
+            uses.append(node)
+        else:
+            if uses:
+                edits.append((*init.range, "0"))
+                edits.extend((*node.range, "Math." + init.property.name) for node in uses)
+
+
 def layout(source):
     # Most small scripts and the resident modules do not need an AST pass.
-    if source.count(",") < 16 and source.count(".") < 32 and not re.search(r"\[\s*\]|\.\s*sort\s*\(|=\s*\{\s*\}", source):
+    # Short scripts can still alias Math methods or populate an empty record.
+    if ("Math" not in source and source.count(",") < 16 and source.count(".") < 32
+            and not re.search(r"\[\s*\]|\.\s*sort\s*\(|=\s*\{\s*\}", source)):
         return source
     import esprima
     try:
@@ -22,6 +70,7 @@ def layout(source):
         return source
     refs = list(walk(tree))
     edits = []
+    math_aliases(refs, edits)
     def insert(index, text):
         edits.append((index,index,text))
 
@@ -164,8 +213,12 @@ def indexed_caches(tree, source, refs, edits):
             continue
         pos = decl.range[1]
         edits.append((pos, pos, ',' + store + '=[]'))
-        for n,_,_ in uses:
-            edits.append((*n.range, f'({key}>=0&&{key}<1024?{store}:{name})'))
+        # Rev C needs a string key on the fallback record; numeric keys
+        # outside the array range otherwise read back as undefined in RTL.
+        in_range = f'{key}>=0&&{key}<1024'
+        for n,member,_ in uses:
+            edits.append((*n.range, f'({in_range}?{store}:{name})'))
+            edits.append((*member.property.range, f'{in_range}?{key}:String({key})'))
 
 
 def compact_rows(source, refs, grids, edits):

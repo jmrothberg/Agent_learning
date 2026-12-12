@@ -19,6 +19,9 @@ def test_both_targets_keep_the_complete_shared_brief():
         browser = effective_prompt(row)
         prompt = effective_prompt(row, p800_mode=True)
         assert browser == brief + ("\n" + row["browser_delivery"] if row.get("browser_delivery") else "")
+        if row.get("browser_only") and not row.get("p800_enabled"):
+            assert prompt == ""
+            continue
         assert prompt.startswith(brief), row["name"]
         assert prompt.count(brief) == browser.count(brief) == 1
         assert not any(term in prompt.lower() for term in (
@@ -42,7 +45,7 @@ _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
 
 def test_shipped_library_loads_and_is_numbered_contiguously():
     games = load_prompt_library(_SHIPPED)
-    assert len(games) == 66
+    assert len(games) == 67
     # Numbered 1..N with no gaps, sorted.
     assert [g["n"] for g in games] == list(range(1, len(games) + 1))
 

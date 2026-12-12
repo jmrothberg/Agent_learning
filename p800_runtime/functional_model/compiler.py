@@ -44,7 +44,7 @@ _TOKEN = re.compile(
     (?P<TMPL>`(?:\\.|\$\{[^}]*\}|[^`$\\])*`) |
     (?P<NUM>0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?) |
     (?P<ID>[A-Za-z_$][A-Za-z0-9_$]*) |
-    (?P<OP>>>>=|>>=|<<=|[&^|]=|>>>|>>|<<|\^|~|\+\+|--|=>|\?\.|\?|===|!==|==|!=|<=|>=|&&|\|\||[+\-*/%]=|[+\-*/%<>=!();:{},.\[\]|&])
+    (?P<OP>>>>=|>>=|<<=|[&^|]=|>>>|>>|<<|\^|~|\+\+|--|=>|\?\.(?![0-9])|\?|===|!==|==|!=|<=|>=|&&|\|\||[+\-*/%]=|[+\-*/%<>=!();:{},.\[\]|&])
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -855,6 +855,11 @@ class Compiler:
     def _fn_body_inlineable(self, entry: int, end: int) -> bool:
         """Param-only body, no nested call/alloc — safe to run in the caller."""
         if end <= entry or (end - entry) > 64:
+            return False
+        # Storage methods are linked after all lexical bindings are known.
+        # A copied CALL_METHOD would have no relocation and would attempt
+        # to invoke setItem/getItem on an undefined receiver at runtime.
+        if any(entry <= site[2] < end for site in self._storage_call_sites):
             return False
         i = entry
         while i < end:

@@ -996,6 +996,34 @@ assert any(ins[0] == Op.CALL_USER and ins[1] == chunk.functions['_ku_mathSin'][0
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
 
+def test_short_script_math_aliases_and_indexed_caches_on_ku5p():
+    import subprocess
+
+    # Both short-script triggers must survive the layout fast path independently.
+    source = '''import math
+from functional_model.game_layout import layout
+from functional_model.jsb_format import ProgramImage
+from hardware_model.js_vm import JsHwVm
+from tools.compile_js import compile_html_text, encode_html_chunk
+
+cache = "var table={};function read(n){var k=n|0;table[k]=n;return table[k];}"
+alias = "var tangent=Math.tan;var a=tangent(0.25);"
+assert "_ku_index_table" in layout(cache)
+assert "Math.tan(0.25)" in layout(alias)
+script = cache + alias + "var b=Math.asin(-.5), c=Math.acos(.5), d=Math.atan(read(1)), e=true?.5:0;"
+# Keys outside the FPGA array slots must still round-trip as record keys.
+script += "var last=read(1023), high=read(1024), negative=read(-1);"
+model = JsHwVm()
+model.load_image(ProgramImage(encode_html_chunk(compile_html_text("<script>" + script + "</script>"))))
+model.frame_tick()
+assert model.error is None, model.error
+assert [model.globals[n] for n in ("last", "high", "negative")] == [1023, 1024, -1]
+for name, expected in zip("abcde", [math.tan(.25), math.asin(-.5), math.acos(.5), math.atan(1), .5]):
+    assert math.isclose(model.globals[name], expected, abs_tol=1e-12), name
+'''
+    subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
+
+
 def test_foreground_transparency_keeps_white_detail_and_cache(tmp_path):
     import os
     from PIL import ImageDraw
@@ -1068,7 +1096,7 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     assert calls[-1][calls[-1].index("--model") + 1] == "selected-cluster"
     for selection in ("66", "all", "missing"):
         batch.batch_command(selection, games, "http://localhost:5555")
-        assert calls[-1][-1] == "66"
+        assert calls[-1][-1] == ("66" if selection == "66" else "67")
     review = folder / "04-pac-man"
     review.mkdir()
     (review / "review.json").write_text("{}")

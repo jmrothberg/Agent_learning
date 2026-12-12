@@ -461,6 +461,54 @@ def _name_hash(s: str) -> int:
     return h
 
 
+# The KU5P trailer loader recognizes native hooks by a 16-bit hash.
+# Keep the spellings here so an unrelated identifier cannot steal a hook.
+# The contract test compares this set with the actual SystemVerilog decoder.
+_LOADER_NAMES = """
+fillRect length push pop splice forEach map unshift find findIndex filter slice
+sort getContext click addEventListener removeEventListener dispatchEvent key
+keyCode ArrowLeft ArrowRight ArrowUp a d w s p keydown keyup reduce draw update
+fillStyle clearRect getImageData putImageData drawImage save restore translate
+setTransform rotate assign bind prototype fillText font textAlign systemWindow
+windowScroll windowScrollX windowDirty systemViewport systemMenus systemAbout
+systemMenuCheck systemMenuEnable windowBars systemTitle textBaseline top middle
+bottom center right measureText imageSmoothingEnabled arc Enter KeyboardEvent
+Event CustomEvent MouseEvent type charCode mousemove mousedown mouseup clientX
+clientY offsetX offsetY x y buttons button movementX movementY beginPath fill
+stroke moveTo quadraticCurveTo lineTo closePath strokeStyle #09f #F5F5DC
+#FFE600 #F00 #AAA now getTime __this keys pressed space black white red yellow
+cyan gold src onload width height style #ffffff #33ff66 #ff55aa #ffcc00 #2ecc40
+#000000 join indexOf replace undefined number string object function boolean
+""".split() + [" "] + [f"jmr:spr:{i}" for i in range(16)]
+_LOADER_HASHES = {_name_hash(name): name for name in _LOADER_NAMES}
+
+
+def _protect_loader_names(names, variables, chunk):
+    """Keep slot indices fixed. Only alias unobservable variable spellings."""
+    hashes = {_name_hash(n) for n in names}
+    for i, name in enumerate(names):
+        target = _LOADER_HASHES.get(_name_hash(name))
+        if target is None or target == name or target not in names:
+            continue
+        # Never change a string value, a member name or a class descriptor.
+        # The application and ROM address plain variables by slot.
+        if (name not in variables or name in chunk.consts
+                or name in (chunk.classes or {})
+                or any(name in (meta.get("methods") or {}) or name in (meta.get("setters") or {})
+                       for meta in (chunk.classes or {}).values())
+                or any(op in (Op.GET_PROP, Op.SET_PROP, Op.CALL_METHOD, Op.NEW_OBJ)
+                       and args[0] == i for op, *args in chunk.code)):
+            raise ValueError(f"KU5P name {name[:48]!r} collides with {target!r} "
+                             "in the native loader. Rename the member or split the literal.")
+        # The slot map is already fixed. Preserve the original source and
+        # bytecode operands, and emit a distinct internal name in the trailer.
+        alias = "$" + name
+        while _name_hash(alias) in _LOADER_HASHES or _name_hash(alias) in hashes:
+            alias = "$" + alias
+        names[i] = alias
+        hashes.add(_name_hash(alias))
+
+
 def _source_map_section(chunk: Chunk) -> bytes:
     lines = getattr(chunk, "op_lines", None)
     if lines is None:
@@ -1314,6 +1362,8 @@ def _encode_v2(
     if len(names) > PROGRAM_MAX_NAMES:
         raise ValueError(f"name count {len(names)} > NAME_CAP {PROGRAM_MAX_NAMES}. "
                          "Reuse fixed strings and remove unused names.")
+    if value64:
+        _protect_loader_names(names, var_refs, chunk)
     name_bytes = sum(len(s.encode("utf-8")) for s in names)
     if name_bytes > PROGRAM_NAME_BYTES:
         raise ValueError(f"name bytes {name_bytes} > NAME_BYTES {PROGRAM_NAME_BYTES}")

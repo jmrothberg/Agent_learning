@@ -733,8 +733,9 @@ class Ctx {
           const top = y + row * scale;
           if (top < 22) above = true;
           if (top + scale > 22) below = true;
-          // drawSystem covers the top-left 30 by 22 pixels even with the menu closed.
-          if (glyphX < 30 && top < Math.min(22, bottom) && top + scale > topClip) {
+          // The native game clip now protects the menu. Check attempted
+          // lettering there too, otherwise clipped labels disappear silently.
+          if (glyphX < 30 && top < Math.min(22, bottom) && top + scale > (topClip === 22 ? 0 : topClip)) {
             for (let col = 0; col < 8; col++) {
               const px = glyphX + col * scale;
               if ((bits & (128 >> col)) && px < Math.min(30, right) && px + scale > left) underIcon = true;

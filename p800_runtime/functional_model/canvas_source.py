@@ -421,9 +421,7 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     for start,end,value in sorted(edits,reverse=True):
         source=source[:start]+value+source[end:]
     _, library=helper_declarations(Path(__file__).with_name("media_canvas.js").read_text())
-    view = ("if(_tbSRole===8 && _tbSViewport===2)return [1.25,tbGameScaleY,0,22];"
-            "if(_tbSRole===8 && _tbSViewport)return [1,1,80,60];"
-            "return [1,1,_tbPortRect[4]||0,_tbPortRect[5]||0];") if linked else "return [1,1,0,0];"
+    view = "return [1,1,_tbPortRect[4]||0,_tbPortRect[5]||0];" if linked else "return [1,1,0,0];"
     library["_ku_view"]="function _ku_view(){"+view+"}\n"
     # A game's native coordinates include the menu even with the unscaled viewport.
     min_y = "(_tbSRole===8?22:0)" if linked else "0"

@@ -48,12 +48,3 @@ function tbRaster(src,dst,mode){
 
 // Raw tbPlace remains descriptor coordinates, including arena destinations.
 function tbPlaceScreen(d,x,y,n){tbPlace(d,x+_tbPortRect[4],y+_tbPortRect[5],n);}
-
-// The game cache has a row stride of 640. Only the physical screen side
-// is offset into the centered playfield. CopyBits also uses both rect sizes.
-function tbGameCopy(screen,saved,restore,x,y,w,h){
- var px=x+80,py=y+60;
- tbRect(screen,px,py,w,h);tbRect(saved,x,y,w,h);
- if(restore){tbPlace(screen,px,py,1);return tbCopyBits(saved,screen);}
- tbPlace(saved,x,y,1);return tbCopyBits(screen,saved);
-}

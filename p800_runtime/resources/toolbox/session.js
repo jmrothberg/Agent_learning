@@ -21,6 +21,7 @@ function tbSessionProperty(ctx,field,value){
    if(value!=8)ctx.windowDirty=128;
    tbWindow(8,34,value==6?772:612,value==6?540:420,_tbSAboutTitle);_tbChromeWindow=value!=8&&value!=9;
    if(_tbChromeWindow)_tbSessionBack();
+   if(value==8)tbPortClip(0,22,800,578);
    _tbSConfigured=0;
    if(!_tbSInstalled){
     addEventListener("keydown",_tbSessionKey);addEventListener("keyup",_tbSessionKeyUp);
@@ -29,11 +30,10 @@ function tbSessionProperty(ctx,field,value){
    }
   }
  }else if(field==1){
-  if(_tbSViewport==2&&value!=2)tbPortReset();
-  _tbSViewport=value;
+  // Field 1 selects native pixels. The host rejects obsolete game viewports.
   if(_tbSRole==8){
    tbSessionTransform(1,0,0,1,0,0);
-   if(value==2){tbPortClip(0,22,800,578);ctx.fillRect(0,0,640,480,0);}
+   tbPortClip(0,22,800,578);
   }
  }
  else if(field==2){
@@ -143,16 +143,12 @@ function _tbSessionPointer(kind,e){
  if(code){_tbSRep=code;_tbSRepAt=_tbSClock+18;tbSessionSendKey(code);if(!_tbSPending){_tbSPending=1;requestAnimationFrame(_tbSessionFrame);}}
  if(kind==2)_tbSCapture=consumed?1:-1;
  if(kind==4){_tbSClickBlock=consumed||old>0;_tbSCapture=0;if(old<0)_tbDown=0;}
- if(consumed||old>0||(_tbSViewport==2&&y<22&&old>=0))return;
+ if(consumed||old>0||(_tbSRole==8&&y<22&&old>=0))return;
  _tbSessionSend(kind,_tbSessionMap(e));
 }
 // Game viewport and document window coordinates for the program's handlers.
 function _tbSessionMap(e){
  var y=e.clientY,x=e.clientX;
- if(_tbSRole==8&&_tbSViewport==2){
-  x=x/1.25;y=(y-22)/tbGameScaleY;
-  e={type:e.type,clientX:x,clientY:y,offsetX:x,offsetY:y,button:e.button,buttons:e.buttons,movementX:e.movementX/1.25,movementY:e.movementY/tbGameScaleY};
- }else if(_tbSRole==8&&_tbSViewport)e={type:e.type,clientX:x-80,clientY:y-60,offsetX:e.offsetX-80,offsetY:e.offsetY-60,button:e.button,buttons:e.buttons,movementX:e.movementX,movementY:e.movementY};
  if(_tbChromeWindow){e.clientX=x-_tbX+8;e.clientY=y-_tbY+34;e.offsetX=e.clientX;e.offsetY=e.clientY;}
  return e;
 }
@@ -162,7 +158,7 @@ function _tbSessionExtra(e){
  if(_tbSSwitching)return;
  if(e.type=="click"||e.type=="contextmenu"){
   if(e.type=="click"&&_tbSClickBlock){_tbSClickBlock=0;return;}
-  if(_tbDialog||_tbMenu>=0||(_tbSViewport==2&&e.clientY<22))return;
+  if(_tbDialog||_tbMenu>=0||(_tbSRole==8&&e.clientY<22))return;
   e=_tbSessionMap(e);
  }
  while(i<_tbSExtras.length){if(e.type==_tbSExtras[i]){fn=_tbSExtras[i+1];_tbSessionDraw(fn,e);}i=i+2;}
@@ -170,12 +166,8 @@ function _tbSessionExtra(e){
 function _tbSessionDown(e){_tbSessionPointer(2,e);}
 function _tbSessionMove(e){_tbSessionPointer(3,e);}
 function _tbSessionUp(e){_tbSessionPointer(4,e);}
-// Round 578/480 up to the next Q16 unit so row 599 is painted.
-var tbGameScaleY=78917/65536;
 function tbSessionTransform(a,b,c,d,e,f){
- if(_tbSRole==8&&_tbSViewport==2)_tbC.setTransform(a*1.25,b*tbGameScaleY,c*1.25,d*tbGameScaleY,e*1.25,22+f*tbGameScaleY);
- else if(_tbSRole==8&&_tbSViewport)_tbC.setTransform(a,b,c,d,e+80,f+60);
- else _tbC.setTransform(a,b,c,d,e+_tbPortRect[4],f+_tbPortRect[5]);
+ _tbC.setTransform(a,b,c,d,e+_tbPortRect[4],f+_tbPortRect[5]);
 }
 function tbSessionFrame(fn){
  _tbSFrames.push(fn);if(!_tbSPending){_tbSPending=1;requestAnimationFrame(_tbSessionFrame);}
@@ -214,7 +206,7 @@ function _tbSessionFrame(t){
  dirty=tbUIChanged()||dirty;
  if(_tbSRole&&(dirty||(_tbSRole==8&&(_tbMenu>=0||_tbDialog)))){
   _tbC.save();_tbC.setTransform(1,0,0,1,0,0);if(_tbSChrome){fn=_tbSChrome;fn(0,_tbSScrollY,_tbSScrollX);}
-  tbUIDraw();_tbC.restore();if(_tbSViewport==2)tbPortClip(0,22,800,578);
+  tbUIDraw();_tbC.restore();if(_tbSRole==8)tbPortClip(0,22,800,578);
  }
 }
 
@@ -232,7 +224,7 @@ function _tbSessionCopy(s,back){
 function _tbSessionBack(){_tbC.fillStyle="#55CCFF";_tbC.fillRect(0,0,800,600);_tbC.fillRect(_tbX+1,_tbY+24,_tbW-2,_tbH-25,_tbWhite);}
 function _tbSessionDraw(fn,e){
  if(_tbChromeWindow){if(tbPortPush(_tbX+16,_tbY+54,_tbW-36,_tbH-76,_tbX-8,_tbY-34)<0)return -1;fn(e);tbPortPop();}
- else {if(_tbSViewport==2)tbPortClip(0,22,800,578);fn(e);}
+ else {if(_tbSRole==8)tbPortClip(0,22,800,578);fn(e);}
 }
 
 var _tbSChrome=0;

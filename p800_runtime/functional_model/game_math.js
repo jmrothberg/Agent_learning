@@ -68,6 +68,24 @@ function _ku_mathAtan2(y,x) {
     if (x<0) angle=pi-angle;
     return negY ? -angle : angle;
 }
+function _ku_mathTan(x) {
+    x=Number(x);
+    return _ku_trig(x,0)/_ku_trig(x,1);
+}
+function _ku_mathAtan(x) {return _ku_mathAtan2(x,1);}
+// Compute the complementary leg without subtracting nearly equal squares.
+function _ku_unitLeg(x) {
+    if (!(Math.abs(x)<=1)) return NaN;
+    return Math.sqrt((1-x)*(1+x));
+}
+function _ku_mathAsin(x) {
+    x=Number(x);
+    return _ku_mathAtan2(x,_ku_unitLeg(x));
+}
+function _ku_mathAcos(x) {
+    x=Number(x);
+    return _ku_mathAtan2(_ku_unitLeg(x),x);
+}
 function _ku_mathHypot(args) {
     var scale=0, sum=0, invalid=false, i, x, r;
     for (i=0;i<args.length;i++) {
