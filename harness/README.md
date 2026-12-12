@@ -1,3 +1,14 @@
-# Program files
+# Harness files
 
-The Python modules run the game writer, local models, asset generator, P800 checks and chat interface. Start the app with `.venv/bin/python chat.py` from the project root.
+These shortcuts point to the live source. Start from the repository root with `.venv/bin/python chat.py`.
+
+| Task | Files |
+|---|---|
+| Chat commands and help | [chat.py](../chat.py), [tui_help.py](../tui_help.py) |
+| Planning, retries and snapshots | [agent.py](../agent.py), [agent_stream.py](../agent_stream.py), [durable_files.py](../durable_files.py) |
+| Model connection and streaming | [backend.py](../backend.py) |
+| Media scheduling | [agent_assets.py](../agent_assets.py), [gpu_status.py](../gpu_status.py) |
+| Browser and board evaluation | [tools.py](../tools.py), [p800.py](../p800.py) |
+| Recovery checks with fake responses | [test_durable_session.py](../tests/test_durable_session.py) |
+
+See [Recover saved work](../README.md#recover-saved-work) for the commands to use after an interruption.

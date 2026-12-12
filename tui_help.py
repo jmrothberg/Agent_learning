@@ -54,6 +54,7 @@ _HELP_TOPICS = {
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
         "[b]Continue[/b]   /seed path · /assets path · /ref image",
         "[b]Model[/b]   /list · /model N",
+        "[b]/tools[/b]   list shared MCP tools · /tools local_status · /tools render_image --help",
         "[b]Inspect[/b]   /status · /log · /edit · /ask question",
         "[b]Library[/b]   /goodgame · /help publish before using /publish",
         "[b]Exit[/b]   /quit",

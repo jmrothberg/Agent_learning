@@ -2247,13 +2247,28 @@ class MLXServerBackend(Backend):
                     on_progress=on_progress,
                     cancel_event=cancel_event,
                 )
+            if cancel_event is not None and cancel_event.is_set():
+                return result
+            if (attempt < max_retries and result.max_tokens_hit and result.thinking_tokens
+                    and not result.text and not result.stalled and not result.crashed
+                    and not result.connection_failed and not result.looped
+                    and not (options or {}).get("_disable_thinking")
+                    and _mlx_cluster_prefix(self.info.model, self.info.endpoint) == "MLX_DEEPSEEK_CLUSTER"):
+                # Only a confirmed length stop with zero content. No partial output replay.
+                options = {**(options or {}), "_disable_thinking": True}
+                if on_progress:
+                    try:
+                        on_progress("direct_retry_after_reasoning", 0, 0)
+                    except Exception:
+                        pass
+                continue
             last = result
             if result.connection_failed:
                 # An unsuccessful TCP connect cannot have submitted the turn.
                 if cluster and attempt < max_retries:
                     continue
                 return result
-            if result.crashed:
+            if result.crashed or (cluster and result.stalled and result.text):
                 return result
             if not result.stalled:
                 return result
@@ -2453,6 +2468,12 @@ class MLXServerBackend(Backend):
                                     f"{first_token_watchdog_s:.0f}s (first-token watchdog)"
                                 )
                                 break
+                        if (cluster and (n_tokens or n_think)
+                                and time.monotonic() - last_activity_at > stall_seconds):
+                            stalled = True
+                            stall_at = n_tokens
+                            error_message = f"Cluster stream quiet for {stall_seconds:g}s after generation began"
+                            break
                         # overall_seconds is the MLX cold-load / no-output
                         # cap only. TUI + ollama + in-process MLX already
                         # refuse to cut a working stream (street-fighter
@@ -2477,18 +2498,15 @@ class MLXServerBackend(Backend):
                             )
                             break
                         try:
-                            if opts.get("_p800_mode"):
-                                # A queued request may send no SSE lines for a poll interval.
-                                # Cancelling __anext__ on timeout closes httpx's async generator.
-                                if pending_read is None:
-                                    pending_read = asyncio.ensure_future(ait.__anext__())
-                                done, _ = await asyncio.wait((pending_read,), timeout=_line_poll_s)
-                                if not done:
-                                    raise asyncio.TimeoutError
-                                completed, pending_read = pending_read, None
-                                line = completed.result()
-                            else:
-                                line = await asyncio.wait_for(ait.__anext__(), timeout=_line_poll_s)
+                            # Poll the same read. wait_for(__anext__) closes an async
+                            # generator when prefill takes longer than one poll.
+                            if pending_read is None:
+                                pending_read = asyncio.ensure_future(ait.__anext__())
+                            done, _ = await asyncio.wait((pending_read,), timeout=_line_poll_s)
+                            if not done:
+                                raise asyncio.TimeoutError
+                            completed, pending_read = pending_read, None
+                            line = completed.result()
                         except StopAsyncIteration:
                             break
                         except asyncio.TimeoutError:
@@ -2550,6 +2568,10 @@ class MLXServerBackend(Backend):
                             chunk = json.loads(payload)
                         except json.JSONDecodeError:
                             continue
+                        if chunk.get("error"):
+                            crashed = True
+                            error_message = "Model stream error: " + str(chunk["error"])[:500]
+                            break
                         usage = chunk.get("usage")
                         if isinstance(usage, dict):
                             pt = usage.get("prompt_tokens")

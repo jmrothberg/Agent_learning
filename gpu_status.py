@@ -754,6 +754,14 @@ def managed_ada_media() -> bool:
 def run_media_job(fn, *args, **kwargs):
     """Coordinate batch workers and chat processes without locking the coder."""
     if not managed_ada_media():
+        if sys.platform == "darwin" and not os.environ.get("STUDIO_MEDIA_LOCKED"):
+            import fcntl
+            from pathlib import Path
+            queue = Path.home() / "local_MCP_tools/cache/media.lock"
+            if queue.is_file():
+                with queue.open("a") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    return fn(*args, **kwargs)
         return fn(*args, **kwargs)
     import fcntl
     from pathlib import Path

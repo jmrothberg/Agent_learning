@@ -1284,7 +1284,9 @@ class StreamMaterializeMixin:
             # <criteria>/<probes> and the existing plan_incomplete_retry
             # path re-streams once. Build/fix turns stay uncapped.
             if stage == "plan":
-                _plan_cap = self._plan_stage_max_tokens()
+                # Distributed MLX sizes the response against the actual prompt.
+                # Retain explicit PLAN_MAX_TOKENS and other providers' policies.
+                _plan_cap = self._plan_stage_max_tokens(use_default=not cluster)
                 if _plan_cap > 0:
                     opts.setdefault("max_tokens", _plan_cap)
                     self._trace({"kind": "plan_stage_token_cap", "max_tokens": _plan_cap})
