@@ -351,7 +351,13 @@ function _ku_floatLoad(p) {
 function _ku_packedRead(o, key) {
     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
     if (i < 0 || i >= o.length) return undefined;
-    if (o.width === 4) return _ku_floatLoad(o.base+i*2);
+    if (o.width === 4) {
+        var at=o.base+i*2;
+        if (o.signed===null) return _ku_floatLoad(at);
+        var high=toolbox(13,at+1,0,0);
+        if (o.signed && high>=32768) high-=65536;
+        return high*65536+toolbox(13,at,0,0);
+    }
     if (o.width === 1) return (toolbox(13,o.base+(i>>>1),0,0) >>> ((i&1)*8)) & 255;
     var value = toolbox(13,o.base+i,0,0);
     return o.signed && value >= 32768 ? value-65536 : value;
@@ -360,7 +366,14 @@ function _ku_packedRead(o, key) {
 function _ku_packedWrite(o, key, value) {
     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
     if (i >= 0 && i < o.length) {
-        if (o.width === 4) _ku_floatStore(o.base+i*2,Number(value));
+        if (o.width === 4) {
+            var at=o.base+i*2, v=Number(value);
+            if (o.signed===null) _ku_floatStore(at,v);
+            else {
+                toolbox(14,at,v&65535,3);
+                toolbox(14,at+1,v>>>16,3);
+            }
+        }
         else if (o.width === 1) toolbox(14,o.base+(i>>>1),(Number(value)&255)<<((i&1)*8),1<<(i&1));
         else toolbox(14,o.base+i,Number(value)&65535,3);
     }
@@ -598,7 +611,7 @@ function _ku_bound(value, length) {
 // boundary bytes need masked writes, so adjacent cells are preserved.
 function _ku_packedFill(a,value,i,stop) {
     if(!(i<stop))return a;
-    if(a.width===4){while(i<stop){_ku_floatStore(a.base+2*i,Number(value));i++;}return a;}
+    if(a.width===4){while(i<stop){_ku_packedWrite(a,i,value);i++;}return a;}
     var v=Number(value)&65535;
     if(a.width===1){
         v=(v&255)*257;

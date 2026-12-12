@@ -11,6 +11,15 @@ from pathlib import Path
 DIRECTIVE = re.compile(r"""^\s*(?:"use ku5p 1"|'use ku5p 1')(?:\s*;|(?=[^\S\r\n]*(?:\r|\n|$)))""")
 PREFIX = "_ku_"
 
+# Element width and signedness shared by ordinary and versioned scripts.
+# A floating-point element has no integer signedness.
+PACKED = {
+    "Uint8Array": (1, "false"),
+    "Int16Array": (2, "true"), "Uint16Array": (2, "false"),
+    "Int32Array": (4, "true"), "Uint32Array": (4, "false"),
+    "Float32Array": (4, "null"),
+}
+
 
 GAME_MATH = {"sin": "_ku_mathSin", "cos": "_ku_mathCos", "atan2": "_ku_mathAtan2",
              "pow": "_ku_mathPow", "hypot": "_ku_mathHypot"}
@@ -440,12 +449,11 @@ class Lowerer:
         if (
             t == "NewExpression"
             and n.callee.type == "Identifier"
-            and n.callee.name in ("Uint8Array", "Int16Array", "Uint16Array", "Float32Array")
+            and n.callee.name in PACKED
             and len(n.arguments) <= 1
         ):
             length = self.capture(n.arguments[0], out) if n.arguments else "0"
-            width = 4 if n.callee.name == "Float32Array" else 1 if n.callee.name == "Uint8Array" else 2
-            signed = "true" if n.callee.name == "Int16Array" else "false"
+            width, signed = PACKED[n.callee.name]
             return f"_ku_packed({length},{width},{signed})"
         if (t == "NewExpression" and n.callee.type == "Identifier" and n.callee.name == "Audio"
                 and self.binding("Audio")[1] == "unknown"):

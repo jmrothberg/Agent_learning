@@ -3,10 +3,9 @@ import json
 from pathlib import Path
 import re
 
-from .modern_source import helper_declarations, reachable_helpers
+from .modern_source import PACKED, helper_declarations, reachable_helpers
 
-PACKED = {"Float32Array": (4, "true"), "Uint8Array": (1, "false"), "Uint16Array": (2, "false"), "Int16Array": (2, "true")}
-CONSTRUCTOR = re.compile(r"\bnew\s+(?:Float32Array|Uint8Array|Uint16Array|Int16Array)\b")
+CONSTRUCTOR = re.compile(r"\bnew\s+(?:" + "|".join(PACKED) + r")\b")
 
 
 def split_lookup_tables(source):

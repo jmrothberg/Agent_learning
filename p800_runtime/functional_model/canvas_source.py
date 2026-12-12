@@ -109,6 +109,69 @@ _PATH_BUILDERS = {"beginPath", "moveTo", "lineTo", "closePath", "rect", "arc", "
                   "ellipse", "quadraticCurveTo", "bezierCurveTo"}
 
 
+def _palette_colors(source, contexts):
+    """Pack computed RGB entries only for tables read exclusively as canvas ink."""
+    import esprima
+    if not re.search(r"""\]\s*=\s*["']rgb\(""", source):
+        return []
+    try:
+        tree = esprima.parseScript(source, range=True)
+    except (esprima.Error, RecursionError):
+        return []
+    parents, refs = {}, {}
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if node.type == "Identifier":
+            refs.setdefault(node.name, []).append(node)
+        for item in vars(node).values():
+            for child in item if isinstance(item, list) else (item,):
+                if isinstance(child, esprima.nodes.Node):
+                    parents[id(child)] = node
+                    pending.append(child)
+    edits = []
+    def empty_table(node):
+        return (node is not None and
+                (node.type == "ArrayExpression" and not node.elements
+                 or node.type == "ObjectExpression" and not node.properties))
+
+    for uses in refs.values():
+        writes, declarations, reads = [], 0, 0
+        for node in uses:
+            parent = parents[id(node)]
+            if parent.type == "VariableDeclarator" and parent.id is node:
+                if not empty_table(parent.init):
+                    break
+                declarations += 1
+                continue
+            while parent.type == "MemberExpression" and parent.object is node and parent.computed:
+                node = parent
+                parent = parents[id(node)]
+            if node.type != "MemberExpression" or parent.type != "AssignmentExpression" or parent.operator != "=":
+                break
+            if parents[id(parent)].type != "ExpressionStatement":
+                break
+            dst = parent.left
+            if dst is node:
+                if empty_table(parent.right):
+                    continue
+                start, stop = parent.right.range
+                packed = _rgb_assignment(source[start:stop])
+                if not packed or not packed.startswith("_ku_rgb("):
+                    break
+                writes.append((start, stop, packed))
+            elif (dst.type == "MemberExpression" and not dst.computed
+                  and dst.object.type == "Identifier" and dst.object.name in contexts
+                  and dst.property.name in ("fillStyle", "strokeStyle")):
+                reads += 1
+            else:
+                break
+        else:
+            if declarations == 1 and reads:
+                edits.extend(writes)
+    return edits
+
+
 def _context_parameters(source, contexts, *, paths_only=False):
     """Find arguments passed a named drawing context at every direct call."""
     import esprima
@@ -239,8 +302,10 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     from .game_source import game_input
     source = game_input(source, linked)
     triggers = ("rotate", "scale", "ellipse", "arcTo", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
-    hsl = bool(re.search(r"""["']hsla?\(""", source))
-    if not explicit and not hsl and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
+    # The basic palette drops CSS alpha. This can hide foreground text when
+    # a translucent highlight uses the same hue as its label.
+    rich_color = bool(re.search(r"""["'](?:hsla?|rgba)\(""", source))
+    if not explicit and not rich_color and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
         return source
     tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]
     words = [m.group() for m in tokens]
@@ -273,7 +338,7 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     elif not single_surface and any(words[i+1:i+3] == [".", "beginPath"] and name not in contexts
                                     for i, name in enumerate(words[:-2])):
         indirect = _context_parameters(source, contexts, paths_only=True)
-    if not explicit and not hsl:
+    if not explicit and not rich_color:
         depths = {}
         for i in range(len(words)-3):
             ctx = words[i]
@@ -312,8 +377,8 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     styles = {"fillStyle", "strokeStyle"}
     readable = {v.strip("'\"") for i, v in enumerate(words)
                 if v.strip("'\"") in styles and words[i+1:i+2] != ["="]}
-    rgb = False
-    edits = []
+    edits = [] if readable else _palette_colors(source, contexts)
+    rgb = bool(edits)
     copies = _sheet_copies(source) if not single_surface else {}
     for i, name in enumerate(words):
         if (name not in contexts and tokens[i].start() not in indirect) or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
@@ -365,6 +430,10 @@ def extended_canvas(source, *, explicit=False, linked=False, sprites=()):
     library = {name: body.replace("_ku_minY()", min_y) for name, body in library.items()}
     colors = "".join(f'if(s==={json.dumps(k)})return {4278190080+(r<<16)+(g<<8)+b};'
                      for k,(r,g,b) in CSS_NAMED.items())
+    # Keep the runtime conversion out of programs whose HSL assignments
+    # were all lowered to numeric colors above.
+    if rich_color and re.search(r"""["']hsla?\(""", source):
+        colors = 'if(s.slice(0,3)==="hsl")return _ku_hslString(s);' + colors
     library["_ku_namedColor"]="function _ku_namedColor(s){"+colors+"return 4278190080;}\n"
     offset=768; rows=[]
     for i,(w,h,_) in enumerate(sprites or []):

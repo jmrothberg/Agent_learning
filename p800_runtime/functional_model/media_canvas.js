@@ -185,6 +185,14 @@ function _ku_hsl(h,s,l,a){
     return {rgba:_ku_rgbByte(a*255)*16777216+_ku_hslChannel(h,s,l,0)*65536+
         _ku_hslChannel(h,s,l,8)*256+_ku_hslChannel(h,s,l,4)};
 }
+// Strings kept in palettes and gradient stops reach the painter at runtime.
+function _ku_hslString(s){
+    var parts=s.slice(s.indexOf("(")+1,-1).split(",");
+    if(parts.length!==3 && parts.length!==4)return 4278190080;
+    var alpha=parts.length===4?parseFloat(parts[3]):1;
+    if(parts.length===4 && parts[3].indexOf("%")>=0)alpha/=100;
+    return _ku_hsl(parseFloat(parts[0]),parseFloat(parts[1]),parseFloat(parts[2]),alpha).rgba;
+}
 function _ku_solidColor(style){
     return style && typeof style==="object" && style.rgba!==undefined ? style.rgba : _ku_rgba(style);
 }

@@ -2335,6 +2335,14 @@ var positions = new Int16Array([150, 640, -300]);
 var copy = new Int16Array(positions);
 positions[0] = 5;
 var heights = new Float32Array([0.25, -6.5]);
+var indices = new Int32Array(240);
+indices.fill(-9);
+indices[64]=2147483648;
+indices[239]=123456789;
+var unsigned = new Uint32Array(indices);
+var packedOK = indices[64]===-2147483648 && unsigned[64]===2147483648 &&
+    unsigned[63]===4294967287 && indices[239]===123456789 &&
+    indices.byteLength===960 && indices[240]===undefined;
 var result = copy[0] + copy[1] + copy[2] + positions[0] + heights[0] + heights[1];
 </script>"""
 model = JsHwVm()
@@ -2342,6 +2350,7 @@ model.load_image(ProgramImage(encode_html_chunk(compile_html_text(program))))
 model.frame_tick()
 assert model.error is None, model.error
 assert model.globals['result'] == 488.75
+assert model.globals['packedOK']
 '''
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
@@ -3533,6 +3542,77 @@ main.drawImage(tile,20,40);
     assert.equal(scaled._kuSheet,undefined);
     """
     subprocess.run(["node", "-e", runtime + probe], check=True)
+
+
+def test_p800_canvas_palette_and_gradient_hsl_colors(monkeypatch):
+    import subprocess
+
+    monkeypatch.syspath_prepend(str(machine_root()))
+    from functional_model.canvas_source import extended_canvas
+
+    fixture = """var ctx=surface.getContext('2d');
+var colors=['hsl(120,100%,50%)','hsla(240, 100%, 50%, 50%)'];
+ctx.fillStyle=colors[0];
+ctx.fillRect(25,40,6,8);
+var ramp=ctx.createLinearGradient(0,0,1,1);
+ramp.addColorStop(0,colors[1]);"""
+    lowered = extended_canvas(fixture, explicit=True)
+    library, _, _ = lowered.partition("var ctx=surface")
+    checks = """
+const assert=require('node:assert/strict');
+function strByte(s,i){return s.charCodeAt(i);}
+const ctx={};
+assert.equal(_ku_paint(ctx,'hsl(120,100%,50%)').value,0xff00ff00);
+const ramp=_ku_gradient(ctx,0,0,1,1);
+ramp.addColorStop(0,'hsla(240, 100%, 50%, 50%)');
+assert.equal(ramp.stops.rgba,0x800000ff);
+assert.equal(_ku_rgba('#ff00ff'),0xffff00ff);
+"""
+    subprocess.run(["node", "-e", library + checks], check=True)
+    assert "_ku_hslString" not in extended_canvas(fixture.replace("hsl", "rgb"), explicit=True)
+
+
+def test_rgb_table_avoids_interning_partial_colors_only_when_used_as_ink(monkeypatch):
+    monkeypatch.syspath_prepend(str(machine_root()))
+    from functional_model.canvas_source import extended_canvas
+
+    source = """var ctx=surface.getContext('2d');
+var palette={};
+palette[i]=[];
+palette[i][j]='rgb('+red+','+green+','+blue+')';
+ctx.fillStyle=palette[i][j];
+ctx.fillRect(0,0,20,20);"""
+    def lowered(text):
+        return extended_canvas(text, explicit=True)
+
+    assert "palette[i][j]=_ku_rgb(" in lowered(source)
+    assert "_ku_solidColor(style)" in lowered(source)
+    for other_use in ("var copy=palette;", "var s=palette[i][j];",
+                      "var previous=ctx.fillStyle;", "palette[i]=external;"):
+        assert "palette[i][j]='rgb('" in lowered(source + other_use)
+    assert "palette[i][j]='rgb('" in lowered(source.replace("palette={}", "palette=external"))
+
+
+def test_translucent_palette_preserves_highlight_opacity(monkeypatch):
+    import subprocess
+
+    monkeypatch.syspath_prepend(str(machine_root()))
+    from functional_model.canvas_source import extended_canvas
+
+    source = """var ctx=surface.getContext('2d');
+var ink={background:'rgba(255,204,68,0.13)',label:'#ffcc44'};
+ctx.fillStyle=ink.background;
+ctx.fillRect(0,0,30,30);"""
+    library, _, lowered = extended_canvas(source, linked=True).partition("var ctx=surface")
+    assert "_ku_fillRect(ctx," in lowered
+    checks = """
+function strByte(s,i){return s.charCodeAt(i);}
+const paint=_ku_paint({},'rgba(255,204,68,0.13)');
+require('node:assert/strict').equal(paint.value,0x21ffcc44);
+"""
+    subprocess.run(["node", "-e", library + checks], check=True)
+    opaque = source.replace("rgba(255,204,68,0.13)", "#ffcc44")
+    assert extended_canvas(opaque, linked=True) == opaque
 
 
 def test_canvas_helper_uses_callers_path_and_leaves_other_receivers_alone(monkeypatch):
