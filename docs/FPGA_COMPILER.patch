@@ -1,0 +1,224 @@
+--- a/functional_model/canvas_source.py
++++ b/functional_model/canvas_source.py
+@@ -105,6 +105,69 @@
+
+
+
++def _palette_colors(source, contexts):
++    """Pack computed RGB entries only for tables read exclusively as canvas ink."""
++    import esprima
++    if not re.search(r"""\]\s*=\s*["']rgb\(""", source):
++        return []
++    try:
++        tree = esprima.parseScript(source, range=True)
++    except (esprima.Error, RecursionError):
++        return []
++    parents, refs = {}, {}
++    pending = [tree]
++    while pending:
++        node = pending.pop()
++        if node.type == "Identifier":
++            refs.setdefault(node.name, []).append(node)
++        for item in vars(node).values():
++            for child in item if isinstance(item, list) else (item,):
++                if isinstance(child, esprima.nodes.Node):
++                    parents[id(child)] = node
++                    pending.append(child)
++    edits = []
++    def empty_table(node):
++        return (node is not None and
++                (node.type == "ArrayExpression" and not node.elements
++                 or node.type == "ObjectExpression" and not node.properties))
++
++    for uses in refs.values():
++        writes, declarations, reads = [], 0, 0
++        for node in uses:
++            parent = parents[id(node)]
++            if parent.type == "VariableDeclarator" and parent.id is node:
++                if not empty_table(parent.init):
++                    break
++                declarations += 1
++                continue
++            while parent.type == "MemberExpression" and parent.object is node and parent.computed:
++                node = parent
++                parent = parents[id(node)]
++            if node.type != "MemberExpression" or parent.type != "AssignmentExpression" or parent.operator != "=":
++                break
++            if parents[id(parent)].type != "ExpressionStatement":
++                break
++            dst = parent.left
++            if dst is node:
++                if empty_table(parent.right):
++                    continue
++                start, stop = parent.right.range
++                packed = _rgb_assignment(source[start:stop])
++                if not packed or not packed.startswith("_ku_rgb("):
++                    break
++                writes.append((start, stop, packed))
++            elif (dst.type == "MemberExpression" and not dst.computed
++                  and dst.object.type == "Identifier" and dst.object.name in contexts
++                  and dst.property.name in ("fillStyle", "strokeStyle")):
++                reads += 1
++            else:
++                break
++        else:
++            if declarations == 1 and reads:
++                edits.extend(writes)
++    return edits
++
++
+ def _context_parameters(source, contexts):
+     """Find arguments passed a named drawing context at every direct call."""
+     import esprima
+@@ -168,8 +231,10 @@
+     from .game_source import game_input
+     source = game_input(source, linked)
+     triggers = ("rotate", "scale", "ellipse", "arcTo", "createLinearGradient", "createRadialGradient", "globalCompositeOperation", "transform", "resetTransform")
+-    hsl = bool(re.search(r"""["']hsla?\(""", source))
+-    if not explicit and not hsl and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
++    # The basic palette drops CSS alpha. This can hide foreground text when
++    # a translucent highlight uses the same hue as its label.
++    rich_color = bool(re.search(r"""["'](?:hsla?|rgba)\(""", source))
++    if not explicit and not rich_color and not any(name in source for name in (*triggers, "setTransform", "save", "globalAlpha")):
+         return source
+     tokens = [m for m in _TOKEN.finditer(source) if m.lastgroup not in ("WS","LINE_COMMENT","BLOCK_COMMENT")]
+     words = [m.group() for m in tokens]
+@@ -193,7 +258,7 @@
+     if any(words[i+1:i+3] in ([".", "createLinearGradient"], [".", "createRadialGradient"])
+            and name not in contexts for i, name in enumerate(words)):
+         indirect = _context_parameters(source, contexts)
+-    if not explicit and not hsl:
++    if not explicit and not rich_color:
+         depths = {}
+         for i in range(len(words)-3):
+             ctx = words[i]
+@@ -232,8 +297,8 @@
+     styles = {"fillStyle", "strokeStyle"}
+     readable = {v.strip("'\"") for i, v in enumerate(words)
+                 if v.strip("'\"") in styles and words[i+1:i+2] != ["="]}
+-    rgb = False
+-    edits = []
++    edits = [] if readable else _palette_colors(source, contexts)
++    rgb = bool(edits)
+     for i, name in enumerate(words):
+         if (name not in contexts and tokens[i].start() not in indirect) or words[i+1:i+2]!=["."] or (i and words[i-1]=="."):
+             continue
+@@ -276,6 +341,10 @@
+     library = {name: body.replace("_ku_minY()", min_y) for name, body in library.items()}
+     colors = "".join(f'if(s==={json.dumps(k)})return {4278190080+(r<<16)+(g<<8)+b};'
+                      for k,(r,g,b) in CSS_NAMED.items())
++    # Keep the runtime conversion out of programs whose HSL assignments
++    # were all lowered to numeric colors above.
++    if rich_color and re.search(r"""["']hsla?\(""", source):
++        colors = 'if(s.slice(0,3)==="hsl")return _ku_hslString(s);' + colors
+     library["_ku_namedColor"]="function _ku_namedColor(s){"+colors+"return 4278190080;}\n"
+     offset=768; rows=[]
+     for i,(w,h,_) in enumerate(sprites or []):
+--- a/functional_model/game_source.py
++++ b/functional_model/game_source.py
+@@ -3,10 +3,9 @@
+ from pathlib import Path
+ import re
+
+-from .modern_source import helper_declarations, reachable_helpers
+-
+-PACKED = {"Float32Array": (4, "true"), "Uint8Array": (1, "false"), "Uint16Array": (2, "false"), "Int16Array": (2, "true")}
+-CONSTRUCTOR = re.compile(r"\bnew\s+(?:Float32Array|Uint8Array|Uint16Array|Int16Array)\b")
++from .modern_source import PACKED, helper_declarations, reachable_helpers
++
++CONSTRUCTOR = re.compile(r"\bnew\s+(?:" + "|".join(PACKED) + r")\b")
+
+
+ def split_lookup_tables(source):
+--- a/functional_model/media_canvas.js
++++ b/functional_model/media_canvas.js
+@@ -176,6 +176,14 @@
+     l=Math.max(0,Math.min(1,l/100));
+     return {rgba:_ku_rgbByte(a*255)*16777216+_ku_hslChannel(h,s,l,0)*65536+
+         _ku_hslChannel(h,s,l,8)*256+_ku_hslChannel(h,s,l,4)};
++}
++// Strings kept in palettes and gradient stops reach the painter at runtime.
++function _ku_hslString(s){
++    var parts=s.slice(s.indexOf("(")+1,-1).split(",");
++    if(parts.length!==3 && parts.length!==4)return 4278190080;
++    var alpha=parts.length===4?parseFloat(parts[3]):1;
++    if(parts.length===4 && parts[3].indexOf("%")>=0)alpha/=100;
++    return _ku_hsl(parseFloat(parts[0]),parseFloat(parts[1]),parseFloat(parts[2]),alpha).rgba;
+ }
+ function _ku_solidColor(style){
+     return style && typeof style==="object" && style.rgba!==undefined ? style.rgba : _ku_rgba(style);
+--- a/functional_model/modern_runtime.js
++++ b/functional_model/modern_runtime.js
+@@ -351,7 +351,13 @@
+ function _ku_packedRead(o, key) {
+     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
+     if (i < 0 || i >= o.length) return undefined;
+-    if (o.width === 4) return _ku_floatLoad(o.base+i*2);
++    if (o.width === 4) {
++        var at=o.base+i*2;
++        if (o.signed===null) return _ku_floatLoad(at);
++        var high=toolbox(13,at+1,0,0);
++        if (o.signed && high>=32768) high-=65536;
++        return high*65536+toolbox(13,at,0,0);
++    }
+     if (o.width === 1) return (toolbox(13,o.base+(i>>>1),0,0) >>> ((i&1)*8)) & 255;
+     var value = toolbox(13,o.base+i,0,0);
+     return o.signed && value >= 32768 ? value-65536 : value;
+@@ -360,7 +366,14 @@
+ function _ku_packedWrite(o, key, value) {
+     var i = typeof key==="number" && key===(key>>>0) ? key : _ku_index(key);
+     if (i >= 0 && i < o.length) {
+-        if (o.width === 4) _ku_floatStore(o.base+i*2,Number(value));
++        if (o.width === 4) {
++            var at=o.base+i*2, v=Number(value);
++            if (o.signed===null) _ku_floatStore(at,v);
++            else {
++                toolbox(14,at,v&65535,3);
++                toolbox(14,at+1,v>>>16,3);
++            }
++        }
+         else if (o.width === 1) toolbox(14,o.base+(i>>>1),(Number(value)&255)<<((i&1)*8),1<<(i&1));
+         else toolbox(14,o.base+i,Number(value)&65535,3);
+     }
+@@ -585,7 +598,7 @@
+ // boundary bytes need masked writes, so adjacent cells are preserved.
+ function _ku_packedFill(a,value,i,stop) {
+     if(!(i<stop))return a;
+-    if(a.width===4){while(i<stop){_ku_floatStore(a.base+2*i,Number(value));i++;}return a;}
++    if(a.width===4){while(i<stop){_ku_packedWrite(a,i,value);i++;}return a;}
+     var v=Number(value)&65535;
+     if(a.width===1){
+         v=(v&255)*257;
+--- a/functional_model/modern_source.py
++++ b/functional_model/modern_source.py
+@@ -10,6 +10,15 @@
+
+ DIRECTIVE = re.compile(r"""^\s*(?:"use ku5p 1"|'use ku5p 1')(?:\s*;|(?=[^\S\r\n]*(?:\r|\n|$)))""")
+ PREFIX = "_ku_"
++
++# Element width and signedness shared by ordinary and versioned scripts.
++# A floating-point element has no integer signedness.
++PACKED = {
++    "Uint8Array": (1, "false"),
++    "Int16Array": (2, "true"), "Uint16Array": (2, "false"),
++    "Int32Array": (4, "true"), "Uint32Array": (4, "false"),
++    "Float32Array": (4, "null"),
++}
+
+
+ GAME_MATH = {"sin": "_ku_mathSin", "cos": "_ku_mathCos", "atan2": "_ku_mathAtan2",
+@@ -437,12 +446,11 @@
+         if (
+             t == "NewExpression"
+             and n.callee.type == "Identifier"
+-            and n.callee.name in ("Uint8Array", "Int16Array", "Uint16Array", "Float32Array")
++            and n.callee.name in PACKED
+             and len(n.arguments) <= 1
+         ):
+             length = self.capture(n.arguments[0], out) if n.arguments else "0"
+-            width = 4 if n.callee.name == "Float32Array" else 1 if n.callee.name == "Uint8Array" else 2
+-            signed = "true" if n.callee.name == "Int16Array" else "false"
++            width, signed = PACKED[n.callee.name]
+             return f"_ku_packed({length},{width},{signed})"
+         if (t == "NewExpression" and n.callee.type == "Identifier" and n.callee.name == "Audio"
+                 and self.binding("Audio")[1] == "unknown"):
