@@ -77,6 +77,12 @@ def test_plan_token_cap_does_not_queue_html_retry_coaching(tmp_path, monkeypatch
     a._messages = [{"role": "user", "content": "Plan a game."}]
     asyncio.run(a._stream(None, stage="plan"))
     assert not a._pending_coaching
+    assert backend.stream_chat.call_args.kwargs["options"]["_stage"] == "plan"
+    a._plan_retry_done = True
+    asyncio.run(a._stream(None, stage="plan"))
+    assert backend.stream_chat.call_args.kwargs["options"]["_stage"] == "plan_retry"
+    asyncio.run(a._stream(None, stage="first_build"))
+    assert backend.stream_chat.call_args.kwargs["options"]["_stage"] == "first_build"
 
 
 def test_complete_plan_does_not_retry(tmp_path):

@@ -600,6 +600,14 @@ HARD_RULES: list[str] = [
     "and `window.game = { reset }` for browser checks.",
     "For click-only canvas games, expose current visible targets through "
     "`window.__harnessHotspotCenters()` as `[{id,cx,cy}]` in canvas coordinates.",
+    # Added 2026-05-25 from OpenAI Codex review. Prevents the `probes_only` /
+    # `media_only` `no_usable_code` failure shape. Tag names omitted so the
+    # small-class prompt-size + drops-optional-tags asserts still hold.
+    "Phase-A signals (plan, criteria, probes, media) persist once accepted; "
+    "fix turns emit <patch> only.",
+]
+
+_GENERATED_ART_RULES = [
     # Added 2026-07-01 — harness asset-settle poll (tools.py) waits on
     # window._assetsReady before sampling drawImage events.
     # 2026-10-12 — qwen3.8 lean prompts used to say only "await img.decode()",
@@ -608,11 +616,6 @@ HARD_RULES: list[str] = [
     "Start requestAnimationFrame before loadAssets() returns (decode in "
     "the background). When every Image onload finishes, set "
     "`window._assetsReady = true`.",
-    # Added 2026-05-25 from OpenAI Codex review. Prevents the `probes_only` /
-    # `media_only` `no_usable_code` failure shape. Tag names omitted so the
-    # small-class prompt-size + drops-optional-tags asserts still hold.
-    "Phase-A signals (plan, criteria, probes, media) persist once accepted; "
-    "fix turns emit <patch> only.",
     # 2026-08-29 — don't teach solid boxes as final arcade entity art.
     "Entity art: with generated PNGs use drawImage (sprite(key)). NEVER "
     "leave solid fillRect/arc boxes as the steady-state look for "
@@ -939,6 +942,17 @@ No <html_file> yet.
 """
 
 
+def goal_uses_inline_media(goal: str) -> bool:
+    """Recognize an explicit request to avoid separate media generation."""
+    import re
+
+    return bool(re.search(
+        r"\b(?:no|without)\b[^.\n;]{0,48}\bseparate "
+        r"(?:asset or sound|asset and sound|media) generation\b",
+        goal or "", re.IGNORECASE,
+    ))
+
+
 def build_system_prompt(
     goal: str,
     *,
@@ -1020,6 +1034,9 @@ def build_system_prompt(
     else:
         fmts = formats
 
+    inline_media = not simulator_mode and goal_uses_inline_media(goal)
+    if inline_media:
+        fmts = [f for f in fmts if f.name not in {"<assets>", "<sounds>", "<videos>"}]
     output_tags = "\n".join(f"  {f.snippet}" for f in fmts)
 
     # Per-format guidelines, deduped across formats. On the lean/`small`
@@ -1048,7 +1065,7 @@ def build_system_prompt(
     elif simulator_mode:
         _hard = HARD_RULES_SIMULATOR
     else:
-        _hard = HARD_RULES
+        _hard = HARD_RULES if inline_media else HARD_RULES + _GENERATED_ART_RULES
     hard_rules_block = _bulleted([
         *_hard,
         "Show the objective, start action, and controls before play. Keep help available during play.",
@@ -1906,15 +1923,43 @@ def _detect_multi_frame_intent(goal: str) -> list[str]:
 # memory/prompt_library.jsonl — never a title→hint table here.
 
 
-def goal_uses_inline_media(goal: str) -> bool:
-    """Recognize an explicit request to avoid separate media generation."""
-    import re
+PLAYER_ROUTE = (
+    "Follow one real play sequence from the opening through the first meaningful challenge. "
+    "Wait for the playable cue after any intro or countdown. Check what the player's action "
+    "changes on screen and what they can do next. Starting, idle animation or a moving timer "
+    "cannot establish that the main mechanic works."
+)
 
-    return bool(re.search(
-        r"\b(?:no|without)\b[^.\n;]{0,48}\bseparate "
-        r"(?:asset or sound|asset and sound|media) generation\b",
-        goal or "", re.IGNORECASE,
-    ))
+
+def _player_plan(goal: str, inline_media: bool) -> str:
+    """Local browser planning. Keep the player's brief authoritative and examples out."""
+    from modality import camera_brief
+    from scene_review import scene_brief
+    parts = [
+        "Return only these tags. Keep the exact name, controls, camera, art and full scope of the brief.",
+        "<plan>Short lines for Mechanics, Controls, Win/lose and restart, Visual style, Risky bits and Build order. "
+        "Describe the main decision the player makes, the cue for acting and the visible consequence.</plan>",
+        "<criteria>Use separate Basic:, Edge: and Stress: lines with observable outcomes specific to this game.</criteria>",
+        PLAYER_ROUTE,
+        "<probes>JSON array of short checks with name and expr (a boolean JavaScript expression or a promise of one). "
+        "Name each Basic behavior in a check. Use the suffix _before_play for opening checks. "
+        "Checks run in order on one fresh page. Include the start action if needed. "
+        "Include a structural check and two distinct action checks. "
+        "For each action, observe the starting value, send the actual input, wait for its effect, "
+        "and compare the specific result. Read live window.state or the display. "
+        "Never write game state or invoke internal game actions. Test restart after earned progress.</probes>",
+        camera_brief(goal), scene_brief(goal),
+    ]
+    if inline_media:
+        parts.append("Create visuals and audio within the game. Omit media tags.")
+    else:
+        parts.append("For illustrated entities return <assets> as a JSON array with name, size, view and prompt. "
+                     "Specify the visible side, screen direction and pose for each. Keep related poses consistent. "
+                     "For audio return <sounds> with name, prompt, duration in seconds and loop.")
+        if keywords := _detect_video_intent(goal):
+            from memory import load_plan_nudge
+            parts.append(load_plan_nudge("video").replace("{kws}", ", ".join(keywords)))
+    return "\n".join(filter(None, parts))
 
 
 def plan_instruction(
@@ -1930,6 +1975,7 @@ def plan_instruction(
     simulator_mode: bool = False,
     jmr_png_mode: bool = False,
     nudge_ids_out: list[str] | None = None,
+    player_plan: bool = False,
 ) -> str:
     """Phase A planning prompt.
 
@@ -1967,6 +2013,10 @@ def plan_instruction(
 
     # Vector-stroke + /640png: use /640 Phase A (no <assets>), not sheets.
     jmr_png_mode = _effective_jmr_png_mode(goal, jmr_png_mode)
+
+    if player_plan and not (from_seed or simulator_mode or jmr_png_mode or reference_block or force_minimal_first_build):
+        _record_nudge("player-route")
+        return _player_plan(goal, goal_uses_inline_media(goal))
 
     # P1: seed continuation flips art / audio "MUST emit" nudges off.
     # Detection is opt-in via the from_seed kwarg so non-seed sessions

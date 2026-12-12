@@ -574,6 +574,21 @@ _PROBE_SIDE_EFFECT_NEEDLES = (
 )
 
 
+def probe_state_write(expr: str) -> str:
+    """Identify direct assignments in checks, not comparisons or local snapshots.
+
+    A quality check, not a sandbox. Aliases and indirect calls still require
+    independent replay from real controls.
+    """
+    target = r"(?<![\w$.])(?:window\s*\.\s*)?(?:state|gameState)(?:\s*(?:\.\s*[\w$]+|\[[^\]]+\]))+"
+    code = _strip_js_noise(expr)
+    if re.search(r"\bwindow\.(?:game\.(?:win|lose|endGame)\s*\(|__[A-Z_]*(?:SECONDS|DURATION|TIME_LIMIT)\s*=(?!=))", code):
+        return "This check bypasses play. Use the displayed controls and the normal game clock."
+    if re.search(target + r"\s*(?:[+*/%-]?=(?![=>])|\+\+|--)", code):
+        return "This check writes game state. Reach the situation with the original controls and observe the result."
+    return ""
+
+
 def _probe_has_side_effects(expr: str) -> bool:
     """True when a model-authored probe expression may mutate page state
     (dispatches events, calls reset/restart/click) or awaits timers.
@@ -613,12 +628,17 @@ def _visual_probe_literal_evidence(expr: str, html: str) -> str:
 
 def fragile_collection_growth_probe(expr: str) -> bool:
     """A delayed length comparison can miss items that spawn and disappear."""
-    return (
-        "setTimeout" in expr
-        and ".length" in expr
-        and bool(re.search(r"(?:const|let|var)\s+(\w+)\s*=\s*[^;]*\.length\b", expr))
-        and bool(re.search(r"\.length\s*>\s*\w+|\w+\s*<\s*[^;]*\.length", expr))
-    )
+    if "setTimeout" not in expr or ".length" not in expr:
+        return False
+    # Require the same collection and baseline on both sides of the delay.
+    # A check that the next word is nonempty is not a growth assertion.
+    capture = r"\b(?:const|let|var)\s+(\w+)\s*=\s*((?:\w+\.)+length)\b"
+    for match in re.finditer(capture, _strip_js_noise(expr)):
+        name, size = map(re.escape, match.groups())
+        tail = match.string[match.end():]
+        if re.search(rf"\b(?:{size}\s*>\s*{name}|{name}\s*<\s*{size})\b", tail):
+            return True
+    return False
 
 
 # run_13: Elite Trader / Stacking Tower burned all iters on falsy probes with
@@ -1714,6 +1734,16 @@ def _console_message_text(message) -> str:
             path = Path(unquote(urlsplit(url).path))
             text = f"{text} ({'/'.join(path.parts[-3:])})"
     return _truncate(text, _MAX_MSG_LEN)
+
+
+def _tests_start_input(name: str, expr: str) -> bool:
+    """A test of the start control has to see the untouched opening screen."""
+    words = re.sub(r"[_-]+", " ", name.lower())
+    return bool(
+        re.search(r"\b(?:starts?|begins?) (?:the )?(?:button|game|play|run|round|match|race|level)\b"
+                  r"|\b(?:press|click|tap)\b.*\bto start\b", words)
+        and re.search(r"KeyboardEvent|PointerEvent|MouseEvent|\.click\s*\(", expr)
+    )
 
 
 _START_BUTTON_NAME = re.compile(r"^(?:start|play|begin|enter|new game)(?:\s|$)", re.I)
@@ -4871,6 +4901,7 @@ class LiveBrowser:
         screenshot_path: str | Path | None = None,
         *,
         probes: list[dict] | None = None,
+        player_sequence: bool = False,
         opening_book_recipes: list[dict] | None = None,
         screenshot_before_path: str | Path | None = None,
         screenshot_action_path: str | Path | None = None,
@@ -5072,7 +5103,7 @@ class LiveBrowser:
         probe_results: list[dict[str, Any]] = []
         pre_navigation_draws = []
         pre_navigation_counts = {}
-        if probes:
+        if probes and not player_sequence:
             # The smoke sweep plays the game. Give acceptance checks a clean start.
             await self._safe_eval(
                 "(()=>{const g=window.game||{};const restart=g.reset||g.restart;"
@@ -5129,16 +5160,23 @@ class LiveBrowser:
                         expr,
                     )
                 )
-                return content_check or preplay_check or opening_help or bool(reads_initial_mode)
+                return (content_check or preplay_check or opening_help or bool(reads_initial_mode)
+                        or _tests_start_input(name, expr))
 
             opening = [item for item in indexed if checks_opening(item[1])]
-            if opening:
+            if opening or player_sequence:
                 pre_navigation_draws = await self._safe_eval("window.__drawImageEvents || []") or []
                 pre_navigation_counts = await self._safe_eval(
                     "({rects:window.__largeFillRectCallCount,images:window.__drawImageCallCount})"
                 ) or {}
-            ordered = opening + [item for item in readonly + effectful if not checks_opening(item[1])]
-            restore_play_after_opening = bool(opening)
+            if player_sequence:
+                # A player plan has one opening and dependent actions. A reset
+                # between a countdown and acceleration invalidates the check.
+                await self._page.goto(file_url, wait_until="load", timeout=10_000)
+                ordered = indexed
+            else:
+                ordered = opening + [item for item in readonly + effectful if not checks_opening(item[1])]
+            restore_play_after_opening = bool(opening) and not player_sequence
             results_by_idx: dict[int, dict[str, Any]] = {}
             effectful_run_so_far: list[str] = []
             for orig_idx, p in ordered:
@@ -5150,7 +5188,8 @@ class LiveBrowser:
                 is_effectful = _probe_has_side_effects(original_expr)
                 opening_probe = checks_opening(p)
                 if opening_probe:
-                    await self._page.goto(file_url, wait_until="load", timeout=10_000)
+                    if not player_sequence:
+                        await self._page.goto(file_url, wait_until="load", timeout=10_000)
                     # Keycaps often render as separate text nodes: "W A S D".
                     # Respect the opening-screen assertion without requiring
                     # the game to restyle its controls to suit a probe.
@@ -5180,7 +5219,7 @@ class LiveBrowser:
                 # are unaffected. Genre-free: gated only on reset() existing.
                 # The input smoke test also mutates state before the first
                 # keyboard probe. Start it from the same clean opening.
-                if is_effectful and (effectful_run_so_far or "KeyboardEvent" in original_expr) and not opening_probe:
+                if is_effectful and (effectful_run_so_far or "KeyboardEvent" in original_expr) and not opening_probe and not player_sequence:
                     try:
                         # Probe-isolation fix (run_10 Q*bert): cube_recolors
                         # dispatched its hop AFTER input_moves_player had
@@ -5277,7 +5316,7 @@ class LiveBrowser:
                 # side-effecting probe may be reading mutated state — say
                 # so in the failure text so a small model isn't left
                 # guessing at a contradiction with the state timeline.
-                if not entry["ok"] and not err_kind and effectful_run_so_far:
+                if not entry["ok"] and not err_kind and effectful_run_so_far and not player_sequence:
                     entry["err"] = (
                         (entry.get("err") or "evaluated falsy")
                         + " (note: ran after side-effecting probe(s) "
@@ -7037,6 +7076,8 @@ class LiveBrowser:
         can write either a boolean expression or an IIFE.
         """
         expr = _normalize_probe_expr(expr)
+        if problem := probe_state_write(expr):
+            return False, problem, "probe_state_write"
         # QTE-gate fix (serial10 game 9): some auto_probes are async (the
         # QTE window-gating probe dispatches a key then awaits a frame to
         # see if it wrongly registered success). The old sync wrapper did

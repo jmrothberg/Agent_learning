@@ -1296,6 +1296,8 @@ class StreamMaterializeMixin:
                     and bool((self._last_turn_contract or {}).get("user_feedback_count"))
                 )
                 opts["_stage"] = "user_correction" if user_correction else stage
+                if stage == "plan" and getattr(self, "_plan_retry_done", False):
+                    opts["_stage"] = "plan_retry"
             # DOOM3DF3 20260911: assistant prefill closes think (oMLX
             # partial / in-process append_assistant_prefill) → 0 thinking
             # tokens. Keep effort at plan/first_build level so the system

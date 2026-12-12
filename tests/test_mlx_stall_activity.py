@@ -265,18 +265,22 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     selected = served if backend_name == "vllm" else model
     be = backend.MLXServerBackend(backend.BackendInfo(backend_name, selected, "test", endpoint))
 
-    def settings(stage, *, p800=True, retry=False, player_edit=False):
+    def settings(stage, *, p800=True, retry=False, player_edit=False, controls_only=False):
         asyncio.run(be._stream_once(
             [{"role": "user", "content": "Build a game"}], on_token=None,
             options={"_stage": stage, "_p800_mode": p800, "_p800_retry": retry,
-                     "_p800_player_edit": player_edit},
+                     "_p800_player_edit": player_edit, "_controls_only": controls_only},
             stall_seconds=2, overall_seconds=2,
         ))
         request = requests[-1]
         assert request["model"] == served
         return request["enable_thinking"], request.get("reasoning_effort")
 
+    assert settings("plan", p800=False) == (True, "low")
+    assert settings("plan_retry", p800=False) == (False, None)
     assert settings("p800_plan") == (True, "low")
+    assert settings("p800_plan", controls_only=True) == (False, None)
+    assert settings("p800_plan", controls_only=True, retry=True) == (True, "low")
     assert settings("p800_plan_retry") == (False, None)
     assert settings("p800_plan_retry", retry=True) == (True, "low")
     assert settings("p800_probe") == (False, None)
@@ -289,7 +293,9 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     assert settings("p800_continue", retry=True) == (True, "low")
     assert settings("first_build", p800=False) == (True, "low")
     monkeypatch.setenv("REASONING_EFFORT", "max")
+    assert settings("plan_retry", p800=False) == (True, "max")
     assert settings("p800_build") == (True, "max")
+    assert settings("p800_plan", controls_only=True) == (True, "max")
     assert settings("p800_build", player_edit=True) == (True, "max")
     assert settings("p800_plan_retry") == (True, "max")
     monkeypatch.setenv("REASONING_EFFORT", "off")

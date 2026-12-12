@@ -37,6 +37,21 @@ class PromptBuildingMixin:
 
     """Prompt building for GameAgent (see module docstring)."""
 
+    @staticmethod
+    def _player_build_instruction(goal: str) -> str:
+        """The brief and accepted plan are already in the conversation."""
+        from modality import camera_brief
+        from scene_review import scene_brief
+
+        return "\n".join(filter(None, (
+            "Return the complete playable browser game in <html_file>, then a short <notes>.",
+            "Keep the full brief. At play size, make the first decision clear and show the effect "
+            "of each original control on the scene. Keep labels legible and clear of the action.",
+            "Let the player reach every tested outcome through normal play. Keep live state accurate. "
+            "The player must see the same progress the checks measure.",
+            camera_brief(goal), scene_brief(goal),
+        )))
+
     # Observation-only boundaries for prompt provenance. These do not
     # participate in prompt assembly; unmatched bytes are kept as `other`.
     _PROMPT_SECTION_BOUNDARIES: tuple[tuple[str, str, str], ...] = (

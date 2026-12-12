@@ -5,6 +5,65 @@ import re
 from pathlib import Path
 
 
+def frame_evidence(before, after):
+    """Report unique translated patches, without deciding which one is the player."""
+    from PIL import Image, ImageChops
+    from itertools import islice
+
+    try:
+        with Image.open(before) as first, Image.open(after) as last:
+            if first.size != last.size:
+                return ""
+            a, b = first.convert("RGB"), last.convert("RGB")
+    except OSError:
+        return ""
+    w, h = a.size
+    mask = ImageChops.difference(a, b).convert("L").point(lambda p: 255 if p > 20 else 0)
+    if mask.getbbox() is None:
+        return "No visible change above the pixel threshold. A brief action may have ended between captures."
+    if mask.histogram()[255] > w * h // 5:
+        return ""
+    # Search for unique, unchanged detail in a new position. No conclusions
+    # from changes in a clock or animation, repeated tiles, or empty space.
+    src, dst = a.tobytes(), b.tobytes()
+    seen = set()
+    matches = []
+
+    # Limit work on animation-heavy frames. Silence means no evidence.
+    def samples():
+        for y in range(5, h - 5, 6):
+            for x in range(5, w - 5, 6):
+                if mask.getpixel((x, y)):
+                    pos = (y * w + x - 4) * 3
+                    row = src[pos : pos + 27]
+                    if len(set(row)) >= 6:
+                        yield x, y, pos, row
+
+    for x, y, pos, row in islice(samples(), 60):
+        new = dst.find(row)
+        if new < 0 or new % 3 or new == pos or dst.count(row) != 1 or src.count(row) != 1:
+            continue
+        v, u = divmod(new // 3, w)
+        u += 4
+        if u >= w - 4 or not 3 <= v < h - 3:
+            continue
+        delta = (u - x, v - y)
+        if delta in seen or not mask.getpixel((u, v)):
+            continue
+        if (
+            a.crop((x - 4, y - 3, x + 5, y + 4)).tobytes()
+            != b.crop((u - 4, v - 3, u + 5, v + 4)).tobytes()
+        ):
+            continue
+        seen.add(delta)
+        matches.append(f"({x},{y}) to ({u},{v})")
+        if len(matches) >= 4:
+            break
+    if matches:
+        return "Distinct image details moved " + ", ".join(matches) + " in pixels from top left. Identify which belongs to the player before judging the input."
+    return ""
+
+
 async def answer_from_play(backend, browser, folder: Path, build: Path | None,
                            brief: str, question: str) -> str:
     fallback = (
@@ -51,6 +110,8 @@ async def answer_from_play(backend, browser, folder: Path, build: Path | None,
         f"Game brief: {brief}\nQuestion: {question}\n"
         f"Capture order: {', '.join(labels)}. Controls attempted: {', '.join(controls)}."
     )
+    if len(selected) == 2:
+        prompt += "\n" + frame_evidence(*selected)
     if backend is None or not await backend.is_vlm():
         return fallback
     result = await backend.stream_chat(
@@ -202,6 +263,8 @@ async def p800_player_retest(backend, brief, frames, actions, digest, stop, art_
             "Choose one original control to try next and the visible result to look for. "
             "Reply with one player instruction in plain English."
         )
+        if len(frames) == 2:
+            prompt += "\n" + frame_evidence(*frames)
         result = await backend.stream_chat(
             [{"role": "user", "content": prompt, "images": [p.read_bytes() for p in frames]}],
             options={"_stage": "p800_player_review", "_p800_mode": True}, cancel_event=stop,

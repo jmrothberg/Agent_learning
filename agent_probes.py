@@ -77,6 +77,10 @@ def grouped_p800_probe(item):
 class ProbeHandlingMixin:
     """Probe-result post-processing for GameAgent (see module docstring)."""
 
+    @property
+    def _uses_player_sequence(self) -> bool:
+        return "player-route" in getattr(self, "_last_plan_nudge_ids", ())
+
     # Properties whose presence/size is established at init, NOT at
     # runtime — comparisons against them aren't dynamic even when they
     # use `>` / `<`. `state.barrels.length > 0` is "we spawned a
@@ -444,13 +448,17 @@ class ProbeHandlingMixin:
         """
         import subprocess
 
-        from tools import _bracket_imbalance
+        from tools import _bracket_imbalance, probe_state_write
 
         findings: list[dict] = []
         for p in probes:
             name = str(p.get("name") or "?")
             expr = str(p.get("expr") or "").strip()
             if not expr:
+                continue
+            if problem := probe_state_write(expr):
+                findings.append({"name": name, "kind": "probe_state_write",
+                                 "message": f"probe {name}: {problem}"})
                 continue
             # Fast path: unbalanced (), [], {} — same micro-probe helper.
             imb = _bracket_imbalance(expr)
@@ -768,7 +776,7 @@ class ProbeHandlingMixin:
                                 return None
                             if step.keys() == {"keys"} and isinstance(keys := step["keys"], list):
                                 if keys and all(isinstance(key, str) and key and key.casefold() not in
-                                                (*P800_POINTER_ACTIONS, "null") for key in keys):
+                                                (*P800_POINTER_ACTIONS, "null", "key", "type_from") for key in keys):
                                     normalized = [key_names.get(key.casefold(), key) for key in keys]
                                     if len(set(normalized)) == len(normalized):
                                         return {"keys": normalized}
@@ -903,7 +911,7 @@ class ProbeHandlingMixin:
                             controls = controls.copy()
                             controls[::2] = [replay_step(step) for step in controls[::2]]
                         if (isinstance(controls, list) and controls and len(controls) % 2 == 0
-                                and all(k is None or (isinstance(k, str) and k and k.casefold() not in P800_POINTER_ACTIONS)
+                                and all(k is None or (isinstance(k, str) and k and k.casefold() not in (*P800_POINTER_ACTIONS, "key", "type_from"))
                                         or compound_step(k)
                                         for k in controls[::2])
                                 and all(type(n) is int and n >= 1 for n in controls[1::2])):

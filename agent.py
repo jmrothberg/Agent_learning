@@ -1782,28 +1782,9 @@ class GameAgent(
         if not self._probes:
             return ""
         return (
-            "PROBE-QUALITY NUDGE: your Phase-A <probes> only verify "
-            "structural presence (e.g. `!!window.state`, "
-            "`typeof X === 'object'`). A game that renders a static "
-            "HUD will pass them all. In your reply, re-emit "
-            "<probes>[...]</probes> alongside the code, INCLUDING at "
-            "least 2 probes that verify dynamic behavior over time. "
-            "Example shapes:\n"
-            "  - `await new Promise(r => setTimeout(r, 500)); return "
-            "state.score >= 0 && state.frame > 30;` (RAF actually "
-            "firing)\n"
-            "  - `(()=>{const t0=performance.now(); return new Promise("
-            "r=>setTimeout(()=>r(state.player.x !== window.__x0 || "
-            "state.player.y !== window.__y0), 500));})();` (state delta "
-            "over 500 ms)\n"
-            "  - `(()=>{const c=document.querySelector('canvas'); "
-            "const g=c.getContext('2d'); const a=g.getImageData(0,0,"
-            "c.width,c.height).data; return a.some((v,i)=>i%4!==3 && "
-            "v!==0);})();` (canvas has non-black pixels — confirms "
-            "rendering)\n"
-            "Each new probe is a JSON object {\"name\": ..., \"expr\": "
-            "...}. Keep existing structural probes; ADD the dynamic "
-            "ones."
+            "Keep the structural checks. In <probes>, add two action checks with name and expr. "
+            "Reach the situation through the advertised controls and compare the specific result "
+            "before and after each input. Do not set up a win, change the clock or bypass gameplay."
         )
 
     @classmethod
@@ -3806,6 +3787,7 @@ class GameAgent(
                 report = await self.browser.load_and_test(
                     cand_path, screenshot_path=None,
                     probes=self._probes or None,
+                    player_sequence=self._uses_player_sequence,
                     opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                     # todo #2: pass criteria so the harness can flag
                     # coverage gaps even on best-of-N candidate scoring.
@@ -4922,6 +4904,7 @@ class GameAgent(
                         simulator_mode=bool(self._simulator_mode),
                         jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                         nudge_ids_out=_plan_nudge_ids,
+                        player_plan=self._is_local_backend(),
                         **from_seed_kwargs,
                     )
                     self._last_plan_nudge_ids = _plan_nudge_ids
@@ -4964,8 +4947,11 @@ class GameAgent(
             # not have (the dominant impossible-probe failure). 3000 gives the
             # full contract here (first-build still gets 3600) so the self-tests
             # read real state.
-            plan_opening_block, plan_opening_hits = self._retrieve_opening_book_block(
-                goal, stage="plan", char_budget=3000, deep=True,
+            # Keep recipes on the implementation turn. A plan based on a recipe
+            # can end up testing controls from a different game in the genre.
+            player_plan = self._uses_player_sequence
+            plan_opening_block, plan_opening_hits = ("", []) if player_plan else (
+                self._retrieve_opening_book_block(goal, stage="plan", char_budget=3000, deep=True)
             )
             if plan_opening_block:
                 plan_msg = (
@@ -5002,7 +4988,7 @@ class GameAgent(
             # of discovering the rule three iterations later. Uses the narrow
             # code-stage retrieval (top few, full bodies, small budget) so the
             # smallest prompt of the session stays small.
-            plan_playbook_block = self._retrieve_playbook_block(goal, stage="code")
+            plan_playbook_block = "" if player_plan else self._retrieve_playbook_block(goal, stage="code")
             if plan_playbook_block:
                 plan_msg = f"{plan_playbook_block}\n\n" + plan_msg
                 self._trace({
@@ -5081,7 +5067,7 @@ class GameAgent(
             # reuses txt2img-merged prompts that previously produced a REAL
             # (moved) pose rather than an idle clone. Best-effort; never blocks.
             try:
-                if self._animation_expected():
+                if not player_plan and self.media_pipeline_enabled() and self._animation_expected():
                     from asset_library import AssetLibrary
                     _recipes = AssetLibrary().retrieve_pose_recipes(goal, k=4)
                     if _recipes:
@@ -5538,7 +5524,7 @@ class GameAgent(
                         })
                         yield self._record(AgentEvent(
                             "info",
-                            f"Phase-A probe(s) have JS syntax errors "
+                            f"Invalid planning checks "
                             f"({bad}) — re-prompting the plan once.",
                         ))
                         detail = "\n".join(
@@ -5547,8 +5533,7 @@ class GameAgent(
                         self._messages.append({
                             "role": "user",
                             "content": (
-                                "Your <probes> block contains JavaScript "
-                                "syntax errors. Return one <probes> JSON array "
+                                "Correct the listed checks. Return one <probes> JSON array "
                                 "with replacements for only the named probes. Keep "
                                 "their names and test the same behavior. Leave the "
                                 "other probes, plan, criteria and media as they are.\n"
@@ -5894,6 +5879,7 @@ class GameAgent(
                         self._previous_report = await self.browser.load_and_test(
                             self.out_path,
                             probes=self._probes or None,
+                            player_sequence=self._uses_player_sequence,
                             criteria=self._criteria or None,
                             goal=goal,
                             opening_book_recipes=opening_hits,
@@ -6000,190 +5986,200 @@ class GameAgent(
                     "content": self._flush_user_injections(build_msg),
                 })
             else:
-                if self._skeleton_mode == "default":
-                    # Force the bundled scaffold — used by tune mode so we
-                    # measure the agent's reasoning, not skeleton-of-self
-                    # retrieval. Bypasses memory entirely. /640 starts from
-                    # the chip scaffold (browser canvas_basic uses e.code).
-                    if getattr(self, "_simulator_mode", False):
-                        skel = self._chip_scaffold_hit()
-                    else:
+                direct_build = player_plan and self._skeleton_mode in ("retrieve", "none")
+                if direct_build:
+                    # Keep the verifier's category checks independent of the model's design.
+                    _, self._active_opening_book_recipes = self._retrieve_opening_book_block(
+                        goal, stage="plan",
+                    )
+                    self._active_skeleton = None
+                    build_msg = self._player_build_instruction(goal)
+                    self._trace({"kind": "player_build", "chars": len(build_msg)})
+                else:
+                    if self._skeleton_mode == "default":
+                        # Force the bundled scaffold — used by tune mode so we
+                        # measure the agent's reasoning, not skeleton-of-self
+                        # retrieval. Bypasses memory entirely. /640 starts from
+                        # the chip scaffold (browser canvas_basic uses e.code).
+                        if getattr(self, "_simulator_mode", False):
+                            skel = self._chip_scaffold_hit()
+                        else:
+                            skel = SkeletonHit(
+                                name=DEFAULT_SKELETON_NAME,
+                                html=DEFAULT_SKELETON,
+                                score=0.0,
+                                source_goal=None,
+                            )
+                    elif self._skeleton_mode == "default_v2":
+                        # Bigger bug-hardened scaffold — pre-empts focus-loss,
+                        # restart-cleanup, dt-cap, DPR-resize and ~7 other
+                        # playbook bullets in the seed itself. The model only
+                        # has to fill update/draw/state.
                         skel = SkeletonHit(
-                            name=DEFAULT_SKELETON_NAME,
-                            html=DEFAULT_SKELETON,
+                            name=CANVAS_SKELETON_V2_NAME,
+                            html=CANVAS_SKELETON_V2,
                             score=0.0,
                             source_goal=None,
                         )
-                elif self._skeleton_mode == "default_v2":
-                    # Bigger bug-hardened scaffold — pre-empts focus-loss,
-                    # restart-cleanup, dt-cap, DPR-resize and ~7 other
-                    # playbook bullets in the seed itself. The model only
-                    # has to fill update/draw/state.
-                    skel = SkeletonHit(
-                        name=CANVAS_SKELETON_V2_NAME,
-                        html=CANVAS_SKELETON_V2,
-                        score=0.0,
-                        source_goal=None,
-                    )
-                else:
-                    skel = self._memory.retrieve_skeleton(goal)
-                should_fallback, fallback_reason = (
-                    self._local_should_fallback_skeleton(skel)
-                )
-                if should_fallback:
-                    if getattr(self, "_simulator_mode", False):
-                        skel = self._chip_scaffold_hit()
                     else:
-                        skel = SkeletonHit(
-                            name=DEFAULT_SKELETON_NAME,
-                            html=DEFAULT_SKELETON,
-                            score=0.0,
-                            source_goal=None,
+                        skel = self._memory.retrieve_skeleton(goal)
+                    should_fallback, fallback_reason = (
+                        self._local_should_fallback_skeleton(skel)
+                    )
+                    if should_fallback:
+                        if getattr(self, "_simulator_mode", False):
+                            skel = self._chip_scaffold_hit()
+                        else:
+                            skel = SkeletonHit(
+                                name=DEFAULT_SKELETON_NAME,
+                                html=DEFAULT_SKELETON,
+                                score=0.0,
+                                source_goal=None,
+                            )
+                        yield self._record(AgentEvent(
+                            "memory",
+                            "local skeleton guard: fallback to default scaffold "
+                            f"({fallback_reason})",
+                            {
+                                "fallback_reason": fallback_reason,
+                                "skeleton": skel.name,
+                                "backend": self._backend.info.name,
+                            },
+                        ))
+                    self._active_skeleton = skel.name
+                    memory_msg = (
+                        f"using skeleton: {skel.name}"
+                        + (f" (sim={skel.score:.2f}, src goal: {skel.source_goal!r})"
+                           if skel.source_goal else " (default)")
+                        + (f" [skeleton_mode={self._skeleton_mode}]" if self._skeleton_mode != "retrieve" else "")
+                    )
+                    yield self._record(AgentEvent("memory", memory_msg, {
+                        "skeleton": skel.name, "score": skel.score,
+                        "source_goal": skel.source_goal,
+                        "skeleton_mode": self._skeleton_mode,
+                    }))
+
+                    # First build with memory skeleton — plan stage (broad).
+                    # First-build retrieval queries against goal ONLY.
+                    # The skeleton is canvas_basic.html (generic) for every
+                    # fresh build, so including it in the query drags in
+                    # the same ~10 bullets every time regardless of goal —
+                    # defeats goal-specific retrieval. User-supplied seed
+                    # files go through a different code path that does
+                    # include code.
+                    pb_block = self._retrieve_playbook_block(
+                        goal, stage="plan",
+                        ensure_ids=self._first_build_playbook_ensure_ids(goal),
+                    )
+                    opening_block, opening_hits = self._retrieve_opening_book_block(
+                        goal, stage="plan",
+                    )
+                    self._active_opening_book_recipes = opening_hits
+                    # Open-domain detection (genre-free) — see
+                    # MemoryRetrievalMixin._detect_open_domain_build.
+                    open_domain_build, _outline_rows = self._detect_open_domain_build(
+                        opening_hits
+                    )
+                    # Component skill library — tested mechanics snippets. Retrieved
+                    # HERE (before assembly) so the lean combined-memory budget can
+                    # weigh all three blocks together. Open-domain builds pull one
+                    # extra snippet (k=4) and PIN the engine skeleton (game loop +
+                    # buffered input) so a weak model copies a working loop instead
+                    # of inventing a broken RAF/input from scratch.
+                    # Browser pins use performance.now and Object.create. The
+                    # chip copies jmr-frame-loop + keyCode instead.
+                    if open_domain_build and (
+                        getattr(self, "_simulator_mode", False)
+                        or getattr(self, "_jmr_png_mode", False)
+                    ):
+                        _ensure_ids = ["jmr-frame-loop", "keyboard-input-jmr"]
+                    elif open_domain_build:
+                        _ensure_ids = [
+                            "fixed-timestep-game-loop", "input-manager-buffered",
+                        ]
+                    else:
+                        _ensure_ids = None
+                    components_block = self._retrieve_components_block(
+                        goal, stage="plan", k=4 if open_domain_build else 3,
+                        ensure_ids=_ensure_ids,
+                    )
+                    # Lean mode: cap the COMBINED size of the three memory blocks
+                    # (opening > components > playbook) so a local model isn't
+                    # buried in overlapping past-lessons before the task. For
+                    # open-domain builds PROTECT the components so the working
+                    # game-loop+input snippets survive truncation (the playbook
+                    # yields first) instead of the model inventing a broken loop.
+                    opening_block, components_block, pb_block = (
+                        self._apply_lean_memory_budget(
+                            opening_block, components_block, pb_block,
+                            protect_components=open_domain_build,
+                            protect_playbook=bool(self._session_assets),
                         )
-                    yield self._record(AgentEvent(
-                        "memory",
-                        "local skeleton guard: fallback to default scaffold "
-                        f"({fallback_reason})",
-                        {
-                            "fallback_reason": fallback_reason,
-                            "skeleton": skel.name,
-                            "backend": self._backend.info.name,
-                        },
-                    ))
-                self._active_skeleton = skel.name
-                memory_msg = (
-                    f"using skeleton: {skel.name}"
-                    + (f" (sim={skel.score:.2f}, src goal: {skel.source_goal!r})"
-                       if skel.source_goal else " (default)")
-                    + (f" [skeleton_mode={self._skeleton_mode}]" if self._skeleton_mode != "retrieve" else "")
-                )
-                yield self._record(AgentEvent("memory", memory_msg, {
-                    "skeleton": skel.name, "score": skel.score,
-                    "source_goal": skel.source_goal,
-                    "skeleton_mode": self._skeleton_mode,
-                }))
-
-                # First build with memory skeleton — plan stage (broad).
-                # First-build retrieval queries against goal ONLY.
-                # The skeleton is canvas_basic.html (generic) for every
-                # fresh build, so including it in the query drags in
-                # the same ~10 bullets every time regardless of goal —
-                # defeats goal-specific retrieval. User-supplied seed
-                # files go through a different code path that does
-                # include code.
-                pb_block = self._retrieve_playbook_block(
-                    goal, stage="plan",
-                    ensure_ids=self._first_build_playbook_ensure_ids(goal),
-                )
-                opening_block, opening_hits = self._retrieve_opening_book_block(
-                    goal, stage="plan",
-                )
-                self._active_opening_book_recipes = opening_hits
-                # Open-domain detection (genre-free) — see
-                # MemoryRetrievalMixin._detect_open_domain_build.
-                open_domain_build, _outline_rows = self._detect_open_domain_build(
-                    opening_hits
-                )
-                # Component skill library — tested mechanics snippets. Retrieved
-                # HERE (before assembly) so the lean combined-memory budget can
-                # weigh all three blocks together. Open-domain builds pull one
-                # extra snippet (k=4) and PIN the engine skeleton (game loop +
-                # buffered input) so a weak model copies a working loop instead
-                # of inventing a broken RAF/input from scratch.
-                # Browser pins use performance.now and Object.create. The
-                # chip copies jmr-frame-loop + keyCode instead.
-                if open_domain_build and (
-                    getattr(self, "_simulator_mode", False)
-                    or getattr(self, "_jmr_png_mode", False)
-                ):
-                    _ensure_ids = ["jmr-frame-loop", "keyboard-input-jmr"]
-                elif open_domain_build:
-                    _ensure_ids = [
-                        "fixed-timestep-game-loop", "input-manager-buffered",
-                    ]
-                else:
-                    _ensure_ids = None
-                components_block = self._retrieve_components_block(
-                    goal, stage="plan", k=4 if open_domain_build else 3,
-                    ensure_ids=_ensure_ids,
-                )
-                # Lean mode: cap the COMBINED size of the three memory blocks
-                # (opening > components > playbook) so a local model isn't
-                # buried in overlapping past-lessons before the task. For
-                # open-domain builds PROTECT the components so the working
-                # game-loop+input snippets survive truncation (the playbook
-                # yields first) instead of the model inventing a broken loop.
-                opening_block, components_block, pb_block = (
-                    self._apply_lean_memory_budget(
-                        opening_block, components_block, pb_block,
-                        protect_components=open_domain_build,
-                        protect_playbook=bool(self._session_assets),
                     )
-                )
-                if open_domain_build:
-                    self._trace({
-                        "kind": "open_domain_components_boost",
-                        "outline_id": (
-                            _outline_rows[0].get("id") if _outline_rows else None
-                        ),
-                        "outline_score": (
-                            round(_outline_rows[0].get("score", 0.0), 4)
-                            if _outline_rows else None
-                        ),
-                        "floor": self._OPEN_DOMAIN_OUTLINE_FLOOR,
-                        "components_k": 4,
-                        "pinned": list(_ensure_ids or []),
-                        "protect_components": True,
-                    })
-                pb_kwargs = {"playbook_block": pb_block} if pb_block else {}
+                    if open_domain_build:
+                        self._trace({
+                            "kind": "open_domain_components_boost",
+                            "outline_id": (
+                                _outline_rows[0].get("id") if _outline_rows else None
+                            ),
+                            "outline_score": (
+                                round(_outline_rows[0].get("score", 0.0), 4)
+                                if _outline_rows else None
+                            ),
+                            "floor": self._OPEN_DOMAIN_OUTLINE_FLOOR,
+                            "components_k": 4,
+                            "pinned": list(_ensure_ids or []),
+                            "protect_components": True,
+                        })
+                    pb_kwargs = {"playbook_block": pb_block} if pb_block else {}
 
-                # Design happens in ONE pass: the planning turn (above, on
-                # the architect role) already emits the full decomposition —
-                # mechanics, controls, risky bits, criteria, probes, media,
-                # and a `Build order` line. The separate `<architect>` prose
-                # turn that used to run here was removed (2026-05-30): it
-                # restated the plan (Risks duplicated, Data/Layers already in
-                # the seed scaffold) and was a second boundary-free prose
-                # generation that ran away on the local model. The architect
-                # ROLE and the exit-decision turn are unchanged.
+                    # Design happens in ONE pass: the planning turn (above, on
+                    # the architect role) already emits the full decomposition —
+                    # mechanics, controls, risky bits, criteria, probes, media,
+                    # and a `Build order` line. The separate `<architect>` prose
+                    # turn that used to run here was removed (2026-05-30): it
+                    # restated the plan (Risks duplicated, Data/Layers already in
+                    # the seed scaffold) and was a second boundary-free prose
+                    # generation that ran away on the local model. The architect
+                    # ROLE and the exit-decision turn are unchanged.
 
-                # Fix B (model-agnostic): pass the current session's
-                # asset/sound directory basenames so first_build_instruction
-                # can scrub stale `./<other_session>_assets` paths out of
-                # the retrieved seed skeleton. Without this, any model is
-                # liable to copy the seed's session-specific path literals
-                # verbatim (classic-doom 20260512_153449 caught this on
-                # DeepSeek-V4). Names derived from the first asset path in
-                # each map; if either map is empty we pass None and the
-                # scrubber substitutes a self-describing sentinel.
-                cur_asset_dir = None
-                if self._session_assets:
-                    any_asset = next(iter(self._session_assets.values()))
-                    cur_asset_dir = any_asset.parent.name
-                cur_sound_dir = None
-                if self._session_sounds:
-                    any_sound = next(iter(self._session_sounds.values()))
-                    cur_sound_dir = any_sound.parent.name
-                build_msg = self._p.first_build_instruction(
-                    skel.html, skel.source_goal,
-                    current_asset_dir=cur_asset_dir,
-                    current_sound_dir=cur_sound_dir,
-                    has_generated_assets=bool(self._session_assets),
-                    simulator_mode=bool(self._simulator_mode),
-                    jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
-                    goal=goal,
-                    **pb_kwargs,
-                )
-                if opening_block:
-                    build_msg = (
-                        f"{opening_block}\n\n"
-                        "Use the opening-book recipes above as verified "
-                        "implementation and test guidance.\n\n"
-                        + build_msg
+                    # Fix B (model-agnostic): pass the current session's
+                    # asset/sound directory basenames so first_build_instruction
+                    # can scrub stale `./<other_session>_assets` paths out of
+                    # the retrieved seed skeleton. Without this, any model is
+                    # liable to copy the seed's session-specific path literals
+                    # verbatim (classic-doom 20260512_153449 caught this on
+                    # DeepSeek-V4). Names derived from the first asset path in
+                    # each map; if either map is empty we pass None and the
+                    # scrubber substitutes a self-describing sentinel.
+                    cur_asset_dir = None
+                    if self._session_assets:
+                        any_asset = next(iter(self._session_assets.values()))
+                        cur_asset_dir = any_asset.parent.name
+                    cur_sound_dir = None
+                    if self._session_sounds:
+                        any_sound = next(iter(self._session_sounds.values()))
+                        cur_sound_dir = any_sound.parent.name
+                    build_msg = self._p.first_build_instruction(
+                        skel.html, skel.source_goal,
+                        current_asset_dir=cur_asset_dir,
+                        current_sound_dir=cur_sound_dir,
+                        has_generated_assets=bool(self._session_assets),
+                        simulator_mode=bool(self._simulator_mode),
+                        jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
+                        goal=goal,
+                        **pb_kwargs,
                     )
-                # Component skill library (retrieved + budget-capped above).
-                if components_block:
-                    build_msg = f"{components_block}\n\n" + build_msg
+                    if opening_block:
+                        build_msg = (
+                            f"{opening_block}\n\n"
+                            "Use the opening-book recipes above as verified "
+                            "implementation and test guidance.\n\n"
+                            + build_msg
+                        )
+                    # Component skill library (retrieved + budget-capped above).
+                    if components_block:
+                        build_msg = f"{components_block}\n\n" + build_msg
                 asset_block = self._render_session_asset_prompt_block()
                 _media_pending = bool(getattr(self, "_media_paths_pending", False))
                 sound_block = render_sound_paths_block(
@@ -6203,7 +6199,7 @@ class GameAgent(
                 )
                 if prelude:
                     build_msg = prelude + "\n\n" + build_msg
-                local_nudge = self._local_first_build_nudge()
+                local_nudge = "" if direct_build else self._local_first_build_nudge()
                 if local_nudge:
                     build_msg = local_nudge + "\n\n" + build_msg
                 # Phase 4B (gated): one-objective-first-build on a slow local
@@ -8422,6 +8418,7 @@ class GameAgent(
                             screenshot_before_path=shot_before_path,
                             screenshot_action_path=shot_action_path,
                             probes=self._probes or None,
+                            player_sequence=self._uses_player_sequence,
                             opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                             # todo #2: pass criteria so the harness can flag
                             # coverage gaps as a soft_warning (forces the model
@@ -10524,6 +10521,7 @@ class GameAgent(
                     screenshot_path=None,
                     screenshot_before_path=None,
                     probes=self._probes or None,
+                    player_sequence=self._uses_player_sequence,
                     opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                     criteria=self._criteria or None,
                     goal=self._goal or "",

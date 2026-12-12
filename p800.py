@@ -29,6 +29,7 @@ from assets import (
 from gpu_status import run_media_job
 from p800_sprites import RedrawUnavailable, backdrop_warnings, check_poses, empty_first_person_view, redraw_sheets, scene_frames, split_redraw
 from patches import Patch, apply_patches, extract_patches
+from prompts_v1 import PLAYER_ROUTE
 
 
 P800_ART_PIXELS = (16 << 20) - 256 * 3  # Art bank less the RGB palette.
@@ -1587,11 +1588,14 @@ def seed_sheets(seed, output, stem):
     return sheets
 
 
-P800_PROBE_RULES = """Return <probes> with a JSON array. Play one reachable sequence. Press the displayed start control, use the original controls to progress, then restart and check the starting state. Supply the inputs that reach each check.
-Each check needs a name and a boolean expr that confirms the behavior occurred. Read each gameplay value from its live field on window.state. Only assume starting values specified in the brief.
-Put key and frame pairs in controls. Use click or drag for a mouse, tap for touch and type_from for displayed text. Pointer coordinates are within the 800 × 600 game screen.
-For a momentary action, check while held with controls such as ["ArrowRight",12]. A null key waits after release. Use {"keys":["Shift","ArrowLeft"],"frames":12} for a chord.
-Use before for a starting value the check compares. Use wait_until for a cue, wait_frames for delays and wait_after_input for the outcome. Check a brief animation during the action and later progress after the transition."""
+_OPENING_CONTROL = "If a start key is needed and the brief leaves it open, show and use Enter."
+
+P800_PROBE_RULES = PLAYER_ROUTE + " " + _OPENING_CONTROL + """
+Return <probes> containing a short JSON array. Each check continues from the last. Start once if required, make progress with the original controls, then restart. Each check needs a name for the visible outcome and a boolean expr reading live window.state.
+Include the actual input in each action check alongside name and expr. Checks without inputs only observe.
+• For keys supply controls, a flat list alternating actual key and positive frame count. A tap such as ["Space",1] lasts one frame. A null key waits after release. A chord uses keys and frames.
+• click or tap holds a pixel pair inside the 800 × 600 screen. drag holds two pairs.
+Optional fields are siblings of expr. before is a string expression reading the value to compare. wait_until and wait_after_input are conditions. wait_frames is a delay after release. Omit it to check while held."""
 
 P800_ASSET_RULES = """Return <assets> with name, size, view and prompt for each image. In view, state where the camera is and which surface the player sees. For a moving subject, say where its front points on screen. Repeat the view on every pose, scenery image and tile. Use prompt for the subject, action and art style.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
@@ -1599,9 +1603,9 @@ Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
 Use the resident KU5P Toolbox for input and timing. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
-Draw packed art directly on the board’s single framebuffer with one named 2D context. Screen snapshots support copying indexed pixels. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
+Draw scenery, text, effects and packed art directly on the board’s single framebuffer with one named 2D context. Canvas-to-canvas copies are unavailable. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
-Use RGB or hex colors and the game clock. Use fixed-size Uint8Array, Uint16Array, Int16Array or Float32Array for large numeric buffers.
+Use the game clock and a reusable RGB or hex palette. Avoid number-to-base conversions. Records hold 64 fields. Use fixed-size typed arrays for large numeric buffers, including Float32Array for fractions.
 Build new games in ordinary script. Keep drawing, sprites, input and live window.state together. When repairing an existing versioned logic block, only numbers and booleans can cross its boundary.
 Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
@@ -1612,8 +1616,11 @@ def build_game_task(request, probes, layout, *, continuing):
     lines = [request]
     if continuing:
         lines.append("Preserve the current controls, opening and gameplay unless the player requests a change.")
-    elif contract := probe_state_contract(probes):
-        lines.append("Expose these live fields on window.state: " + contract)
+    else:
+        lines.append(_OPENING_CONTROL)
+        lines.append("Make the first challenge readable at play size. Show where to act, the response to the original control, and the resulting progress.")
+        if contract := probe_state_contract(probes):
+            lines.append("Expose these live fields on window.state: " + contract)
     if not continuing and any(probe["expr"] == "p800.moveRight" for probe in probes):
         lines.append("The movement check reads state.player.x.")
     if layout:
@@ -1755,6 +1762,11 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 message["images"] = pictures
                 if frames:
                     message["content"] += "\nChrome frames in order: " + " → ".join(labels) + "."
+                    if len(frames) == len(pictures) == 2 and labels[0] != "Backdrop guide":
+                        from player_review import frame_evidence
+                        evidence = frame_evidence(frames[0]["path"], frames[1]["path"])
+                        if evidence:
+                            message["content"] += "\n" + evidence
                 agent._trace({"kind": "p800_repair_frames", "labels": labels})
         messages = [dict(role="system", content=instructions), message]
         if ada_qwen and stream:
@@ -1776,6 +1788,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     raise ValueError("The model returned no visible code.")
             return text
         options = {"num_ctx": agent.num_ctx, "_stage": stage, "_p800_mode": True}
+        if stage == "p800_plan" and native_art:
+            options["_controls_only"] = True
         if player_edit:
             options["_p800_player_edit"] = True
         elif retry:
@@ -1870,7 +1884,14 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     native_art = not continuation and "Artwork method: native drawing." in brief
     from scene_review import capture_reference, needs_guide, scene_brief, scene_reference, sprite_padding
     alignment = scene_brief(brief)
-    planning_rules = P800_PROBE_RULES if native_art else P800_PROBE_RULES + "\n" + P800_ASSET_RULES
+    input_rules = P800_PROBE_RULES
+    if re.search(r"\b(?:typing|typed letters|type (?:the |a )?(?:word|letter|text)|text entry)\b", brief, re.I):
+        input_rules += (
+            "\nFor displayed text, use type_from instead of controls. Put it beside expr. "
+            "Read the next letter or remaining word from the current display's live state field. "
+            "Never guess a letter. Use ordinary keys only for fixed commands or a deliberate wrong press."
+        )
+    planning_rules = input_rules if native_art else input_rules + "\n" + P800_ASSET_RULES
     if alignment and not native_art:
         planning_rules += "\n" + alignment
     if art_view and not native_art:
@@ -1956,7 +1977,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             else:
                 request = plan_request + "\nReturn only the missing player checks in <probes> with the original controls."
             try:
-                extra = await ask(request, P800_PROBE_RULES, stream=True, stage="p800_probe", retry=deliberate)
+                extra = await ask(request, input_rules, stream=True, stage="p800_probe", retry=deliberate)
             except P800ModelStreamError as exc:
                 agent._trace({"kind": "p800_probe_recovery_failed", "error": str(exc)})
                 break

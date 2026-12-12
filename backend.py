@@ -2337,17 +2337,20 @@ class MLXServerBackend(Backend):
             if think_kw.get("reasoning_effort") == "off":
                 body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
                             presence_penalty=1.5, repetition_penalty=1.0)
-        if (
-            cluster_prefix == "MLX_DEEPSEEK_CLUSTER"
-            and opts.get("_p800_mode")
-            and (stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
-                 or (stage == "p800_build" and opts.get("_p800_player_edit")))
-            and not opts.get("_p800_retry")
-            and not any(os.environ.get(key) is not None for key in (
-                "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
+        # A planning reply can use its entire budget on reasoning. Only the
+        # single recovery request needs direct output. Leave coding turns alone.
+        deepseek = cluster_prefix == "MLX_DEEPSEEK_CLUSTER" or _thinking_family(self.info.model) == "deepseek_v41"
+        direct_plan = deepseek and stage == "plan_retry"
+        direct_p800 = opts.get("_p800_mode") and not opts.get("_p800_retry") and (
+            (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
+            or (cluster_prefix == "MLX_DEEPSEEK_CLUSTER" and (
+                stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
+                or (stage == "p800_build" and opts.get("_p800_player_edit"))
             ))
-        ):
-            # Keep reasoning for complete plans and builds. Narrow follow-ups can use direct output.
+        )
+        if (direct_plan or direct_p800) and not any(key in os.environ for key in (
+            "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
+        )):
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
