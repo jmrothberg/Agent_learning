@@ -15,6 +15,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
+from durable_files import save_text
 from p800_library import p800_package_ready, p800_run_status, retain_package
 from agent_probes import P800_INVALID_SAMPLE, P800_POINTER_ACTIONS, require_observed_branch
 from assets import (
@@ -1898,6 +1899,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         planning_rules += "\n" + art_view
     if not plan:
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "P800 controls and art"})
+        studio_brief = getattr(agent, "_studio_game_brief", None)
+        if studio_brief:
+            plan_request = (await studio_brief(brief, "p800")) + plan_request
         plan = await ask(plan_request, planning_rules, stream=True, stage="p800_plan")
     needs_art = "Artwork method: generated PNGs." in brief and not sheets
     if not plan.strip():
@@ -2324,7 +2328,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     draft = exc.draft
                     raise
             draft = None
-            path.write_text(source)
+            save_text(path, source)
             if not replay_seed:
                 pending_path.unlink(missing_ok=True)
             wrote_source = True

@@ -3474,6 +3474,8 @@ class CodingBoxApp(App):
         try:
             if cmd in ("help", "h", "?"):
                 self._cmd_help(arg)
+            elif cmd in ("tools", "mcp"):
+                self.run_worker(self._studio_tools(arg), group="studio-tools", exclusive=False)
             elif cmd in ("list", "models"):
                 self._cmd_list_models()
             elif cmd in ("model", "load"):
@@ -3581,6 +3583,32 @@ class CodingBoxApp(App):
                 self._log_info(f"unknown command /{cmd} — type /help")
         except Exception as e:
             self._log_error(f"/{cmd} failed: {e}")
+
+    async def _studio_tools(self, arg: str) -> None:
+        """Call the shared MCP client without blocking the chat UI."""
+        import shlex
+        root = Path.home() / "local_MCP_tools"
+        if not (root / "studio").is_file():
+            self._log_error("No local MCP installation at ~/local_MCP_tools")
+            return
+        try:
+            args = shlex.split(arg)
+            self._log_info("MCP · ~/local_MCP_tools/workspace")
+            proc = await asyncio.create_subprocess_exec(
+                str(root / "studio"), *args, cwd=root / "workspace",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            try:
+                output, _ = await proc.communicate()
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    proc.terminate()
+                    await proc.wait()
+                raise
+            self._log_raw(output.decode(errors="replace").strip())
+            if proc.returncode:
+                self._log_error(f"MCP command failed ({proc.returncode})")
+        except (OSError, ValueError) as exc:
+            self._log_error(str(exc))
 
     def _cmd_help(self, arg: str = "") -> None:
         import tui_help as _tui_help

@@ -55,6 +55,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+from durable_files import save_text
 from assets import (
     _DERIVED_FRAME_MIN_DELTA,
     generate_assets,
@@ -2815,9 +2816,10 @@ class GameAgent(
             self.snapshots_dir.mkdir(parents=True, exist_ok=True)
             self._snapshot_n += 1
             p = self.snapshots_dir / f"iter_{self._snapshot_n:02d}.html"
-            p.write_text(html, encoding="utf-8")
+            save_text(p, html)
             return p
-        except Exception:
+        except Exception as error:
+            self._trace_exception("snapshot_save_failed", error)
             return None
 
     def _mlx_model_on_disk_gb(self) -> float | None:
@@ -3415,7 +3417,7 @@ class GameAgent(
         try:
             content = source_path.read_text(encoding="utf-8")
             self.out_path.parent.mkdir(parents=True, exist_ok=True)
-            self.out_path.write_text(content, encoding="utf-8")
+            save_text(self.out_path, content)
         except Exception as e:
             return {
                 "ok": False, "error": f"failed to write {self.out_path}: {e}",
@@ -3477,7 +3479,7 @@ class GameAgent(
     def _save_best(self, html: str) -> Path | None:
         try:
             self.best_path.parent.mkdir(parents=True, exist_ok=True)
-            self.best_path.write_text(html, encoding="utf-8")
+            save_text(self.best_path, html)
             return self.best_path
         except Exception:
             return None
@@ -3550,7 +3552,7 @@ class GameAgent(
                 lines.append(content)
                 lines.append("```")
                 lines.append("")
-            self.conversation_path.write_text("\n".join(lines), encoding="utf-8")
+            save_text(self.conversation_path, "\n".join(lines))
         except Exception:
             pass
 
@@ -4477,6 +4479,37 @@ class GameAgent(
             f"{candidate.name}:{candidate.model} for this turn."
         )
 
+    async def _studio_game_brief(self, goal: str, target: str) -> str:
+        """Optional local MCP guidance. Keep the native planner usable without Studio."""
+        root = Path.home() / "local_MCP_tools"
+        if not (root / "studio").is_file() or os.environ.get("STUDIO_PLANNING") == "0":
+            return ""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(root / "studio"), "game_brief", "target=" + target, "--goal-stdin",
+                cwd=root, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL)
+            try:
+                output, _ = await asyncio.wait_for(
+                    proc.communicate(goal[:4096].encode()), timeout=12)
+            finally:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    await proc.wait()
+            if proc.returncode:
+                raise ValueError("Studio unavailable")
+            notes = json.loads(output)
+            if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
+                raise ValueError("Invalid Studio result")
+            self._trace({"kind": "studio_game_brief", "target": target, "notes": len(notes)})
+            return "Optional player review guidance. Keep the native output format.\n" + "\n".join(notes)[:2200] + "\n\n"
+        except (ValueError, OSError, asyncio.TimeoutError) as exc:
+            self._trace({"kind": "studio_brief_unavailable", "reason": type(exc).__name__})
+            return ""
+
     async def run(
         self,
         goal: str,
@@ -4647,7 +4680,7 @@ class GameAgent(
                 normalized = _normalize_extracted_html(self._current_file)
                 if normalized and not _baseline_structurally_broken(normalized):
                     try:
-                        self.out_path.write_text(normalized, encoding="utf-8")
+                        save_text(self.out_path, normalized)
                         self._current_file = normalized
                         self._save_snapshot(normalized)
                         yield self._record(AgentEvent(
@@ -4995,6 +5028,10 @@ class GameAgent(
                     "kind": "plan_playbook_injected",
                     "chars": len(plan_playbook_block),
                 })
+
+            studio_brief = await self._studio_game_brief(goal, "chrome")
+            if studio_brief:
+                plan_msg = studio_brief + plan_msg
 
             # Stop-Losing-To-OneShot todo #6 — when the active prompt
             # module exposes build_system_prompt (v1+), pass model_class
@@ -5820,7 +5857,7 @@ class GameAgent(
                     return
                 # Land it on disk as the working file before iteration 1
                 # so a patch-only first reply has something to patch.
-                self.out_path.write_text(seed_html, encoding="utf-8")
+                save_text(self.out_path, seed_html)
                 self._current_file = seed_html
                 # Rehydrate media state from the seed before iteration 1.
                 # chat.py resolves seeds (including snapshots and
@@ -8099,7 +8136,7 @@ class GameAgent(
             # even when no clean best.html exists yet.
             _pre_iter_html = self._current_file
             if not probe_only_refresh:
-                self.out_path.write_text(new_html, encoding="utf-8")
+                save_text(self.out_path, new_html)
             self._current_file = new_html
             if self._new_assets_not_in_html:
                 refs = self._scan_html_for_asset_refs(new_html)
@@ -9308,7 +9345,7 @@ class GameAgent(
                     best_html = self._read_best_or_empty()
                     if best_html:
                         try:
-                            self.out_path.write_text(best_html, encoding="utf-8")
+                            save_text(self.out_path, best_html)
                         except Exception:
                             pass
                         self._current_file = best_html
@@ -9411,7 +9448,7 @@ class GameAgent(
                 )
                 if added_visual_warning and cur_passing <= prev_passing:
                     try:
-                        self.out_path.write_text(_pre_iter_html, encoding="utf-8")
+                        save_text(self.out_path, _pre_iter_html)
                     except Exception:
                         pass
                     self._current_file = _pre_iter_html
@@ -9872,7 +9909,7 @@ class GameAgent(
                             return
                     new_html, materialize_msg = await self._materialize(reply)
                     if new_html is not None:
-                        self.out_path.write_text(new_html, encoding="utf-8")
+                        save_text(self.out_path, new_html)
                         self._current_file = new_html
                         self._scoped_violation_streak = 0  # Fix B: progress, reset
                         self._save_snapshot(new_html)
@@ -10196,6 +10233,9 @@ class GameAgent(
         for k in range(self.restart_n):
             if k > 0:
                 self._reset_attempt_state()
+                # Attempt-local numbering restarts at 1. Never replace an older attempt.
+                self.snapshots_dir = self.out_path.parent / "snapshots" / (
+                    f"{self._artifact_id}__attempt_{k+1}_{datetime.now():%H%M%S_%f}")
                 yield self._record(AgentEvent(
                     "phase", f"restart attempt {k+1}/{self.restart_n}",
                 ))
@@ -10310,10 +10350,7 @@ class GameAgent(
         # current contents — this is a no-op in that case).
         try:
             if best_path != canonical_best and best_path.exists():
-                canonical_best.write_text(
-                    best_path.read_text(encoding="utf-8"),
-                    encoding="utf-8",
-                )
+                save_text(canonical_best, best_path.read_text(encoding="utf-8"))
         except Exception as e:
             self._trace_exception("restart_install_failed", e)
         yield self._record(AgentEvent(
@@ -10501,7 +10538,7 @@ class GameAgent(
             yield self._record(AgentEvent("info", runtime_error))
             return
         try:
-            self.out_path.write_text(self._current_file, encoding="utf-8")
+            save_text(self.out_path, self._current_file)
         except Exception as e:
             self._trace({"kind": "final_iter_test_write_failed", "err": str(e)})
             return

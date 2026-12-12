@@ -75,7 +75,7 @@ def _art_pass(specs, folder, *, image_generator, errors, attempt, previous):
 
 def _render_art(specs, folder, *, image_generator):
     if not managed_ada_media():
-        return generate_assets(specs, folder, image_generator=image_generator)
+        return run_media_job(generate_assets, specs, folder, image_generator=image_generator)
     if image_generator is None:
         raise RuntimeError("Image generator unavailable")
     produced = {}
