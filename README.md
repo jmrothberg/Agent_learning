@@ -31,6 +31,12 @@ Find builds under `games/`.
 
 A P800 release must run in the KU5P software model and start in the Chrome desktop emulator on the same revision. [Board transfer](p800_runtime/README.md) · [P800 JavaScript](p800_runtime/P800.md) · [Compiler guide](docs/FPGA_COMPILER.md)
 
+## What a browser check proves
+
+The score ranks tested builds using runtime errors, rendering, input response and acceptance checks. A passing browser report alone never earns 100. Skipped tests earn no points.
+
+When a brief explicitly asks to verify entry to the next level, the model supplies a `<playthrough>` route. Chromium replays keys, taps and waits in a clean window and checks for sustained play on the next level. Missing or unsuccessful routes leave progression unverified and block automatic acceptance. The trace records the route and last observed level. Later levels still need their own checks.
+
 ## Recover saved work
 
 - Use `/progress` to see the current revision, checklist, pending feedback and latest check. `/progress list` shows session IDs. In a second chat use `/progress ID` to inspect a session without sending it a message.
@@ -55,9 +61,13 @@ Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUS
 
 ## Use OpenCode and shared tools
 
+For a fresh browser project, place existing PNG and OGG files in `NAME/` and use `--out NAME/NAME.html`. The planner sees the filenames and can reuse matching names. Keep other projects in separate folders. Use `--seed` for an existing game.
+
 Install [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools#install) alongside this checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
 
-The coder can look up exact source lines and request evidence before a focused patch. Tool calls show up in chat and share the current build attempt. DeepSeek can return direct edits after a tool result. The two-Mac backend can retry a confirmed reasoning-only cutoff with direct output.
+With automatic feedback enabled, Agent_learning selects Playproof for motion and GameLab for performance issues. It reuses the observed start control, records the build hash, and allows one automatic repeat after a change. Missing evidence is marked unverified. Three-Live needs an isolated scene and OpenBone needs separate PNG parts, so the coder requests those tools when the inputs are available.
+
+The coder can look up exact source lines and request evidence before a focused patch. Tool calls show up in chat and share the current build attempt. For fresh browser builds, DeepSeek starts writing directly after planning criteria and checks. It also returns direct edits after a tool result. Explicit reasoning settings take precedence. The two-Mac backend can retry a confirmed reasoning-only cutoff with direct output.
 
 | When needed | Shared tool |
 |---|---|

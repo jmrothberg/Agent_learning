@@ -2352,9 +2352,14 @@ class MLXServerBackend(Backend):
             if think_kw.get("reasoning_effort") == "off":
                 body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
                             presence_penalty=1.5, repetition_penalty=1.0)
-        # Request direct output after tool evidence or a reasoning-only turn.
+        # A fresh web build already has a separate planning pass. Keep reasoning
+        # for unplanned work, edits, and explicit user settings.
         deepseek = cluster_prefix == "MLX_DEEPSEEK_CLUSTER" or _thinking_family(self.info.model) == "deepseek_v41"
-        direct_output = deepseek and stage in ("plan_retry", "studio_direct")
+        direct_output = deepseek and (
+            stage in ("plan_retry", "studio_direct")
+            or (stage == "first_build" and opts.get("_planned_browser_build")
+                and not opts.get("_p800_mode"))
+        )
         direct_p800 = opts.get("_p800_mode") and not opts.get("_p800_retry") and (
             (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
             or (cluster_prefix == "MLX_DEEPSEEK_CLUSTER" and (

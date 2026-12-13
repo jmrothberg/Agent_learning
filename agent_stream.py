@@ -1,6 +1,4 @@
 """Streaming and materialization extracted from agent.py.
-
-Moved VERBATIM from `GameAgent` (no behavior change).
 """
 
 from __future__ import annotations
@@ -17,6 +15,7 @@ from typing import Any
 
 
 from agent_helpers import (
+    AgentEvent,
 
     _ASSETS_OPEN_RE,
     _BARE_DOCTYPE_RE,
@@ -228,7 +227,6 @@ class StreamMaterializeMixin:
             payload.update(diag)
         self._trace(payload)
         if status == "off":
-            from agent import AgentEvent  # late import — agent loads this module first
             self._queue_stream_ui_event(AgentEvent(
                 "info",
                 "[yellow]oMLX KV hot cache is OFF[/yellow] (cache.hot_cache_max_size=0 in "
@@ -238,7 +236,6 @@ class StreamMaterializeMixin:
             ))
         ctx = (diag or {}).get("max_context_window")
         if isinstance(ctx, int) and ctx > 0 and ctx < 65536:
-            from agent import AgentEvent
             self._queue_stream_ui_event(AgentEvent(
                 "info",
                 f"[yellow]oMLX sampling.max_context_window={ctx}[/yellow] — "
@@ -776,7 +773,6 @@ class StreamMaterializeMixin:
         Ollama continues from there. The prefill is prepended to the
         returned text so downstream parsers see the full output.
         """
-        from agent import AgentEvent  # late import — agent loads this module first
 
         # Determine the target backend and its VLM capability dynamically
         active_backend = self.get_backend(role)
@@ -1260,7 +1256,7 @@ class StreamMaterializeMixin:
         # 194238 iter 1 ran 1750s vs the 1800s default — a near miss; a larger
         # edit gets cut mid-stream → no_usable_code). Give it the same headroom.
         seed_first_build = self.seed_file is not None and self._snapshot_n == 0
-        no_baseline = self._current_file is None
+        no_baseline = self._current_file is None or (stage == "first_build" and not self._current_file)
         if no_baseline or seed_first_build:
             effective_overall_seconds = max(self.overall_seconds, 2400.0)
         if effective_overall_seconds != self.overall_seconds:
@@ -1298,7 +1294,11 @@ class StreamMaterializeMixin:
                     and bool((self._last_turn_contract or {}).get("user_feedback_count"))
                 )
                 opts["_stage"] = "user_correction" if user_correction else stage
-                if stage == "plan" and getattr(self, "_plan_retry_done", False):
+                if (stage == "first_build" and no_baseline and not self.seed_file
+                        and self._criteria and self._probes and not self._simulator_mode):
+                    opts["_planned_browser_build"] = True
+                if stage == "plan" and (getattr(self, "_plan_retry_done", False)
+                                        or getattr(self, "_plan_syntax_retry_done", False)):
                     opts["_stage"] = "plan_retry"
             # DOOM3DF3 20260911: assistant prefill closes think (oMLX
             # partial / in-process append_assistant_prefill) → 0 thinking
@@ -2301,7 +2301,7 @@ class StreamMaterializeMixin:
         )
 
     @staticmethod
-    def _extract_html(reply: str) -> str | None:
+    def _extract_html(reply: str, *, close_document: bool = True) -> str | None:
         # Prefer the visible channel (after last </think>) so CoT that
         # only *mentions* tags cannot win over the real document.
         # If that yields nothing, salvage a complete <html_file> that
@@ -2310,15 +2310,15 @@ class StreamMaterializeMixin:
         # then leftover <plan> looked like plan_only / no_usable_code.
         # Keep native xhigh; do not throw away a structurally valid game.
         stripped = _strip_thinking(reply)
-        html = StreamMaterializeMixin._extract_html_inner(stripped)
+        html = StreamMaterializeMixin._extract_html_inner(stripped, close_document=close_document)
         if html:
             return html
         if stripped != reply:
-            return StreamMaterializeMixin._extract_html_inner(reply)
+            return StreamMaterializeMixin._extract_html_inner(reply, close_document=close_document)
         return None
 
     @staticmethod
-    def _extract_html_inner(reply: str) -> str | None:
+    def _extract_html_inner(reply: str, *, close_document: bool = True) -> str | None:
         """Pull a complete HTML game out of a model reply.
 
         We accept six formats so we never throw away a valid game just
@@ -2346,7 +2346,7 @@ class StreamMaterializeMixin:
             if normalized:
                 # Canonicalize only a complete, explicitly delimited response.
                 # Keep all structural, browser and release checks unchanged.
-                if StreamMaterializeMixin._complete_wrapped_body(normalized):
+                if close_document and StreamMaterializeMixin._complete_wrapped_body(normalized):
                     return normalized + "\n</html>"
                 return normalized
         # 2/3. <html_file> opener but no proper close — pull the embedded doc.

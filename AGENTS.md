@@ -1,5 +1,11 @@
 # AGENTS.md — source vs artifacts
 
+## Preserve Jonathan's prompts verbatim
+
+Never water down, sanitize, rename, paraphrase, replace or silently narrow Jonathan's prompts. Preserve titles, named references, characters, mechanics, controls, scope and acceptance criteria. Only change a prompt when Jonathan explicitly asks for that edit. If a prompt cannot be run as written, explain the specific limit and ask before substituting anything.
+
+For comparisons, load the exact saved brief for the chosen number and target, verify both harnesses receive identical text, and keep tool hints out of the user prompt. Record any deviations separately.
+
 On the four-GPU Ubuntu workstation, keep model inference GPU-only. Never use CPU inference or offload model weights to system RAM. Keep GPUs 0–1 for Qwen and queue media on GPUs 2–3. Preserve the Mac path.
 
 
@@ -33,10 +39,8 @@ For playable games, review the art at normal play size and capture movement in t
 | `eval/PARALLEL_MLX_TESTING.md` | yes | no | Parallel oMLX / mlx-server lab only (not serial overnight) |
 | `TEST.md` | yes | no | What each pytest guards |
 | `README.md` | optional | no | Human product onboarding |
-| `game_rules.md` | no | no | Tombstone — constraints live in `memory/playbook.jsonl` |
 | `prompts_v1.py` + `memory/` | no | **yes** | Canonical game-codegen rules + retrieval |
 
-Legacy `CLAUDE.md` is a redirect stub → `DEV.md`.
 
 ### New harness maintainer (fresh Cursor agent)
 

@@ -33,6 +33,52 @@ class WorkflowTests(unittest.TestCase):
             _token_cb_wrapper=None, _trace=Mock(), _prune_messages=Mock(),
             _stop_event=None, _next_image_bytes=None, model="DeepSeek", has_pending_user_input=lambda: False)
 
+    def test_tool_opportunity_tracks_current_feedback(self):
+        self.agent._current_file = ""
+        self.agent._goal = "A bright 3D level with a right turn"
+        self.agent._stream = AsyncMock(return_value="normal")
+        def prefill():
+            asyncio.run(studio.coder_turn(self.agent, "<html_file>", True, "build"))
+            return self.agent._stream.call_args.kwargs["prefill"]
+        self.assertEqual(prefill(), "<html_file>")
+        self.agent._continuation_feedback = "Check the layout"
+        self.assertEqual(prefill(), "")
+        self.agent._current_file = "saved"
+        self.agent._continuation_feedback = "Check movement"
+        self.assertEqual(prefill(), "")
+        self.agent._continuation_feedback = "Check movement without tests"
+        self.assertEqual(prefill(), "<html_file>")
+        self.assertEqual(self.agent._messages[0]["content"], "request")
+
+    def test_reuse_only_matching_staged_media_in_new_project(self):
+        from agent_assets import AssetGenerationMixin
+        agent = AssetGenerationMixin()
+        folder = self.root / "sample"
+        folder.mkdir()
+        agent.out_path = folder / "sample.html"
+        agent.seed_file, agent._simulator_mode = None, False
+        agent._trace = Mock()
+        agent._session_looping = set()
+        (folder / "sprite.png").write_bytes(b"unchanged")
+        (folder / "music.ogg").write_bytes(b"audio")
+        (folder / "outside.png").symlink_to(self.page)
+        inventory = agent._project_media_inventory()
+        self.assertIn("music.ogg", inventory)
+        self.assertIn("sprite.png", inventory)
+        self.assertNotIn("outside.png", inventory)
+        selected = {}
+        missing = agent._reuse_staged_media([{"name":"sprite"}, {"name":"new"}], ".png", selected)
+        self.assertEqual(missing, [{"name":"new"}])
+        self.assertEqual(selected, {"sprite": folder / "sprite.png"})
+        self.assertEqual(agent._reuse_staged_media([{"name":"music","loop":True}], ".ogg", {}), [])
+        self.assertIn("music", agent._session_looping)
+        agent.out_path = self.page
+        self.assertEqual(agent._project_media_inventory(), "")
+        agent.out_path = folder / "sample.html"
+        agent.out_path.touch()
+        self.assertEqual(agent._project_media_inventory(), "")
+        self.assertEqual(agent._staged_media, {})
+
     def test_read_then_patch(self):
         request = '<studio>{"tool":"read_source","find":"second"}</studio>'
         self.agent._stream = AsyncMock(side_effect=[request, "focused reply"])
@@ -58,6 +104,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.agent._next_image_bytes, b"fake")
         data = json.loads(Path(self.agent._studio_evidence).read_text())
         self.assertTrue(Path(data["images"][0]).exists())
+
+    def test_stages_webgl_dependencies_without_sibling_projects(self):
+        (self.root / "browser-libs").mkdir()
+        runtime = self.root / "browser-libs/three-game-r160.min.js"
+        runtime.write_text("runtime")
+        assets = self.root / "fixture_assets"
+        assets.mkdir()
+        (assets / "fixture-textures.js").write_text("textures")
+        (assets / "other-textures.js").write_text("sibling")
+        stage = self.root / "staged"
+        stage.mkdir()
+        studio._media(self.agent, stage)
+        self.assertEqual((stage / "browser-libs" / runtime.name).read_text(), "runtime")
+        self.assertEqual((stage / "fixture_assets/fixture-textures.js").read_text(), "textures")
+        self.assertFalse((stage / "fixture_assets/other-textures.js").exists())
+        runtime.unlink()
+        runtime.symlink_to(self.page)
+        other = self.root / "second"
+        other.mkdir()
+        studio._media(self.agent, other)
+        self.assertFalse((other / "browser-libs" / runtime.name).exists())
 
     def test_rig_and_scene(self):
         async def fake(work, name, args):
@@ -105,6 +172,7 @@ class WorkflowTests(unittest.TestCase):
             run.assert_called_once()
 
     def test_checkpoint(self):
+        self.agent._required_browser_runtime = "./browser-libs/three-game-r160.min.js"
         feedback = [{"status": "queued", "text": "remaining request"}]
         key = progress.save(self.agent, "testing", feedback, report="observation")
         with self.assertRaisesRegex(ValueError, "active"):
@@ -115,6 +183,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("images", data["messages"][0])
         other = SimpleNamespace(out_path=self.page)
         self.assertIn("remaining request", progress.restore(other, data))
+        self.assertEqual(other._required_browser_runtime, self.agent._required_browser_runtime)
         self.assertEqual(other._probes, self.agent._probes)
         self.assertEqual(other._current_file, self.agent._current_file)
         with self.assertRaisesRegex(ValueError, "active"):

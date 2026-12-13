@@ -50,7 +50,6 @@ import json
 import os
 import re
 import traceback
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -104,6 +103,7 @@ from patches import FormatRejection, apply_patches, classify_format_failure, ext
 # `prompt_version="v1"` already. Future revisions should add `prompts_v2.py`
 # alongside v1 and route via the `prompt_version` constructor argument.
 
+import campaign_review
 from tools import (
     LiveBrowser,
     companion_sounds_dir_for_html,
@@ -162,6 +162,7 @@ from agent_feedback import (
 
 # Pure helpers — seed media, HTML parsing, compaction constants (agent_helpers.py).
 from agent_helpers import (
+    AgentEvent,
     _ANTHROPIC_NON_RETRYABLE_400_PHRASES,
     _ASSETS_OPEN_RE,
     _BARE_DOCTYPE_RE,
@@ -216,20 +217,12 @@ from agent_helpers import (
     _normalize_extracted_html,
     _patch_set_bracket_break,
     _png_dims,
-    _deprecated_project_config_on_disk,
     _report_green_except_cosmetic_sprites,
     _scan_seed_media,
     _strip_thinking,
     _truncation_reason,
     should_reject_post_clean_shrink,
 )
-
-
-@dataclass
-class AgentEvent:
-    kind: str           # phase | token | plan | code | test | question | done | error | info | diagnose | patch | best_of_n | memory | activity | assets | sounds | videos | streak
-    text: str = ""
-    data: dict = field(default_factory=dict)
 
 
 _TRACE_MAX_BYTES = 2048
@@ -1328,6 +1321,7 @@ class GameAgent(
         # Most recent test report (full dict). Used by the end-of-run
         # final-iter test guarantee to fold the late test into the
         # outcome record.
+        self._playthrough = ""
         self._last_test_report: dict | None = None
         # Persistence counter for harness `warnings`. Each non-empty
         # warning string in a test report counts as +1 per consecutive
@@ -3452,10 +3446,12 @@ class GameAgent(
         # continues; only iter-local signals get cleared.
         self._previous_report_ok = None
         self._previous_report = None
+        self._last_test_report = None
+        self._studio_reviews = {}
+        self._playthrough = ""
         # T-2: per-iter code-hash trackers for shipped_unchanged_after_block.
         self._cur_iter_code_sha = None
         self._prev_iter_code_sha = None
-        self._last_test_report = None
         self._last_failed_patch_anchors = set()
         self._pending_coaching = []
         self._last_no_usable_code_fingerprint = None
@@ -3767,7 +3763,7 @@ class GameAgent(
 
         Scorer is a continuous quality score in [0, 100] from
         `score_test_report` so partial-credit candidates ("almost works")
-        win over fully-broken ones. Pass = 100; "applied but several
+        win over fully-broken ones. "Applied but several
         errors" lands ~30; "wouldn't apply at all" returns -10 so it
         always loses to anything that ran.
         """
@@ -3805,6 +3801,7 @@ class GameAgent(
                     cand_path, screenshot_path=None,
                     probes=self._probes or None,
                     player_sequence=self._uses_player_sequence,
+                    playthrough=campaign_review.extract_route(_strip_thinking(text)) or getattr(self, "_playthrough", ""),
                     opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                     # todo #2: pass criteria so the harness can flag
                     # coverage gaps even on best-of-N candidate scoring.
@@ -3841,10 +3838,8 @@ class GameAgent(
             stall_seconds=self.stall_seconds,
             overall_seconds=self.overall_seconds,
             scorer=scorer,
-            # score_test_report() returns 0-100; passing test = 100, so
-            # we early-exit at 100 (any partial-credit candidate keeps
-            # sampling).
-            early_exit_score=100.0,
+            # Stop at the maximum measured browser evidence.
+            early_exit_score=94.0,
             on_progress=lambda i, msg: self._trace({
                 "kind": "best_of_n_progress",
                 "candidate": i,
@@ -4615,6 +4610,8 @@ class GameAgent(
         """Phase A planning, optional assets, first-build message assembly."""
         if not continuation:
             self._goal = goal
+            self._playthrough = ""
+            self._studio_reviews = {}
             self._continuation_feedback = ""
             # Phase 2: seed the <todos> ledger from the goal's clauses so a
             # multi-part edit / listed ask has a per-turn checklist from turn 1
@@ -5044,6 +5041,10 @@ class GameAgent(
                     "chars": len(plan_playbook_block),
                 })
 
+            if self.media_pipeline_enabled():
+                plan_msg = self._project_media_inventory() + plan_msg
+            if campaign_review.needs_route(goal) and not self._simulator_mode and not self._jmr_png_mode:
+                plan_msg = campaign_review.GUIDE + "\n" + plan_msg
             studio_brief = await self._studio_game_brief(goal, "chrome")
             if studio_brief:
                 plan_msg = studio_brief + plan_msg
@@ -5098,21 +5099,6 @@ class GameAgent(
                 "autonomous_feedback": bool(getattr(self, "_use_autonomous_feedback", False)),
                 "step_mode": bool(getattr(self, "_step_mode", False)),
             })
-            # Legacy maintainer docs (AGENTS.md / CLAUDE.md) must not be
-            # injected into the game model — trace if still on disk.
-            _dep_cfg = _deprecated_project_config_on_disk(Path.cwd())
-            if not _dep_cfg:
-                _dep_cfg = _deprecated_project_config_on_disk(self.out_path.parent.parent)
-            if _dep_cfg:
-                self._trace({
-                    "kind": "project_config_deprecated_source",
-                    "sources": _dep_cfg,
-                    "hint": (
-                        "maintainer docs belong in AGENTS.md + DEV.md (Cursor only); "
-                        "game model uses prompts_v1 + memory/playbook.jsonl"
-                    ),
-                })
-
             # #5: surface PROVEN pose prompts from past animated sessions.
             # When this goal implies character motion and we hold recipes whose
             # pose words overlap it, inject them as a planning hint so the model
@@ -5247,6 +5233,7 @@ class GameAgent(
                 if crit:
                     self._criteria = crit
                     self._trace({"kind": "criteria", "text": crit[:600]})
+                self._playthrough = campaign_review.extract_route(_strip_thinking(plan_reply))
                 probes = self._extract_probes(plan_reply)
                 # Planning-turn retry on an UNUSABLE plan. A degenerate token-
                 # repetition tail (e.g. "cooldown reset cooldown reset ..." ×100,
@@ -5558,8 +5545,7 @@ class GameAgent(
                                 "info",
                                 f"[yellow]probe lint[/yellow] {f['message']}",
                             ))
-                    # Syntax lint: malformed probe expr burns iter 1 at test
-                    # time (OutRun trace). Re-stream the plan once before build.
+                    # Correct malformed checks before spending a build attempt.
                     syntax_findings = GameAgent._lint_probe_syntax(probes)
                     if (
                         syntax_findings
@@ -5577,7 +5563,7 @@ class GameAgent(
                         yield self._record(AgentEvent(
                             "info",
                             f"Invalid planning checks "
-                            f"({bad}) — re-prompting the plan once.",
+                            f"({bad}) — requesting corrections to these checks.",
                         ))
                         detail = "\n".join(
                             f"- {f['message']}" for f in syntax_findings[:4]
@@ -5596,7 +5582,7 @@ class GameAgent(
                         _syn_role = self._planning_role()
                         yield self._record(AgentEvent(
                             "activity", "streaming",
-                            {"label": "re-streaming plan for probe syntax",
+                            {"label": "correcting invalid checks",
                              "role": _syn_role},
                         ))
                         syn_reply = None
@@ -5932,6 +5918,7 @@ class GameAgent(
                             self.out_path,
                             probes=self._probes or None,
                             player_sequence=self._uses_player_sequence,
+                            playthrough=getattr(self, "_playthrough", ""),
                             criteria=self._criteria or None,
                             goal=goal,
                             opening_book_recipes=opening_hits,
@@ -6962,7 +6949,12 @@ class GameAgent(
                 and "<html_file>" in reply_low
             )
             continuation_probe_refresh_adopted = False
+            route = campaign_review.extract_route(_strip_thinking(reply))
             probe_only_refresh = False
+            if route and campaign_review.needs_route(self._goal) and not (self._simulator_mode or self._jmr_png_mode):
+                self._playthrough = route
+                probe_only_refresh = bool(self._current_file and not has_code
+                                          and (self._previous_report or {}).get("progression"))
             prev_report = self._previous_report or {}
             prev_probes = prev_report.get("probes") or []
             prev_probe_failures = sum(
@@ -7000,7 +6992,7 @@ class GameAgent(
                 }
                 if not has_code:
                     new_probes = self._eligible_probe_only_replacements(list(new_probes.values()))
-                    probe_only_refresh = bool(new_probes)
+                    probe_only_refresh = probe_only_refresh or bool(new_probes)
                 if new_probes:
                     previous_by_name = {} if continuation_full_rewrite else {
                         p["name"]: p for p in previous_model_probes
@@ -7310,8 +7302,9 @@ class GameAgent(
                         if self._awaiting_confirm
                         else "Model declared done after a clean run."
                     )
-                yield self._record(AgentEvent("done", reason))
+                self._run_session_complete = True
                 self._record_session_outcome(ok=True)
+                yield self._record(AgentEvent("done", reason))
                 return
             # Stop-Losing-To-OneShot todo #3 (continued) — when the model
             # said done/confirm with no new code AND the previous iter
@@ -8339,7 +8332,7 @@ class GameAgent(
                     "content": self._flush_user_injections(next_user),
                 })
                 self._previous_report_ok = False
-                self._previous_report = fake_report  # todo #3 — full report
+                self._last_test_report = self._previous_report = fake_report  # todo #3 — full report
                 continue
 
             # Skip Chromium when mid-session art landed but HTML was not
@@ -8397,7 +8390,7 @@ class GameAgent(
                     "content": self._flush_user_injections(next_user),
                 })
                 self._previous_report_ok = False
-                self._previous_report = fake_report
+                self._last_test_report = self._previous_report = fake_report
                 continue
 
             if self._user_force_done:
@@ -8466,6 +8459,7 @@ class GameAgent(
                             screenshot_action_path=shot_action_path,
                             probes=self._probes or None,
                             player_sequence=self._uses_player_sequence,
+                            playthrough=getattr(self, "_playthrough", ""),
                             opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                             # todo #2: pass criteria so the harness can flag
                             # coverage gaps as a soft_warning (forces the model
@@ -8564,6 +8558,11 @@ class GameAgent(
             # after _handle_probe_eval_errors so eval-error probes are routed
             # to their own quarantine path first.
             self._apply_impossible_probe_downgrade_to_report(report)
+            from studio_workflow import review_saved_build
+            try:
+                await review_saved_build(self, report)
+            except Exception as exc:
+                self._trace_exception("studio_review_unavailable", exc)
             try:
                 async for playtest_event in self._run_autonomous_playtest(iteration, report):
                     yield playtest_event
@@ -8739,6 +8738,8 @@ class GameAgent(
                     "failure_reason": _failure_reason,
                     "probes_passed": probes_passed,
                     "probes_total": probes_total,
+                    "progression": report.get("progression"),
+                    "studio_checks": report.get("studio_checks", []),
                     # Offline scoreboard / credit: active playbook ids without
                     # joining a separate playbook_retrieved event.
                     "retrieved_ids": list(getattr(self, "_active_bullet_ids", []) or []),
@@ -10342,7 +10343,7 @@ class GameAgent(
                     "winner": False,
                 },
             ))
-            if score >= 100.0:
+            if (self._last_test_report or self._previous_report or {}).get("ok") and score >= 60:
                 break
             if k == 0 and score >= self.restart_score_threshold:
                 # iter-1 was close enough; prefer iterating in-place
@@ -10416,6 +10417,9 @@ class GameAgent(
         self._last_drained_feedback = []
         self._previous_report_ok = None
         self._previous_report = None
+        self._last_test_report = None
+        self._studio_reviews = {}
+        self._playthrough = ""
         self._rollback_candidate_html = ""
         self._iter_budget_bonus = 0
         self._consecutive_clean_iters = 0
@@ -10500,9 +10504,7 @@ class GameAgent(
         """Score the just-finished attempt. Reuses tools.score_test_report
         on the most recent test report; falls back to 0 when nothing
         ran (e.g. crash before iter 1 produced a report)."""
-        if self._previous_report_ok is True:
-            return 100.0
-        return score_test_report(self._previous_report or {})
+        return score_test_report(getattr(self, "_last_test_report", None) or self._previous_report or {})
 
     @staticmethod
     def _restart_temperature_bias(attempt_idx: int) -> float:
@@ -10577,6 +10579,7 @@ class GameAgent(
                     screenshot_before_path=None,
                     probes=self._probes or None,
                     player_sequence=self._uses_player_sequence,
+                    playthrough=getattr(self, "_playthrough", ""),
                     opening_book_recipes=getattr(self, "_active_opening_book_recipes", []),
                     criteria=self._criteria or None,
                     goal=self._goal or "",
@@ -10648,7 +10651,7 @@ class GameAgent(
             try:
                 session_score = float(self._score_attempt())
             except Exception:
-                session_score = 100.0 if ok else 0.0
+                session_score = 0.0
             # Offline credit / compare_runs: distinguish "never clean" memory
             # fails from sessions that never produced code (backend crash).
             code_materialized = int(getattr(self, "_snapshot_n", 0) or 0) > 0
@@ -10675,32 +10678,6 @@ class GameAgent(
         # single complete artifact. The render_run_summary() function stays
         # available (unit-tested, runnable on demand against a .jsonl); we just
         # no longer auto-write the redundant file each run.
-
-    def _write_run_summary(self) -> None:
-        try:
-            if not self.trace_path.exists():
-                return
-            records: list[dict] = []
-            with self.trace_path.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        records.append(json.loads(line))
-                    except Exception:
-                        continue
-            text = render_run_summary(records, artifact_id=self._artifact_id)
-            summary_path = self.trace_path.with_name(
-                self.trace_path.stem + ".summary.md"
-            )
-            summary_path.write_text(text, encoding="utf-8")
-            self._trace({
-                "kind": "run_summary_written",
-                "path": str(summary_path),
-            })
-        except Exception as e:
-            self._trace_exception("run_summary_failed", e)
 
     @staticmethod
     def _chunk_for_display(text: str, chunk: int = 120) -> list[str]:

@@ -1,5 +1,6 @@
 """Optional tool turns for the native coder. Keep writes in the normal build path."""
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,26 +15,30 @@ REQUEST = re.compile(r"\s*<studio>\s*(\{.*\})\s*</studio>\s*", re.S)
 BLOCKED = re.compile(r"\b(?:no|skip|avoid|without|do not|don['’]t)\s+(?:any |live |browser |automated |running )*(?:test\w*|playtest\w*|checks?|run\w*|execut\w*|tools?|profil\w*)\b", re.I)
 TOOLS = {
     "playproof_frames": 'motion/contact timing, steps="key Space; wait 100ms; key ArrowRight 500ms" or "tap 50%,60%"',
-    "gamelab_profile": 'slow load, stutter or frame costs, optional key="Enter". Software rendering only',
+    "gamelab_profile": 'slow load, stutter or frame costs, optional key="Enter" or tap="50%,60%" on a full-page canvas. Software rendering only',
     "three_live_scene": 'geometry or layout, scene=standalone Three-Live JS text with THREE and scene provided, no imports or DOM',
     "openbone_rig": 'joint animation of existing PNG parts, recipe={width,height,clip,parts:[{name,png,parent(default root),x,y,offsetX,offsetY,angles:[[seconds,degrees],...]}]}. Origin center, y up, parent first',
 }
+
+
+def _request(agent, extra=""):
+    return " ".join([str(getattr(agent, "_goal", "")), extra,
+                     str(getattr(agent, "_continuation_feedback", "")),
+                     *getattr(agent, "_last_drained_feedback", []),
+                     *getattr(agent, "_pending_feedback", [])])
 
 
 def choices(agent, page, board=False, extra=""):
     options = {}
     if getattr(agent, "_current_file", None):
         options["read_source"] = 'inspect an exact slice before patching, line=1 or find="literal"'
-    request = " ".join([str(getattr(agent, "_goal", "")), extra,
-                        str(getattr(agent, "_continuation_feedback", "")),
-                        *getattr(agent, "_last_drained_feedback", []),
-                        *getattr(agent, "_pending_feedback", [])])
+    request = _request(agent, extra)
     if (STUDIO.is_file() and os.getenv("STUDIO_TOOLS") != "0" and not BLOCKED.search(request)):
         if page and page.is_file():
             for tool in ("playproof_frames", "gamelab_profile"):
                 options[tool] = TOOLS[tool]
         if not board and not getattr(agent, "_simulator_mode", False):
-            if re.search(r"\b(three[. ]?js|3d|webgl|three.live)\b", request, re.I):
+            if re.search(r"\b(three[. ]?js|3d|webgl|three.live|procedural geometry)\b", request, re.I):
                 options["three_live_scene"] = TOOLS["three_live_scene"]
             if getattr(agent, "_session_assets", {}):
                 options["openbone_rig"] = TOOLS["openbone_rig"]
@@ -79,7 +84,17 @@ def _media(agent, work):
             dest = work / src.relative_to(page.parent)
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(src, dest)
-    return companion_assets_dir_for_html(page)
+    # Chrome builds load the pinned Three.js runtime and the game's texture
+    # pack from disk. Keep the original relative layout in the preview.
+    assets = companion_assets_dir_for_html(page)
+    for src in (page.parent / "browser-libs" / "three-game-r160.min.js",
+                assets / (page.stem + "-textures.js")):
+        if src.is_symlink() or src.parent.is_symlink() or not src.is_file():
+            continue
+        dest = work / src.relative_to(page.parent)
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(src, dest)
+    return assets
 
 
 async def invoke(work, name, args):
@@ -111,7 +126,7 @@ async def run_tool(agent, page, name, args):
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},
-               "gamelab_profile": {"key", "seconds"}, "three_live_scene": {"scene"},
+               "gamelab_profile": {"key", "seconds", "tap"}, "three_live_scene": {"scene"},
                "openbone_rig": {"recipe", "fps"}}
     if args.keys() - allowed[name]:
         raise ValueError("Allowed arguments: " + ", ".join(sorted(allowed[name])))
@@ -216,6 +231,84 @@ def notify_agent(agent, name, status):
         callback(name, status)
 
 
+_MOTION = re.compile(r"\b(?:mov(?:e|es|ing|ement)|motion|animat\w*|jump\w*|walk\w*|timing|collision\w*|poses?|recoil|firing|playproof|contact sheet|frame by frame)\b", re.I)
+_PERFORMANCE = re.compile(r"\b(?:stutter\w*|lag(?:gy|ging)?|frame (?:rate|time|drops?)|hitch\w*|performance|profil(?:e|ing)|slow (?:load\w*|frames?)|jank|gamelab|\d+\s*fps)\b", re.I)
+
+
+def _checks(request, report):
+    start = report.get("start_steps", "")
+    issues = " ".join(map(str, report.get("soft_warnings", [])))
+    if _MOTION.search(request + " " + issues) or report.get("frozen_canvas"):
+        steps = [start, "wait 200ms"]
+        if re.search(r"\b(?:up (?:arrow|to move)|arrowup)\b", request, re.I):
+            steps.append("key ArrowUp 400ms")
+        elif re.search(r"\b(?:right arrow|arrowright)\b", request, re.I):
+            steps.append("key ArrowRight 350ms")
+        if re.search(r"\bspace(?:bar)?\b", request, re.I):
+            steps.append("key Space 34ms")
+        yield "playproof_frames", {"steps": "; ".join(filter(None, steps)), "duration_ms": 500, "fps": 12}
+    if _PERFORMANCE.search(request + " " + issues):
+        key = start.removeprefix("key ") if re.fullmatch(r"key \w+", start) else ""
+        args = {"seconds": 3, "key": key}
+        if re.fullmatch(r"tap \d{1,2}%,\d{1,2}%", start):
+            args["tap"] = start.removeprefix("tap ")
+        yield "gamelab_profile", args
+
+
+async def review_saved_build(agent, report):
+    """Run applicable read-only checks on a tested, saved browser build."""
+    page = agent.out_path
+    if (not getattr(agent, "_use_autonomous_feedback", True) or getattr(agent, "_user_force_done", False)
+            or getattr(agent, "_simulator_mode", False) or getattr(agent, "_jmr_png_mode", False)
+            or report.get("errors") or report.get("test_skipped") or "start_steps" not in report
+            or not page.is_file() or not report.get("canvas")):
+        return
+    request = _request(agent)
+    options = choices(agent, page)
+    seen = agent.__dict__.setdefault("_studio_reviews", {})
+    for name, args in _checks(request, report):
+        if name not in options or getattr(agent, "_user_force_done", False) or BLOCKED.search(_request(agent)):
+            continue
+        digest = hashlib.sha256(page.read_bytes()).hexdigest()
+        previous = seen.get(name)
+        if previous and previous["sha256"] == digest and previous["args"] == args:
+            report.setdefault("studio_checks", []).append(previous)
+            continue
+        # One initial check and one replay per tool per run, never a loop on failure.
+        if previous and previous["attempt"] >= 2:
+            continue
+        check = {"tool": name, "args": args.copy(), "sha256": digest, "observed": False,
+                 "attempt": 2 if previous else 1}
+        notify_agent(agent, name, "automatic review started")
+        try:
+            data, image = await run_tool(agent, page, name, args)
+            if data.get("html_sha256") != digest or hashlib.sha256(page.read_bytes()).hexdigest() != digest:
+                raise ValueError("Build changed during review")
+            if name == "playproof_frames":
+                if not image:
+                    raise ValueError("No motion sheet")
+                notes = str(data.get("observations", ""))
+                check["summary"] = f"{data['steps']} — {notes[:350]}"
+                check["observed"] = not re.search(r"\b[1-9]\d* errors?\b|nothing on screen changed", notes, re.I)
+                if not getattr(agent, "_next_image_bytes", None) and getattr(agent, "_is_vlm", None) is not False:
+                    agent._next_image_bytes = image
+            else:
+                frame = data["metrics"]["frame"]
+                if not frame.get("samples"):
+                    raise ValueError("No measured frames")
+                check["summary"] = (f"Software rendering, {frame['samples']} frames, p95 {frame.get('p95Ms')} ms, "
+                                    f"first frame {data['load'].get('firstFrameMs')} ms. "
+                                    + ("After start input." if data.get("key") or data.get("tap") else "Startup only."))
+                check["observed"] = True
+            check["report"] = agent._studio_evidence
+        except Exception as exc:
+            check["summary"] = "Unverified. " + (str(exc) or type(exc).__name__)[:240]
+        seen[name] = check
+        report.setdefault("studio_checks", []).append(check)
+        notify_agent(agent, name, "evidence saved" if check["observed"] else "unverified")
+        agent._trace({"kind": "studio_review", **check})
+
+
 async def coder_turn(agent, prefill, force, stage):
     page = agent.out_path if agent._current_file else None
     options = choices(agent, page)
@@ -224,16 +317,27 @@ async def coder_turn(agent, prefill, force, stage):
         options.clear()
     if options:
         original = turn["content"]
-        turn["content"] += guidance(options)
         # Keep the initial HTML prefill unless there is a specific preparation task.
-        request = " ".join([agent._goal, *getattr(agent, "_last_drained_feedback", [])])
-        inspect = page and (getattr(agent, "_stuck_streak", 0) or re.search(
-            r"motion|timing|frame|animat|stutter|slow|hitch|lag\b|fps|performance|load|collision|jump|playproof|gamelab",
-            request, re.I))
-        rig = "openbone_rig" in options and re.search(r"rigg?|skeletal|articulated|joint", request, re.I)
-        scene = "three_live_scene" in options and re.search(r"three.live|geometry|layout|occlu", request, re.I)
+        request = _request(agent)
+        inspect = "playproof_frames" in options and (
+            getattr(agent, "_stuck_streak", 0) or _MOTION.search(request) or _PERFORMANCE.search(request)
+        )
+        rig = "openbone_rig" in options and re.search(r"\b(?:rig|rigged|rigging|skeletal|articulated|joints?|openbone|walk cycle|puppet)\b", request, re.I)
+        scene = "three_live_scene" in options and re.search(r"\b(?:three.live|geometry|layout|occlu|perspective|sightline|camera clearance|landmarks|multi.level)", request, re.I)
+        if rig or scene:
+            preferred = "openbone_rig" if rig else "three_live_scene"
+            options = {preferred: options[preferred], **options}
+        hint = ""
+        if rig:
+            hint = "\nUse openbone_rig before animating separate PNG parts with joints. Skip it for complete sprites."
+        elif scene:
+            hint = "\nFor uncertain spatial layout, inspect a standalone geometry study with three_live_scene before building. Keep game scripts out."
+        extra = guidance(options) + hint
+        turn["content"] += extra
         if (inspect or rig or scene) and not getattr(agent, "_format_stuck_streak", 0):
             prefill, force = "", False
+        agent._trace({"kind": "studio_options", "stage": stage, "tools": list(options),
+                      "prefill_requested": bool(prefill)})
     try:
         reply = await agent._stream(agent._token_cb_wrapper, prefill=prefill,
                                     prefill_force=force, stage=stage)
@@ -242,7 +346,7 @@ async def coder_turn(agent, prefill, force, stage):
             turn["content"] = original
             # A backend may replace the message while folding a prefill.
             last = agent._messages[-1] if agent._messages else {}
-            if last.get("role") == "user" and last.get("content") == original + guidance(options):
+            if last.get("role") == "user" and last.get("content") == original + extra:
                 last["content"] = original
     if not options:
         return reply

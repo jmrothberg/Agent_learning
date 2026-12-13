@@ -6,20 +6,23 @@ related pure functions. Moved VERBATIM from `agent.py` (no behavior change).
 """
 from __future__ import annotations
 
-import json
 import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote
 
 from tools import (
+    browser_texture_sources,
     html_owns_its_folder,
     run_micro_probes,
 )
 
-# Maintainer docs used to be injected into the game model (AGENTS.md + CLAUDE.md);
-# traced if still on disk so repos can migrate to AGENTS.md + DEV.md only.
-_DEPRECATED_PROJECT_CONFIG_FILES = ("AGENTS.md", "CLAUDE.md")
+
+@dataclass
+class AgentEvent:
+    kind: str           # phase | token | plan | code | test | question | done | error | info | diagnose | patch | best_of_n | memory | activity | assets | sounds | videos | streak
+    text: str = ""
+    data: dict = field(default_factory=dict)
 
 
 def _png_dims(png_bytes: bytes) -> tuple[int, int] | None:
@@ -37,19 +40,6 @@ def _png_dims(png_bytes: bytes) -> tuple[int, int] | None:
         return (int(w), int(h))
     except Exception:
         return None
-
-
-def _deprecated_project_config_on_disk(base_dir: Path) -> list[str]:
-    """Paths of legacy maintainer files still present (for trace migration hint)."""
-    found: list[str] = []
-    for name in _DEPRECATED_PROJECT_CONFIG_FILES:
-        p = base_dir / name
-        try:
-            if p.is_file() and p.read_text(encoding="utf-8", errors="replace").strip():
-                found.append(str(p))
-        except OSError:
-            continue
-    return found
 
 
 # Asset/sound rehydration from a seed file. Lifts every
@@ -73,10 +63,6 @@ _SEED_LOCAL_IMAGE_RE = re.compile(
 )
 _SEED_LOCAL_SOUND_RE = re.compile(
     r"""['"](?:\./)([A-Za-z0-9_\-]+\.(?:ogg|mp3|wav|m4a))['"]""",
-    re.IGNORECASE,
-)
-_SEED_TEXTURE_PACK_RE = re.compile(
-    r"""<script\b[^>]*\bsrc=["']\./([^"']+-textures\.js)["']""",
     re.IGNORECASE,
 )
 
@@ -190,25 +176,7 @@ def _scan_seed_media(
 
     # Pass 1 — HTML refs. These are what the seed code IS LOADING
     # right now; the model should treat them as "currently wired up".
-    for match in _SEED_TEXTURE_PACK_RE.finditer(seed_html):
-        bundle = (seed_dir / unquote(match.group(1))).resolve()
-        if not bundle.is_relative_to(seed_dir) or not bundle.is_file():
-            continue
-        try:
-            with bundle.open(encoding="utf-8") as file:
-                header = file.readline(16384)
-            prefix = "// source-pngs: "
-            sources = json.loads(header[len(prefix):]) if header.startswith(prefix) else {}
-        except (OSError, ValueError):
-            continue
-        if not isinstance(sources, dict):
-            continue
-        for name, rel in sources.items():
-            if not isinstance(rel, str):
-                continue
-            png = (bundle.parent / rel).resolve()
-            if png.is_relative_to(seed_dir) and png.suffix.lower() == ".png" and png.is_file():
-                asset_paths[name] = png
+    asset_paths.update(browser_texture_sources(seed_html, seed_dir))
     for m in _SEED_ASSET_RE.finditer(seed_html):
         prefix, fname = m.group(1), m.group(2)
         adir = seed_dir / f"{prefix}_assets"

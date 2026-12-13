@@ -1,32 +1,31 @@
-"""Tests for legacy maintainer-doc detection on disk.
-
-game_rules.md injection was removed — standing constraints belong in
-memory/playbook.jsonl. AGENTS.md / CLAUDE.md must never be injected into
-the game model; `_deprecated_project_config_on_disk` traces them for migration.
-"""
-
-from __future__ import annotations
-
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-import agent  # noqa: E402
+"""Keep repository guidance separate from a player's requested game."""
+import asyncio
+import pytest
+from agent import GameAgent
 
 
-def test_deprecated_files_detected_for_trace(tmp_path: Path) -> None:
-    (tmp_path / "AGENTS.md").write_text("RULE A: foo")
-    (tmp_path / "CLAUDE.md").write_text("RULE B: bar")
-    found = agent._deprecated_project_config_on_disk(tmp_path)
-    assert len(found) == 2
+@pytest.mark.parametrize("filename", ["AGENTS.md", "CLAUDE.md", "game_rules.md"])
+def test_maintainer_documents_stay_out_of_planning(tmp_path, monkeypatch, filename):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STUDIO_PLANNING", "0")
+    marker = "private-maintainer-instruction-a38161"
+    (tmp_path / filename).write_text(marker)
+    goal = "A five-stage timed puzzle with a moving finish line."
+    agent = GameAgent(model="stub", out_path=tmp_path / "game.html", browser=None,
+                      memory_root=str(tmp_path / "memory"))
+    turns = []
 
+    async def stream(*args, **kwargs):
+        turns.extend(m["content"] for m in agent._messages)
+        return ('<plan>Timed puzzle</plan><criteria>Movement</criteria>'
+                '<probes>[{"name":"a","expr":"1"},{"name":"b","expr":"1"},'
+                '{"name":"c","expr":"1"}]</probes>')
 
-def test_empty_deprecated_files_ignored(tmp_path: Path) -> None:
-    (tmp_path / "AGENTS.md").write_text("   \n")
-    found = agent._deprecated_project_config_on_disk(tmp_path)
-    assert found == []
+    agent._stream = stream
 
+    async def collect():
+        return [ev async for ev in agent.run(goal, plan_only=True)]
 
-def test_no_deprecated_files_returns_empty(tmp_path: Path) -> None:
-    assert agent._deprecated_project_config_on_disk(tmp_path) == []
+    asyncio.run(collect())
+    assert goal in "\n".join(turns)
+    assert marker not in "\n".join(turns)

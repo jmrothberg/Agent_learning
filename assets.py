@@ -2579,45 +2579,6 @@ def _safe_generate(gen: Any, prompt: str) -> str | None:
         return None
 
 
-def _safe_call_img2img(
-    fn: Any,
-    prompt: str,
-    init_image_path: str,
-    strength: float,
-) -> str | None:
-    """Like _safe_img2img but for a bound img2img METHOD (e.g. the main
-    Z-Image generator's `generate_img2img`), which takes the same args but
-    is not the generator's `.generate`. Never propagates."""
-    try:
-        return fn(prompt, init_image_path, strength=strength)
-    except Exception:
-        return None
-
-
-def _safe_img2img(
-    gen: Any,
-    prompt: str,
-    init_image_path: str,
-    strength: float,
-) -> str | None:
-    """B2: parallel to _safe_generate for the img2img path. Same exception
-    discipline — never propagate; stash the trace on _last_error so the
-    asset stats line tells the user exactly why a frame failed.
-    """
-    try:
-        return gen.generate(prompt, init_image_path, strength=strength)
-    except Exception as e:
-        import traceback as _tb
-        try:
-            gen._last_error = (
-                f"_safe_img2img caught {type(e).__name__}: {e!s} | "
-                f"trace: {_tb.format_exc().splitlines()[-3:]}"
-            )
-        except Exception:
-            pass
-        return None
-
-
 def _ensure_transparent_prompt(prompt: str) -> str:
     """Append transparent-background hint when the model omitted it."""
     if "transparent" in prompt.lower():

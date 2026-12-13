@@ -17,12 +17,14 @@ doesn't need a 3+ second browser load to confirm.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
 from collections import Counter as _Counter
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from playwright.sync_api import sync_playwright
 
@@ -3830,6 +3832,41 @@ def _jmr_packed_pose_leftover(filename: str, html_text: str) -> bool:
     return True
 
 
+_SEED_TEXTURE_PACK_RE = re.compile(
+    r"""<script\b[^>]*\bsrc\s*=\s*["'](?:\./)?([^"']+-textures\.js)["']""",
+    re.IGNORECASE,
+)
+
+
+def browser_texture_sources(seed_html: str, seed_dir: Path) -> dict[str, Path]:
+    """Read the pack header without executing JavaScript or decoding the images."""
+    seed_dir = seed_dir.resolve()
+    asset_paths = {}
+    for match in _SEED_TEXTURE_PACK_RE.finditer(seed_html):
+        try:
+            bundle = (seed_dir / unquote(match.group(1))).resolve()
+            if not bundle.is_relative_to(seed_dir) or not bundle.is_file():
+                continue
+            with bundle.open(encoding="utf-8") as file:
+                header = file.readline(16384)
+            prefix = "// source-pngs: "
+            sources = json.loads(header[len(prefix):]) if header.startswith(prefix) else {}
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if not isinstance(sources, dict):
+            continue
+        for name, rel in sources.items():
+            if not isinstance(rel, str):
+                continue
+            try:
+                png = (bundle.parent / rel).resolve()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if png.is_relative_to(seed_dir) and png.suffix.lower() == ".png" and png.is_file():
+                asset_paths[name] = png
+    return asset_paths
+
+
 def _check_unused_assets(
     html: str, out_path: "Path | None"
 ) -> list[str]:
@@ -3884,6 +3921,8 @@ def _check_unused_assets(
     if not sprite_dirs and not sound_dirs:
         return []
     html_text = html or ""
+    packed = (set(browser_texture_sources(html_text, base).values())
+              if "CODING_BOX_TEXTURES" in html_text else set())
     out_warnings: list[str] = []
     for kind, dirs in (("sprite", sprite_dirs), ("sound", sound_dirs)):
         for d in dirs:
@@ -3905,7 +3944,7 @@ def _check_unused_assets(
                 # relative path appears verbatim in the HTML. Avoids
                 # false positives from arbitrary path-mangling.
                 name = f.name
-                if name in html_text:
+                if name in html_text or (packed and not f.is_symlink() and f.resolve() in packed):
                     continue
                 try:
                     rel = f.relative_to(base).as_posix()
@@ -4173,29 +4212,11 @@ def test_html_file(
 
 
 def score_test_report(report: dict[str, Any]) -> float:
-    """Continuous quality score in [0, 100] for a test report.
-
-    Used by best-of-N candidate selection (and `tune why` postmortem
-    rendering) so partial-credit candidates win over completely-broken
-    ones, instead of a binary pass/fail. Designed to be monotone in
-    "how close the candidate is to passing", so picking the max gives a
-    sensible candidate even when none pass.
-
-    Scoring (max 100):
-      * test passes outright           → 100
-      * else, weighted demerits / bonuses on:
-        - errors (real JS exceptions)  : -8 per, capped at -40
-        - soft_warnings (heuristics)   : -5 per, capped at -20
-        - frozen_canvas True           : -10
-        - canvas blank True            : -10
-        - listener_total > 0           : +5
-        - raf_ran True                 : +5
-        - input_test passes            : +10
-    """
-    if report is None:
+    """Rank measured checks. A browser smoke test cannot certify a whole game."""
+    if not report or report.get("test_skipped") or not any(
+        report.get(k) for k in ("canvas", "input_test", "probes", "input_listeners")
+    ):
         return 0.0
-    if report.get("ok") is True:
-        return 100.0
     s = 50.0
     n_err = len(report.get("errors") or [])
     s -= min(n_err, 5) * 8
@@ -4204,7 +4225,9 @@ def score_test_report(report: dict[str, Any]) -> float:
     if report.get("frozen_canvas") is True:
         s -= 10
     canv = report.get("canvas") or {}
-    if canv.get("blank") is True:
+    # A cleared WebGL back buffer often reads as blank between frames.
+    blank = canv.get("blank") is True and not str(canv.get("ctx_kind", "")).startswith("webgl")
+    if blank:
         s -= 10
     li = report.get("input_listeners") or {}
     if int(li.get("total") or 0) > 0:
@@ -4232,7 +4255,21 @@ def score_test_report(report: dict[str, Any]) -> float:
         s += 3                                  # canvas is being repainted
     if it.get("ran") and it.get("any_change") is True:
         s += 3                                  # input_test caused real motion
-    return max(0.0, min(100.0, s))
+    # A green summary cannot override failed or missing observations.
+    progression = report.get("progression")
+    failed = (report.get("ok") is not True or n_err or n_iss or report.get("console_errors")
+              or report.get("frozen_canvas") or blank
+              or any(not p.get("ok") for p in probes)
+              or (report.get("strict_file_runtime") or {}).get("status") == "fail"
+              or (progression is not None and not progression.get("verified")))
+    if failed:
+        s *= 0.6
+    elif not (it.get("ran") and it.get("any_change") is True):
+        s = min(69, s)
+    elif (progression is not None or not probes or any(p.get("downgraded") for p in probes)
+          or any(not check.get("observed") for check in report.get("studio_checks", []))):
+        s = min(79, s)
+    return max(0.0, s)
 
 
 # A1: when a JS error names a file:LINE:COL, splice the actual source
@@ -4429,6 +4466,13 @@ def format_report_for_model(report: dict[str, Any]) -> str:
     """
     lines = []
     lines.append(f"OK: {report['ok']}")
+    if progress := report.get("progression"):
+        if progress["verified"]:
+            lines.append("Player replay reached the next level. Later levels remain unverified.")
+        else:
+            lines.append("Progression unverified: " + progress["reason"])
+    for check in report.get("studio_checks", []):
+        lines.append(f"{check['tool']} (observation only): {check['summary']}")
     lines.append(f"Title: {report['title']!r}")
     if report["canvas"] is not None:
         c = report["canvas"]
@@ -4864,7 +4908,7 @@ class LiveBrowser:
             pass
         return {"ready": ready, "waited_ms": waited_ms, "raf_ticks": int(raf_ticks)}
 
-    async def _dismiss_probe_intro(self) -> str | None:
+    async def _dismiss_probe_intro(self, record=None) -> str | None:
         """Enter play using the same start control available to a player."""
         import asyncio
 
@@ -4876,6 +4920,13 @@ class LiveBrowser:
             )
             for button in await start.all():
                 if await button.is_visible() and await button.is_enabled():
+                    if record is not None:
+                        coords = await button.evaluate("""b => {
+                            const r = b.getBoundingClientRect();
+                            return [Math.round((r.left+r.width/2)*100/innerWidth),
+                                    Math.round((r.top+r.height/2)*100/innerHeight)];
+                        }""")
+                        record.append(f"tap {coords[0]}%,{coords[1]}%")
                     await button.click(timeout=750)
                     await asyncio.sleep(0.15)
                     if not has_intro_mode or await self._safe_eval(_INTRO_MODE_JS) not in _INTRO_MODES:
@@ -4885,6 +4936,8 @@ class LiveBrowser:
                 return None
             for key in (("h", "Enter", "Space") if mode == "help" else ("Enter", "Space")):
                 await self._page.keyboard.press(key)
+                if record is not None:
+                    record.append(f"key {key}")
                 await asyncio.sleep(0.15)
                 if await self._safe_eval(_INTRO_MODE_JS) not in _INTRO_MODES:
                     return mode
@@ -4895,6 +4948,8 @@ class LiveBrowser:
             )
             if isinstance(center, dict):
                 await self._page.mouse.click(center["x"], center["y"])
+                if record is not None:
+                    record.append(f"tap {round(center['x']*100/self._viewport[0])}%,{round(center['y']*100/self._viewport[1])}%")
                 await asyncio.sleep(0.2)
         except Exception:
             pass
@@ -4909,6 +4964,7 @@ class LiveBrowser:
         *,
         probes: list[dict] | None = None,
         player_sequence: bool = False,
+        playthrough: str = "",
         opening_book_recipes: list[dict] | None = None,
         screenshot_before_path: str | Path | None = None,
         screenshot_action_path: str | Path | None = None,
@@ -5040,7 +5096,8 @@ class LiveBrowser:
         # standard inputs and check if pixels change. Captured pre/post
         # snapshots are compared via a key-set hash from the same probe.
         # Observe the opening above, then enter play before checking controls.
-        report_intro_dismissed = await self._dismiss_probe_intro()
+        start_steps = []
+        report_intro_dismissed = await self._dismiss_probe_intro(start_steps)
         input_test = await self._input_smoke_test(criteria=criteria, goal=goal)
 
         # ---- action frame (peak input-attributable transient) -------------
@@ -5397,6 +5454,7 @@ class LiveBrowser:
             list(self._errors), list(self._warnings), list(self._logs),
             title, canvas_info, listener_info, body_text,
         )
+        report["start_steps"] = "; ".join(start_steps)
         if report_intro_dismissed:
             report["intro_dismissed_for_probes"] = report_intro_dismissed
         # Attach the new fields. The model never sees raw bytes - just paths
@@ -6525,6 +6583,19 @@ class LiveBrowser:
             report["soft_warnings"].extend(
                 _jmr_target_errors(html_text, report.get("canvas"), png=jmr_png_mode)
             )
+        from campaign_review import GUIDE, needs_route, replay
+        if not (simulator_mode or jmr_png_mode) and needs_route(goal):
+            if report["errors"]:
+                progress = {"verified": False, "reason": "Resolve runtime errors before replay."}
+            else:
+                try:
+                    progress = await asyncio.wait_for(
+                        replay(self._browser, file_url, playthrough, report["start_steps"]), 80)
+                except Exception as exc:
+                    progress = {"verified": False, "reason": f"Replay unavailable ({type(exc).__name__})."}
+            report["progression"] = progress
+            if not progress["verified"]:
+                report["soft_warnings"].append("PLAYER PROGRESSION UNVERIFIED. " + GUIDE)
         # ok must reflect the fresh soft_warnings count after we appended.
         report["ok"] = len(report["errors"]) == 0 and len(report["soft_warnings"]) == 0
         return report

@@ -1,7 +1,6 @@
 AGENTS.md
 CLAUDE.md
 DEV.md
-PROJECT_DETAILS.md
 HARNESS_DEBUG.md
 HARNESS_TUNING.md
 TEST.md
@@ -22,10 +21,10 @@ agent_stream.py
 asset_library.py
 assets.py
 backend.py
+campaign_review.py
 coder.py
 converted_640
 eval
-game_rules.md
 goodgame
 goodgame.py
 gpu_status.py
@@ -46,10 +45,12 @@ prompts_v1.py
 requirements-diffuser.txt
 requirements-mlx.txt
 requirements.txt
+scene_review.py
+session_progress.py
 sounds.py
+studio_workflow.py
 system_tests.py
 tools.py
-traces
 tui_help.py
 videos.py
 vision_judge.py

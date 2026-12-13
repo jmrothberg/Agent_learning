@@ -55,6 +55,23 @@ def test_unused_sprite_warns(tmp_path: Path):
     assert not any("player.png" in w for w in warns)
 
 
+def test_unused_assets_follow_only_loaded_texture_packs(tmp_path):
+    folder = tmp_path / "demo_assets"
+    folder.mkdir()
+    for name in ("tile", "loose"):
+        (folder / (name + ".png")).write_bytes(b"png")
+    bundle = folder / "demo-textures.js"
+    bundle.write_text('// source-pngs: {"floor":"tile.png"}\n')
+    html = ('<script src="./demo_assets/demo-textures.js"></script>'
+            '<script>const pack = window.CODING_BOX_TEXTURES</script>')
+    out = tmp_path / "demo.html"
+    warnings = _check_unused_assets(html, out)
+    assert len(warnings) == 1 and "loose.png" in warnings[0]
+    assert len(_check_unused_assets(html.replace("CODING_BOX_TEXTURES", "other"), out)) == 2
+    bundle.unlink()
+    assert len(_check_unused_assets(html, out)) == 2
+
+
 def test_unused_sound_warns(tmp_path: Path):
     """Same for OGG files under <slug>_sounds/."""
     base = tmp_path

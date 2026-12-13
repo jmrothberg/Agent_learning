@@ -301,3 +301,29 @@ def test_exit_decision_trace_kinds_named_in_source():
     assert "exit_decision_reply" in agent_py
     assert "exit_decision_done" in agent_py
     assert "exit_decision_question" in agent_py
+
+
+def test_clean_done_records_one_outcome_without_iteration_cap(agent, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from agent import AgentEvent
+
+    async def resume(*args, **kwargs):
+        agent._current_file = agent.out_path.read_text()
+        agent._snapshot_n = 2
+        agent._previous_report_ok = True
+        agent._previous_report = {"ok": True}
+        agent._consecutive_clean_iters = 2
+        agent._messages = [{"role": "user", "content": "Review the saved build"}]
+        yield AgentEvent("phase", "review")
+
+    monkeypatch.setattr(agent, "_run_phase_a_and_first_build", resume)
+    monkeypatch.setattr(agent, "_stream", AsyncMock(return_value="<done/>"))
+    monkeypatch.setattr(agent, "_record_session_outcome", Mock())
+
+    async def collect():
+        return [ev async for ev in agent.run("Review the saved build", continuation=True)]
+
+    events = asyncio.run(collect())
+    assert [ev.text for ev in events if ev.kind == "done"] == ["Model declared done after a clean run."]
+    agent._record_session_outcome.assert_called_once_with(ok=True)

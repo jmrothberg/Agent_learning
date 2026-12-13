@@ -261,7 +261,7 @@ def candidate(reply, source, *, stem=None):
     document_reply = complete_document_wrapper(reply)
     html = None
     if not edits or not source or "<html_file>" in document_reply:
-        html = StreamMaterializeMixin._extract_html(document_reply)
+        html = StreamMaterializeMixin._extract_html(document_reply, close_document=False)
     if not html and (result := _MODEL_DOCUMENT_RESULT.search(reply)):
         # Some repair replies include a complete document in their textual
         # result wrapper. The ordinary compiler and play checks still apply.

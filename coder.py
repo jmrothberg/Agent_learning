@@ -35,8 +35,8 @@ import argparse
 import asyncio
 import errno
 import os
-import re
 import sys
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -65,17 +65,7 @@ from tools import LiveBrowser
 # Sentinel: --out was not supplied → derive a unique meaningful name from
 # the goal (instead of clobbering games/game.html every run).
 _DEFAULT_OUT = "games/game.html"
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _stdout_broken = False
-
-
-def _slugify(text: str, max_len: int = 30) -> str:
-    s = _SLUG_RE.sub("-", (text or "").lower()).strip("-")
-    if not s:
-        s = "game"
-    if len(s) > max_len:
-        s = s[:max_len].rstrip("-") or "game"
-    return s
 
 
 def _resolve_out_path(arg_out: str, goal: str) -> Path:
@@ -266,10 +256,25 @@ async def _run(
     agent._all_roles_enabled = bool(all_roles)
     print(f"code critic: {agent._code_critic_status_label()}", file=sys.stderr)
 
-    # Stream tokens to stdout, one chunk at a time. Newlines flush.
+    # Expose progress without printing private reasoning or altering the stream.
+    thinking_since = last_update = None
+
     def on_token(piece: str) -> None:
+        nonlocal thinking_since
+        thinking_since = None
         _stdout_write(piece)
-    agent.set_token_callback(on_token)
+
+    def on_thinking(piece: str) -> None:
+        nonlocal thinking_since, last_update
+        now = time.monotonic()
+        if thinking_since is None:
+            thinking_since = last_update = now
+        elif now - last_update >= 30:
+            last_update = now
+            _stdout_print(f"  Model still thinking · {now - thinking_since:.0f}s", flush=True)
+
+    agent.set_token_callback(on_token, thinking_cb=on_thinking)
+    agent._studio_notify = lambda name, status: _stdout_print(f"  {name} · {status}", flush=True)
     # Step-mode (Stop-Losing-To-OneShot todo #1): pause after each iter
     # and read stdin before continuing. Off by default — autonomous
     # behavior is unchanged unless --step is passed.
@@ -290,6 +295,10 @@ async def _run(
     rc = 0
     try:
         async for ev in agent.run_with_restarts(goal):
+            if ev.kind == "activity" and ev.text == "streaming":
+                thinking_since = None
+                if label := ev.data.get("label"):
+                    _stdout_print(f"  {label}", flush=True)
             _print_event(ev)
             if ev.kind == "question" and headless and not step and use_vlm_critique:
                 from player_review import answer_from_play
@@ -435,7 +444,7 @@ def main() -> int:
     )
     p.add_argument("--best-of-n", type=int, default=1,
                    help="Sample N candidates per fix, sequentially with early exit "
-                        "(score=100 ships immediately). Default 1 — multi-candidate "
+                        "(stops at maximum browser evidence). Default 1 — multi-candidate "
                         "fan-out oversubscribed the 4-GPU box on first build "
                         "(2026-05-23). Opt in with --best-of-n 2 or 3 when you have "
                         "spare staged slots.")

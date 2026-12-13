@@ -1,6 +1,4 @@
 """VLM / visual playtest / autonomous critic for GameAgent.
-
-Moved VERBATIM from `GameAgent` (no behavior change).
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from memory import (
     auto_probe_goal_allows,
 )
 from tools import format_report_for_model
-from agent import AgentEvent
+from agent_helpers import AgentEvent
 
 
 # ---- Point-and-click VLM grounding (bg object locations) -------------------

@@ -84,7 +84,7 @@ except ImportError:
             file=sys.stderr,
         )
 
-import ollama
+
 def _esc(s: str) -> str:
     """Escape text so it is safe to embed inside Rich/Textual markup.
 
@@ -287,7 +287,6 @@ def _widget_has_id(widget: Widget | None, widget_id: str) -> bool:
 # the same stem (see agent.py).
 GAMES_DIR = Path("games")
 
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 # Short, unambiguous "I'm satisfied" phrases — typed at the input box these
 # trigger a ship (= same effect as Ctrl+D / /ship) instead of being queued
@@ -315,16 +314,6 @@ def _looks_like_ship(text: str) -> bool:
     """
     s = " ".join(text.strip().lower().rstrip(".!?").split())
     return s in _SHIP_PHRASES
-
-
-def _slugify(text: str, max_len: int = 30) -> str:
-    """Compact, filename-safe stem from a free-form goal."""
-    s = _SLUG_RE.sub("-", (text or "").lower()).strip("-")
-    if not s:
-        s = "game"
-    if len(s) > max_len:
-        s = s[:max_len].rstrip("-") or "game"
-    return s
 
 
 def _pick_file_native(
@@ -445,282 +434,14 @@ def _resolve_seed_target(seed: Path) -> Path:
     return seed
 
 
-def _ollama_ps_base_urls() -> list[str]:
-    """Base URLs to try for GET /api/ps (deduped).
-
-    IDE-launched Python often has a different view than your login shell: the
-    daemon may still only listen on loopback, but OLLAMA_HOST can differ, and
-    some setups bind IPv4 only or IPv6 only — so we probe several loopback URLs.
-    """
-    bases: list[str] = []
-    seen: set[str] = set()
-
-    def add(raw: str) -> None:
-        raw = raw.strip().rstrip("/")
-        if not raw:
-            return
-        if not raw.startswith("http"):
-            raw = "http://" + raw
-        if raw not in seen:
-            seen.add(raw)
-            bases.append(raw)
-
-    env_host = (os.environ.get("OLLAMA_HOST") or "").strip()
-    if env_host:
-        add(env_host)
-    # Always try these too (many users have no OLLAMA_HOST; ::1 vs 127.0.0.1 matters).
-    add("127.0.0.1:11434")
-    add("localhost:11434")
-    add("[::1]:11434")
-    return bases
-
-
-def _http_get_models(base: str, endpoint: str) -> tuple[list[str], str | None]:
-    """GET {base}{endpoint} → (names, err). Used for both /api/ps and /api/tags."""
-    import json
-    import urllib.error
-    import urllib.request
-
-    url = base.rstrip("/") + endpoint
-    try:
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode())
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as e:
-        return [], f"{url}: {e!r}"
-
-    out: list[str] = []
-    for m in data.get("models") or []:
-        if not isinstance(m, dict):
-            continue
-        tag = (m.get("name") or m.get("model") or "").strip()
-        if tag:
-            out.append(tag)
-    return out, None
-
-
-def _running_models_via_http_one(base: str) -> tuple[list[str], str | None]:
-    """Currently-loaded (in-memory) models from /api/ps."""
-    return _http_get_models(base, "/api/ps")
-
-
-def _running_models_with_meta() -> list[dict]:
-    """Currently-loaded models from /api/ps WITH metadata.
-
-    Ollama renews each loaded model's `expires_at` (TTL) on every use, so the
-    record with the latest `expires_at` is the one you most recently talked
-    to — which is what people mean when they say "I have ollama running X".
-    Tries every loopback base; first reachable one wins.
-
-    Records also include parameter_size when Ollama reports it — used to
-    auto-scale the streaming budget in resolve_session_timeouts().
-    """
-    import json
-    import urllib.error
-    import urllib.request
-
-    for base in _ollama_ps_base_urls():
-        url = base.rstrip("/") + "/api/ps"
-        try:
-            with urllib.request.urlopen(
-                urllib.request.Request(url, method="GET"), timeout=5
-            ) as resp:
-                data = json.loads(resp.read().decode())
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-            continue
-        out: list[dict] = []
-        for m in data.get("models") or []:
-            if not isinstance(m, dict):
-                continue
-            name = (m.get("name") or m.get("model") or "").strip()
-            if not name:
-                continue
-            details = m.get("details") or {}
-            out.append({
-                "name": name,
-                "expires_at": m.get("expires_at") or "",
-                "parameter_size": (details.get("parameter_size") or "").strip(),
-                "context_length": m.get("context_length") or 0,
-            })
-        if out:
-            return out
-    return []
-
-
-def _parse_param_billions(p: str) -> float:
-    """'20.9B' -> 20.9; '7B' -> 7.0; '36.0B' -> 36.0; '' -> 0.0."""
-    s = (p or "").strip().upper().rstrip("B")
-    try:
-        return float(s)
-    except ValueError:
-        return 0.0
-
-
-_PARAM_SIZE_IN_NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*B(?![a-z0-9])",
-    re.IGNORECASE,
-)
-
-
-def _model_param_size(model: str) -> str:
-    """Best-effort parameter_size string for a model (e.g. '36.0B').
-
-    Tries /api/ps first (loaded models, fast). Falls back to ollama.show()
-    (works for installed-but-not-loaded models — that's the common case
-    when the user hasn't run the model yet). For MLX-served models Ollama
-    knows nothing, so as a last resort we scan the model name/path for a
-    "<n>B" token (e.g. 'Qwen3.6-27B-mxfp8' -> '27B'). Without this,
-    timeouts default to small-model values and the MLX stream watchdog
-    kills big-prompt requests before the first token arrives.
-    Returns '' if all paths fail.
-    """
-    for m in _running_models_with_meta():
-        if m["name"] == model and m.get("parameter_size"):
-            return m["parameter_size"]
-    try:
-        info = ollama.show(model=model)
-        details = getattr(info, "details", None)
-        if details is not None:
-            size = (getattr(details, "parameter_size", "") or "").strip()
-            if size:
-                return size
-    except Exception:
-        pass
-    matches = _PARAM_SIZE_IN_NAME_RE.findall(model or "")
-    if matches:
-        return f"{max(float(m) for m in matches)}B"
-    return ""
-
-
 def resolve_session_timeouts(model: str) -> tuple[float, float]:
-    """Return (stall_seconds, overall_seconds) for the session.
-
-    Deliberately ignores the model argument. The agent's standing
-    rule (DEV.md) is "we do NOT inspect the model name — a
-    model-name table would go stale every release." Earlier
-    versions of this function broke that rule with a four-bucket
-    bracket table and an MoE-aware config.json parser; both were
-    model-specific gunk that rotted as new models shipped.
-
-    The right design is one timeout policy that works for every
-    model. It works because:
-
-      - The MLXBackend stall watchdog is **activity-aware**: every
-        prefill-progress chunk and every emitted token bumps the
-        timer. A model doing real work — even slowly — never trips
-        the stall window.
-      - The numbers below are no-activity quiet windows, NOT
-        cold-start budgets.
-      - 600 s of total silence (no progress chunks, no tokens) is
-        a genuine hang. No realistic prompt produces a 10-minute
-        quiet window between MLX prefill chunks; the watchdog is
-        there to catch driver wedges and dead servers, not slow
-        prefills.
-      - 1800 s overall lets even an enormous output stream finish,
-        and pathological runaway generation still gets capped.
-
-    Argument is kept in the signature for back-compat with callers
-    that pass it — but unused.
-    """
-    del model  # signature compat; not used by policy
+    """Return the same activity-aware quiet windows for every model."""
     return 600.0, 1800.0
 
 
-def _installed_models_via_http() -> tuple[list[str], str | None]:
-    """Installed-on-disk models from /api/tags. Tries every loopback URL."""
-    last_err: str | None = None
-    for base in _ollama_ps_base_urls():
-        names, err = _http_get_models(base, "/api/tags")
-        if err:
-            last_err = err
-            continue
-        if names:
-            return names, None
-    return [], last_err
-
-
-def _ollama_cli_candidates() -> list[str]:
-    """Resolve `ollama` executable — PATH alone fails inside Cursor for many users."""
-    import shutil
-
-    out: list[str] = []
-    seen: set[str] = set()
-    for c in (
-        shutil.which("ollama"),
-        "/usr/local/bin/ollama",
-        "/usr/bin/ollama",
-        "/snap/bin/ollama",
-        os.path.expanduser("~/.local/bin/ollama"),
-    ):
-        if not c or c in seen:
-            continue
-        seen.add(c)
-        if os.path.isfile(c) and os.access(c, os.X_OK):
-            out.append(c)
-    return out
-
-
-def _running_models_via_cli() -> tuple[list[str], str | None]:
-    """Parse `ollama ps` table via a real ollama binary. Returns (names, diag_or_None)."""
-    import subprocess
-
-    diags: list[str] = []
-    for exe in _ollama_cli_candidates():
-        try:
-            r = subprocess.run(
-                [exe, "ps"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                env=os.environ.copy(),
-            )
-        except (subprocess.TimeoutExpired, OSError) as e:
-            diags.append(f"{exe}: {e!r}")
-            continue
-
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout or "").strip()[:200]
-            diags.append(f"{exe} exit {r.returncode}: {err!r}")
-            continue
-
-        lines = (r.stdout or "").strip().splitlines()
-        if len(lines) < 2:
-            diags.append(
-                f"{exe}: no table rows (first line: {(lines[0] if lines else '')!r})"
-            )
-            continue
-
-        names: list[str] = []
-        for line in lines[1:]:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split()
-            if not parts:
-                continue
-            name = parts[0]
-            if name.upper() == "NAME":
-                continue
-            names.append(name)
-        if names:
-            return names, None
-        diags.append(f"{exe}: table header only (no loaded models in ps)")
-
-    if not diags:
-        return [], "no `ollama` binary found (PATH + /usr/bin + /usr/local/bin + snap)"
-    return [], " | ".join(diags[:5])
-
-
-# Model tags we want auto-detection to skip when nothing is loaded in
-# /api/ps and we have to guess from the installed list. Empty by default —
-# the previous entries (qwen3.6:27b/35b) are now the user's actual working
-# models and excluding them caused chat.py to fall through to gpt-oss
-# every fresh launch. Keep this here so a future broken tag can be
-# blacklisted without touching the rest of the resolver.
 _KNOWN_BROKEN_TAGS: set[str] = set()
 
-# Ollama load failures (bad GGUF blob, corrupt manifest). Used to auto-skip
-# tags in resolve_chat_model and to surface /model escape hints in the TUI.
+# Recognize load failures so the TUI can offer a model switch.
 _OLLAMA_LOAD_FAIL_MARKERS: tuple[str, ...] = (
     "unable to load model",
     "status code: 500",
@@ -734,125 +455,13 @@ def _is_ollama_load_failure(err_text: str) -> bool:
 
 
 def mark_broken_ollama_tag(tag: str, *, reason: str = "") -> None:
-    """Session-scoped blacklist: skip on auto-detect; still forceable via /model."""
+    """Remember model tags that failed to load in this session."""
     name = (tag or "").strip()
     if not name:
         return
     if name in _KNOWN_BROKEN_TAGS:
         return
     _KNOWN_BROKEN_TAGS.add(name)
-
-# Tags that are clearly NOT chat models — diffusers (Z-Image-Turbo,
-# Stable Diffusion), embedding models, etc. Excluded from auto-pick in
-# both /api/ps and /api/tags paths because Ollama lists them alongside
-# real chat tags and the resolver would otherwise grab whichever is
-# freshest by expires_at. The user can still force one via
-# OLLAMA_MODEL=<tag> if they really mean it. Match is case-insensitive
-# substring on the tag, so `x/z-image-turbo:latest` and
-# `stabilityai/stable-diffusion-3:latest` are both filtered.
-_NON_CHAT_TAG_FRAGMENTS: tuple[str, ...] = (
-    "z-image",          # Z-Image-Turbo (used in-process via diffusers)
-    "stable-diffusion",
-    "sdxl",
-    "flux",             # Black Forest Labs FLUX — image gen
-    "embed",            # nomic-embed-text, bge-*, etc.
-    "embedding",
-    "minilm",           # sentence-transformers / embedding models
-    "bge-",
-    "rerank",           # cross-encoder rerankers
-    "whisper",          # speech-to-text
-    "tts-",             # text-to-speech
-)
-
-
-def _is_chat_capable_tag(name: str) -> bool:
-    """True if the tag is plausibly a chat model. False for known
-    image / embed / speech model families. Defensive: returns True for
-    unknown tags so we don't accidentally exclude a working chat
-    model — only excludes tags we've seen cause `does not support
-    chat` (status code: 400) responses."""
-    n = (name or "").lower()
-    return not any(frag in n for frag in _NON_CHAT_TAG_FRAGMENTS)
-
-
-def _pick_first_workable(names: list[str]) -> str | None:
-    """Return the first installed model that's chat-capable AND not in
-    the broken blacklist. Filters out diffusers / embed / etc. so a
-    fresh launch with no chat model loaded doesn't grab Z-Image-Turbo."""
-    for n in names:
-        if n in _KNOWN_BROKEN_TAGS:
-            continue
-        if not _is_chat_capable_tag(n):
-            continue
-        return n
-    return None
-
-
-def resolve_chat_model(fallback: str) -> tuple[str, str]:
-    """Pick which Ollama tag chat.py should use.
-
-    Order of preference (matches what users actually expect):
-      1. OLLAMA_MODEL / CHAT_OLLAMA_MODEL env var — explicit override.
-      2. Models currently LOADED IN MEMORY (/api/ps), preferring the one with
-         the latest `expires_at`. Ollama bumps that TTL on every use, so the
-         freshest entry is the model the user most recently ran. The
-         broken-tag blacklist is NOT applied here — if the model is in ps it
-         was loaded successfully, and silently overriding the user's explicit
-         `ollama run` would be infuriating.
-      3. First INSTALLED model (/api/tags) skipping _KNOWN_BROKEN_TAGS — only
-         a guess, used when nothing is loaded yet.
-      4. Hard fallback (coder.MODEL).
-
-    Returns (model_name, source_label) for the TUI to log.
-    """
-    for key in ("OLLAMA_MODEL", "CHAT_OLLAMA_MODEL"):
-        raw = os.environ.get(key, "").strip()
-        if raw:
-            return raw, f"{key} env"
-
-    running = _running_models_with_meta()
-    if running:
-        # Sort by expires_at descending — ISO-8601 strings sort lexically the
-        # right way. Ties (or missing values) fall back to ps order.
-        running.sort(key=lambda m: m.get("expires_at") or "", reverse=True)
-        # Drop diffusers / embed / etc. before picking the freshest. After
-        # in-process Z-Image-Turbo loads its weights via the Ollama-pulled
-        # `x/z-image-turbo:latest` tag, that tag becomes the most-recently-
-        # used entry in /api/ps; without this filter the next /new session
-        # would try to chat with it and Ollama returns 400.
-        chat_running = [
-            m for m in running
-            if _is_chat_capable_tag(m["name"])
-            and m["name"] not in _KNOWN_BROKEN_TAGS
-        ]
-        if chat_running:
-            chosen = chat_running[0]["name"]
-            names = [m["name"] for m in chat_running]
-            skipped = [m["name"] for m in running if not _is_chat_capable_tag(m["name"])]
-            tail = f" (skipped non-chat: {skipped})" if skipped else ""
-            if len(names) == 1:
-                return chosen, f"loaded in ollama (/api/ps): {chosen!r}{tail}"
-            return chosen, (
-                f"loaded in ollama: {names} — picking most-recently-used "
-                f"{chosen!r} (latest expires_at){tail}"
-            )
-        # All running models were filtered out as non-chat — fall through
-        # to /api/tags so we can pick an installed-but-not-loaded chat
-        # model. Don't return an unusable tag.
-
-    installed, err = _installed_models_via_http()
-    if installed:
-        chosen = _pick_first_workable(installed) or installed[0]
-        return chosen, (
-            f"nothing running; first installed (skipping broken): {chosen!r} "
-            f"of {installed}"
-        )
-
-    fb = fallback.strip() or "llama3.2"
-    if err:
-        return fb, f"fallback {fallback!r} (could not reach Ollama: {err})"
-    return fb, f"fallback {fallback!r}"
-
 
 def _restore_terminal_state() -> None:
     """Best-effort tty cleanup after Textual exits (especially abrupt Ctrl+C).
@@ -1020,7 +629,7 @@ class CodingBoxApp(App):
         self._goal: str | None = None
         self._iteration_label = "—"
         self._phase_label = "waiting for goal"
-        # Filled in _start_session after resolve_chat_model().
+        # Filled in by _start_session after backend selection.
         self._session_model: str | None = None
         # Plain-text mirror of the agent log pane. Opened lazily in
         # _start_session so we know the games/ folder exists. None means
@@ -6736,34 +6345,6 @@ class CodingBoxApp(App):
         self._log_info(f"Visual review: [b]{mode.upper()}[/b] — {description}.")
         self._update_status()
 
-    def _cmd_toggle_bestof(self, arg: str) -> None:
-        """/bestof [on|off] — automatic stuck best-of-2 escalation.
-
-        When ON, after 2+ consecutive failed iters the agent samples two
-        fix attempts (temps 0.2 / 0.6), scores each in Chromium, and picks
-        the winner — up to 2 escalations per session. Default OFF (single
-        sample per iter). Candidate HTML is kept visible under
-        candidates/iter_NN/cand_I.html next to the game file.
-        Aliases: /bon, /best-of-n. Sticky across /new.
-        """
-        arg_lc = arg.strip().lower()
-        if arg_lc in ("on", "true", "1", "enable"):
-            new_state = True
-        elif arg_lc in ("off", "false", "0", "disable"):
-            new_state = False
-        else:
-            new_state = not self._stuck_bon_enabled
-        self._stuck_bon_enabled = new_state
-        if self.agent is not None:
-            self.agent.set_stuck_bon_enabled(new_state)
-        status = "[green]ON[/green]" if new_state else "[yellow]OFF[/yellow]"
-        self._log_info(
-            f"stuck best-of-2 set to {status} "
-            "(auto-escalates after 2 failed iters, cap 2/session; "
-            "candidates saved under candidates/iter_NN/)"
-        )
-        self._update_status()
-
     def _code_critic_label(self) -> str:
         """Status text for the code critic: what it will do on the NEXT
         iteration and why. Live agent wins (it knows the real backend)."""
@@ -6832,17 +6413,6 @@ class CodingBoxApp(App):
         label = {True: "ON (forced)", False: "OFF (forced)", None: "auto (on for local)"}[self._lean_prompt]
         self._log_info(f"/leanprompt {label} — takes effect on the next /new session")
         self._update_status()
-
-    def _video_engine_label(self) -> str:
-        """One-line /status value for LTX vs Wan."""
-        import videos as _videos
-        eng = _videos.resolve_video_engine()
-        usable, reason = _videos.video_backend_status()
-        forced = (os.environ.get("VIDEO_ENGINE") or "").strip().lower()
-        tag = f"/{eng}" if forced in ("ltx", "wan") else f"{eng} (auto)"
-        if usable:
-            return f"{tag} — {reason}"
-        return f"{tag} — not ready ({reason})"
 
     def _cmd_set_video_engine(self, engine: str) -> None:
         """/ltx or /wan — pin VIDEO_ENGINE. Sticky across /new."""

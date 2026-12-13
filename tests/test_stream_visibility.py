@@ -251,9 +251,10 @@ def test_run_drains_stream_ui_events_after_stream():
     from agent import module_inspect_source
     src = module_inspect_source()
     assert "for _ev in self._drain_stream_ui_events():" in src
-    assert src.count("await self._stream(") == src.count(
-        "for _ev in self._drain_stream_ui_events():"
-    )
+    # A coder turn can contain several tool calls. Its UI events drain
+    # once the turn returns, just like a single stream.
+    calls = src.count("await self._stream(") + src.count("await coder_turn(")
+    assert calls == src.count("for _ev in self._drain_stream_ui_events():")
 
 
 def test_tok_per_s_clock_starts_at_first_token():

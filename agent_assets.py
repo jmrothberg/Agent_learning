@@ -1,6 +1,4 @@
 """Mid-session asset/sound generation and alignment scans.
-
-Moved VERBATIM from `GameAgent` (no behavior change).
 """
 
 from __future__ import annotations
@@ -42,12 +40,14 @@ from videos import (
     try_load_video_generator,
 )
 from tools import (
+    html_owns_its_folder,
     companion_assets_dir_for_html,
     companion_sounds_dir_for_html,
     companion_videos_dir_for_html,
 )
 from agent_feedback import _HARNESS_ADVISORY_SENTINEL, _feedback_requests_style_rebrand
 from agent_helpers import (
+    AgentEvent,
     _ASSETS_OPEN_RE,
     _SOUNDS_OPEN_RE,
     _declared_seed_media_names,
@@ -55,7 +55,6 @@ from agent_helpers import (
     _missing_declared_stems,
     _scan_seed_media,
 )
-from agent import AgentEvent
 from gpu_status import managed_ada_media, run_media_job
 from assets import ZImageTurboGenerator, _safe_filename
 
@@ -523,6 +522,40 @@ class AssetGenerationMixin:
         return missing
 
 
+
+    def _project_media_inventory(self) -> str:
+        """Offer staged media to the planner only for a fresh, dedicated web project."""
+        self._staged_media = {}
+        folder = self.out_path.parent
+        if (self.seed_file or self._simulator_mode or self._jmr_png_mode_on()
+                or not html_owns_its_folder(self.out_path) or folder.is_symlink()
+                or not folder.is_dir() or any(folder.glob("*.html"))):
+            return ""
+        for path in sorted(folder.iterdir()):
+            if (re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}\.(png|ogg)", path.name)
+                    and not path.is_symlink() and path.is_file() and path.stat().st_size):
+                self._staged_media[path.name] = path
+        if not self._staged_media:
+            return ""
+        self._trace({"kind": "project_media_available", "count": len(self._staged_media)})
+        return ("Available project files. Request matching names without extensions in "
+                "the normal media lists to reuse them. Choose new names for new artwork "
+                "or sounds. Use only what fits the request.\n"
+                + ", ".join(list(self._staged_media)[:80]) + "\n\n")
+
+    def _reuse_staged_media(self, specs, suffix, session):
+        remaining = []
+        for spec in specs:
+            name = spec["name"]
+            path = self._staged_media.get(name + suffix)
+            if not path or path.is_symlink() or not path.is_file():
+                remaining.append(spec)
+                continue
+            session.setdefault(name, path)
+            if suffix == ".ogg" and spec.get("loop"):
+                self._session_looping.add(name)
+            self._trace({"kind": "project_media_reused", "file": path.name})
+        return remaining
 
     def _early_rehydrate_seed_media(self) -> tuple[int, int]:
 
@@ -1682,6 +1715,10 @@ class AssetGenerationMixin:
             self._asset_reprompt_count = 0
 
 
+
+        if trigger in ("phase_a", "phase_a_deferred") and getattr(self, "_staged_media", None):
+            asset_specs = self._reuse_staged_media(asset_specs, ".png", self._session_assets)
+            sound_specs = self._reuse_staged_media(sound_specs, ".ogg", self._session_sounds)
 
         # Router-vs-model overrule (chess-trace fix 2026-06-22): when the
 

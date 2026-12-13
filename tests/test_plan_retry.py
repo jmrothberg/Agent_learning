@@ -83,6 +83,15 @@ def test_plan_token_cap_does_not_queue_html_retry_coaching(tmp_path, monkeypatch
     assert backend.stream_chat.call_args.kwargs["options"]["_stage"] == "plan_retry"
     asyncio.run(a._stream(None, stage="first_build"))
     assert backend.stream_chat.call_args.kwargs["options"]["_stage"] == "first_build"
+    assert not backend.stream_chat.call_args.kwargs["options"].get("_planned_browser_build")
+    a._criteria = "visible movement"
+    a._probes = [{"name":"movement"}]
+    a._simulator_mode = False
+    asyncio.run(a._stream(None, stage="first_build"))
+    assert backend.stream_chat.call_args.kwargs["options"]["_planned_browser_build"]
+    a._current_file = "existing project"
+    asyncio.run(a._stream(None, stage="first_build"))
+    assert not backend.stream_chat.call_args.kwargs["options"].get("_planned_browser_build")
 
 
 def test_complete_plan_does_not_retry(tmp_path):
