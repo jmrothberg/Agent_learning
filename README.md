@@ -53,4 +53,8 @@ Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUS
 
 Install [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools#install) alongside this checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
 
-For a general coding session, double-click **Start OpenCode.command** or run `~/local.py` in a trusted project. OpenCode loads the same browser briefs through `/games` and chooses tools from your description. **The launcher automatically approves shell commands and file edits.** [Progress and recovery](https://github.com/jmrothberg/local_MCP_tools/blob/main/docs/RECOVERY.md)
+Double-click **Start OpenCode.command** or run `~/local.py` in a trusted project. **The launcher automatically approves shell commands and file edits.**
+
+OpenCode’s `/games` picker uses the same catalog as Agent_learning. It loads browser briefs by default. Enter `/800png` to target the P800 desktop for any app, utility or game. This choice persists across launcher restarts and is independent of Agent_learning chat. Use `/800png status` to check it or `/800png off` to switch back.
+
+Use `/help` in OpenCode for local commands. [OpenCode setup and modes](https://github.com/jmrothberg/local_MCP_tools#optional-p800-mode) · [Progress and recovery](https://github.com/jmrothberg/local_MCP_tools/blob/main/docs/RECOVERY.md)
