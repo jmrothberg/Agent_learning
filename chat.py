@@ -3450,6 +3450,7 @@ class CodingBoxApp(App):
             self._feedback_ledger.append(
                 {"text": text, "status": "queued", "iter": None, "ok": None}
             )
+            self._save_progress("feedback queued")
             pending = len(self.agent._pending_feedback)
             self._log(
                 f"[dim cyan]  ✓ queued (pending: {pending}). "
@@ -3530,6 +3531,8 @@ class CodingBoxApp(App):
                 self._cmd_set_iters(arg)
             elif cmd == "ctx":
                 self._cmd_set_ctx(arg)
+            elif cmd in ("progress", "resume"):
+                await self._session_progress(cmd, arg)
             elif cmd == "seed":
                 self._cmd_set_seed(arg)
             elif cmd in ("assets", "asset"):
@@ -4817,6 +4820,53 @@ class CodingBoxApp(App):
             f"[dim](trace + paths unchanged)[/dim]"
         )
         self.run_worker(self._consume_events(goal, continuation=False), exclusive=True)
+
+    def _save_progress(self, phase, *, active=True, report=None):
+        from session_progress import save
+        try:
+            save(self.agent, phase, self._feedback_ledger, active=active, report=report)
+        except Exception as exc:
+            if not getattr(self.agent, "_checkpoint_warning", False):
+                self.agent._checkpoint_warning = True
+                self._log_error(f"Checkpoint unavailable: {exc}")
+
+    def _studio_activity(self, name, status):
+        label = f"{name} · {status}"
+        self._activity_label = label
+        self._log_info(_esc(label))
+        self._update_status()
+        self._save_progress(label)
+
+    async def _session_progress(self, cmd, arg):
+        from session_progress import load, recent, verify, describe
+        try:
+            if arg == "list":
+                files = recent()[:12]
+                if not files:
+                    self._log_info("No checkpoints yet.")
+                for path in files:
+                    data = load(path.stem)
+                    self._log_info(_esc(f"{path.stem} · {data['target']} · {data['phase']} · {Path(data['file']).name}"))
+                return
+            if cmd == "progress":
+                key = arg or getattr(self.agent, "_checkpoint_key", "")
+                self._log_info(_esc(describe(load(key))))
+                return
+            if self.agent is not None and not self._session_done:
+                raise ValueError("A game is active. Use /progress to inspect it.")
+            data = load(arg)
+            verify(data)
+            from session_progress import mode
+            target = mode(self)
+            if data["target"] != target:
+                raise ValueError(f"Current mode is {target}. Select /{data['target']} before resuming.")
+            self._resume_checkpoint = data
+            try:
+                await self._new_session(data["state"]["_goal"])
+            finally:
+                self._resume_checkpoint = None
+        except (OSError, ValueError, KeyError) as exc:
+            self._log_error(str(exc))
 
     async def _cmd_new(self, arg: str) -> None:
         if self.agent is not None and not self._session_done:
@@ -7090,7 +7140,8 @@ class CodingBoxApp(App):
         # Use the staged seed file (if any). Staging is STICKY — every /new
         # uses the same seed until you /seed (no arg) to clear or /seed
         # <other> to replace. Matches /model's sticky behavior.
-        seed = self._next_seed
+        checkpoint = getattr(self, "_resume_checkpoint", None)
+        seed = Path(checkpoint["file"]) if checkpoint else self._next_seed
         # Pick the working file. With a seed: REUSE the original game's
         # canonical path (games/<basename>.html) so _session_id —
         # derived from out_path.stem in agent.py — inherits the
@@ -7108,7 +7159,11 @@ class CodingBoxApp(App):
                      if getattr(self, "_p800_mode", False) else GAMES_DIR)
         games_dir.mkdir(parents=True, exist_ok=True)
         public_folder = seed_assets = None
-        if getattr(self, "_p800_mode", False):
+        if checkpoint:
+            self._out_path = self._session_seed = seed
+            self._best_path = seed.with_suffix(".best.html")
+            public_folder = Path(checkpoint["public"]) if checkpoint["public"] else None
+        elif getattr(self, "_p800_mode", False):
             from p800_library import new_game, source_record
 
             choice = getattr(self, "_p800_catalog_choice", None)
@@ -7276,7 +7331,8 @@ class CodingBoxApp(App):
         self._sounds_dir = companion_sounds_dir_for_html(self._out_path)
         # /assets staging: copy PNGs into this session's folder BEFORE Phase A
         # so first-build PATHS + structured summary already list them.
-        self._apply_staged_assets_to_session(self.agent, self._assets_dir)
+        if not checkpoint:
+            self._apply_staged_assets_to_session(self.agent, self._assets_dir)
         # Reset rolling status state for the new session — sticky values
         # from a prior session would mislead the user about THIS one.
         self._reset_status_state()
@@ -7297,7 +7353,19 @@ class CodingBoxApp(App):
         self._open_log_mirror(self.agent.trace_path.stem)
 
         # Spawn the agent loop as a background task so the TUI stays responsive.
-        self.run_worker(self._consume_events(goal, continuation=False), exclusive=True)
+        self.agent._studio_notify = self._studio_activity
+        if checkpoint:
+            from session_progress import restore
+            try:
+                goal = restore(self.agent, checkpoint)
+            except (OSError, ValueError, KeyError):
+                self.agent = None
+                self._session_done = True
+                raise
+            self._feedback_ledger = checkpoint["feedback"]
+            self._save_progress("resuming")
+            self._log_info("Restored saved revision. Continuing with the current model.")
+        self.run_worker(self._consume_events(goal, continuation=bool(checkpoint)), exclusive=True)
 
     def _reset_status_state(self) -> None:
         """Clear rolling status fields between sessions."""
@@ -7544,6 +7612,9 @@ class CodingBoxApp(App):
         try:
             async for ev in self.agent.run_with_restarts(goal, continuation=continuation):
                 self._handle_event(ev)
+                if ev.kind in ("phase", "plan", "code", "test", "await_user", "error", "done"):
+                    self._save_progress(ev.text[:100] if ev.kind == "phase" else ev.kind,
+                                        report=ev.text if ev.kind == "test" else None)
                 terminal_error = ev.text if ev.kind == "error" else ""
         except Exception as e:
             terminal_error = str(e) or type(e).__name__
@@ -7564,6 +7635,7 @@ class CodingBoxApp(App):
         finally:
             self._flush_stream()
             self._phase_label = "failed" if terminal_error else "finished"
+            self._save_progress(self._phase_label, active=False)
             if terminal_error:
                 self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
                 self._activity_label = "failed · " + terminal_error.splitlines()[0]

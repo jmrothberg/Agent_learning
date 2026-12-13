@@ -6680,17 +6680,10 @@ class GameAgent(
                             "activity", "streaming",
                             {"label": f"iter {iteration} reply", "role": "coder"},
                         ))
-                        reply = await self._stream(
-                            self._token_cb_wrapper,
-                            prefill=reply_prefill,
-                            prefill_force=prefill_force,
-                            # Stage-aware effort: first build keeps default
-                            # thinking effort; patch/fix turns drop to low.
-                            stage=(
-                                "first_build"
-                                if (self._current_file is None or self._snapshot_n == 0)
-                                else "fix"
-                            ),
+                        from studio_workflow import coder_turn
+                        reply = await coder_turn(
+                            self, reply_prefill, prefill_force,
+                            "first_build" if self._current_file is None or self._snapshot_n == 0 else "fix",
                         )
                         for _ev in self._drain_stream_ui_events():
                             yield _ev

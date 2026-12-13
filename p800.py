@@ -2017,6 +2017,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         yield AgentEvent("info", note)
     elif not any(player_action(probe) for probe in probes):
         plan_warnings.append("The plan did not exercise player input. Try the controls in the preview.")
+    agent._checkpoint_plan = plan
     yield AgentEvent("plan", plan)
     if plan_only:
         return
@@ -2278,8 +2279,33 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     # verified revision. Keep reasoning on for failed builds.
                     player_edit = bool(review_title and player_notes and previous and
                                        p800_package_ready(previous) and not draft and not reply_diagnostic)
-                    reply = await ask(prompt, board_rules, stream=True, stage="p800_build",
+                    from studio_workflow import choices, guidance, resolve, notify_agent
+                    current_preview = preview_path(path)
+                    page = None
+                    if (source and not draft and path.is_file() and current_preview.is_file()
+                            and current_preview.stat().st_mtime_ns >= path.stat().st_mtime_ns):
+                        page = current_preview
+                    options = choices(agent, page, board=True, extra=" ".join([goal, *player_notes]))
+                    if draft or review_title or not source:
+                        options.clear()
+                    reply = await ask(prompt + guidance(options), board_rules, stream=True, stage="p800_build",
                                       retry=needs_reasoning, frames=frames, player_edit=player_edit)
+                    if options:
+                        observations = []
+
+                        async def follow(request, result, image):
+                            observations.append(request + "\n" + result)
+                            tool_frames = frames
+                            if image:
+                                shot = scratch / "motion.png"
+                                shot.write_bytes(image)
+                                tool_frames = [{"path": str(shot), "label": "Preview motion review"}]
+                            return await ask(prompt + "\n" + "\n".join(observations) + guidance(options),
+                                             board_rules, stream=True, stage="p800_build",
+                                             frames=tool_frames, player_edit=True)
+
+                        reply = await resolve(agent, page, options, reply, follow,
+                                              lambda name, status: notify_agent(agent, name, status))
                     partial = unfinished_document(reply) if not extract_p800_edits(reply, stem=stem) else ""
                 while partial:
                     yield AgentEvent("info", "Continuing the saved P800 source from its last line.")

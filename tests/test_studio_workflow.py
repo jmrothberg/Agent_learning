@@ -1,0 +1,134 @@
+"""Run with unittest in a temporary checkout. Never starts a client or browser."""
+import ast
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import studio_workflow as studio
+import session_progress as progress
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.page = self.root / "fixture.html"
+        self.page.write_text("first\nsecond\nthird")
+        for p in (patch.object(studio, "STUDIO", self.page),
+                  patch.object(studio, "STATE", self.root),
+                  patch.object(progress, "CHECKPOINTS", self.root / "sessions"),
+                  patch.dict(os.environ, {"STUDIO_TOOLS": "1"})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.agent = SimpleNamespace(_goal="3D motion", _snapshot_n=2, _session_assets={"art": self.page},
+            _current_file=self.page.read_text(), out_path=self.page, trace_path=self.root / "trace",
+            _messages=[{"role": "user", "content": "request", "images": [b"private"]}],
+            _todos_items=[(False, "check motion")], _criteria="criteria", _probes=[{"name": "test"}],
+            _token_cb_wrapper=None, _trace=Mock(), _prune_messages=Mock(),
+            _stop_event=None, _next_image_bytes=None, model="DeepSeek", has_pending_user_input=lambda: False)
+
+    def test_read_then_patch(self):
+        request = '<studio>{"tool":"read_source","find":"second"}</studio>'
+        self.agent._stream = AsyncMock(side_effect=[request, "focused reply"])
+        answer = asyncio.run(studio.coder_turn(self.agent, "<patch>", False, "fix"))
+        self.assertEqual(answer, "focused reply")
+        self.assertIn('"matches": [2]', self.agent._messages[-1]["content"])
+        self.assertEqual(self.agent._messages[0]["content"], "request")
+        self.assertEqual(self.agent._stream.call_args.kwargs["stage"], "studio_direct")
+        self.assertEqual(self.agent._snapshot_n, 2)
+
+    def test_model_tool_evidence(self):
+        request = '<studio>{"tool":"playproof_frames","steps":"key Enter"}</studio>'
+        self.agent._stream = AsyncMock(side_effect=[request, "reviewed"])
+        async def fake(work, name, args):
+            self.assertEqual(name, "playproof_frames")
+            self.assertEqual((work / args["html"]).read_text(), self.agent._current_file)
+            image = work / "evidence/motion-01/motion.png"
+            image.parent.mkdir(parents=True)
+            image.write_bytes(b"fake")
+            return {"images": [str(image)], "notes": "observation"}
+        with patch.object(studio, "invoke", side_effect=fake), patch.object(studio, "_media"):
+            asyncio.run(studio.coder_turn(self.agent, "", False, "fix"))
+        self.assertEqual(self.agent._next_image_bytes, b"fake")
+        data = json.loads(Path(self.agent._studio_evidence).read_text())
+        self.assertTrue(Path(data["images"][0]).exists())
+
+    def test_rig_and_scene(self):
+        async def fake(work, name, args):
+            if name == "three_live_scene":
+                self.assertEqual((work / args["scene"]).read_text(), "fixture")
+                return {"validation": "{}"}
+            folder = work / "rig-xyz"
+            folder.mkdir()
+            outputs = []
+            for item in ("rig.obone", "sheet.png", "sheet.json"):
+                path = folder / item
+                path.write_text('{"image":"sheet.png"}')
+                outputs.append(str(path))
+            return {"project": outputs[0], "atlas": outputs[1:]}
+        with patch.object(studio, "invoke", side_effect=fake), patch.object(studio, "_media", return_value=self.root):
+            result, _ = asyncio.run(studio.run_tool(self.agent, self.page, "openbone_rig", {"recipe": {}}))
+            self.assertEqual(json.loads((self.root / result["atlas"][1]).read_text())["image"], result["atlas"][0])
+            result, _ = asyncio.run(studio.run_tool(self.agent, self.page, "three_live_scene", {"scene":"fixture"}))
+            self.assertEqual(result["validation"], "{}")
+
+    def test_bounds(self):
+        self.assertEqual(set(studio.choices(self.agent, self.page)), {"read_source", *studio.TOOLS})
+        self.assertEqual(set(studio.choices(self.agent, self.page, board=True)),
+                         {"read_source", "playproof_frames", "gamelab_profile"})
+        for note in ("no live testing", "skip checks", "don't run tests"):
+            self.assertEqual(set(studio.choices(self.agent, self.page, extra=note)), {"read_source"})
+        request = '<studio>{"tool":"render_video"}</studio>'
+        follow = AsyncMock(return_value="normal")
+        with patch.object(studio, "run_tool") as run:
+            asyncio.run(studio.resolve(self.agent, self.page, studio.choices(self.agent, self.page),
+                                       request, follow, Mock()))
+            run.assert_not_called()
+        self.assertIn("Unverified", follow.call_args.args[1])
+
+    def test_no_duplicate_retry_or_tool(self):
+        self.agent._stream = AsyncMock(return_value="")
+        self.agent._last_stream_tokens = 123
+        self.assertEqual(asyncio.run(studio.coder_turn(self.agent, "", False, "fix")), "")
+        self.assertEqual(self.agent._stream.call_count, 1)
+        request = '<studio>{"tool":"gamelab_profile"}</studio>'
+        follow = AsyncMock(side_effect=[request, "normal"])
+        with patch.object(studio, "run_tool", return_value=({}, None)) as run:
+            asyncio.run(studio.resolve(self.agent, self.page, studio.choices(self.agent, self.page),
+                                       request, follow, Mock()))
+            run.assert_called_once()
+
+    def test_checkpoint(self):
+        feedback = [{"status": "queued", "text": "remaining request"}]
+        key = progress.save(self.agent, "testing", feedback, report="observation")
+        with self.assertRaisesRegex(ValueError, "active"):
+            progress.verify(progress.load(key))
+        progress.save(self.agent, "stopped", feedback, active=False)
+        data = progress.load()
+        self.assertIn("observation", progress.describe(data))
+        self.assertNotIn("images", data["messages"][0])
+        other = SimpleNamespace(out_path=self.page)
+        self.assertIn("remaining request", progress.restore(other, data))
+        self.assertEqual(other._probes, self.agent._probes)
+        self.assertEqual(other._current_file, self.agent._current_file)
+        with self.assertRaisesRegex(ValueError, "active"):
+            progress.verify(data)
+        progress.release(other)
+        self.page.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            progress.restore(other, data)
+        with self.assertRaises(ValueError):
+            progress.load("../unsafe")
+
+    def test_chat_wiring(self):
+        module = ast.parse((Path(__file__).resolve().parents[1] / "chat.py").read_text())
+        methods = {node.name: ast.unparse(node) for node in ast.walk(module) if isinstance(node, ast.AsyncFunctionDef)}
+        self.assertIn("restore(self.agent, checkpoint)", methods["_start_session"])
+        self.assertNotIn("checkpoint", methods["_cmd_retry"])
+        self.assertIn("_save_progress", methods["_consume_events"])

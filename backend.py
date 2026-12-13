@@ -370,7 +370,7 @@ def map_think_level_for_model(model: str | None, level: str | None = None) -> st
 # QWEN_REASONING_EFFORT — the TUI `/thinking` command sets the former).
 # "critic" (code/visual review sidecar) also runs low: it must finish
 # while the coder streams, and its output is a short bullet list.
-_QWEN38_STAGE_EFFORT_LOW = ("fix", "patch", "critic")
+_QWEN38_STAGE_EFFORT_LOW = ("fix", "patch", "critic", "studio_direct")
 
 
 def chat_template_thinking_kwargs(
@@ -2352,10 +2352,9 @@ class MLXServerBackend(Backend):
             if think_kw.get("reasoning_effort") == "off":
                 body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
                             presence_penalty=1.5, repetition_penalty=1.0)
-        # A planning reply can use its entire budget on reasoning. Only the
-        # single recovery request needs direct output. Leave coding turns alone.
+        # Request direct output after tool evidence or a reasoning-only turn.
         deepseek = cluster_prefix == "MLX_DEEPSEEK_CLUSTER" or _thinking_family(self.info.model) == "deepseek_v41"
-        direct_plan = deepseek and stage == "plan_retry"
+        direct_output = deepseek and stage in ("plan_retry", "studio_direct")
         direct_p800 = opts.get("_p800_mode") and not opts.get("_p800_retry") and (
             (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
             or (cluster_prefix == "MLX_DEEPSEEK_CLUSTER" and (
@@ -2363,7 +2362,7 @@ class MLXServerBackend(Backend):
                 or (stage == "p800_build" and opts.get("_p800_player_edit"))
             ))
         )
-        if (direct_plan or direct_p800) and not any(key in os.environ for key in (
+        if (direct_output or direct_p800) and not any(key in os.environ for key in (
             "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
         )):
             think_kw = {"enable_thinking": False}

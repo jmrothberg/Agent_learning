@@ -33,6 +33,10 @@ A P800 release must run in the KU5P software model and start in the Chrome deskt
 
 ## Recover saved work
 
+- Use `/progress` to see the current revision, checklist, pending feedback and latest check. `/progress list` shows session IDs. In a second chat use `/progress ID` to inspect a session without sending it a message.
+- Select the same target and use `/resume ID` after a session stops. With no ID it selects the latest checkpoint. The chat checks the file hash, restores the goal, text context, checklist, probes and media paths, and continues with the selected model. P800 restores its plan and reloads packed art. Review and release checks still apply.
+- Checkpoints contain private session text under `~/.local/state/agent_learning/sessions`. They need a saved source file. Keep its companion files in place. Live browser state, streamed partial replies and image attachments are excluded.
+
 - In a finished chat, use `/retry` followed by the remaining task. Without a usable file, this can restart planning.
 - In a new chat, use `/seed /path/to/game.html`, then describe the change. This loads the saved game without the conversation.
 
@@ -52,6 +56,17 @@ Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUS
 ## Use OpenCode and shared tools
 
 Install [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools#install) alongside this checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
+
+The coder can look up exact source lines and request evidence before a focused patch. Tool calls show up in chat and share the current build attempt. DeepSeek can return direct edits after a tool result. The two-Mac backend can retry a confirmed reasoning-only cutoff with direct output.
+
+| When needed | Shared tool |
+|---|---|
+| See movement and contact timing across frames | `playproof_frames` |
+| Compare loading and frame hitches under software WebGL | `gamelab_profile` |
+| Check procedural 3D geometry from four views | `three_live_scene` |
+| Animate existing PNG parts with joints and export sprite sheets | `openbone_rig` |
+
+Chrome can use all four. P800 uses the browser checks on its emulator preview and retains its native graphics pipeline. Image, video and audio requests go through the existing generators. Automatic reports stay in `~/.local/state/agent_learning/evidence`. Set `STUDIO_TOOLS=0` to skip automatic external tools while coding or `STUDIO_PLANNING=0` to skip shared briefs.
 
 Double-click **Start OpenCode.command** or run `~/local.py` in a trusted project. **The launcher automatically approves shell commands and file edits.**
 

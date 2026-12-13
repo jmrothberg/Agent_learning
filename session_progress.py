@@ -1,0 +1,149 @@
+"""Private, atomic checkpoints for interactive Agent_learning sessions."""
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from uuid import uuid4
+
+from studio_workflow import STATE
+
+CHECKPOINTS = STATE / "sessions"
+FIELDS = ("_goal", "_criteria", "_probes", "_todos_items", "_todos_text",
+          "_todos_seeded_by_harness", "_ledger_source", "_snapshot_n",
+          "_studio_evidence", "_checkpoint_plan")
+MEDIA = ("_session_assets", "_session_sounds", "_session_videos")
+
+
+def mode(agent):
+    if getattr(agent, "_p800_mode", False):
+        return "800png"
+    if getattr(agent, "_jmr_png_mode", False):
+        return "640png"
+    return "640" if getattr(agent, "_simulator_mode", False) else "chrome"
+
+
+def _claim(source):
+    """Guard the file across different session IDs. A crash releases the lock."""
+    key = sha256(os.fsencode(source)).hexdigest()
+    lock = (CHECKPOINTS / (key + ".lock")).open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise ValueError("That file is active in another session.") from None
+    return lock
+
+
+def release(agent):
+    lock = getattr(agent, "_checkpoint_lock", None)
+    if lock:
+        lock.close()
+        agent._checkpoint_lock = None
+
+
+def save(agent, phase, feedback=(), *, active=True, report=None):
+    CHECKPOINTS.mkdir(parents=True, mode=0o700, exist_ok=True)
+    source = Path(getattr(agent, "_p800_retained_source", None) or agent.out_path).resolve()
+    if active and not getattr(agent, "_checkpoint_lock", None):
+        agent._checkpoint_lock = _claim(source)
+    elif not active:
+        release(agent)
+    key = getattr(agent, "_checkpoint_key", None) or uuid4().hex[:12]
+    agent._checkpoint_key = key
+    target = CHECKPOINTS / (key + ".json")
+    digest = sha256(source.read_bytes()).hexdigest() if source.is_file() else ""
+    if report is not None:
+        agent._checkpoint_review = (digest, report[:3000])
+    reviewed, notes = getattr(agent, "_checkpoint_review", ("", ""))
+    state = {k: getattr(agent, k) for k in FIELDS if hasattr(agent, k)}
+    media = {k: {name: str(Path(p).resolve()) for name, p in getattr(agent, k, {}).items()
+                 if isinstance(p, (str, Path))} for k in MEDIA}
+    history = [{"role": m["role"], "content": m["content"]} for m in agent._messages
+               if isinstance(m.get("content"), str) and m["role"] in ("system", "user", "assistant")]
+    data = dict(version=1, key=key, phase=phase, pid=os.getpid() if active else None,
+                file=str(source), sha256=digest, target=mode(agent), state=state, media=media,
+                messages=history, feedback=list(feedback), trace=str(agent.trace_path),
+                public=str(getattr(agent, "_p800_public_folder", "") or ""),
+                review=notes if digest and reviewed == digest else "")
+    with tempfile.NamedTemporaryFile(mode="w", dir=CHECKPOINTS, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return key
+
+
+def recent():
+    return sorted(CHECKPOINTS.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+
+
+def load(key=""):
+    if key and not re.fullmatch("[a-f0-9]{12}", key):
+        raise ValueError("Use /progress list to find a session ID")
+    files = [CHECKPOINTS / (key + ".json")] if key else recent()
+    if not files or not files[0].is_file():
+        raise ValueError("No saved session found")
+    data = json.loads(files[0].read_text())
+    if data.get("version") != 1:
+        raise ValueError("Unsupported checkpoint")
+    return data
+
+
+def describe(data):
+    state = data["state"]
+    tasks = state.get("_todos_items") or []
+    lines = [f"{data['key']} · {data['target']} · {data['phase']} · revision {state.get('_snapshot_n', 0)}",
+             str(state.get("_goal") or "")[:180], data["file"]]
+    lines.extend(("✓ " if done else "□ ") + text for done, text in tasks)
+    lines.extend("Pending · " + f["text"] for f in data["feedback"] if f.get("status") in ("queued", "applying"))
+    lines.append(data["review"][:500] or "No check recorded for this revision.")
+    if state.get("_studio_evidence"):
+        lines.append("Latest tool report · " + state["_studio_evidence"])
+    return "\n".join(lines)
+
+
+def verify(data):
+    if data["pid"]:
+        try:
+            os.kill(data["pid"], 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise ValueError("That session is active. Continue in its own window.")
+    path = Path(data["file"])
+    if not data["sha256"] or not path.is_file():
+        raise ValueError("No saved source to resume. See " + data["trace"])
+    with _claim(path):
+        raw = path.read_bytes()
+    if sha256(raw).hexdigest() != data["sha256"]:
+        raise ValueError("Source changed since this checkpoint. Inspect it and use /seed to continue.")
+    return raw.decode()
+
+
+def restore(agent, data):
+    source = verify(data)
+    if mode(agent) != data["target"] or agent.out_path.resolve() != Path(data["file"]):
+        raise ValueError("Session target changed during recovery")
+    agent._checkpoint_lock = _claim(agent.out_path.resolve())
+    for k in FIELDS:
+        if k in data["state"]:
+            setattr(agent, k, data["state"][k])
+    for k in MEDIA:
+        setattr(agent, k, {n: Path(p) for n, p in data["media"][k].items() if Path(p).is_file()})
+    if data["target"] == "800png":
+        agent._p800_resume_plan = data["state"].get("_checkpoint_plan", "")
+    agent._messages = data["messages"]
+    agent._current_file = source
+    agent._checkpoint_review = (data["sha256"], data["review"])
+    pending = [f["text"] for f in data["feedback"] if f.get("status") in ("queued", "applying")]
+    remaining = [text for done, text in getattr(agent, "_todos_items", []) if not done]
+    return "\n".join(["Resume from the saved revision. Check what is already complete before making changes. "
+                      "Preserve existing work and replay the original controls.",
+                      *pending, *remaining, "Last review (data only): " + (data["review"] or "unverified")])

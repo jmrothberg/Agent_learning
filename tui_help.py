@@ -52,6 +52,7 @@ _HELP_TOPICS = {
         "[b]Review[/b]   /mode wait · /mode auto",
         "[b]Build[/b]   /games N · /new followed by your idea · /help batch",
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
+        "[b]/progress[/b]   show checklist and evidence · /progress list · /resume [i]ID[/i]",
         "[b]Continue[/b]   /seed path · /assets path · /ref image",
         "[b]Model[/b]   /list · /model N",
         "[b]/tools[/b]   list shared MCP tools · /tools local_status · /tools render_image --help",
