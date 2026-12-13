@@ -6,12 +6,25 @@
 #
 # Rare escape hatch (no GPU hardware / CI disk crunch): ./scripts/setup.sh --no-gpu
 #
-# MANUAL PATH:
+# CHAT.PY (Python 3.10+, tested on 3.14):
 #   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 #   # Chromium bundle (required for chat.py / coder.py verification):
 #   env -u PLAYWRIGHT_BROWSERS_PATH .venv/bin/python -m playwright install chromium
 #   # PLAYWRIGHT_BROWSERS_PATH: some IDEs point this at a sandbox; unset avoids a
 #   # broken "Executable doesn't exist" launch. setup.sh does this automatically.
+#
+#   # For an existing local vLLM server, set VLLM_SERVER_URL in .env
+#   # (e.g. http://127.0.0.1:8014 on the Ada workstation). The client uses
+#   # httpx, so the server and its GPU dependencies stay in their own env.
+#   .venv/bin/python chat.py
+#
+# Local MCP planning uses ~/local_MCP_tools/studio and its own .venv.
+# On Ubuntu, from ~/local_MCP_tools, set up the planning client with:
+#   mkdir -p -m 700 cache logs workspace
+#   touch cache/media.lock
+#   python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.lock
+#   ./studio list
+# On macOS, use the Local MCP Tools setup.sh as described in README.md.
 #
 # RELATED FILES (not merged here on purpose):
 #   requirements-mlx.txt      — mlx_lm.server on Apple Silicon (optional elsewhere)
@@ -25,13 +38,16 @@
 #   • Sprite weights — setup.sh prompts for local trees and writes
 #     DIFFUSION_MODELS_DIR into .env. macOS: prefers FLUX2-klein-9B-mlx-8bit
 #     (mflux CLI, fast). Fallback / Linux: Z-Image-Turbo (Enter downloads ~32 GB).
-#   • Ollama app + at least one pulled model  OR  mlx_lm.server (requirements-mlx.txt)
+#   • A model backend such as vLLM, Ollama with a model, or MLX
 #   • Display for chat.py visible Chromium (use coder.py --headless if none)
 
 ollama>=0.3.0
 httpx>=0.27.0
 playwright>=1.40.0
-textual>=0.50.0
+# chat.py imports Option from Textual's private _option_list module.
+# Keep the tested release until that import is checked on upgrade.
+textual==8.2.8; sys_platform == "linux"
+textual>=0.50.0; sys_platform != "linux"
 pillow>=10.0.0
 esprima==4.0.1
 rich>=13.0.0

@@ -6214,17 +6214,22 @@ def _find_glm53_oq4_dir() -> str | None:
 
 
 def _is_mlx_model_dir(path: str) -> bool:
-    """A directory looks like an MLX model when it has config.json plus
-    at least one .safetensors file."""
+    """Skip classification checkpoints that share the HF cache with chat models."""
     try:
-        if not os.path.isfile(os.path.join(path, "config.json")):
+        if not any(name.endswith(".safetensors") for name in os.listdir(path)):
             return False
-        for name in os.listdir(path):
-            if name.endswith(".safetensors"):
-                return True
-    except OSError:
+        with open(os.path.join(path, "config.json"), encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
         return False
-    return False
+    if not isinstance(config, dict):
+        return False
+    architectures = config.get("architectures")
+    return not (
+        isinstance(architectures, list) and architectures
+        and all(str(arch).endswith(("ForSequenceClassification", "ForTokenClassification"))
+                for arch in architectures)
+    )
 
 
 def _scan_mlx_models_dir(root: str) -> list[str]:

@@ -247,3 +247,21 @@ def test_paths_key_coverage_passes_loadassets_entries(tmp_path: Path) -> None:
     )
     rep = run_micro_probes(html, out_path=out)
     assert not any("PATHS_KEY_COVERAGE" in e for e in rep.get("errors") or [])
+
+
+def test_raw_webgl_texture_draws_are_not_canvas_placeholders(tmp_path):
+    from tools import missing_browser_runtime
+    assets = tmp_path / "game_assets"
+    assets.mkdir()
+    for i in range(4):
+        (assets / f"tex_{i}.png").touch()
+    out = tmp_path / "game.html"
+    hud = "hud.fillRect(0,0,1,1);" * 3
+    gl = "canvas.getContext('webgl');gl.texImage2D();gl.drawArrays();"
+    html = _minimal_html(hud + gl)
+    errors = run_micro_probes(html, out_path=out)["errors"]
+    assert not any("SPRITE_DRAW_WIRING" in e for e in errors)
+    assert missing_browser_runtime(html, "./browser-libs/three-game-r160.min.js")
+    for unused in ("/*" + gl + "*/", gl.replace("gl.drawArrays();", "")):
+        errors = run_micro_probes(_minimal_html(hud + unused), out_path=out)["errors"]
+        assert any("SPRITE_DRAW_WIRING" in e for e in errors)

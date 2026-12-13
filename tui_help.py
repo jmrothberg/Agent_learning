@@ -82,7 +82,7 @@ _HELP_TOPICS = {
     "keys": [
         "[bold cyan]Keyboard shortcuts[/bold cyan]",
         "",
-        "  [b]Ctrl+D[/b]     ship current build (double within 2s force-quits)",
+        "  [b]Ctrl+D[/b]     stop without a final browser check (double within 2s force-quits)",
         "  [b]Ctrl+Q[/b]     quit TUI",
         "  [b]Ctrl+L[/b]     print session artifact paths (= [b]/log[/b])",
         "  [b]Ctrl+S[/b]     toggle mouse selection in agent log pane",
@@ -226,7 +226,7 @@ _HELP_TOPICS = {
         "",
         "[b]Phase C[/b]  After <done/>, one critique turn: [b]<confirm_done/>[/b] or final <patch>.",
         "",
-        "[b]Ctrl+D[/b]  Finishes current turn cleanly; drops [b]queued[/b] feedback including autonomous.",
+        "[b]Ctrl+D[/b]  Stops without starting a final browser check. Saved drafts and verified builds stay separate.",
         "  Re-send feedback after ship if still wanted.",
         "",
         "[b]/goodgame[/b]  Copy shipped build to [b]goodgame/[/b] — [b]/help goodgame[/b]",

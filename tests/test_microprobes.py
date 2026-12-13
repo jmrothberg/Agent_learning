@@ -584,3 +584,15 @@ def test_url_in_inline_script_does_not_consume_closing_parentheses():
     report = run_micro_probes(html)
     assert report["ok"], report["errors"]
     assert report["stats"]["bracket_imbalance"]["()"] == 0
+
+
+def test_closed_wrapper_allows_optional_html_end_tag():
+    from agent_stream import StreamMaterializeMixin as stream
+    body = _wrap().removesuffix("</html>")
+    reply = f"<html_file>{body}</html_file><notes>Done</notes>"
+    assert stream._extract_html(reply) == body + "\n</html>"
+    assert stream._truncation_diagnosis(reply) is None
+    for broken in (reply.replace("</html_file>", ""), reply.replace("</script>", ""),
+                   reply.replace("</body>", ""), reply.replace("</body>", "<script></body>")):
+        assert stream._truncation_diagnosis(broken)
+        assert not (stream._extract_html(broken) or "").endswith("</html>")

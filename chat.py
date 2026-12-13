@@ -43,8 +43,8 @@ Workflow:
      the next user-turn. Use /wait off for unattended runs.
   5. If the model asks a <question>, the input box shows the question and
      waits for your reply.
-  6. Press Ctrl+D (or type done / /ship) to ship — finishes the current
-     turn cleanly. Needs 2 consecutive clean iters before <done/> is accepted.
+  6. Ctrl+D, done or /ship stops without a final browser check.
+     Use /new to queue a fresh session while the current one stops.
   7. Press Ctrl+Q to quit. (Avoid rebinding Ctrl+C — it can leave the shell
      without echo after exit; if that ever happens, run `reset` or `stty sane`.)
 """
@@ -993,7 +993,7 @@ class CodingBoxApp(App):
         # build. User-visible symptom before this fix: "Ctrl+D never
         # works." Ctrl+Q escapes the same way (Input has no Ctrl+Q
         # binding) so we keep that one normal.
-        Binding("ctrl+d", "ship_it", "Ship game / done", priority=True),
+        Binding("ctrl+d", "ship_it", "Stop session", priority=True),
         Binding("ctrl+q", "quit_app", "Quit"),
         # Ctrl+L: re-print where the FULL log files live. Useful when you
         # want to `cat` them from another terminal to share with an LLM.
@@ -1142,6 +1142,8 @@ class CodingBoxApp(App):
         # after <done/> automatically triggers a continuation extension
         # instead of being silently queued forever.
         self._session_done: bool = True
+        self._finishing_session = False
+        self._queued_new: str | None = None  # empty string means bare /new
         # /model stages an Ollama tag for the NEXT session; the running
         # session keeps whatever it was constructed with. None = let
         # backend.detect_backend pick.
@@ -2300,7 +2302,11 @@ class CodingBoxApp(App):
         except Exception:
             pass
 
-        if self._awaiting_kind == "step":
+        if self._finishing_session:
+            body = ("Finishing current session · /new queued" if self._queued_new is not None
+                    else "Finishing current session · type /new to queue a fresh start")
+            self.query_one("#user-input", Input).placeholder = body
+        elif self._awaiting_kind == "step":
             body = (
                 "[bold red]WAITING (step):[/bold red] "
                 "press Enter to continue, or type feedback first"
@@ -2862,6 +2868,9 @@ class CodingBoxApp(App):
              stream may still be in-flight; Ctrl+Q (or this second tap)
              is the user's emergency exit.
         """
+        if self.agent is None or self._session_done:
+            self._log_info("No active session. Type /new to start fresh.")
+            return
         now = time.monotonic()
         last = getattr(self, "_last_ship_request_at", 0.0) or 0.0
         if last and (now - last) < 2.0:
@@ -2872,12 +2881,12 @@ class CodingBoxApp(App):
             self.exit()
             return
         self._last_ship_request_at = now
-        if self.agent is None:
-            return
         self.agent.request_done()
+        self._finishing_session = True
+        self._update_mode_bar()
         self._log_info(
-            "[yellow]Ship requested.[/yellow] Agent will break out at the next "
-            "iteration boundary (current stream finishes first). "
+            "[yellow]Stopping.[/yellow] Keeping saved files without a final browser check. "
+            "You can type /new now. "
             "[dim]Press Ctrl+D again within 2s to force-quit.[/dim]"
         )
 
@@ -3418,6 +3427,8 @@ class CodingBoxApp(App):
                     )
                     return
                 self.agent.request_done()
+                self._finishing_session = True
+                self._update_mode_bar()
                 self._log_info(
                     f"[yellow]'{_esc(text)}' interpreted as SHIP IT.[/yellow] "
                     "Agent will finish the current turn and stop. "
@@ -4809,6 +4820,11 @@ class CodingBoxApp(App):
 
     async def _cmd_new(self, arg: str) -> None:
         if self.agent is not None and not self._session_done:
+            if self._finishing_session:
+                self._queued_new = arg
+                self._update_mode_bar()
+                self._log_info("Queued /new. It will run as soon as the current session finishes.")
+                return
             self._log_error(
                 "a session is currently running — press Ctrl+D to ship it "
                 "first, then /new <goal>"
@@ -7551,6 +7567,9 @@ class CodingBoxApp(App):
             if terminal_error:
                 self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
                 self._activity_label = "failed · " + terminal_error.splitlines()[0]
+            queued_new, self._queued_new = self._queued_new, None
+            self._finishing_session = False
+            self._last_ship_request_at = 0.0
             self._session_done = True
             # Reset input mode in case the session ended mid-question; if we
             # left it on "answer", post-done text would be routed to a defunct
@@ -7569,6 +7588,11 @@ class CodingBoxApp(App):
                 "[b]extend this game[/b] (auto-continuation), [b]/new <goal>[/b] "
                 "for a fresh session, [b]/help[/b] for all commands."
             )
+
+        # Only after the old worker has finished its checks and UI updates.
+        # Cancellation (e.g. Ctrl+Q) skips this, so it cannot start a new game.
+        if queued_new is not None:
+            await self._cmd_new(queued_new)
 
     def _classify_test_blocker(self, report: dict) -> tuple[str, str]:
         """Return (category, short detail) for the top failing signal."""

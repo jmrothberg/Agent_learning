@@ -2246,7 +2246,16 @@ class StreamMaterializeMixin:
         return None, "no <patch> or <html_file> in reply"
 
     @staticmethod
-
+    def _complete_wrapped_body(body: str) -> bool:
+        """A closed response wrapper can delimit HTML with an optional root end tag."""
+        low = body.rstrip().lower()
+        return (
+            low.endswith("</body>")
+            and "</html>" not in low
+            and len(re.findall(r"<html\b", low)) == 1
+            and len(re.findall(r"<body\b", low)) == 1
+            and len(re.findall(r"<script\b", low)) == low.count("</script>")
+        )
 
     @staticmethod
     def _truncation_diagnosis(reply: str) -> str | None:
@@ -2263,6 +2272,9 @@ class StreamMaterializeMixin:
         — calling that a stall was wrong.
         """
         low = reply.lower()
+        wrapped = _HTML_RE.search(reply)
+        if wrapped and StreamMaterializeMixin._complete_wrapped_body(wrapped.group(1)):
+            return None
         has_doctype = "<!doctype" in low
         has_html_open = "<html" in low
         if not (has_doctype or has_html_open):
@@ -2332,6 +2344,10 @@ class StreamMaterializeMixin:
             body = body.strip()
             normalized = _normalize_extracted_html(body)
             if normalized:
+                # Canonicalize only a complete, explicitly delimited response.
+                # Keep all structural, browser and release checks unchanged.
+                if StreamMaterializeMixin._complete_wrapped_body(normalized):
+                    return normalized + "\n</html>"
                 return normalized
         # 2/3. <html_file> opener but no proper close — pull the embedded doc.
         m = _UNCLOSED_HTML_FILE_RE.search(reply)

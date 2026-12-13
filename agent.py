@@ -2200,6 +2200,21 @@ class GameAgent(
         self._step_continue = True
         self._trace({"kind": "step_continue_signal"})
 
+    async def _show_preflight_failure(self, iteration: int, errors: list[str]) -> None:
+        """Explain skipped navigation without presenting a rejected build as tested."""
+        show = getattr(self.browser, "show_status", None)
+        if not show:
+            return
+        reason = str(errors[0])[:400] if errors else "See the test report in chat."
+        if reason.startswith("LOCAL_BROWSER_RUNTIME_MISSING:"):
+            reason = "The build omitted a required browser library. " + reason.split(":", 1)[1].strip()
+        hint = ("Press Enter in Agent_learning to continue, or type feedback."
+                if self._step_mode and iteration < self.max_iters else "Check Agent_learning for the next step.")
+        try:
+            await show(f"Build {iteration} saved · Browser test skipped", reason + "\n\n" + hint)
+        except Exception as exc:
+            self._trace({"kind": "preflight_status_failed", "err": str(exc)})
+
     def _step_pause_should_wait(self) -> bool:
         """True while the between-iter step-mode pause should keep sleeping.
 
@@ -6264,6 +6279,27 @@ class GameAgent(
                 })
 
 
+    async def _finish_manual_stop(self) -> AgentEvent:
+        """End the session with the existing files and verification results."""
+        self._run_session_complete = True
+        if self._critic_task is not None and not self._critic_task.done():
+            self._critic_task.cancel()
+            try:
+                await self._critic_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._critic_task = None
+        await self._cancel_code_critic()
+        best_exists = self.best_path.exists()
+        untested = self._last_materialized_iter > self._last_tested_iter
+        self._record_session_outcome(ok=best_exists)
+        message = "Session stopped."
+        if untested:
+            message += " Latest draft kept without a browser check."
+        return self._record(AgentEvent(
+            "done", message, {"best_exists": best_exists, "untested_draft": untested},
+        ))
+
     async def _run_build_iterate_loop(
         self,
         *,
@@ -6289,6 +6325,9 @@ class GameAgent(
         hard_max = end_iter + revert_bonus_cap + syntax_retries
 
         for iteration in range(start_iter, hard_max + 1):
+            if self._user_force_done:
+                yield await self._finish_manual_stop()
+                return
             if iteration > end_iter + self._iter_budget_bonus:
                 break
             # Lean mode: after the first build, elide the verbose <plan>
@@ -6352,39 +6391,6 @@ class GameAgent(
                     "clean_iters": self._consecutive_clean_iters,
                 })
                 self._last_diagnose = None
-            # User hard-stop: Ctrl-D in the TUI sets _user_force_done. Honor
-            # it at the top of every iteration so the agent never starts a
-            # new stream after the user asked to stop, even when probes
-            # haven't passed. Whatever's in best.html (or out_path) ships.
-            if self._user_force_done:
-                # Phase 1A — cancel any in-flight background critic
-                # before exiting. The critic generates coaching for an
-                # iter that's not going to run; finishing it wastes
-                # 20-300 s of user wait time.
-                if self._critic_task is not None and not self._critic_task.done():
-                    self._critic_task.cancel()
-                    try:
-                        await self._critic_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
-                    self._critic_task = None
-                await self._cancel_code_critic()  # Sept 2026 sidecar
-                yield self._record(AgentEvent(
-                    "info", "user requested ship - exiting iteration loop",
-                ))
-                async for ev in self._final_iter_test_if_needed():
-                    yield ev
-                self._record_session_outcome(ok=self.best_path.exists())
-                # Mark session complete so run() does not fall through into
-                # _run_exit_and_finalize() and emit a duplicate "Iteration cap
-                # reached" event after a user-requested ship (DONKEYK2 20261128).
-                self._run_session_complete = True
-                yield self._record(AgentEvent(
-                    "done",
-                    "User-requested ship.",
-                    {"best_exists": self.best_path.exists()},
-                ))
-                return
             # Step-mode pause (Stop-Losing-To-OneShot todo #1): between
             # iterations, wait for explicit user go-ahead so the user can
             # verify the just-completed iter before the model runs again.
@@ -6407,7 +6413,9 @@ class GameAgent(
                 # Phase 0D-4: honest label — say "produced no code" when the
                 # prior iter materialized nothing, instead of always "complete".
                 _iter_status = (
-                    "complete" if self._last_iter_materialized
+                    "saved but blocked before browser testing"
+                    if self._last_iter_materialized and (self._previous_report or {}).get("title") == "(pre-flight)"
+                    else "complete" if self._last_iter_materialized
                     else "produced no code"
                 )
                 yield self._record(AgentEvent(
@@ -6421,10 +6429,9 @@ class GameAgent(
                 ))
                 while self._step_pause_should_wait():
                     await asyncio.sleep(0.1)
-                # Ship requested during the pause (Ctrl+D / 'done') — re-enter
-                # the iter loop so the top-of-loop force_done check exits.
                 if self._user_force_done:
-                    continue
+                    yield await self._finish_manual_stop()
+                    return
                 # LLM router (chess-trace fix): route the feedback the user
                 # typed during the pause BEFORE flushing it, so the deferral
                 # / asset decisions inside _flush_user_injections see it.
@@ -8181,6 +8188,9 @@ class GameAgent(
                 },
             ))
 
+            if self._user_force_done:
+                yield await self._finish_manual_stop()
+                return
             if syntax:
                 # A parser failure prevents all gameplay. Repair the saved
                 # candidate before spending a review turn or testing controls.
@@ -8277,6 +8287,7 @@ class GameAgent(
                 "stats": mp.get("stats") or {},
             })
             if not mp.get("ok", True):
+                await self._show_preflight_failure(iteration, mp.get("errors") or [])
                 mp_text = format_micro_probes_for_model(mp)
                 self._last_report_summary = mp_text
                 # Surface as a "test" event so the TUI prints it the
@@ -8396,6 +8407,9 @@ class GameAgent(
                 self._previous_report = fake_report
                 continue
 
+            if self._user_force_done:
+                yield await self._finish_manual_stop()
+                return
             # ---- run the test ------------------------------------------
             shot_before_path = (
                 snap_path.with_name(snap_path.stem + "_before.png")
@@ -8449,6 +8463,9 @@ class GameAgent(
                         self._pending_media_task = None
                         self._media_paths_pending = False
                 for _test_attempt in (1, 2):
+                    if self._user_force_done:
+                        yield await self._finish_manual_stop()
+                        return
                     try:
                         report = await self.browser.load_and_test(
                             self.out_path, screenshot_path=shot_path,
@@ -9598,6 +9615,7 @@ class GameAgent(
                         f"[dim]shipping per Ctrl+D — dropping {dropped} queued "
                         f"feedback item(s) (re-send after ship if still wanted)[/dim]",
                     ))
+                self._run_session_complete = True
                 yield self._record(AgentEvent("done", "User confirmed - shipping current build."))
                 self._record_session_outcome(ok=True)
                 return
@@ -9607,8 +9625,7 @@ class GameAgent(
                 # Don't loop another fix turn — exit with whatever we have.
                 # best.html is shipped if it exists (a prior iter passed);
                 # otherwise the current new_html is on disk at out_path.
-                async for ev in self._final_iter_test_if_needed():
-                    yield ev
+                self._run_session_complete = True
                 best_exists = self.best_path.exists()
                 yield self._record(AgentEvent(
                     "info",
@@ -9828,6 +9845,9 @@ class GameAgent(
             self._pending_scoped_check_keywords = []
 
         # ---- iteration cap reached ------------------------------------
+        if self._user_force_done:
+            yield await self._finish_manual_stop()
+            return
         if self.has_pending_user_input():
             yield self._record(AgentEvent(
                 "info", "Iteration cap reached but user feedback pending - one extra turn.",
@@ -10512,7 +10532,8 @@ class GameAgent(
         max_iters / format-stuck budget. The user reported "no game
         graphics" because what got tested was the broken first build,
         not the final code. Closing this gap is a one-time deterministic
-        check at every exit point; saves a session that would otherwise
+        check on automatic exit only. A manual stop keeps the existing files.
+        Automatic verification saves a session that would otherwise
         ship a stale best.html or an empty out_path.
 
         Side effects (on success only):
@@ -10522,6 +10543,8 @@ class GameAgent(
             reports ok=True.
         Yields AgentEvent('test', ...) so the UI shows the result.
         """
+        if getattr(self, "_user_force_done", False):
+            return
         if not self._last_materialized_iter:
             return
         if self._last_tested_iter >= self._last_materialized_iter:
@@ -10552,6 +10575,8 @@ class GameAgent(
         # (harness crashes are data-shape-dependent; see harness_crash trace).
         report = None
         for _test_attempt in (1, 2):
+            if getattr(self, "_user_force_done", False):
+                return
             try:
                 report = await self.browser.load_and_test(
                     self.out_path,

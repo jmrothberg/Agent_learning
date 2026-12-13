@@ -411,3 +411,15 @@ def test_explicit_local_three_requirement_distinguishes_canvas_and_local_bundle(
         '<script src="https://example.invalid/browser-libs/three-game-r160.min.js"></script>', expected,
     )
     assert not missing_browser_runtime(f'<script src="{expected}"></script>', expected)
+
+
+def test_blocked_build_explains_wait_in_browser(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+    agent = _make_agent(tmp_path, "Browser checks")
+    agent.browser.show_status = AsyncMock()
+    agent.set_step_mode(True)
+    asyncio.run(agent._show_preflight_failure(1, ["LOCAL_BROWSER_RUNTIME_MISSING: Load the library."]))
+    title, message = agent.browser.show_status.await_args.args
+    assert "Browser test skipped" in title
+    assert "required browser library" in message and "Enter" in message

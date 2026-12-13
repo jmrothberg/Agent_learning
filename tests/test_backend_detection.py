@@ -1088,6 +1088,17 @@ def test_detect_glm53_on_disk_uses_omlx_not_inprocess(monkeypatch):
     assert info.endpoint == "http://127.0.0.1:8000"
 
 
+def test_scan_skips_cached_classifier_but_keeps_chat_snapshot(tmp_path):
+    for name, arch in (("classifier", "DebertaV2ForSequenceClassification"),
+                       ("chat", "QwenForCausalLM")):
+        snapshot = tmp_path / name / "snapshots" / "fa280"
+        snapshot.mkdir(parents=True)
+        (snapshot / "config.json").write_text('{"architectures":["%s"]}' % arch)
+        (snapshot / "model.safetensors").touch()
+    chat_path = tmp_path / "chat" / "snapshots" / "fa280"
+    assert backend._scan_mlx_models_dir(str(tmp_path)) == [str(chat_path)]
+
+
 def test_scan_skips_broken_glm53_6bit_keeps_oq4(tmp_path):
     root = tmp_path / "MLX_Models"
     for name in ("GLM-5.3-Flash-MLX-6bit", "GLM-5.3-Flash-MLX-oQ4-MTP"):

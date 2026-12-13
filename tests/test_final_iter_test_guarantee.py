@@ -3,8 +3,8 @@
 DK trace 20260513_185815 rationale: the agent shipped a correct full
 <html_file> on Turn 14 that was never tested because the loop hit its
 max_iters budget while in the rejection branch. The final-iter test
-guarantee ensures `_last_materialized_iter > _last_tested_iter` at any
-exit point triggers one closing browser test, so the outcome reflects
+guarantee ensures `_last_materialized_iter > _last_tested_iter` at an
+automatic exit point triggers one closing browser test, so the outcome reflects
 the latest shipped code, not a stale snapshot.
 
 The verifier is async + Chromium, so this test uses a fake browser
@@ -196,3 +196,31 @@ def test_no_op_when_current_file_empty():
         events = asyncio.run(_drain(a._final_iter_test_if_needed()))
         assert events == []
         assert a.browser.calls == []
+
+
+def test_manual_stop_keeps_draft_without_launching_browser(tmp_path):
+    from unittest.mock import MagicMock
+    from agent import GameAgent
+
+    for has_best in (False, True):
+        browser = _FakeBrowser(ok=True)
+        agent = GameAgent(backend=MagicMock(), browser=browser,
+                          out_path=tmp_path / "draft.html", memory_root=str(tmp_path / "memory"))
+        agent._current_file = "untested draft"
+        agent.out_path.write_text(agent._current_file)
+        agent._last_materialized_iter = 2
+        agent._last_tested_iter = 1
+        if has_best:
+            agent.best_path.write_text("previous verified build")
+        agent.set_step_mode(True)
+        agent.request_done()
+        events = asyncio.run(_drain(agent._run_build_iterate_loop(continuation=False)))
+        assert agent._run_session_complete
+        assert [event.kind for event in events] == ["done"]
+        assert events[0].data["untested_draft"]
+        assert asyncio.run(_drain(agent._final_iter_test_if_needed())) == []
+        assert not browser.calls
+        assert agent.out_path.read_text() == "untested draft"
+        assert agent.best_path.exists() == has_best
+        if has_best:
+            assert agent.best_path.read_text() == "previous verified build"

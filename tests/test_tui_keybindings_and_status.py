@@ -81,3 +81,52 @@ def test_help_during_wait_preserves_enter_and_auto_wakes_the_agent(tmp_path):
         assert app._awaiting_kind == "feedback"
         assert not app.agent._step_pause_should_wait()
         assert app._effective_step_mode() == (resume == "")
+
+
+def test_ctrl_d_queues_new_until_session_finishes(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from agent import AgentEvent, GameAgent
+
+    async def exercise(goal):
+        app = CodingBoxApp()
+        ship_requested = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def delayed_run(*args, **kwargs):
+            await ship_requested.wait()
+            await finish.wait()
+            yield AgentEvent("done", "User-requested ship.")
+
+        with patch("chat.backend_mod.detect_backend", side_effect=RuntimeError("offline")):
+            async with app.run_test() as pilot:
+                agent = GameAgent(backend=MagicMock(), out_path=tmp_path / "check.html")
+                agent.run_with_restarts = delayed_run
+                agent.request_done = ship_requested.set
+                app.agent = agent
+                app._session_done = False
+                app._awaiting_kind = "step"
+                app._start_session = AsyncMock()
+                worker = app.run_worker(app._consume_events("first"), exclusive=True)
+                await app._cmd_new("too early")
+                assert app._queued_new is None
+                await pilot.press("ctrl+d")
+                assert ship_requested.is_set()
+                assert "Finishing" in app.query_one("#user-input").placeholder
+                await pilot.press("slash", "n", "e", "w", *(["space", *goal] if goal else []), "enter")
+                assert app._queued_new == goal
+                assert "/new queued" in app.query_one("#user-input").placeholder
+                assert app.agent is agent and not app._session_done
+                app._start_session.assert_not_awaited()
+                finish.set()
+                await worker.wait()
+                assert not app._finishing_session and app._queued_new is None
+                assert app.agent is None
+                if goal:
+                    app._start_session.assert_awaited_once_with(goal)
+                else:
+                    assert app._awaiting_kind == "goal"
+                    app._start_session.assert_not_awaited()
+
+    asyncio.run(exercise(""))
+    asyncio.run(exercise("next"))

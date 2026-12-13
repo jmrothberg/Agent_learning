@@ -3682,6 +3682,13 @@ def _check_sprite_draw_wiring(
         r"\.render\s*\(", code,
     ):
         return []
+    # Raw WebGL can upload and draw textured geometry without Canvas2D
+    # drawImage. Defer the actual rendering to browser verification.
+    if (re.search(r"\.texImage[23]D\s*\(", code)
+            and re.search(r"\.draw(?:Arrays|Elements)(?:Instanced)?\s*\(", code)
+            and re.search(r"\.getContext\s*\(", code)
+            and re.search(r"""\.getContext\s*\(\s*(['"])(?:experimental-)?webgl2?\1""", body, re.I)):
+        return []
     if fill_n >= 3 and sprite_calls <= 1 and draw_n <= max(1, fill_n // 4):
         return [
             f"SPRITE_DRAW_WIRING: {png_count} generated PNG(s) on disk but "
@@ -8146,10 +8153,10 @@ class LiveBrowser:
             f"<title>{escape(title)}</title>"
             "<style>html,body{margin:0;height:100%;background:#0b1020;"
             "color:#e7ecff;font:16px/1.4 system-ui,sans-serif;}"
-            "div{position:fixed;inset:0;display:grid;place-items:center;"
+            "body>div{position:fixed;inset:0;display:grid;place-items:center;"
             "text-align:center;padding:20px;}"
             "h1{font-size:22px;color:#79a;margin:0 0 12px;}"
-            "p{opacity:.75;max-width:600px;}</style></head>"
+            "p{opacity:.85;max-width:min(600px,90vw);overflow-wrap:anywhere;white-space:pre-line;}</style></head>"
             f"<body><div><div><h1>{escape(title)}</h1>"
             f"<p>{escape(message)}</p></div></div></body></html>"
         )
