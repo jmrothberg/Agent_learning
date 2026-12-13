@@ -135,6 +135,36 @@ NATIVE_IDS = {
     "stringFromBytes": 68,  # bounded pages of bytes, immutable canonical string
     "Array.isArray": 67,  # exact runtime array predicate
     "strByte": 66,  # byte access to interned strings; -1 for invalid operands
+    # Hardware IEEE-754 binary64 transcendental math engine (jmr_math64.sv)
+    "Math.sin": 71,
+    "Math.cos": 72,
+    "Math.tan": 73,
+    "Math.asin": 74,
+    "Math.acos": 75,
+    "Math.atan": 76,
+    "Math.atan2": 77,
+    "Math.pow": 78,
+    "Math.exp": 79,
+    "Math.log": 80,
+    "Math.hypot": 81,
+    # 1-cycle hardware Math & Number helpers
+    "Math.trunc": 82,
+    "Math.sign": 83,
+    "Math.imul": 84,
+    "Math.clz32": 85,
+    "Number.isInteger": 86,
+    "Number.isFinite": 87,
+    "Number.isNaN": 88,
+    "Number.isSafeInteger": 89,
+    # Hardware HyperRAM TypedArray constructors (jmr_hheap.sv)
+    "Uint8Array": 90,
+    "Int8Array": 91,
+    "Uint16Array": 92,
+    "Int16Array": 93,
+    "Uint32Array": 94,
+    "Int32Array": 95,
+    "Float32Array": 96,
+    "Float64Array": 97,
 }
 
 # Aliases share an id (decode prefers the canonical NATIVE_IDS key)
@@ -479,6 +509,7 @@ stroke moveTo quadraticCurveTo lineTo closePath strokeStyle #09f #F5F5DC
 #FFE600 #F00 #AAA now getTime __this keys pressed space black white red yellow
 cyan gold src onload width height style #ffffff #33ff66 #ff55aa #ffcc00 #2ecc40
 #000000 join indexOf replace undefined number string object function boolean
+byteLength BYTES_PER_ELEMENT byteOffset subarray set
 """.split() + [" "] + [f"jmr:spr:{i}" for i in range(16)]
 _LOADER_HASHES = {_name_hash(name): name for name in _LOADER_NAMES}
 
@@ -793,7 +824,7 @@ def _validate_program_image(data: bytes) -> _ImageMeta:
         elif op in (Op.LOAD_VAR, Op.STORE_VAR, Op.LET_VAR):
             if a0 >= n_vars:
                 raise ValueError(f"variable index {a0} at IP {ip} is out of bounds")
-        elif op in (Op.JUMP, Op.JUMP_IF_FALSE):
+        elif op in (Op.JUMP, Op.JUMP_IF_FALSE, Op.TRY_PUSH):
             if a0 > n_ops:
                 raise ValueError(f"jump target {a0} at IP {ip} is out of bounds")
         elif op == Op.CALL_NATIVE:
@@ -1074,7 +1105,7 @@ def _encode_v1(chunk: Chunk) -> bytes:
             if not 0 < int(args[0]) < len(chunk.code):
                 raise ValueError("mixed ADD helper entry outside code")
             a0 = int(args[0])
-        elif op in (Op.JUMP, Op.JUMP_IF_FALSE):
+        elif op in (Op.JUMP, Op.JUMP_IF_FALSE, Op.TRY_PUSH):
             a0 = int(args[0]) & 0xFFFF
         elif op == Op.CALL_NATIVE:
             name = chunk.names[args[0]]
@@ -1275,7 +1306,7 @@ def _encode_v2(
             if not 0 < int(args[0]) < len(chunk.code):
                 raise ValueError("mixed ADD helper entry outside code")
             a0 = int(args[0])
-        elif op in (Op.JUMP, Op.JUMP_IF_FALSE):
+        elif op in (Op.JUMP, Op.JUMP_IF_FALSE, Op.TRY_PUSH):
             a0 = int(args[0]) & 0xFFFF
         elif op == Op.CALL_NATIVE:
             name = chunk.names[args[0]]
@@ -1654,7 +1685,7 @@ def _decode_chunk_unchecked(data: bytes, meta: _ImageMeta) -> Chunk:
             code.append((Op.CALL_USER, a0, a1))
         elif op==Op.GET_PROP:
             code.append((op,a0,a1) if a1 else (op,a0))
-        elif op in (Op.JUMP, Op.JUMP_IF_FALSE, Op.MAKE_ARRAY, Op.SET_PROP, Op.CALL_VAL):
+        elif op in (Op.JUMP, Op.JUMP_IF_FALSE, Op.TRY_PUSH, Op.MAKE_ARRAY, Op.SET_PROP, Op.CALL_VAL):
             code.append((op, a0))
         elif op == Op.MAKE_FN:
             # Unpack a1 bit7 → is_arrow, bit6 → IIFE, low 6 → nparam

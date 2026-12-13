@@ -2,9 +2,13 @@
 
 The Mac and Linux versions of `/800png` use this folder for the KU5P compiler, hardware model, resident Toolbox, Finder and browser player. Keep it beside `p800.py` when copying Agent_learning. The FPGA project is only needed when you want to transfer a game to the board.
 
-Install the matching KU5P bitstream and disk for the 16 MiB art bank. The bundled compiler handles dense grids, fixed records and extra arguments on direct calls. The exporter wraps About text to five lines and reports overflow before launch.
+## What the current board supports
 
-The KU5P model and matching bitstream support 1,024 elements per ordinary array and 64 fields per ordinary object. The shared pool holds 960 live objects. [FPGA build instructions](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/P800_HEAP_BUILD.md)
+Target Rev C bitstream `0365efa5…` and Toolbox `8e0e8657`. Use one 800 × 600 canvas. The menu owns the first 22 rows. The exporter binds sprites, supplies missing session defaults and checks the five-line About box.
+
+- **Ordinary scripts** can call the native Math and Number functions, use hardware exceptions and allocate all eight typed array types. For large maps, allocate once and reuse buffers. The compiler can handle extra locals and extra arguments to direct named functions.
+- **Memory** supports wider records and more than 960 live objects. Use `new Array(n)` for large mixed collections up to 65,535 elements. The 1,024-element on-chip rows and 64-field object slots describe fast storage. HyperRAM has separate limits for data, descriptors and artwork.
+- **Versioned logic** adds destructuring, spread, collection callbacks and `Set`. Use the [script guide](P800.md#javascript-by-script-block) to choose a block and [the allocation guide](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/P800_HEAP_BUILD.md) to size buffers.
 
 ## Run a game
 
@@ -16,7 +20,7 @@ From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On
 
 Both repositories now include the shared compiler fixes. See the [FPGA compiler handoff](../docs/FPGA_COMPILER.md) for the matching board release and standalone compiler limits.
 
-Select `/media on`, `/640` or `/640png` before the next `/new` to leave P800 mode.
+Use `/800png` for FPGA games. Legacy browser sizes are outside the board format.
 
 ## Test the runtime
 

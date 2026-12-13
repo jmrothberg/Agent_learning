@@ -15,7 +15,7 @@ browser results, fix a concrete failure, and verify the fix on another example.
 
 Use `/mode wait` to play each available build and give feedback. Use `/mode auto` to replay controls and repair a failed check. `/wait on` and `/wait off` select the same two choices. The selected model handles the brief, the build, and any repair.
 
-The bundled KU5P software model targets fixed-size `Float32Array` buffers, card sprite size and readiness fields, ordinary lists up to 1,024 elements, 64 properties per object, and a 16 MiB art bank. The exporter binds supplied PNG filenames and fills in missing session defaults. Storage export requires the same revision to pass the KU5P and Chrome checks.
+Use the [Rev C P800 guide](../p800_runtime/P800.md#javascript-by-script-block) for acceptance. Ordinary scripts support native Math and Number calls, hardware exceptions and all eight typed arrays. Exercise larger records and preallocated arrays in the model. A field count above 64, an object count above 960 or a map above 1,024 cells alone is no reason to reject a game. Check the actual allocation, the 16 MiB art bank and the sprite dimensions and readiness fields. The exporter binds supplied PNG filenames and fills in missing session defaults. Storage export requires the same revision to pass the KU5P and Chrome checks.
 
 Replay unchanged saved builds first to see which problems persist. Record frames for visual issues and log the actual controls that ran. Update the game-class guidance when a repeatable failure points to a missing or unclear instruction.
 

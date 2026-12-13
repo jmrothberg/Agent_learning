@@ -225,9 +225,20 @@ SOP_METHODS = {
     "toLowerCase": 0, "split": 2, "localeCompare": 1,
 }
 SOP_CALLS = ("parseInt", "parseFloat", "Number")
-SOP_DOTTED = {"Math.trunc": "trunc", "Math.sign": "sign", "Number.isInteger": "isInteger",
-              "Number.isFinite": "isFinite", "Number.isNaN": "isNaN",
-              "Number.isSafeInteger": "isSafeInteger", "Math.imul": "imul", "Math.clz32": "clz32"}
+# Native hardware Math.* (71..85) and Number.* (86..89) — no JS polyfill needed!
+_NATIVE_MATH_OPS = frozenset((
+    "Math.sin", "Math.cos", "Math.tan", "Math.asin", "Math.acos",
+    "Math.atan", "Math.atan2", "Math.pow", "Math.exp", "Math.log", "Math.hypot",
+    "Math.trunc", "Math.sign", "Math.imul", "Math.clz32",
+))
+_NATIVE_NUMBER_OPS = frozenset((
+    "Number.isInteger", "Number.isFinite", "Number.isNaN", "Number.isSafeInteger",
+))
+_NATIVE_TYPED_ARRAYS = frozenset((
+    "Uint8Array", "Int8Array", "Uint16Array", "Int16Array",
+    "Uint32Array", "Int32Array", "Float32Array", "Float64Array",
+))
+SOP_DOTTED = {}
 _LIBRARY_PREFIXES = ("_jmr_json_", "_jmr_store_", "_jmr_sop_")
 
 
@@ -309,6 +320,9 @@ class Compiler:
         # >0 inside while/for body. `var row = []` in a loop must STORE;
         # LET_VAR skips if the name exists, so every row aliases one array.
         self._loop_depth = 0
+        # Active enclosing try blocks within the current function (for balanced TRY_POP on return)
+        self._try_depth = 0
+        self._try_exc_seq = 0
         # Uncapped shadow sets, one per enclosing function scope (the
         # 16-entry _local_stack maps drop overflow names, so they cannot
         # answer "does ANY enclosing scope declare X"). Env chains are
@@ -708,6 +722,8 @@ class Compiler:
                 self._emit(Op.LET_VAR, self._name(p), 1)
         self._expect("{")
         self._begin_body()
+        saved_try_depth = self._try_depth
+        self._try_depth = 0
         self._fn_depth += 1  # Function body locals use LET_VAR (env)
         # `if (ch === "1") return 1; ... return 0` is one obj[ch]|0
         # instead of N EQ/JUMP pairs (inner sprite loops were ~14 compares
@@ -719,6 +735,7 @@ class Compiler:
                 self._statement()
         self._expect("}")
         self._fn_depth -= 1
+        self._try_depth = saved_try_depth
         self._end_body()
         if self._local_stack:
             self._leave_local_frame()
@@ -1086,12 +1103,15 @@ class Compiler:
             ctor_body = len(self.code)
             self._expect("{")
             self._begin_body()
+            saved_try_depth = self._try_depth
+            self._try_depth = 0
             self._fn_depth += 1  # Class method/ctor locals use LET_VAR (env)
             self._hoist_local_declarations()
             while self._peek_text() not in ("", "}"):
                 self._statement()
             self._expect("}")
             self._fn_depth -= 1
+            self._try_depth = saved_try_depth
             self._end_body()
             if self._local_stack:
                 self._leave_local_frame()
@@ -1374,13 +1394,10 @@ class Compiler:
             self._skip_class_decl()
             return
         if text == "throw":
-            # Soft throw (mk.js invalid-state guards). No unwind
-            # machinery in the VM: evaluate the expression for its side
-            # effects and drop it. A thrown-in-practice path would differ from
-            # Chrome — acceptable for guards that never fire in play.
+            # Native hardware throw (OP_THROW unwinds the 32-entry RTL try stack)
             self._advance()
             self._expression()
-            self._emit(Op.POP)
+            self._emit(Op.THROW)
             self._match(";")
             return
         if text == "if":
@@ -1415,16 +1432,9 @@ class Compiler:
             self.continue_stack[-1].append(self._emit(Op.JUMP, 0))
             self._match(";")
             return
-        # Try { ... } catch (...) { ... } — run try body; skip catch tokens
+        # Native hardware try { ... } [catch [(e)] { ... }] [finally { ... }]
         if text == "try":
-            self._advance()
-            self._statement()  # try block
-            if self._match("catch"):
-                if self._match("("):
-                    while self._peek_text() not in ("", ")"):
-                        self._advance()
-                    self._expect(")")
-                self._skip_statement()
+            self._try_stmt()
             return
         # Return [expr];
         if text == "return":
@@ -1433,6 +1443,8 @@ class Compiler:
                 self._expression()
             else:
                 self._emit(Op.LOAD_CONST, self._const(None))
+            for _ in range(self._try_depth):
+                self._emit(Op.TRY_POP)
             self._emit(Op.RET_VAL)
             self._match(";")
             return
@@ -1657,6 +1669,96 @@ class Compiler:
     def _patch_false(self, sites: List[int], target: int) -> None:
         for site in sites:
             self._patch(site, self.code[site][0], target)
+
+    def _try_stmt(self) -> None:
+        """Compile try { ... } [catch [(e)] { ... }] [finally { ... }] using hardware TRY_PUSH/TRY_POP/THROW."""
+        self._advance()  # 'try'
+        try_start = self.i
+        self._skip_statement()
+        try_end = self.i
+
+        has_catch = False
+        catch_var = None
+        catch_start = catch_end = 0
+        if self._match("catch"):
+            has_catch = True
+            if self._match("("):
+                if self._peek()[0] == "ID":
+                    catch_var = self._advance()[1]
+                while self._peek_text() not in ("", ")"):
+                    self._advance()
+                self._expect(")")
+            catch_start = self.i
+            self._skip_statement()
+            catch_end = self.i
+
+        has_finally = False
+        fin_start = fin_end = 0
+        if self._match("finally"):
+            has_finally = True
+            fin_start = self.i
+            self._skip_statement()
+            fin_end = self.i
+
+        after_try = self.i
+
+        def _replay(s: int, e: int) -> None:
+            saved_i = self.i
+            saved_tokens = self.tokens
+            self.tokens = saved_tokens[:e]
+            self.i = s
+            self._statement()
+            self.tokens = saved_tokens
+            self.i = saved_i
+
+        def _emit_try_catch() -> None:
+            if has_catch:
+                j_catch = self._emit(Op.TRY_PUSH, 0)
+                self._try_depth += 1
+                _replay(try_start, try_end)
+                self._try_depth -= 1
+                self._emit(Op.TRY_POP)
+                j_end = self._emit(Op.JUMP, 0)
+                self._patch(j_catch, Op.TRY_PUSH, len(self.code))
+                if catch_var is not None:
+                    if self._fn_depth:
+                        self._note_local(catch_var)
+                        self._emit(Op.LET_VAR, self._name(catch_var), 1)
+                    else:
+                        self._emit(Op.STORE_VAR, self._name(catch_var))
+                else:
+                    self._emit(Op.POP)
+                _replay(catch_start, catch_end)
+                self._patch(j_end, Op.JUMP, len(self.code))
+            else:
+                _replay(try_start, try_end)
+
+        if has_finally:
+            j_fin_exc = self._emit(Op.TRY_PUSH, 0)
+            self._try_depth += 1
+            _emit_try_catch()
+            self._try_depth -= 1
+            self._emit(Op.TRY_POP)
+            # Normal path: run finally block
+            _replay(fin_start, fin_end)
+            j_done = self._emit(Op.JUMP, 0)
+            # Abnormal path: save thrown value, run finally, rethrow
+            self._patch(j_fin_exc, Op.TRY_PUSH, len(self.code))
+            self._try_exc_seq += 1
+            exc_name = f"__try_exc_{self._try_exc_seq}"
+            if self._fn_depth:
+                self._note_local(exc_name)
+                self._emit(Op.LET_VAR, self._name(exc_name), 1)
+            else:
+                self._emit(Op.STORE_VAR, self._name(exc_name))
+            _replay(fin_start, fin_end)
+            self._emit(Op.LOAD_VAR, self._name(exc_name))
+            self._emit(Op.THROW)
+            self._patch(j_done, Op.JUMP, len(self.code))
+        else:
+            _emit_try_catch()
+
+        self.i = after_try
 
     def _if_stmt(self) -> None:
         self._advance()  # if
@@ -2534,6 +2636,12 @@ class Compiler:
             if cname == "Image":
                 self._emit(Op.CALL_NATIVE, self._name("Image"), argc)
                 return
+            if ((cname == "Array" or cname in _NATIVE_TYPED_ARRAYS)
+                    and cname not in self.functions
+                    and cname not in self._hoisted_fn_names
+                    and not self._lexically_bound(cname)):
+                self._emit(Op.CALL_NATIVE, self._name(cname), argc)
+                return
             # Synthetic event ctors desugar to an object literal +
             # Object.assign — `new KeyboardEvent(T, O)` becomes
             # `Object.assign({type: T}, O)`. The tagged RTL had a native
@@ -2588,23 +2696,52 @@ class Compiler:
                 if kind2 != "ID":
                     raise CompileError("EXPECTED NAME", line2)
                 native = f"{text}.{meth}"
-                if text == "Math" and meth in GAME_MATH and self._peek_text() == "(":
-                    helper = GAME_MATH[meth]
-                    if helper not in self.functions and helper not in self._hoisted_fn_names:
-                        raise CompileError("Math runtime needs source preparation", line)
+                if (native in _NATIVE_MATH_OPS or native in _NATIVE_NUMBER_OPS) and self._peek_text() == "(" and not self._lexically_bound(text):
                     self._expect("(")
+                    if native == "Math.hypot":
+                        # Parse args individually so 0-arg -> 0, 1-arg -> Math.abs(a),
+                        # 2-arg -> hardware MATH_HYPOT (overflow-safe), 3+ arg -> Math.sqrt(sum(a_i*a_i)).
+                        hyp_tok_start = self.i
+                        hyp_code_start = len(self.code)
+                        argc = self._arg_list()
+                        self._expect(")")
+                        if argc == 0:
+                            self._emit(Op.LOAD_CONST, self._const(0.0))
+                        elif argc == 1:
+                            self._emit(Op.CALL_NATIVE, self._name("Math.abs"), 1)
+                        elif argc == 2:
+                            self._emit(Op.CALL_NATIVE, self._name("Math.hypot"), 2)
+                        else:
+                            del self.code[hyp_code_start:]
+                            del self.op_lines[hyp_code_start:]
+                            self.i = hyp_tok_start
+                            for ai in range(argc):
+                                if ai > 0:
+                                    self._expect(",")
+                                self._ternary()
+                                self._emit(Op.DUP)
+                                self._emit(Op.MUL)
+                                if ai > 0:
+                                    self._emit(Op.ADD)
+                            self._expect(")")
+                            self._emit(Op.CALL_NATIVE, self._name("Math.sqrt"), 1)
+                        return
+                    arg_start = len(self.code)
                     argc = self._arg_list()
                     self._expect(")")
-                    if meth == "hypot":
-                        self._emit(Op.MAKE_ARRAY, argc)
-                        argc = 1
-                    if helper in self.functions:
-                        self._emit(Op.CALL_USER, self.functions[helper][0], argc)
-                    else:
-                        # Versioned logic can supply a helper after the canvas
-                        # wrapper that calls it. Bind its entry once it is compiled.
-                        site = self._emit(Op.CALL_USER, 0, argc)
-                        self._deferred_math_calls.append((site, helper, argc))
+                    # Coerce a direct string literal argument on 1-arg Math.* (e.g. Math.clz32('4'))
+                    # so hardware Math natives receive exact ES2020 ToNumber values without touching
+                    # nested string literals inside call/member sub-expressions.
+                    if native in _NATIVE_MATH_OPS and argc == 1 and len(self.code) == arg_start + 1:
+                        ins = self.code[arg_start]
+                        if ins[0] == Op.LOAD_CONST and isinstance(self.consts[ins[1]], str):
+                            raw_s = self.consts[ins[1]].strip()
+                            try:
+                                num_v = 0.0 if raw_s == "" else float(int(raw_s, 0) if raw_s.startswith(("0x", "0X", "0b", "0B", "0o", "0O")) else float(raw_s))
+                            except ValueError:
+                                num_v = float("nan")
+                            self.code[arg_start] = (Op.LOAD_CONST, self._const(num_v))
+                    self._emit(Op.CALL_NATIVE, self._name(native), argc)
                     return
                 if native == "performance.now" and self._peek_text() == "(" and not any(text in scope for scope in self._scope_sets):
                     self._expect("(")
@@ -2644,16 +2781,24 @@ class Compiler:
                     self._storage_call_sites.append((load_ip, prepare_ips, call_ip, argc, meth, tuple(self._scope_sets)))
                     return
 
-                # Math.PI property (no call) — HTML titles use it
-                if native == "Math.PI" and self._peek_text() != "(":
+                # Math constants (no call) — compile straight to IEEE-754 binary64
+                if text == "Math" and self._peek_text() != "(" and not self._lexically_bound("Math"):
                     import math
-
-                    self._emit(Op.LOAD_CONST, self._const(math.pi))
-                    return
+                    _math_consts = {
+                        "PI": math.pi, "E": math.e, "SQRT2": math.sqrt(2.0),
+                        "SQRT1_2": math.sqrt(0.5), "LN2": math.log(2.0),
+                        "LN10": math.log(10.0), "LOG2E": math.log2(math.e),
+                        "LOG10E": math.log10(math.e),
+                    }
+                    if meth in _math_consts:
+                        self._emit(Op.LOAD_CONST, self._const(_math_consts[meth]))
+                        return
                 if self._peek_text() == "(":
                     self._expect("(")
-                    # Math.* / console.* / document.* stay natives
-                    if native in ("Object.keys", "Array.isArray") or text in ("Math", "console", "document", "window", "localStorage", "JSON"):
+                    # Math.* / console.* / document.* stay natives (unless lexically shadowed!)
+                    if (not self._lexically_bound(text) and
+                            (native in ("Object.keys", "Array.isArray") or
+                             text in ("Math", "console", "document", "window", "localStorage", "JSON"))):
                         argc = self._arg_list()
                         self._expect(")")
                         self._v1_wall(native.split(".", 1)[-1], line)
@@ -3007,18 +3152,8 @@ def prepare_software_source(src: str, *, proof_compiler=None) -> str:
         from pathlib import Path
         src = Path(__file__).with_name("clip_runtime.js").read_text() + "\n" + src
         tokens = _tokenize(src)
-    math_calls = {GAME_MATH[tokens[i+2][1]] for i in range(len(tokens)-3)
-                  if tokens[i][1] == "Math" and tokens[i+1][1] == "." and
-                  tokens[i+2][1] in GAME_MATH and tokens[i+3][1] == "("}
-    if math_calls:
-        from pathlib import Path
-        from .modern_source import helper_declarations, reachable_helpers
-        _, helpers = helper_declarations(Path(__file__).with_name("game_math.js").read_text())
-        reached = reachable_helpers(" ".join(name + "()" for name in math_calls), helpers)
-        # A lowered logic block may already supply the same helpers.
-        declared = {tokens[i+1][1] for i in range(len(tokens)-1) if tokens[i][1] == "function"}
-        src = "".join(body for name, body in helpers.items() if name in reached - declared) + "\n" + src
-        tokens = _tokenize(src)
+    # Hardware jmr_math64 executes Math.sin/cos/tan/asin/acos/atan/atan2/pow/exp/log/hypot
+    # directly in silicon — no need to inject game_math.js polyfills!
     needs_sop, needs_join = sop_needs(tokens)
     needs_json = any(tokens[i][1] == "JSON" and tokens[i+1][1] == "." and
                      tokens[i+2][1] in ("parse", "stringify")

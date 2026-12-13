@@ -77,6 +77,12 @@ Use `/games` to list the [catalog briefs](memory/prompt_library.jsonl). Load one
 
 Find builds under `games/`. Keep the media beside a browser game's `*.best.html`. Open `*.p800.html` in Chrome for a standalone P800 preview.
 
+### JavaScript on the KU5P
+
+For `/800png`, use one 800 × 600 canvas with play in rows 22–599. The matching Rev C bitstream `0365efa5…` runs ordinary game scripts with native trigonometry, `Math.hypot`, `Math.pow`, Number checks, exceptions and all eight typed arrays. Use a reusable `new Float32Array(800)` depth buffer or a `new Uint8Array(128 * 128)` map. Wider records and larger preallocated arrays use HyperRAM. Keep the requested map size and gameplay.
+
+The [P800 language guide](p800_runtime/P800.md#javascript-by-script-block) lists supported operations by script type. Use optional versioned logic for destructuring, spread, `Set` and collection methods. The [compiler guide](docs/FPGA_COMPILER.md) distinguishes source accepted by Agent_learning from source accepted by Finder on the board.
+
 A P800 release must run in the KU5P software model and start in the Chrome desktop emulator on the same revision. Control and artwork findings are separate. For the board, transfer the verified uppercase `.HTML`, matching `.ARTX` if present and referenced `.WAV` files together. See [P800 storage and transfer](p800_runtime/README.md) and [publishing](scripts/README.md#publish-games).
 
 ## Project map

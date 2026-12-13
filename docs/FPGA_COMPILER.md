@@ -1,10 +1,18 @@
-# Update the FPGA project's P800 compiler
+# P800 compiler and KU5P compatibility
 
-The current `main` branches of Agent_learning and [JMR-JS-CSS-FPGA-COMPUTER](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER) include the shared P800 compiler fixes. Update both with `git pull --ff-only origin main` in each clean checkout. **Do not apply the old patch on current main.** The browser preview and hardware installation tools are specific to each project.
+Use the [matching FPGA release](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/README.md) with bitstream `0365efa5…` and resident Toolbox `8e0e8657`. Keep an existing matching bitstream. A game-only update needs the program and its associated files.
 
-Use the FPGA project's [matched disk and bitstream](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/README.md) and [Finder feature chart](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/JAVASCRIPT_ADDITIONS.md). The standalone card compiler is separate from the compiler bundled with Agent_learning.
+| Build path | Source to author |
+|---|---|
+| Agent_learning `/800png` or FPGA host F8 **Host file** | Ordinary inline scripts with all eight native typed arrays, numeric helpers, exceptions and HyperRAM allocations. The [language guide](../p800_runtime/P800.md#javascript-by-script-block) lists exact names, budget limits and examples. |
+| Optional `data-ku5p-logic` block | Use `"use ku5p 1";` for spread, destructuring, methods, `Set` and collection callbacks. This frontend accepts six packed types. Use ordinary code for native views, `set`, `Int8Array` and `Float64Array`. |
+| Finder **Compile** on microSD | Supports ordinary native math and a narrower source subset. The staged Finder compiler can omit raw exception instructions. Compile games using `try` / `catch` on the host. See the [Finder feature chart](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/blob/main/JAVASCRIPT_ADDITIONS.md). |
 
-**No new bitstream is required for these fixes.** The compiler uses existing memory and drawing operations. Recompile games to use the fixes. An existing exported preview or board package keeps its original compiled behavior.
+The two host compilers are separate copies. Both accept direct calls such as `Math.sin(angle)`, `Math.atan2(y,x)` and `Math.hypot(dx,dy)`. The FPGA host compiler can combine multiple arguments using the hardware norm. The bundled Agent_learning compiler can emit helper code for multi-input norms and some versioned math. Recompile the verified uppercase HTML and assets with the FPGA release tools when installing on the board.
+
+Hardware allocation supports records wider than 64 fields, more than 960 live objects and `new Array(n)` for up to 65,535 elements within the shared heap. Use reusable typed buffers for dense grids. Preserve the requested gameplay and inspect actual compiler or model diagnostics before restructuring a game.
+
+Run `.venv/bin/python -m pytest tests/test_p800.py -q` in Agent_learning. In the FPGA project run `.venv/bin/python tests/check_native_js_cpu.py` and `.venv/bin/python tests/check_math_dispatch.py` with the simulator built. Verify the same revision in the model and Chrome before exporting. Record physical play separately.
 
 ## Historical patch for FPGA revision 66c0074 only
 
@@ -25,7 +33,7 @@ git diff --stat -- functional_model
 
 The patch was checked against [FPGA main at 66c0074](https://github.com/jmrothberg/JMR-JS-CSS-FPGA-COMPUTER/commit/66c00743df6af4a2b0fce7ebd90494fd0e17e9d0). If the forward check fails, run `git apply --reverse --check "$patch_file"`. A successful reverse check means the changes are already present. If both checks fail, merge the affected sections manually. Preserve newer FPGA changes and avoid replacing the whole directory.
 
-## Verify before committing
+### Verification for the historical patch
 
 With the FPGA project's Python environment active and Chrome installed, run `python3 tests/check_p800_native_media.py`. It compares the Chrome preview with the board software model and checks audio and timing. Then recompile affected games and check the same revision in both environments.
 

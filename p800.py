@@ -1606,9 +1606,11 @@ P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and 
 Use the resident KU5P Toolbox for input and timing. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Draw scenery, text, effects and packed art directly on the board’s single framebuffer with one named 2D context. Canvas-to-canvas copies are unavailable. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. Track key press and release. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
-Use the game clock and a reusable RGB or hex palette. Avoid number-to-base conversions. Records hold 64 fields. Use fixed-size typed arrays for large numeric buffers, including Float32Array for fractions.
-Build new games in ordinary script. Keep drawing, sprites, input and live window.state together. When repairing an existing versioned logic block, only numbers and booleans can cross its boundary.
-Use text keys for records and function expressions for nested functions. Use data-ku5p-canvas for transforms and clipping. Repaint moving scenes opaquely.
+Use the game clock and a reusable palette. Ordinary scripts support native Math.sin, cos, tan, asin, acos, atan, atan2, sqrt, hypot, pow, exp, log, abs, min, max, floor, ceil, round, trunc, sign, random, imul and clz32. Use Math.pow for powers. Number.isFinite, isInteger, isNaN, isSafeInteger and try/catch/finally/throw work across calls.
+Keep drawing, input, sprites and live window.state in ordinary script. All eight native buffers are available here (Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array). Use fill, set and subarray. Allocate maps, depth buffers and queues once and reuse them.
+Preserve the requested level size. HyperRAM supports more than 960 live objects and records wider than 64 fields. Preallocate new Array(n) for up to 65,535 mixed entries and avoid stretching a small list with .length. The compiler handles more than 16 locals. Ordinary games can use Object.keys, Object.entries, list.shift() and padStart.
+For destructuring, spread, Set or collection callbacks, optionally place <script data-ku5p-logic> before the drawing script and begin it with the directive "use ku5p 1". Exchange numbers and booleans between blocks. In versioned logic call Math functions directly. Use ordinary script for Int8Array, Float64Array, subarray and set.
+Use data-ku5p-canvas for nested transform saves, rotations or clipping. Repaint moving scenes opaquely.
 Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
 
 

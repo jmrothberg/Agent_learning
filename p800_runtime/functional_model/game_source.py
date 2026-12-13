@@ -92,7 +92,9 @@ def lower_game_source(source):
     from .game_layout import layout
     from .ordinary_calls import lower_record_calls
     source = layout(split_lookup_tables(lower_record_calls(source)))
-    packed = CONSTRUCTOR.search(source)
+    # Native hardware TypedArrays (jmr_hheap.sv) handle Uint8..Float64 directly in silicon —
+    # no need to rewrite every arr[i] into _ku_fetch/_ku_put or inject KUBUF.JS!
+    packed = None
     audio = re.search(r"\bnew\s+Audio\b", source)
     formatting = ".toFixed" in source or ".toLocaleString" in source
     queue = ".push" in source and re.search(r"\[\s*\w+\s*\+\+\s*\]", source)
@@ -260,7 +262,7 @@ def lower_game_source(source):
             return f"_ku_queueRead({render(node.object)},{render(node.property)})"
         if kind == "FunctionDeclaration" and node.id.name.startswith("_ku_"):
             return source[start:end]
-        if kind == "NewExpression" and node.callee.type == "Identifier" and node.callee.name in PACKED:
+        if packed and kind == "NewExpression" and node.callee.type == "Identifier" and node.callee.name in PACKED:
             if len(node.arguments) > 1:
                 raise CompileError("Use a typed array length or one source array.", node.loc.start.line)
             width, signed = PACKED[node.callee.name]

@@ -987,11 +987,13 @@ def test_original_native_array_location_excludes_versioned_storage():
 
 def test_linked_math_helper_can_be_declared_after_a_caller():
     import subprocess
+    # Math.sin now compiles directly to hardware jmr_math64 native ID 71
+    # without needing any injected _ku_mathSin JS shim.
     source = """
 from functional_model.compiler import compile_source
 from functional_model.bytecode import Op
-chunk = compile_source('function render(x){return Math.sin(x);} function _ku_mathSin(x){return x;} var y=render(3);')
-assert any(ins[0] == Op.CALL_USER and ins[1] == chunk.functions['_ku_mathSin'][0] for ins in chunk.code)
+chunk = compile_source('function render(x){return Math.sin(x);} var y=render(3);')
+assert any(ins[0] == Op.CALL_NATIVE and chunk.names[ins[1]] == 'Math.sin' for ins in chunk.code)
 """
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 
@@ -3414,8 +3416,14 @@ assert [read(model,key) for key in ('last','neighbor','boundary','fieldCount','h
     'label','mapped','first','remaining')] == [1023,0,17,64,63,'0063',13,4,9]
 assert read(model, 'mask') == 128
 assert read(model, 'bitResult') == 65
+# Objects >64 props now seamlessly spill into HyperRAM (up to 1,024 props).
+# new Array(N) >1024 allocates directly in HyperRAM (up to 65,535 elems).
 assert '1025' in execute('var a=[];a.length=1025;').error
-assert '65' in execute('var record={'+fields+',extra:64};var keys=Object.keys(record);').error
+big_arr = execute('var a=new Array(1025);a[1024]=77;var v=a[1024],n=a.length;')
+assert not big_arr.error and read(big_arr, 'v') == 77 and read(big_arr, 'n') == 1025
+big_obj = execute('var record={'+fields+',extra:64};var keys=Object.keys(record);var kn=keys.length,ev=record.extra;')
+assert not big_obj.error and read(big_obj, 'kn') == 65 and read(big_obj, 'ev') == 64
+assert execute('var a=new Array(70000);').error
 """
     subprocess.run([sys.executable, "-c", source], cwd=machine_root(), check=True)
 

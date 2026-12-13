@@ -75,6 +75,10 @@ class Op(IntEnum):
     USHR = 163
     TEXT_MARK = 164
     TEXT_RELEASE = 165
+    # Native hardware exception handling (jmr_js_vm_exec64.sv try stack)
+    TRY_PUSH = 166   # arg0 = catch_ip
+    TRY_POP = 167
+    THROW = 168
     # First-class function value (arrows / .sort callbacks)
     MAKE_FN = 33  # arg0=entry_ip, arg1=param_count
     # Call Fn value on stack (IIFE / expr()) — PACMAN polyfill
@@ -130,6 +134,8 @@ class VM:
         self.stack: List[Any] = []
         # (return_ip, saved__this, ctor_obj_or_None, saved_env)
         self.call_stack: List[Tuple[int, Any, Any, Any]] = []
+        # (catch_ip, call_depth, stack_depth, saved_env, saved__this)
+        self.try_stack: List[Tuple[int, int, int, Any, Any]] = []
         # Lexical environment — dict of locals with "__par" parent link.
         # None at top level (globals). PACMAN builds 12 game stages inside
         # _COIGIG.forEach(function(config){var stage,map,player;...}); a flat
@@ -157,6 +163,7 @@ class VM:
     def reset_run(self) -> None:
         self.stack.clear()
         self.call_stack.clear()
+        self.try_stack.clear()
         self.halted = False
         self.error = None
         self.env = None
@@ -1205,6 +1212,30 @@ class VM:
                 return
             elif op in (Op.TEXT_MARK, Op.TEXT_RELEASE):
                 pass  # Python owns the lifetime of these values.
+            elif op == Op.TRY_PUSH:
+                self.try_stack.append((
+                    int(args[0]),
+                    len(self.call_stack),
+                    len(self.stack),
+                    self.env,
+                    self.globals.get("__this"),
+                ))
+            elif op == Op.TRY_POP:
+                if self.try_stack:
+                    self.try_stack.pop()
+            elif op == Op.THROW:
+                thrown = self.stack.pop() if self.stack else None
+                if not self.try_stack:
+                    self.error = f"Uncaught throw: {thrown!r}"
+                    self.halted = True
+                    return
+                catch_ip, csp_t, vsp_t, env_t, this_t = self.try_stack.pop()
+                del self.call_stack[csp_t:]
+                del self.stack[vsp_t:]
+                self.env = env_t
+                self.globals["__this"] = this_t
+                self.stack.append(thrown)
+                ip = catch_ip
             elif op == Op.POP:
                 if self.stack:
                     self.stack.pop()

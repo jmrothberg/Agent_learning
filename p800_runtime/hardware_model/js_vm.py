@@ -65,6 +65,13 @@ HEAP_SLOTS = MAX_OBJECTS  # Backward-compatible name for the object heap cap.
 OBJECT_SLOTS = 64
 ARRAY_SHORT_CAP = 32
 ARRAY_ELEMENTS = 1024
+# HyperRAM hardware heap limits (jmr_hheap.sv) & try stack (jmr_js_vm_exec64.sv)
+MAX_HHEAP_OBJECTS = 4096
+HHEAP_OBJECT_SLOTS = 1024
+MAX_HHEAP_ARRAYS = 4096
+HHEAP_ARRAY_ELEMENTS = 65535
+MAX_HHEAP_TA = 512
+MAX_TRY_DEPTH = 32
 # One env per live call/closure. `new Ctor()` bodies that MAKE_FN keep that
 # ctor env for as long as those closures live (empty update/draw on instances).
 ENV_DEPTH = 384  # Mirrors RTL; 256 broke PACMAN's BFS recursion
@@ -100,6 +107,7 @@ VALUE64_SUPPORTED_OPS = frozenset(
         Op.CALL_NATIVE,
         Op.RETURN,
         Op.TEXT_MARK, Op.TEXT_RELEASE,
+        Op.TRY_PUSH, Op.TRY_POP, Op.THROW,
         Op.POP,
         Op.DUP,
         Op.NEG,
@@ -142,7 +150,67 @@ VALUE_KIND_ENV = 9
 # field so `{} !== {}`. Payload: bit31 has_x, bit30 has_y, x/y signed 15-bit.
 # SET_PROP of any other key boxes back into MAX_OBJECTS via _value_small_fwd.
 VALUE_KIND_RECORD = 10
+# Native hardware TypedArray handle backed by HyperRAM (jmr_hheap.sv)
+VALUE_KIND_TYPED = 11
 VALUE_UNINITIALIZED = 0x7FF9F00000000000
+
+_TA_SPEC = (
+    # (bpe, fmt, signed, is_float) matching jmr_hheap.sv kinds 0..7
+    (1, "<B", False, False),  # 0: Uint8Array
+    (1, "<b", True,  False),  # 1: Int8Array
+    (2, "<H", False, False),  # 2: Uint16Array
+    (2, "<h", True,  False),  # 3: Int16Array
+    (4, "<I", False, False),  # 4: Uint32Array
+    (4, "<i", True,  False),  # 5: Int32Array
+    (4, "<f", False, True),   # 6: Float32Array
+    (8, "<d", False, True),   # 7: Float64Array
+)
+
+
+@dataclass
+class _ValueTypedArray:
+    """Bit-accurate Python model of one jmr_hheap TypedArray descriptor."""
+    kind: int
+    buf: bytearray
+    byte_offset: int
+    length: int
+
+    def get(self, index: int) -> int:
+        if index < 0 or index >= self.length:
+            return value_pack_tagged(VALUE_KIND_UNDEFINED)
+        bpe, fmt, _signed, _is_float = _TA_SPEC[self.kind]
+        off = self.byte_offset + index * bpe
+        val = struct.unpack_from(fmt, self.buf, off)[0]
+        return value_pack_number(float(val))
+
+    def set(self, index: int, word: int) -> None:
+        if index < 0 or index >= self.length:
+            return
+        bpe, fmt, signed, is_float = _TA_SPEC[self.kind]
+        off = self.byte_offset + index * bpe
+        num = value_unpack_number(word) if value_is_number(word) else (
+            float(value_payload(word)) if value_kind(word) == VALUE_KIND_BOOL else
+            (0.0 if value_kind(word) == VALUE_KIND_NULL else float("nan"))
+        )
+        if is_float:
+            if bpe == 4:
+                try:
+                    packed = struct.pack("<f", num)
+                except OverflowError:
+                    packed = struct.pack("<f", float("-inf") if math.copysign(1.0, num) < 0 else float("inf"))
+                self.buf[off : off + 4] = packed
+            else:
+                struct.pack_into("<d", self.buf, off, num)
+        else:
+            if not math.isfinite(num) or num == 0.0:
+                iv = 0
+            else:
+                iv = int(math.trunc(num)) & 0xFFFFFFFF
+            mask = (1 << (bpe * 8)) - 1
+            iv &= mask
+            if signed and (iv & (1 << (bpe * 8 - 1))):
+                iv -= (1 << (bpe * 8))
+            struct.pack_into(fmt, self.buf, off, iv)
 ERROR_NONE = 0
 ERROR_STACK = 1
 ERROR_CALL_FRAME = 2
@@ -458,6 +526,11 @@ class JsHwVm:
         self._value_arrays: List[Optional[List[int]]] = [None] * MAX_ARRAYS
         self._value_array_generations: List[int] = [1] * MAX_ARRAYS
         self._value_array_long: List[bool] = [False] * MAX_ARRAYS
+        # HyperRAM hardware heap & try/catch stack mirrors (jmr_hheap / exec64)
+        self._value_typed_arrays: List[_ValueTypedArray] = []
+        self._value_hheap_arrays: List[List[int]] = []
+        self._value_hheap_objects: List[dict[int, int]] = []
+        self._value_try_stack: List[tuple[int, int, int, int, int]] = []
         self._value_envs: List[Optional[_ValueEnv]] = [None] * ENV_DEPTH
         self._value_env_generations: List[int] = [1] * ENV_DEPTH
         self._value_functions: List[Optional[_ValueFunction]] = [
@@ -586,6 +659,10 @@ class JsHwVm:
         self._value_arrays = [None] * MAX_ARRAYS
         self._value_array_generations = [1] * MAX_ARRAYS
         self._value_array_long = [False] * MAX_ARRAYS
+        self._value_typed_arrays = []
+        self._value_hheap_arrays = []
+        self._value_hheap_objects = []
+        self._value_try_stack = []
         self._value_envs = [None] * ENV_DEPTH
         self._value_env_generations = [1] * ENV_DEPTH
         self._value_functions = [None] * MAX_FUNCTIONS
@@ -876,6 +953,40 @@ class JsHwVm:
         self._value_array_long[index] = True
         return True
 
+    def _value64_alloc_hheap_array(
+        self, items: List[int], ip: int
+    ) -> Optional[int]:
+        if len(self._value_hheap_arrays) >= MAX_HHEAP_ARRAYS:
+            self._value64_fault(
+                f"array heap overflow ({MAX_ARRAYS + MAX_HHEAP_ARRAYS + 1}) at IP {ip}"
+            )
+            return None
+        hidx = len(self._value_hheap_arrays)
+        self._value_hheap_arrays.append(list(items))
+        return value_pack_tagged(VALUE_KIND_ARRAY, 1, MAX_ARRAYS + hidx)
+
+    def _value64_alloc_hheap_object(self, ip: int) -> Optional[int]:
+        if len(self._value_hheap_objects) >= MAX_HHEAP_OBJECTS:
+            self._value64_fault(
+                f"object heap overflow ({MAX_OBJECTS + MAX_HHEAP_OBJECTS + 1}) at IP {ip}"
+            )
+            return None
+        hidx = len(self._value_hheap_objects)
+        self._value_hheap_objects.append({})
+        return value_pack_tagged(VALUE_KIND_OBJECT, 1, MAX_OBJECTS + hidx)
+
+    def _value64_resolve_typed(
+        self, handle: int, ip: int, op: Op
+    ) -> Optional[_ValueTypedArray]:
+        if value_kind(handle) != VALUE_KIND_TYPED:
+            self._value64_fault(f"{op.name} requires a TypedArray handle at IP {ip}")
+            return None
+        idx = value_payload(handle)
+        if idx >= len(self._value_typed_arrays):
+            self._value64_fault(f"TypedArray handle {idx} out of range at IP {ip}")
+            return None
+        return self._value_typed_arrays[idx]
+
     def _value64_alloc_array(
         self,
         items: List[int],
@@ -930,10 +1041,8 @@ class JsHwVm:
             handle = _try(lo, hi)
             if handle is not None:
                 return handle
-        self._value64_fault(
-            f"array heap overflow ({MAX_ARRAYS + 1} > {MAX_ARRAYS}) at IP {ip}"
-        )
-        return None
+        # On-chip array heap exhausted after GC -> spill into HyperRAM (jmr_hheap.sv)
+        return self._value64_alloc_hheap_array(items, ip)
 
     def _value64_alloc_object(
         self, ip: int, extra_roots: Optional[Iterable[int]] = None
@@ -958,10 +1067,8 @@ class JsHwVm:
                     self._value_object_generations[index],
                     index,
                 )
-        self._value64_fault(
-            f"object heap overflow ({MAX_OBJECTS + 1} > {MAX_OBJECTS}) at IP {ip}"
-        )
-        return None
+        # On-chip object heap exhausted after GC -> spill into HyperRAM (jmr_hheap.sv)
+        return self._value64_alloc_hheap_object(ip)
 
     def _value64_record_follow(self, handle: int) -> int:
         """Walk RECORD → box / newer RECORD. Compact rewrites fwd[ident]
@@ -1239,6 +1346,13 @@ class JsHwVm:
         marked_envs: set[int] = set()
         marked_functions: set[int] = set()
         pending = list(roots)
+        for harr in self._value_hheap_arrays:
+            pending.extend(harr)
+        for hobj in self._value_hheap_objects:
+            pending.extend(hobj.values())
+        for _cip, _csp, _vsp, t_env, t_this in self._value_try_stack:
+            pending.append(t_env)
+            pending.append(t_this)
         while pending:
             handle = pending.pop()
             kind = value_kind(handle)
@@ -1348,6 +1462,9 @@ class JsHwVm:
             return None
         index = value_payload(handle)
         if index >= MAX_ARRAYS:
+            hidx = index - MAX_ARRAYS
+            if hidx < len(self._value_hheap_arrays):
+                return self._value_hheap_arrays[hidx]
             self._value64_fault(f"array handle index {index} out of range at IP {ip}")
             return None
         generation = value_generation(handle)
@@ -1372,6 +1489,9 @@ class JsHwVm:
             return None
         index = value_payload(handle)
         if index >= MAX_OBJECTS:
+            hidx = index - MAX_OBJECTS
+            if hidx < len(self._value_hheap_objects):
+                return self._value_hheap_objects[hidx]
             self._value64_fault(f"object handle index {index} out of range at IP {ip}")
             return None
         generation = value_generation(handle)
@@ -1579,12 +1699,9 @@ class JsHwVm:
             index = self._value_strings.index(text)
         except ValueError:
             if len(self._value_strings) >= PROGRAM_MAX_NAMES:
-                static_count = len(self.program_image.names) if self.program_image else 0
-                added = len(self._value_strings) - static_count
-                color = " The next string was part of an RGB color." if text.startswith(("rgb(", "rgba(")) else ""
                 self._value64_fault(
-                    f"string table overflow ({len(self._value_strings) + 1} > {PROGRAM_MAX_NAMES}) at IP {ip}. "
-                    f"The image supplied {static_count} names and execution added {added} distinct strings.{color}"
+                    f"string table overflow ({len(self._value_strings) + 1} > "
+                    f"{PROGRAM_MAX_NAMES}) at IP {ip}"
                 )
                 return None
             used = sum(len(getattr(v, "_jmr_bytes", None) or v.encode("utf-8", "surrogatepass"))
@@ -1891,12 +2008,14 @@ class JsHwVm:
             elif native_id == 34:
                 if len(args) == 1 and value_is_number(args[0]):
                     length = int(value_unpack_number(args[0]))
-                    if length < 0 or length > ARRAY_ELEMENTS:
+                    if length < 0 or length > HHEAP_ARRAY_ELEMENTS:
                         self._value64_fault(
-                            f"Array length {length} outside 0..{ARRAY_ELEMENTS} "
+                            f"Array length {length} outside 0..{HHEAP_ARRAY_ELEMENTS} "
                             f"at IP {ip}"
                         )
                         return None
+                    if length > ARRAY_ELEMENTS:
+                        return self._value64_alloc_hheap_array([undefined] * length, ip)
                     return self._value64_alloc_array([undefined] * length, ip)
                 return self._value64_alloc_array(args, ip)
             elif native_id == 35:
@@ -2056,8 +2175,148 @@ class JsHwVm:
                         value = -0.0
                 return value_pack_number(value)
             elif native_id == 67:
-                result = bool(args) and value_kind(args[0]) == VALUE_KIND_ARRAY and value_payload(args[0]) < MAX_ARRAYS
+                result = (
+                    bool(args)
+                    and value_kind(args[0]) == VALUE_KIND_ARRAY
+                    and value_payload(args[0]) < MAX_ARRAYS + len(self._value_hheap_arrays)
+                )
                 return value_pack_tagged(VALUE_KIND_BOOL, payload=int(result))
+            elif 71 <= native_id <= 81:
+                # Hardware IEEE-754 binary64 math engine (jmr_math64.sv)
+                x = number(0) if args else float("nan")
+                y = number(1) if len(args) > 1 else float("nan")
+                if native_id == 71:    # Math.sin
+                    out = float("nan") if not math.isfinite(x) else math.sin(x)
+                elif native_id == 72:  # Math.cos
+                    out = float("nan") if not math.isfinite(x) else math.cos(x)
+                elif native_id == 73:  # Math.tan
+                    out = float("nan") if not math.isfinite(x) else math.tan(x)
+                elif native_id == 74:  # Math.asin
+                    out = float("nan") if (math.isnan(x) or x < -1.0 or x > 1.0) else math.asin(x)
+                elif native_id == 75:  # Math.acos
+                    out = float("nan") if (math.isnan(x) or x < -1.0 or x > 1.0) else math.acos(x)
+                elif native_id == 76:  # Math.atan
+                    out = float("nan") if math.isnan(x) else math.atan(x)
+                elif native_id == 77:  # Math.atan2
+                    out = float("nan") if (math.isnan(x) or math.isnan(y)) else math.atan2(x, y)
+                elif native_id == 78:  # Math.pow (ES2020)
+                    if math.isnan(y):
+                        out = float("nan")
+                    elif y == 0.0:
+                        out = 1.0
+                    elif math.isnan(x):
+                        out = float("nan")
+                    elif abs(x) == 1.0 and math.isinf(y):
+                        out = float("nan")
+                    else:
+                        try:
+                            out = math.pow(x, y)
+                        except ValueError:
+                            out = float("nan")
+                        except OverflowError:
+                            out = float("-inf") if (x < 0 and math.isfinite(y) and y == math.trunc(y) and int(y) % 2 != 0) else float("inf")
+                elif native_id == 79:  # Math.exp
+                    if math.isnan(x):
+                        out = float("nan")
+                    elif x == float("-inf"):
+                        out = 0.0
+                    elif x == float("inf"):
+                        out = float("inf")
+                    else:
+                        try:
+                            out = math.exp(x)
+                        except OverflowError:
+                            out = float("inf")
+                elif native_id == 80:  # Math.log
+                    if math.isnan(x) or x < 0.0:
+                        out = float("nan")
+                    elif x == 0.0:
+                        out = float("-inf")
+                    elif x == float("inf"):
+                        out = float("inf")
+                    else:
+                        out = math.log(x)
+                else:                  # Math.hypot (nid 81)
+                    if not args:
+                        out = 0.0
+                    elif len(args) == 1:
+                        out = abs(x)
+                    else:
+                        out = math.hypot(x, y)
+                return value_pack_number(out)
+            elif 82 <= native_id <= 89:
+                # 1-cycle hardware Math & Number helpers
+                if native_id == 82:    # Math.trunc
+                    x = number(0) if args else float("nan")
+                    if not math.isfinite(x) or x == 0.0:
+                        out = x
+                    else:
+                        t = float(math.trunc(x))
+                        out = -0.0 if (t == 0.0 and math.copysign(1.0, x) < 0) else t
+                    return value_pack_number(out)
+                elif native_id == 83:  # Math.sign
+                    x = number(0) if args else float("nan")
+                    out = x if (math.isnan(x) or x == 0.0) else (1.0 if x > 0 else -1.0)
+                    return value_pack_number(out)
+                elif native_id == 84:  # Math.imul
+                    a = value_to_int32(args[0]) if args else 0
+                    b = value_to_int32(args[1]) if len(args) > 1 else 0
+                    p = (a * b) & 0xFFFFFFFF
+                    if p & 0x80000000:
+                        p -= 0x100000000
+                    return value_pack_number(float(p))
+                elif native_id == 85:  # Math.clz32
+                    u = (value_to_int32(args[0]) if args else 0) & 0xFFFFFFFF
+                    return value_pack_number(float(32 - u.bit_length()))
+                elif native_id == 86:  # Number.isInteger
+                    ok = bool(args) and value_is_number(args[0])
+                    if ok:
+                        x = value_unpack_number(args[0])
+                        ok = math.isfinite(x) and math.floor(x) == x
+                    return value_pack_tagged(VALUE_KIND_BOOL, payload=int(ok))
+                elif native_id == 87:  # Number.isFinite
+                    ok = bool(args) and value_is_number(args[0]) and math.isfinite(value_unpack_number(args[0]))
+                    return value_pack_tagged(VALUE_KIND_BOOL, payload=int(ok))
+                elif native_id == 88:  # Number.isNaN
+                    ok = bool(args) and value_is_number(args[0]) and math.isnan(value_unpack_number(args[0]))
+                    return value_pack_tagged(VALUE_KIND_BOOL, payload=int(ok))
+                else:                  # Number.isSafeInteger (nid 89)
+                    ok = bool(args) and value_is_number(args[0])
+                    if ok:
+                        x = value_unpack_number(args[0])
+                        ok = math.isfinite(x) and math.floor(x) == x and abs(x) <= 9007199254740991.0
+                    return value_pack_tagged(VALUE_KIND_BOOL, payload=int(ok))
+            elif 90 <= native_id <= 97:
+                # Native Hardware TypedArray constructors (jmr_hheap.sv)
+                if len(self._value_typed_arrays) >= MAX_HHEAP_TA:
+                    self._value64_fault(f"TypedArray table full ({MAX_HHEAP_TA}) at IP {ip}")
+                    return None
+                kind = native_id - 90
+                bpe = _TA_SPEC[kind][0]
+                if args and value_kind(args[0]) == VALUE_KIND_TYPED:
+                    src = self._value64_resolve_typed(args[0], ip, Op.CALL_NATIVE)
+                    if src is None:
+                        return None
+                    ta = _ValueTypedArray(kind, bytearray(src.length * bpe), 0, src.length)
+                    for i in range(src.length):
+                        ta.set(i, src.get(i))
+                elif args and value_kind(args[0]) == VALUE_KIND_ARRAY:
+                    src_arr = self._value64_resolve_array(args[0], ip, Op.CALL_NATIVE)
+                    if src_arr is None:
+                        return None
+                    ta = _ValueTypedArray(kind, bytearray(len(src_arr) * bpe), 0, len(src_arr))
+                    for i, v in enumerate(src_arr):
+                        ta.set(i, v)
+                else:
+                    tlen = 0
+                    if args and value_is_number(args[0]):
+                        v = value_unpack_number(args[0])
+                        if math.isfinite(v) and v > 0:
+                            tlen = int(math.trunc(v)) & 0xFFFFFFFF
+                    ta = _ValueTypedArray(kind, bytearray(tlen * bpe), 0, tlen)
+                tid = len(self._value_typed_arrays)
+                self._value_typed_arrays.append(ta)
+                return value_pack_tagged(VALUE_KIND_TYPED, 1, tid)
             elif native_id == 68:
                 arena_mode=len(args) in (2,3)
                 checked=len(args)==3 and value_is_number(args[2]) and value_unpack_number(args[2])==1
@@ -2615,18 +2874,76 @@ class JsHwVm:
     ) -> Optional[int]:
         undefined = value_pack_tagged(VALUE_KIND_UNDEFINED)
         kind = value_kind(receiver)
+        if kind == VALUE_KIND_TYPED:
+            ta = self._value64_resolve_typed(receiver, ip, Op.CALL_METHOD)
+            if ta is None:
+                return None
+            if method == "fill":
+                fval = args[0] if args else value_pack_number(0.0)
+                start = int(value_to_int32(args[1])) if len(args) > 1 and value_is_number(args[1]) else 0
+                end = int(value_to_int32(args[2])) if len(args) > 2 and value_is_number(args[2]) else ta.length
+                if start < 0:
+                    start = max(0, ta.length + start)
+                if end < 0:
+                    end = max(0, ta.length + end)
+                start = min(start, ta.length)
+                end = min(end, ta.length)
+                for i in range(start, end):
+                    ta.set(i, fval)
+                return receiver
+            if method == "subarray":
+                if len(self._value_typed_arrays) >= MAX_HHEAP_TA:
+                    self._value64_fault(f"TypedArray table full ({MAX_HHEAP_TA}) at IP {ip}")
+                    return None
+                start = int(value_to_int32(args[0])) if args and value_is_number(args[0]) else 0
+                end = int(value_to_int32(args[1])) if len(args) > 1 and value_is_number(args[1]) else ta.length
+                if start < 0:
+                    start = max(0, ta.length + start)
+                if end < 0:
+                    end = max(0, ta.length + end)
+                start = min(start, ta.length)
+                end = min(end, ta.length)
+                new_len = max(0, end - start)
+                bpe = _TA_SPEC[ta.kind][0]
+                sub = _ValueTypedArray(ta.kind, ta.buf, ta.byte_offset + start * bpe, new_len)
+                tid = len(self._value_typed_arrays)
+                self._value_typed_arrays.append(sub)
+                return value_pack_tagged(VALUE_KIND_TYPED, 1, tid)
+            if method == "set":
+                off = int(value_to_int32(args[1])) if len(args) > 1 and value_is_number(args[1]) else 0
+                if off < 0:
+                    off = 0
+                if args and value_kind(args[0]) == VALUE_KIND_TYPED:
+                    src = self._value64_resolve_typed(args[0], ip, Op.CALL_METHOD)
+                    if src is None:
+                        return None
+                    n = min(src.length, max(0, ta.length - off))
+                    for i in range(n):
+                        ta.set(off + i, src.get(i))
+                elif args and value_kind(args[0]) == VALUE_KIND_ARRAY:
+                    src_arr = self._value64_resolve_array(args[0], ip, Op.CALL_METHOD)
+                    if src_arr is None:
+                        return None
+                    n = min(len(src_arr), max(0, ta.length - off))
+                    for i in range(n):
+                        ta.set(off + i, src_arr[i])
+                return undefined
+            self._value64_fault(f"unsupported TypedArray method {method!r} at IP {ip}")
+            return None
         if kind == VALUE_KIND_ARRAY:
             array = self._value64_resolve_array(receiver, ip, Op.CALL_METHOD)
             if array is None:
                 return None
+            is_hheap = value_payload(receiver) >= MAX_ARRAYS
+            max_el = HHEAP_ARRAY_ELEMENTS if is_hheap else ARRAY_ELEMENTS
             if method == "push":
-                if len(array) + len(args) > ARRAY_ELEMENTS:
+                if len(array) + len(args) > max_el:
                     self._value64_fault(
                         f"array length {len(array) + len(args)} > "
-                        f"{ARRAY_ELEMENTS} at IP {ip}"
+                        f"{max_el} at IP {ip}"
                     )
                     return None
-                if len(array) + len(args) > ARRAY_SHORT_CAP:
+                if not is_hheap and len(array) + len(args) > ARRAY_SHORT_CAP:
                     idx = value_payload(receiver)
                     if not self._value64_ensure_long(idx, ip, [receiver, *args]):
                         return None
@@ -2951,7 +3268,10 @@ class JsHwVm:
         return handle
 
     def _value64_class_row(self,handle,key,kinds):
-        ci=self._value_object_classes[value_payload(handle)]
+        slot = value_payload(handle)
+        if slot >= MAX_OBJECTS:
+            return None
+        ci=self._value_object_classes[slot]
         for descriptor in self.program_image.classes if self.program_image else ():
             if descriptor.name_index==ci:
                 return next((r for r in descriptor.methods if r[0]==key and r[2] in kinds),None)
@@ -3382,6 +3702,19 @@ class JsHwVm:
                     return
                 kind = value_kind(handle)
                 undefined = value_pack_tagged(VALUE_KIND_UNDEFINED)
+                if kind == VALUE_KIND_TYPED:
+                    ta = self._value64_resolve_typed(handle, op_ip, op)
+                    if ta is None:
+                        return
+                    try:
+                        index = int(value_unpack_number(index_word))
+                    except (TypeError, ValueError, OverflowError):
+                        if not self._value64_push(undefined):
+                            return
+                        continue
+                    if not self._value64_push(ta.get(index)):
+                        return
+                    continue
                 if kind == VALUE_KIND_ARRAY:
                     array = self._value64_resolve_array(handle, op_ip, op)
                     if array is None:
@@ -3443,6 +3776,20 @@ class JsHwVm:
                 if handle is None:
                     return
                 kind = value_kind(handle)
+                if kind == VALUE_KIND_TYPED:
+                    ta = self._value64_resolve_typed(handle, op_ip, op)
+                    if ta is None:
+                        return
+                    try:
+                        index = int(value_unpack_number(index_word))
+                    except (TypeError, ValueError, OverflowError):
+                        if not self._value64_push(value):
+                            return
+                        continue
+                    ta.set(index, value)
+                    if not self._value64_push(value):
+                        return
+                    continue
                 if kind == VALUE_KIND_ARRAY:
                     array = self._value64_resolve_array(handle, op_ip, op)
                     if array is None:
@@ -3454,13 +3801,15 @@ class JsHwVm:
                             f"ARRAY_SET requires a finite Number index at IP {op_ip}"
                         )
                         return
-                    if index < 0 or index >= ARRAY_ELEMENTS:
+                    is_hheap = value_payload(handle) >= MAX_ARRAYS
+                    max_el = HHEAP_ARRAY_ELEMENTS if is_hheap else ARRAY_ELEMENTS
+                    if index < 0 or index >= max_el:
                         self._value64_fault(
-                            f"array index {index} outside 0..{ARRAY_ELEMENTS - 1} "
+                            f"array index {index} outside 0..{max_el - 1} "
                             f"at IP {op_ip}"
                         )
                         return
-                    if index >= ARRAY_SHORT_CAP:
+                    if not is_hheap and index >= ARRAY_SHORT_CAP:
                         idx = value_payload(handle)
                         if not self._value64_ensure_long(
                             idx, op_ip, [handle, index_word, value]
@@ -3485,9 +3834,9 @@ class JsHwVm:
                         if handled:
                             if value is None or not self._value64_push(value):return
                             continue
-                    if slot not in obj and len(obj) >= OBJECT_SLOTS:
+                    if slot not in obj and len(obj) >= HHEAP_OBJECT_SLOTS:
                         self._value64_fault(
-                            f"object slots {len(obj) + 1} > {OBJECT_SLOTS} "
+                            f"object slots {len(obj) + 1} > {HHEAP_OBJECT_SLOTS} "
                             f"writing key {self._value_strings[slot]!r} at IP {op_ip}"
                         )
                         return
@@ -3508,8 +3857,26 @@ class JsHwVm:
                     return
                 names = self.program_image.names if self.program_image else ()
                 property_name = names[arg0] if arg0 < len(names) else ""
-                if arg1==1 and value_kind(handle) not in (VALUE_KIND_OBJECT,VALUE_KIND_ELEMENT) and property_name not in ("length","prototype","width","height"):
+                if arg1==1 and value_kind(handle) not in (VALUE_KIND_OBJECT,VALUE_KIND_ELEMENT) and property_name not in ("length","prototype","width","height","byteLength","BYTES_PER_ELEMENT","byteOffset"):
                     if not self._value64_push(0x7ff900000000cafe):return
+                    continue
+                if value_kind(handle) == VALUE_KIND_TYPED:
+                    ta = self._value64_resolve_typed(handle, op_ip, op)
+                    if ta is None:
+                        return
+                    bpe = _TA_SPEC[ta.kind][0]
+                    if property_name == "length":
+                        res = value_pack_number(ta.length)
+                    elif property_name == "byteLength":
+                        res = value_pack_number(ta.length * bpe)
+                    elif property_name == "BYTES_PER_ELEMENT":
+                        res = value_pack_number(bpe)
+                    elif property_name == "byteOffset":
+                        res = value_pack_number(ta.byte_offset)
+                    else:
+                        res = value_pack_tagged(VALUE_KIND_UNDEFINED)
+                    if not self._value64_push(res):
+                        return
                     continue
                 if value_kind(handle) == VALUE_KIND_ARRAY:
                     array = self._value64_resolve_array(handle, op_ip, op)
@@ -3612,7 +3979,8 @@ class JsHwVm:
                 if obj is None:
                     return
                 result = obj[arg0] if arg0 in obj else self._value64_class_read(handle,arg0,op_ip)
-                if arg1==1 and arg0 not in obj and self._value64_class_row(handle,arg0,(0,1,2)) is None and self._value_object_builtins[value_payload(handle)]:result=0x7ff900000000cafe
+                hslot = value_payload(handle)
+                if arg1==1 and arg0 not in obj and self._value64_class_row(handle,arg0,(0,1,2)) is None and hslot < MAX_OBJECTS and self._value_object_builtins[hslot]:result=0x7ff900000000cafe
                 if result is None:return
                 if not self._value64_push(result):
                     return
@@ -3634,14 +4002,16 @@ class JsHwVm:
                             return
                         continue
                     length = int(value_unpack_number(value))
-                    if length < 0 or length > ARRAY_ELEMENTS:
+                    is_hheap = value_payload(handle) >= MAX_ARRAYS
+                    max_el = HHEAP_ARRAY_ELEMENTS if is_hheap else ARRAY_ELEMENTS
+                    if length < 0 or length > max_el:
                         self._value64_fault(
-                            f"array length {length} outside 0..{ARRAY_ELEMENTS} "
+                            f"array length {length} outside 0..{max_el} "
                             f"at IP {op_ip}"
                         )
                         return
                     undefined = value_pack_tagged(VALUE_KIND_UNDEFINED)
-                    if length > ARRAY_SHORT_CAP:
+                    if not is_hheap and length > ARRAY_SHORT_CAP:
                         idx = value_payload(handle)
                         if not self._value64_ensure_long(idx, op_ip):
                             return
@@ -3676,7 +4046,9 @@ class JsHwVm:
                 obj = self._value64_resolve_object(handle, op_ip, op)
                 if obj is None:
                     return
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                _hslot = value_payload(handle)
+                _hbuiltin = self._value_object_builtins[_hslot] if _hslot < MAX_OBJECTS else None
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'systemAbout'):
                     spec=self._value64_string_text(value,op_ip,op)
                     if spec is None:return
@@ -3686,7 +4058,7 @@ class JsHwVm:
                         self._value64_fault(str(exc));return
                     if not self._value64_push(value):return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'systemTitle'):
                     title = self._value64_string_text(value, op_ip, op)
                     if title is None:return
@@ -3696,18 +4068,18 @@ class JsHwVm:
                     self._m.system_title = title
                     if not self._value64_push(value):return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'systemViewport'):
                     self._m.system_viewport=bool(value_to_int32(value))
                     if not self._value64_push(value):return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'windowBars'):
                     # 0 hides the window scroll bar. Other windows keep it.
                     self._m.system_bars=bool(value_to_int32(value))
                     if not self._value64_push(value):return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name in ('systemMenuEnable', 'systemMenuCheck')):
                     mask = value_to_int32(value) & 0xFFFFFFFF
                     if property_name == 'systemMenuEnable':
@@ -3717,7 +4089,7 @@ class JsHwVm:
                     if not self._value64_push(value):
                         return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'systemMenus'):
                     spec = self._value64_string_text(value, op_ip, op)
                     if spec is None:return
@@ -3734,17 +4106,17 @@ class JsHwVm:
                     self._m.system_menus = spec
                     if not self._value64_push(value):return
                     continue
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'font' and value_kind(value) == VALUE_KIND_STRING):
                     # The chip updates a shared font-size register on the write,
                     # including when another font assignment precedes any draw.
                     self._m._note_font_px(self._value64_js_tostring(value))
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name == 'textBaseline'):
                     # Update the baseline register on the write. A later
                     # invalid value such as 'center' must not clear 'top'.
                     self._m._note_baseline(self._value64_js_tostring(value))
-                if (self._value_object_builtins[value_payload(handle)] == BUILTIN_CONTEXT
+                if (_hbuiltin == BUILTIN_CONTEXT
                         and property_name in ('systemWindow','windowScroll','windowScrollX','windowDirty')):
                     field=('systemWindow','windowScroll','windowScrollX','windowDirty').index(property_name)
                     self._m.system_window[field]=value_to_int32(value)&255
@@ -3755,9 +4127,9 @@ class JsHwVm:
                     if handled:
                         if value is None or not self._value64_push(value):return
                         continue
-                if arg0 not in obj and len(obj) >= OBJECT_SLOTS:
+                if arg0 not in obj and len(obj) >= HHEAP_OBJECT_SLOTS:
                     self._value64_fault(
-                        f"object slots {len(obj) + 1} > {OBJECT_SLOTS} "
+                        f"object slots {len(obj) + 1} > {HHEAP_OBJECT_SLOTS} "
                         f"writing property {property_name!r} at IP {op_ip}"
                     )
                     return
@@ -3986,15 +4358,15 @@ class JsHwVm:
                         if source is None:
                             return
                         for key, value in source.items():
-                            if key not in target and len(target) >= OBJECT_SLOTS:
+                            if key not in target and len(target) >= HHEAP_OBJECT_SLOTS:
                                 self._value64_fault(
-                                    f"object slots exceed {OBJECT_SLOTS} at IP {op_ip}"
+                                    f"object slots exceed {HHEAP_OBJECT_SLOTS} at IP {op_ip}"
                                 )
                                 return
                             target[key] = value
                     if not self._value64_push(args[0]):
                         return
-                elif receiver_kind in (VALUE_KIND_ARRAY, VALUE_KIND_STRING):
+                elif receiver_kind in (VALUE_KIND_ARRAY, VALUE_KIND_STRING, VALUE_KIND_TYPED):
                     result = self._value64_call_method(
                         receiver, method, args, op_ip
                     )
@@ -4035,7 +4407,8 @@ class JsHwVm:
                     obj = self._value64_resolve_object(receiver, op_ip, op)
                     if obj is None:
                         return
-                    class_index = self._value_object_classes[value_payload(receiver)]
+                    _rslot = value_payload(receiver)
+                    class_index = self._value_object_classes[_rslot] if _rslot < MAX_OBJECTS else None
                     descriptor = next(
                         (
                             item
@@ -4061,9 +4434,7 @@ class JsHwVm:
                             arg0, value_pack_tagged(VALUE_KIND_UNDEFINED)
                         )
                         if value_kind(found) != VALUE_KIND_FUNCTION:
-                            proto = self._value_object_protos[
-                                value_payload(receiver)
-                            ]
+                            proto = self._value_object_protos[_rslot] if _rslot < MAX_OBJECTS else 0
                             if value_kind(proto) == VALUE_KIND_OBJECT:
                                 proto_index = value_payload(proto)
                                 if (
@@ -4306,6 +4677,35 @@ class JsHwVm:
                 if not self._value64_push(return_value):
                     return
                 ip = frame.return_ip
+            elif op == Op.TRY_PUSH:
+                if len(self._value_try_stack) >= MAX_TRY_DEPTH:
+                    self._value64_fault(f"try stack overflow ({MAX_TRY_DEPTH}) at IP {op_ip}")
+                    return
+                self._value_try_stack.append((
+                    arg0,
+                    len(self._value_calls),
+                    len(self._value_stack),
+                    self._value_env,
+                    self._value_this,
+                ))
+            elif op == Op.TRY_POP:
+                if self._value_try_stack:
+                    self._value_try_stack.pop()
+            elif op == Op.THROW:
+                thrown = self._value64_pop(op_ip, op)
+                if thrown is None:
+                    return
+                if not self._value_try_stack:
+                    self._value64_fault(f"uncaught throw at IP {op_ip}")
+                    return
+                catch_ip, csp_t, vsp_t, env_t, this_t = self._value_try_stack.pop()
+                del self._value_calls[csp_t:]
+                del self._value_stack[vsp_t:]
+                self._value_env = env_t
+                self._value_this = this_t
+                if not self._value64_push(thrown):
+                    return
+                ip = catch_ip
             elif op == Op.RETURN:
                 if self._value_calls:
                     self._value64_fault(
