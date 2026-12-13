@@ -75,13 +75,19 @@ def test_no_prompt_falls_to_generic_visual_recipe(games, mem):
     assert not generic, f"these prompts fall to the generic visual recipe: {generic}"
 
 
-def test_implementation_outline_routes_to_expected(games, mem):
+@pytest.mark.parametrize("p800_mode", [False, True], ids=["browser", "p800"])
+def test_implementation_outline_routes_to_expected(games, mem, p800_mode):
     misses = []
     for g in games:
-        hit = mem.retrieve_implementation_outline(effective_prompt(g))
+        goal = effective_prompt(g, p800_mode=p800_mode)
+        if not goal:
+            continue
+        expected = g.get("p800_outline") if p800_mode else None
+        expected = expected or g["expect"]["outline"]
+        hit = mem.retrieve_implementation_outline(goal)
         got = hit.item.id if hit else "(none)"
-        if got != g["expect"]["outline"]:
-            misses.append(f"{g['name']}: expected {g['expect']['outline']}, got {got}")
+        if got != expected:
+            misses.append(f"{g['name']}: expected {expected}, got {got}")
     assert not misses, "outline routing changed:\n  " + "\n  ".join(misses)
 
 

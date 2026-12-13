@@ -243,6 +243,33 @@ def test_prompts_use_direct_openers_no_style_hedging():
             )
 
 
+def test_named_games_lead_with_their_titles_across_targets():
+    from prompt_library import effective_prompt
+
+    rows = load_prompt_library(_SHIPPED)
+    assert len({r["name"] for r in rows}) == len(rows)
+    titles = {
+        18: "Super Mario", 23: "OutRun", 25: "Zelda", 26: "Monkey Island",
+        27: "Dragon's Lair", 34: "Klondike Solitaire", 47: "Bejeweled",
+        49: "Fieldrunners", 50: "Prince of Persia", 51: "Metal Slug",
+        52: "Mortal Kombat", 53: "Rampage", 55: "Doom", 56: "Minecraft",
+        57: "Ridge Racer", 58: "Super Mario 64", 59: "Donkey Kong", 60: "Pac-Man",
+        61: "Super Mario Bros.", 62: "Street Fighter", 63: "OutRun", 64: "Gauntlet",
+        65: "Quake", 66: "Quake", 67: "Star Wars",
+    }
+    for row in rows:
+        title = titles.get(row["n"])
+        if not title:
+            continue
+        if row["n"] >= 55 and row["n"] != 65:
+            assert row["title"] == title
+        for mode in ({}, {"p800_mode": True}, {"simulator_mode": True}, {"jmr_png_mode": True}):
+            goal = effective_prompt(row, **mode)
+            if goal:
+                assert title.rstrip(".") in goal.split(". ", 1)[0], (row["n"], mode)
+                assert "Build an original game" not in goal and "Reference game:" not in goal
+
+
 def test_png_conversion_preserves_game_specific_controls_and_rules():
     from prompt_library import effective_prompt
 
@@ -351,10 +378,12 @@ def test_gameplay_cannot_disappear_from_both_targets_together():
         52: ("both health bars and the timer reset",),
         56: ("inside my character", "reload", "ask before clearing"),
         57: ("checkpoints in order", "three-lap finish", "clean score and lap count"),
-        58: ("moving lift that carries me", "six shards", "last checkpoint"),
+        58: ("moving lift that carries", "six Power Stars", "last checkpoint"),
         63: ("patch of road", "grow naturally", "steering poses"),
-        65: ("L-shaped", "stop at a wall", "each drone once"),
+        65: ("L-shaped", "stop at a wall", "each Scrag once"),
         66: ("keycard", "E interacts", "defeat", "entering the next"),
+        67: ("Death Star trench run", "A New Hope", "X-wing", "TIE fighters",
+             "rear display", "thermal exhaust port", "proton torpedoes", "checkpoint retry"),
     }
     for row in load_prompt_library(_SHIPPED):
         for clause in requirements.get(row["n"], ()):
