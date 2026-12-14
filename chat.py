@@ -2103,11 +2103,12 @@ class CodingBoxApp(App):
                 )
             if bi and bi.name == "mlx":
                 if backend_mod.mlx_cluster_endpoint(model or ""):
+                    machine = "M5 only" if backend_mod.mlx_m5_only(model) else "Two Macs"
                     if model in getattr(self, "_live_clusters", ()):
-                        return "Two Macs · running"
+                        return f"{machine} · running"
                     if model == getattr(self, "_connecting_cluster", None):
-                        return "Two Macs · connecting"
-                    return "Two Macs · offline"
+                        return f"{machine} · connecting"
+                    return f"{machine} · offline"
                 # oMLX is a different process than chat.py — PID GPU map
                 # always said "not loaded" while GLM sat in oMLX. Star/label
                 # only when /v1/models/status says loaded=true.
@@ -3174,7 +3175,7 @@ class CodingBoxApp(App):
                 self._cmd_set_iters(arg)
             elif cmd == "ctx":
                 self._cmd_set_ctx(arg)
-            elif cmd in ("progress", "resume"):
+            elif cmd in ("progress", "resume", "recover"):
                 await self._session_progress(cmd, arg)
             elif cmd == "seed":
                 self._cmd_set_seed(arg)
@@ -3367,7 +3368,10 @@ class CodingBoxApp(App):
             running = provider == "mlx" and model in self._live_clusters
             label = f"{i+1:2}  {Path(model).name}  ·  {provider.upper()}"
             if provider == "mlx" and backend_mod.mlx_cluster_endpoint(model):
-                label += "  ·  Two Macs"
+                if not backend_mod.mlx_m5_only(model):
+                    label += "  ·  Two Macs"
+                if backend_mod.mlx_cluster_downloading(model):
+                    label += "  ·  downloading"
             if running:
                 label += "  ● running"
             if model == chosen:
@@ -3473,7 +3477,8 @@ class CodingBoxApp(App):
             else:
                 badge = " [dim]\\[text][/dim]"
             if b == "mlx" and backend_mod.mlx_cluster_endpoint(name):
-                badge += " [cyan]\\[Two Macs · Thunderbolt][/cyan]"
+                machine = "M5 only" if backend_mod.mlx_m5_only(name) else "Two Macs · Thunderbolt"
+                badge += f" [cyan]\\[{machine}][/cyan]"
             elif b == "mlx" and backend_mod.requires_omlx_server(name):
                 badge += " [dim]\\[Single Mac][/dim]"
 
@@ -3936,13 +3941,14 @@ class CodingBoxApp(App):
             self._connecting_cluster = model
             self._cluster_started = time.monotonic()
             self._show_cluster_status()
-        self._log_info(f"[dim]Connecting to {_esc(model)} across both Macs…[/dim]")
+        where = "on the M5" if backend_mod.mlx_m5_only(model) else "across both Macs"
+        self._log_info(f"[dim]Connecting to {_esc(model)} {where}…[/dim]")
         try:
             ready = await backend_mod.wait_for_mlx_cluster_server(
                 model, allow_switch=allow_switch, on_wait=lambda msg: self._log_info(_esc(msg)),
             )
             if ready:
-                self._log_info(f"[green]{_esc(model)} connected across both Macs.[/green]")
+                self._log_info(f"[green]{_esc(model)} connected {where}.[/green]")
         except RuntimeError as exc:
             self._log_error(str(exc))
         finally:
@@ -4392,6 +4398,10 @@ class CodingBoxApp(App):
             self._log_error(f"invalid role {role!r} — must be 'critic' or 'architect'")
             return
 
+        if chosen_backend == "mlx" and backend_mod.mlx_cluster_downloading(chosen_name):
+            self._log_error(f"{chosen_name} is downloading or verifying on both Macs. Your selection is unchanged.")
+            return
+
         setattr(self, next_backend_attr, chosen_backend)
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
@@ -4575,6 +4585,16 @@ class CodingBoxApp(App):
                 for path in files:
                     data = load(path.stem)
                     self._log_info(_esc(f"{path.stem} · {data['target']} · {data['phase']} · {Path(data['file']).name}"))
+                return
+            if cmd == "recover":
+                from session_progress import recover
+                key = arg or getattr(self.agent, "_checkpoint_key", "")
+                data = load(key)
+                path = await asyncio.to_thread(recover, data)
+                self._log_info(_esc(f"Unverified copy of the latest full HTML · {path}"))
+                if data["target"] == "chrome":
+                    import webbrowser
+                    webbrowser.open(path.resolve().as_uri())
                 return
             if cmd == "progress":
                 key = arg or getattr(self.agent, "_checkpoint_key", "")

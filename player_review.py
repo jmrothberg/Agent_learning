@@ -243,10 +243,12 @@ async def p800_player_retest(backend, brief, frames, actions, digest, stop, art_
     import fcntl
     import os
 
-    from backend import _http_get_json
+    from backend import _http_get_json, _mlx_cluster_prefix
 
-    # All game workers share this server. One supplementary request is enough.
-    launcher_log = os.environ.get("MLX_DEEPSEEK_CLUSTER_STARTUP_LOG")
+    # Endpoint-only backends use the original cluster's shared review slot.
+    model = getattr(backend.info, "model", "")
+    prefix = _mlx_cluster_prefix(model, backend.info.endpoint) or "MLX_DEEPSEEK_CLUSTER"
+    launcher_log = os.environ.get(f"{prefix}_STARTUP_LOG")
     if not launcher_log:
         return ""
     with Path(launcher_log).with_suffix(".player-review.lock").open("a") as lock:

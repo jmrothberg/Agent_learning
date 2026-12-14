@@ -21,6 +21,25 @@ TOOLS = {
 }
 
 
+MEDIA_TOOLS = {
+    "render_sensenova": 'SenseNova U1.5 full-frame art. Use prompt and output="scene.png", optional width/height multiples of 32 and seed.',
+    "render_ltx": 'LTX 2.5 cinematic video with audio. Use prompt and output="clip.mp4", optional image="scene.png" from this session, seconds (1–10), width/height multiples of 64 and seed.',
+}
+MEDIA_REQUEST = re.compile(r"\b(?:sensenova|sense nova|ltx|cut[ -]?scenes?|cinematics?|videos?|keyframes?|illustrations?|backgrounds?|textures?|artwork|concept art|generated art)\b", re.I)
+
+
+def media_choices(agent):
+    if getattr(agent, "_jmr_png_mode", False) or not getattr(agent, "media_pipeline_enabled", lambda: True)():
+        return {}
+    root = Path.home() / "Diffusers"
+    options = {}
+    if (root / "bin/mflux-generate-sensenova").is_file() and (root / "models/SenseNova-U1.5-8B-MoT/model.safetensors.index.json").is_file():
+        options["render_sensenova"] = MEDIA_TOOLS["render_sensenova"]
+    if (root / "bin/ltx-2-mlx").is_file() and (root / "models/LTX-2.5-MLX/transformer-distilled.safetensors").is_file():
+        options["render_ltx"] = MEDIA_TOOLS["render_ltx"]
+    return options
+
+
 def _request(agent, extra=""):
     return " ".join([str(getattr(agent, "_goal", "")), extra,
                      str(getattr(agent, "_continuation_feedback", "")),
@@ -40,6 +59,8 @@ def choices(agent, page, board=False, extra=""):
         if not board and not getattr(agent, "_simulator_mode", False):
             if re.search(r"\b(three[. ]?js|3d|webgl|three.live|procedural geometry)\b", request, re.I):
                 options["three_live_scene"] = TOOLS["three_live_scene"]
+            if MEDIA_REQUEST.search(request):
+                options.update(media_choices(agent))
             if getattr(agent, "_session_assets", {}):
                 options["openbone_rig"] = TOOLS["openbone_rig"]
     return options
@@ -52,7 +73,7 @@ def guidance(options):
             "Review the affected controls and visual result before polishing. "
             "If evidence is needed before your normal reply, you may instead return ONLY "
             '<studio>{"tool":"TOOL","argument":"value"}</studio> with the named fields directly in the object. '
-            "Wait for the result. No shell or media generation here. Skip disallowed tests. "
+            "Wait for the result. No shell. Only generate requested media with listed tools. Skip disallowed tests. "
             "Browser tools examine the last saved page only.\n" +
             "\n".join(f"{name} — {details}" for name, details in options.items()))
 
@@ -102,7 +123,7 @@ async def invoke(work, name, args):
         str(STUDIO), name, *(f"{k}={v}" for k, v in args.items()), cwd=work,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=155)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=1860 if name in MEDIA_TOOLS else 155)
     finally:
         if proc.returncode is None:
             try:
@@ -122,14 +143,53 @@ def _result_path(work, name):
     return path
 
 
+async def render_media(agent, name, args):
+    from tools import companion_assets_dir_for_html, companion_videos_dir_for_html
+    video = name == "render_ltx"
+    suffix = ".mp4" if video else ".png"
+    output = args.get("output", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}" + re.escape(suffix), output):
+        raise ValueError("Use a new plain filename ending in " + suffix)
+    page = agent.out_path.resolve()
+    folder = (companion_videos_dir_for_html if video else companion_assets_dir_for_html)(page)
+    if folder.is_symlink() or not folder.resolve().is_relative_to(page.parent):
+        raise ValueError("Unsafe media folder")
+    target = folder / output
+    registry = agent._session_videos if video else agent._session_assets
+    if target.exists() or target.stem in registry:
+        raise ValueError("Choose a new media name")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        if image := args.get("image"):
+            src = agent._session_assets.get(Path(image).stem)
+            if not src or Path(src).name != image or not image.endswith(".png"):
+                raise ValueError("Use the filename of a PNG in this session")
+            shutil.copyfile(src, work / image)
+        result = await invoke(work, name, args)
+        source = _result_path(work, result)
+        if source != work / output:
+            raise ValueError("Unexpected media output")
+        folder.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+        registry[target.stem] = target
+        return {"file": target.relative_to(page.parent).as_posix()}, None
+
+
 async def run_tool(agent, page, name, args):
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},
                "gamelab_profile": {"key", "seconds", "tap"}, "three_live_scene": {"scene"},
                "openbone_rig": {"recipe", "fps"}}
+    if name in MEDIA_TOOLS:
+        allowed[name] = {"prompt", "output", "width", "height", "seed"}
+        if name == "render_ltx":
+            allowed[name].update({"image", "seconds"})
     if args.keys() - allowed[name]:
         raise ValueError("Allowed arguments: " + ", ".join(sorted(allowed[name])))
+    if name in MEDIA_TOOLS:
+        return await render_media(agent, name, args)
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder).resolve()
         if name == "three_live_scene":
@@ -334,7 +394,7 @@ async def coder_turn(agent, prefill, force, stage):
             hint = "\nFor uncertain spatial layout, inspect a standalone geometry study with three_live_scene before building. Keep game scripts out."
         extra = guidance(options) + hint
         turn["content"] += extra
-        if (inspect or rig or scene) and not getattr(agent, "_format_stuck_streak", 0):
+        if (inspect or rig or scene or MEDIA_TOOLS.keys() & options.keys()) and not getattr(agent, "_format_stuck_streak", 0):
             prefill, force = "", False
         agent._trace({"kind": "studio_options", "stage": stage, "tools": list(options),
                       "prefill_requested": bool(prefill)})

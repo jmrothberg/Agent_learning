@@ -4,12 +4,66 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import backend
 import httpx
+import pytest
 from durable_files import save_text
 from ollama_io import StreamResult
+
+
+def test_rejected_document_is_recoverable_without_overwriting_source(tmp_path):
+    from agent import GameAgent
+    from session_progress import recover
+
+    source = tmp_path / "working.html"
+    source.write_text("working revision")
+    class Model:
+        info = SimpleNamespace(name="mlx", model="fixture", endpoint="http://fixture")
+        is_vlm = AsyncMock(return_value=False)
+        stream_chat = AsyncMock()
+
+    model = Model()
+    agent = GameAgent(model="fixture", backend=model, out_path=source, browser=None,
+                      memory_root=str(tmp_path / "memory"))
+    agent._current_file = source.read_text()
+    agent._messages = [{"role": "user", "content": "Keep the existing file."}]
+    agent._scoped_constraints = {"mode": "media_only"}
+    html = "<!DOCTYPE html>\r\n<html><body>Original ★</body></html>"
+    reply = f"<html_file>\n{html}\n</html_file>\n<notes>ready</notes>"
+    model.stream_chat.return_value = StreamResult(reply, 1, 0.1, False)
+    received = asyncio.run(agent._stream(None, stage="fix"))
+    assert received == reply
+    assert agent._scoped_reply_violation(received)
+    agent._archive_reply("<patch>unfinished edit</patch>")
+    agent._archive_reply("<html_file><html>truncated")
+    files = list(agent.trace_path.with_suffix(".replies").glob("*.txt"))
+    assert len(files) == 3 and reply.encode() in [f.read_bytes() for f in files]
+    data = dict(file=str(source), trace=str(agent.trace_path), messages=[])
+    copy = recover(data)
+    assert copy != source and copy.read_bytes() == html.encode()
+    assert recover(data) == copy
+    copy.write_text("manual changes")
+    with pytest.raises(FileExistsError):
+        recover(data)
+    assert copy.read_text() == "manual changes" and source.read_text() == "working revision"
+
+
+def test_recover_older_trace_without_working_game(tmp_path):
+    import json
+    from session_progress import recover
+
+    trace = tmp_path / "session.jsonl"
+    source = tmp_path / "missing.html"
+    html = "<html><body>saved</body></html>"
+    events = [{"kind": "assistant_reply", "reply": f"<html_file>{html}</html_file>"},
+              {"kind": "scoped_reply_rejected"},
+              {"kind": "assistant_reply", "reply": "<patch><html>fragment</html></patch>"}]
+    trace.write_text("".join(json.dumps(e) + "\n" for e in events) + '{"kind":')
+    copy = recover(dict(trace=str(trace), file=str(source), messages=[]))
+    assert copy.read_text() == html and not source.exists()
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):

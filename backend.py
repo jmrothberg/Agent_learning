@@ -323,6 +323,34 @@ def _thinking_family(model: str | None) -> str | None:
     return None
 
 
+def coding_sampling(model: str, *, thinking: bool = True) -> dict[str, float | int]:
+    """Sampling defaults shared by the local coding agent and OpenCode relay.
+
+    Use the DeepSeek release cards, the native MXFP4 card for Ergo,
+    and the GLM-5.3 and Inkling generation configs. Qwen publishes two profiles.
+    Unknown checkpoints keep the caller's existing policy.
+    """
+    name = (model or "").lower().rstrip("/").rsplit("/", 1)[-1]
+    family = _thinking_family(name)
+    if name in ("ergo", "ergo-mlx-mxfp4") or name.startswith("amazon-ergo-"):
+        return {"temperature": 1.0, "top_p": 0.99}
+    if family == "deepseek_v41" and "flash" in name and ("1017" in name or "1214" in name):
+        return {"temperature": 1.0, "top_p": 1.0}
+    if family == "glm53":
+        return {"temperature": 1.0, "top_p": 0.95}
+    if name.startswith("inkling-2-mini"):
+        return {"temperature": 1.0}
+    if family in ("qwen38", "qwen4"):
+        return {
+            "temperature": 1.0 if thinking else 0.7,
+            "top_p": 0.95 if thinking else 0.80,
+            "top_k": 20, "min_p": 0.0,
+            "presence_penalty": 0.0 if thinking else 1.5,
+            "repetition_penalty": 1.0,
+        }
+    return {}
+
+
 def requested_think_level() -> str:
     """User-facing level: off|low|medium|high|max. Default medium."""
     raw = (
@@ -1507,30 +1535,11 @@ class MLXBackend(Backend):
             default_max = 131072
         max_tokens = int(sampler_opts.get("max_tokens") or default_max)
         temperature = float(sampler_opts.get("temperature") or 0.0)
-        # Tail-truncation defaults (added 2026-05-31). PRIOR behavior left
-        # top_p/top_k/min_p at 0 whenever a caller didn't set them — and
-        # callers only ever pass `temperature` (see agent.py), so EVERY MLX
-        # turn sampled at temp>0 over the FULL vocabulary with NO nucleus or
-        # top-k truncation. mlx_lm's make_sampler skips each filter unless
-        # top_p in (0,1) / top_k>0 / min_p>0, so zeros = "no filter". That is
-        # the danger zone Qwen's own docs warn against: "DO NOT use greedy
-        # decoding ... can lead to endless repetitions", and the same applies
-        # to an untruncated tail — once the model emits a structurally
-        # identical line (e.g. `let cpuIsBlocking=false;`) nothing pulls it off
-        # that attractor. The 2026-05-31 dojo-fight trace died exactly this way
-        # twice (run_20260531_214215): repetition-loop abort mid-`<html_file>`,
-        # zero usable builds.
-        #
-        # Defaults are the VENDOR thinking-mode / precise-coding preset for
-        # Qwen3.6 (temp 0.6, top_p 0.95, top_k 20, min_p 0; repetition_penalty
-        # stays 1.0 — a rep penalty HURTS code, which legitimately repeats `}`,
-        # `const`, `ctx.`). These are model-agnostic good hygiene: sane tail
-        # truncation helps every local model, not just Qwen. Per-machine
-        # override via MLX_TOP_P / MLX_TOP_K / MLX_MIN_P; a caller that passes
-        # a positive value still wins. We do NOT inject a temperature default
-        # here — greedy (temp=0) planning stages bypass the sampler entirely
-        # (make_sampler returns argmax), and explicit per-stage temps must
-        # pass through untouched.
+        # Caller profiles may intentionally disable a filter with zero.
+        profile = coding_sampling(
+            self.info.model, thinking=not (thinking_closed_prefill or disable_thinking)
+        )
+
         def _env_float(name: str, fallback: float) -> float:
             raw = os.environ.get(name, "").strip()
             try:
@@ -1542,9 +1551,18 @@ class MLXBackend(Backend):
             raw = os.environ.get(name, "").strip()
             return int(raw) if raw.lstrip("-").isdigit() else fallback
 
-        top_p = float(sampler_opts.get("top_p") or 0.0) or _env_float("MLX_TOP_P", 0.95)
-        top_k = int(sampler_opts.get("top_k") or 0) or _env_int("MLX_TOP_K", 20)
-        min_p = float(sampler_opts.get("min_p") or 0.0) or _env_float("MLX_MIN_P", 0.0)
+        # Inkling leaves nucleus sampling unspecified. Avoid inheriting
+        # Qwen's top-k filter on other profiled models.
+        default_p = profile.get("top_p", 1.0) if profile else 0.95
+        default_k = int(profile.get("top_k", 0)) if profile else 20
+        top_p = float(sampler_opts.get("top_p", _env_float("MLX_TOP_P", default_p)))
+        top_k = int(sampler_opts.get("top_k", _env_int("MLX_TOP_K", default_k)))
+        min_p = float(sampler_opts.get("min_p", _env_float("MLX_MIN_P", 0.0)))
+        penalties = {
+            key: sampler_opts[key]
+            for key, neutral in (("presence_penalty", 0.0), ("repetition_penalty", 1.0))
+            if sampler_opts.get(key, neutral) != neutral
+        }
 
         prefill_step_size = _resolve_prefill_step_size(self.info.model)
 
@@ -1780,6 +1798,9 @@ class MLXBackend(Backend):
                         cache_active = False
                         self.__class__._prompt_cache = None
                         self.__class__._prompt_cache_tokens = None
+                if penalties:
+                    from mlx_lm.sample_utils import make_logits_processors
+                    gen_kwargs["logits_processors"] = make_logits_processors(**penalties)
                 last_gen = None
                 for gen in stream_generate(
                     model, tokenizer, prompt,
@@ -1893,10 +1914,8 @@ class MLXBackend(Backend):
                     "max_tokens": max_tokens,
                     "prefill_step_size": prefill_step_size,
                 }
-                if temperature > 0:
-                    kwargs["temperature"] = temperature
-                if top_p > 0:
-                    kwargs["top_p"] = top_p
+                kwargs.update(temperature=temperature, top_p=top_p, top_k=top_k,
+                              min_p=min_p, **penalties)
                 # Pass image arg only when present — mlx_vlm handles
                 # text-only prompts cleanly when image=None.
                 image_arg: Any = None
@@ -2202,7 +2221,11 @@ class MLXServerBackend(Backend):
     ) -> StreamResult:
         if self.info.name == "vllm" and managed_ada_model(self.info.model, self.info.endpoint):
             await asyncio.to_thread(prepare_ada_model)
-        cluster = mlx_cluster_endpoint(self.info.model)
+        # The two 1214 routes share one server-side checkpoint ID. A catalog
+        # client can pass that raw ID with the single-Mac endpoint.
+        route = _mlx_cluster_prefix(self.info.model, self.info.endpoint)
+        launch_model = os.environ.get(f"{route}_MODEL", "").strip() or self.info.model
+        cluster = mlx_cluster_endpoint(launch_model)
         if not cluster and self.info.name == "mlx":
             conflict = await asyncio.to_thread(_local_model_cluster_conflict, self.info.model, self.info.endpoint)
             if conflict:
@@ -2226,7 +2249,7 @@ class MLXServerBackend(Backend):
                 started = time.monotonic()
                 try:
                     ready = await wait_for_mlx_cluster_server(
-                        self.info.model, cancel_event=cancel_event, allow_switch=True,
+                        launch_model, cancel_event=cancel_event, allow_switch=True,
                     )
                     if not ready:
                         return StreamResult("", 0, time.monotonic() - started, False)
@@ -2253,7 +2276,7 @@ class MLXServerBackend(Backend):
                     and not result.text and not result.stalled and not result.crashed
                     and not result.connection_failed and not result.looped
                     and not (options or {}).get("_disable_thinking")
-                    and _mlx_cluster_prefix(self.info.model, self.info.endpoint) == "MLX_DEEPSEEK_CLUSTER"):
+                    and _mlx_cluster_prefix(self.info.model, self.info.endpoint) in _DEEPSEEK_PREFIXES):
                 # Only a confirmed length stop with zero content. No partial output replay.
                 options = {**(options or {}), "_disable_thinking": True}
                 if on_progress:
@@ -2350,11 +2373,10 @@ class MLXServerBackend(Backend):
             )):
                 think_kw = {"reasoning_effort": "off"}
             if think_kw.get("reasoning_effort") == "off":
-                body.update(temperature=0.7, top_p=0.80, top_k=20, min_p=0.0,
-                            presence_penalty=1.5, repetition_penalty=1.0)
+                body.update(coding_sampling(self.info.model, thinking=False))
         # A fresh web build already has a separate planning pass. Keep reasoning
         # for unplanned work, edits, and explicit user settings.
-        deepseek = cluster_prefix == "MLX_DEEPSEEK_CLUSTER" or _thinking_family(self.info.model) == "deepseek_v41"
+        deepseek = cluster_prefix in _DEEPSEEK_PREFIXES or _thinking_family(self.info.model) == "deepseek_v41"
         direct_output = deepseek and (
             stage in ("plan_retry", "studio_direct")
             or (stage == "first_build" and opts.get("_planned_browser_build")
@@ -2362,7 +2384,7 @@ class MLXServerBackend(Backend):
         )
         direct_p800 = opts.get("_p800_mode") and not opts.get("_p800_retry") and (
             (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
-            or (cluster_prefix == "MLX_DEEPSEEK_CLUSTER" and (
+            or (cluster_prefix in _DEEPSEEK_PREFIXES and (
                 stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
                 or (stage == "p800_build" and opts.get("_p800_player_edit"))
             ))
@@ -2373,9 +2395,9 @@ class MLXServerBackend(Backend):
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
-            if "reasoning_effort" in think_kw and (not is_vllm or cluster_prefix == "MLX_DEEPSEEK_CLUSTER"):
+            if "reasoning_effort" in think_kw and (not is_vllm or cluster_prefix in _DEEPSEEK_PREFIXES):
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
-            if "enable_thinking" in think_kw and cluster_prefix == "MLX_DEEPSEEK_CLUSTER":
+            if "enable_thinking" in think_kw and cluster_prefix in _DEEPSEEK_PREFIXES:
                 body["enable_thinking"] = think_kw["enable_thinking"]
 
         started = time.monotonic()
@@ -3271,11 +3293,13 @@ def managed_ada_batch(model: str | None, endpoint: str) -> bool:
 def p800_batch_parallelism(model: str | None, endpoint: str) -> int:
     if managed_ada_batch(model, endpoint):
         return 8
-    cluster_url = os.environ.get("MLX_DEEPSEEK_CLUSTER_URL", "").strip().rstrip("/")
     if model:
-        deepseek = _mlx_cluster_prefix(model, endpoint) == "MLX_DEEPSEEK_CLUSTER"
+        deepseek = _mlx_cluster_prefix(model, endpoint) in _DEEPSEEK_PREFIXES
     else:
-        deepseek = bool(cluster_url and cluster_url == (endpoint or "").rstrip("/"))
+        deepseek = bool(endpoint) and any(
+            os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") == endpoint.rstrip("/")
+            for prefix in _DEEPSEEK_PREFIXES
+        )
     return 6 if deepseek else 3
 
 
@@ -4516,23 +4540,30 @@ def omlx_default_endpoint() -> str:
     return "http://127.0.0.1:8000"
 
 
-_MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER", "MLX_ERGO_CLUSTER")
+_DEEPSEEK_M5 = "MLX_DEEPSEEK_1214_M5"
+_DEEPSEEK_PAIRS = ("MLX_DEEPSEEK_CLUSTER", "MLX_DEEPSEEK_1214_CLUSTER")
+_DEEPSEEK_PREFIXES = (*_DEEPSEEK_PAIRS, _DEEPSEEK_M5)
+_MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", *_DEEPSEEK_PREFIXES, "MLX_ERGO_CLUSTER")
 
 
 def _mlx_cluster_prefix(model: str, endpoint: str | None = None) -> str | None:
     if not model:
         return None
+    # Catalog runs use the ID returned by the running server. Match that ID
+    # only on the configured DeepSeek endpoint so other providers stay distinct.
+    for prefix in _DEEPSEEK_PREFIXES:
+        configured_endpoint = os.environ.get(f"{prefix}_URL", "").strip().rstrip("/")
+        if (configured_endpoint and (endpoint or "").rstrip("/") == configured_endpoint
+                and model == os.environ.get(f"{prefix}_CHECKPOINT", "").strip()):
+            return prefix
     for prefix in _MLX_CLUSTER_PREFIXES:
         if model == os.environ.get(f"{prefix}_MODEL", "").strip():
             return prefix
-    # Catalog runs use the ID returned by the running server. Match that ID
-    # only on the configured DeepSeek endpoint so other providers stay distinct.
-    prefix = "MLX_DEEPSEEK_CLUSTER"
-    configured_endpoint = os.environ.get(f"{prefix}_URL", "").strip().rstrip("/")
-    if (configured_endpoint and (endpoint or "").rstrip("/") == configured_endpoint
-            and model == os.environ.get(f"{prefix}_CHECKPOINT", "").strip()):
-        return prefix
     return None
+
+
+def mlx_m5_only(model: str) -> bool:
+    return _mlx_cluster_prefix(model) == _DEEPSEEK_M5
 
 
 def mlx_cluster_endpoint(model: str) -> str | None:
@@ -4541,6 +4572,12 @@ def mlx_cluster_endpoint(model: str) -> str | None:
     if prefix is None:
         return None
     return os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") or None
+
+
+def mlx_cluster_downloading(model: str) -> bool:
+    prefix = _mlx_cluster_prefix(model)
+    marker = os.environ.get(f"{prefix}_READY_FILE", "").strip() if prefix else ""
+    return bool(marker and not Path(marker).is_file())
 
 
 def _cluster_log_path(prefix: str) -> Path:
@@ -4574,7 +4611,7 @@ def _ergo_health(endpoint: str) -> bool | None:
 
 
 def _deepseek_shutting_down(prefix: str) -> bool:
-    if prefix != "MLX_DEEPSEEK_CLUSTER":
+    if prefix not in _DEEPSEEK_PREFIXES:
         return False
     try:
         with _cluster_log_path(prefix).open("rb") as log:
@@ -4621,7 +4658,7 @@ def _abandoned_deepseek_listener(prefix: str, pid: str, port: int) -> bool:
 
 
 def running_mlx_cluster_models() -> list[BackendInfo]:
-    """Return configured two-Mac models confirmed by their live servers."""
+    """Return configured models confirmed by their managed MLX servers."""
     running = []
     for prefix in _MLX_CLUSTER_PREFIXES:
         model = os.environ.get(f"{prefix}_MODEL", "").strip()
@@ -4638,7 +4675,8 @@ def running_mlx_cluster_models() -> list[BackendInfo]:
         ):
             continue
         if any(isinstance(row, dict) and row.get("id") == expected for row in (rows or [])):
-            running.append(BackendInfo("mlx", model, "two-Mac Thunderbolt server is running", endpoint))
+            label = "M5 only" if prefix == _DEEPSEEK_M5 else "two-Mac Thunderbolt"
+            running.append(BackendInfo("mlx", model, f"{label} server is running", endpoint))
     return running
 
 
@@ -4845,7 +4883,8 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float | None = None, allow
     log_path = _cluster_log_path(prefix)
 
     if timeout is None:
-        timeout = 1200.0 if prefix == "MLX_ERGO_CLUSTER" else 120.0
+        timeout = {"MLX_ERGO_CLUSTER": 1200.0, "MLX_DEEPSEEK_1214_CLUSTER": 600.0,
+                   _DEEPSEEK_M5: 600.0}.get(prefix, 120.0)
 
     def reachable() -> bool:
         if _deepseek_shutting_down(prefix):
@@ -4860,7 +4899,7 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float | None = None, allow
             raise RuntimeError(f"{endpoint} is occupied by a different model server.")
         if prefix == "MLX_ERGO_CLUSTER":
             return _ergo_ranks_ready(log_path) and _ergo_health(endpoint) is True
-        if prefix == "MLX_DEEPSEEK_CLUSTER":
+        if prefix in _DEEPSEEK_PAIRS:
             # The headless endpoint advertises the model before the worker
             # has joined and verified that it has the same checkpoint.
             try:
@@ -4876,7 +4915,7 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float | None = None, allow
     if reachable():
         return
     if ready_path and not Path(ready_path).is_file():
-        raise RuntimeError(f"{model} is still downloading or copying to the second Mac.")
+        raise RuntimeError(f"{model} is still downloading or verifying.")
     if not launch_path or not Path(launch_path).is_file():
         raise RuntimeError(f"{model} is offline and its cluster launcher is missing.")
     import fcntl
@@ -5033,8 +5072,9 @@ def mlx_server_api_model_id(model: str, endpoint: str | None = None) -> str:
     """OpenAI `model` field for MLXServerBackend toward oMLX vs mlx_lm.server."""
     cluster_endpoint = mlx_cluster_endpoint(model)
     if cluster_endpoint and (endpoint or "").rstrip("/") == cluster_endpoint:
-        if _mlx_cluster_prefix(model) == "MLX_DEEPSEEK_CLUSTER":
-            return os.environ.get("MLX_DEEPSEEK_CLUSTER_CHECKPOINT", "").strip() or model
+        prefix = _mlx_cluster_prefix(model)
+        if prefix in _DEEPSEEK_PREFIXES:
+            return os.environ.get(f"{prefix}_CHECKPOINT", "").strip() or model
         # Each distributed rank has its own local checkpoint path.
         return "default_model"
     if requires_omlx_server(model):

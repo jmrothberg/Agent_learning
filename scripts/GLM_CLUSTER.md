@@ -1,5 +1,18 @@
 # Two-Mac models
 
+## Transferring model files over both Thunderbolt cables
+
+Download the pinned snapshot once on the primary Mac. For the copy to the worker, use **`mlx_lm share` over MLX JACCL** with both RDMA devices configured. SSH starts the worker and coordinates the two processes. An ordinary `scp`, `rsync` over SSH, or Python pipe to SSH follows the IP route, which can be much slower even when both cables are connected.
+
+1. Check free space on both Macs for the model and temporary files. Run `/usr/bin/ibv_devinfo` on each Mac and check for two Thunderbolt devices showing `PORT_ACTIVE`. Recheck the cable mapping after changing ports. The current M5 → M3 pairs are `rdma_en3` → `rdma_en4` and `rdma_en4` → `rdma_en5`.
+2. Use a two-host MLX hostfile with `"backend": "jaccl"`. With the primary first, its `rdma` row is `[null, ["rdma_en3", "rdma_en4"]]`. The worker row is `[["rdma_en4", "rdma_en5"], null]`. Keep the corresponding ports in the same order. Use the worker’s pinned SSH identity for the rendezvous.
+3. Share verified files into a private staging directory on the worker. Check the first large shard’s **bytes divided by elapsed seconds** in the share log. If you see tens of MB/s, check the selected backend and data path before continuing. Active ports alone cannot establish how much each cable carried.
+4. Verify each file against the pinned manifest on the worker, including hashes and the shard index. Publish by renaming the staging directory on the same volume only after verification. Keep a resumable record of completed files. Loading a model is a separate operation.
+
+On this pair, the Flash 1214 transfer averaged **3.56 GB/s** for 134.4 GB of payload, excluding the subsequent checksum pass. Each 80 Gb/s cable has a raw ceiling of 10 GB/s. Disk speed, protocol overhead and the transfer software affect throughput. Internet download speed applies to the initial download only.
+
+For the local launcher, SSH tunnel and recovery procedure, see `~/.local/share/deepseek-1214/README.md` on the M5. The transfer hostfile is separate from the inference configuration.
+
 ## What is installed
 
 The primary Mac runs chat and serves GLM on `http://127.0.0.1:8081`, reachable only from the primary. The worker runs its half of the calculation without opening a second HTTP server. MLX uses the two direct Thunderbolt cables for model traffic and an SSH key to start the worker. You do not type an SSH or administrator password during normal chat use.
@@ -18,17 +31,19 @@ Ordinary corrections append to the existing conversation so the server can
 reuse the earlier text. The trace records how many prompt tokens were reused.
 Chat still applies its existing context limits for very long sessions.
 
-## Using lossless DeepSeek in chat
+## Choosing DeepSeek
 
-Select **DeepSeek-V4.1-Flash-1017-Lossless** and send a message. Chat starts both Macs when the model files are ready. It waits for an active GLM request to finish before it frees GLM’s memory. Switching back to GLM follows the same rule. Each model reloads its weights when you switch back.
+Use `/models` in Agent_learning or in OpenCode launched by `~/local.py`. Select with ↑ ↓ and Enter. Switching waits for the active request to finish. The two 1214 entries share the same M5 checkpoint and sampling settings.
 
-Lossless DeepSeek uses one direct Thunderbolt link for inference and about **512 GB of model files on each Mac**. Some weights on the main Mac share disk space with the existing Flash checkpoint. The **DeepSeek-V4.1-Flash-1017-oQ4e-mtp** picker entry is the single-Mac build.
+| Picker entry | Hardware | Local port |
+|---|---|---|
+| DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp | M5 and M3 Ultra | 8084 |
+| DeepSeek-V4.1-Flash-1214-M5-only | M5 Ultra alone | 8085 |
+| DeepSeek-V4.1-Flash-1017-Lossless | M5 and M3 Ultra | 8082 |
 
-The DeepSeek launcher uses mlx-serve’s batched decode with `--max-concurrent 6`. A single chat starts immediately. Overlapping requests can share decode steps across the pair. The startup log records the effective setting as `--max-concurrent=6, batched decode on`.
+The paired launchers check both Thunderbolt connections in the order shown above. They use tensor parallelism, with `rdma_en3+rdma_en4` on the M5 and `rdma_en4+rdma_en5` on the M3. [MLX-Serve 26.12.4](https://github.com/ddalcu/mlx-serve/blob/v26.12.4/docs/cli.md) splits transfers of 512 KB and up across both cables. Smaller messages can use one link. M5-only mode starts a local server without SSH or a worker.
 
-The DeepSeek picker name, local server address, launcher, and startup log are set by `MLX_DEEPSEEK_CLUSTER_*` in the private `.env` file. `MLX_CLUSTER_SWAP_LOCK` lets chat wait for an active request before switching models. The server waits for the worker to confirm it has the same checkpoint. Both Macs load the existing files from disk.
-
-To disable DeepSeek, finish its current request, quit chat, and stop its launcher on the main Mac with `pkill -TERM -f '/deepseek-lossless/launch-deepseek-rdma[.]sh$'`. Remove the `MLX_DEEPSEEK_CLUSTER_*` lines from `.env` to remove its picker entry. The model files remain on disk.
+Keep one installation at `~/.local/share/mlx-serve` on each Mac. For upgrades, replace the executable and its companion libraries together on both Macs. Keep the local launch scripts and verify the matching versions before restarting. The private `.env` uses `MLX_DEEPSEEK_CLUSTER_*`, `MLX_DEEPSEEK_1214_CLUSTER_*` and `MLX_DEEPSEEK_1214_M5_*` for the three routes. They share `MLX_CLUSTER_SWAP_LOCK`.
 
 ## Amazon Ergo
 

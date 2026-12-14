@@ -236,16 +236,18 @@ def test_redo_the_run_frames_is_art_change() -> None:
     assert _feedback_is_art_change(text, DK_ASSETS) is True
 
 
-def _make_agent(tmp_path: Path) -> GameAgent:
+def _make_agent(tmp_path: Path, *, fresh: bool = False) -> GameAgent:
     out = tmp_path / "g.html"
-    out.write_text("<html></html>")
-    return GameAgent(
+    agent = GameAgent(
         model="stub",
         out_path=out,
         browser=MagicMock(),
         max_iters=2,
         memory_root=str(tmp_path / "memory"),
     )
+    if not fresh:
+        out.write_text("<html></html>")
+    return agent
 
 
 def test_scoped_lock_suppresses_unrelated_coaching(tmp_path: Path) -> None:
@@ -513,11 +515,43 @@ def test_orientation_new_asset_still_routes_to_media_change(tmp_path: Path) -> N
 # ----------------------------------------------------------------------
 
 
+def test_new_build_style_constraint_cannot_reject_first_document(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path, fresh=True)
+    agent._session_sounds = {"shot": tmp_path / "shot.ogg"}
+    goal = "vector ONLY graphics. no art. Thrust and shots follow the bow."
+    assert _feedback_locks_code(goal) and _feedback_is_sound_change(goal, ["shot"])
+    assert agent._apply_initial_goal_scoping(goal, goal) == goal
+    assert agent._scoped_constraints is None
+    assert agent._derive_allowed_forbidden_tags() == (["<html_file>"], [])
+    reply = "<html_file><html></html></html_file>"
+    assert agent._scoped_reply_violation(reply) is None
+    # A queued edit rule on a retry must not reject the first document.
+    agent._scoped_constraints = {"mode": "media_only"}
+    assert agent._scoped_reply_violation(reply) is None
+    assert agent._scoped_constraints is None
+
+
+def test_feedback_during_planning_preserves_all_notes_and_full_build(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path, fresh=True)
+    agent._use_feedback_directives = True
+    agent._scoped_constraints = {"mode": "media_only"}
+    notes = ["Keep the controls.", "vector ONLY graphics. no art."]
+    agent._pending_feedback.extend(notes)
+    msg = agent._flush_user_injections("<base>", first_build=True)
+    assert all(note in msg for note in notes)
+    assert agent._last_drained_feedback == notes
+    assert "SCOPED-CHANGE" not in msg
+    assert agent._scoped_constraints is None
+    assert agent._derive_allowed_forbidden_tags() == (["<html_file>"], [])
+
+
 def test_initial_goal_scope_lock_applied(tmp_path: Path) -> None:
     """A strict-scope initial goal must configure scoped constraints
     AND inject the SCOPE LOCK notice into the build_msg before it's
     flushed."""
     a = _make_agent(tmp_path)
+    a.seed_file = a.out_path
+    a._current_file = a.seed_file.read_text()
     a._session_assets = {"cpu_punch": tmp_path / "cpu_punch.png"}
     goal = "ROTATING just the CPU punch horizontally make NO other changes."
     augmented = a._apply_initial_goal_scoping(goal, "<base>")

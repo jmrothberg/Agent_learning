@@ -389,12 +389,25 @@ def test_simulator_first_build_asks_for_pixel_art_upfront():
 
 def test_games_list_header_is_not_a_rich_closing_tag():
     """`[/640 pixel-map goals]` crashes RichLog (MarkupError on restart+/games)."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from rich.text import Text
+    from chat import CodingBoxApp
+
+    for target in ("Chrome", "640", "640png", "800png"):
+        app = SimpleNamespace(
+            _open_picker=AsyncMock(), _simulator_mode=target == "640",
+            _jmr_png_mode=target == "640png", _p800_mode=target == "800png",
+        )
+        asyncio.run(CodingBoxApp._cmd_games(app, ""))
+        app._open_picker.assert_awaited_once()
+        picker, header, options, _ = app._open_picker.await_args.args
+        assert picker == "game-picker" and options
+        assert Text.from_markup(header).plain == f"Games · {target}"
+
     src = Path(__file__).resolve().parents[1].joinpath("chat.py").read_text(
         encoding="utf-8"
     )
-    assert "[/640 pixel-map goals]" not in src
-    assert "(/640 pixel-map goals)" in src
-    assert "(/640png sheet goals)" in src
     # Error log body must be escaped so a MarkupError cannot crash again.
     assert 'self._log(f"[red]![/red] {_esc(text)}")' in src
 

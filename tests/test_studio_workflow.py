@@ -145,6 +145,37 @@ class WorkflowTests(unittest.TestCase):
             result, _ = asyncio.run(studio.run_tool(self.agent, self.page, "three_live_scene", {"scene":"fixture"}))
             self.assertEqual(result["validation"], "{}")
 
+    def test_mlx_media_tools_only_for_web_media(self):
+        self.agent._goal = "Use SenseNova for a keyframe and LTX for the cutscene."
+        with patch.object(studio, "media_choices", return_value=studio.MEDIA_TOOLS):
+            self.assertTrue(studio.MEDIA_TOOLS.keys() <= studio.choices(self.agent, self.page).keys())
+            self.assertFalse(studio.MEDIA_TOOLS.keys() & studio.choices(self.agent, self.page, board=True).keys())
+            self.agent._simulator_mode = True
+            self.assertFalse(studio.MEDIA_TOOLS.keys() & studio.choices(self.agent, self.page).keys())
+
+    def test_mlx_media_paths(self):
+        self.agent._session_videos = {}
+
+        async def fake(work, name, args):
+            if name == "render_ltx":
+                self.assertEqual((work / args["image"]).read_bytes(), b"png")
+            output = work / args["output"]
+            output.write_bytes(output.suffix[1:].encode())
+            return str(output)
+
+        with patch.object(studio, "invoke", side_effect=fake):
+            for name, filename, extra in [
+                    ("render_sensenova", "scene.png", {}),
+                    ("render_ltx", "movie.mp4", {"image": "scene.png"})]:
+                args = {"prompt": "test", "output": filename, **extra}
+                result, _ = asyncio.run(studio.run_tool(self.agent, self.page, name, args))
+                self.assertTrue((self.root / result["file"]).is_file())
+                for bad in (filename, "../" + filename):
+                    with self.assertRaises(ValueError):
+                        asyncio.run(studio.run_tool(self.agent, self.page, name, dict(args, output=bad)))
+            self.assertIn("scene", self.agent._session_assets)
+            self.assertIn("movie", self.agent._session_videos)
+
     def test_bounds(self):
         self.assertEqual(set(studio.choices(self.agent, self.page)), {"read_source", *studio.TOOLS})
         self.assertEqual(set(studio.choices(self.agent, self.page, board=True)),

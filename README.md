@@ -8,7 +8,7 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, run `cd ~/Agent_learning && .venv/bin/python chat.py`.
 
-1. **Use the running model or switch.** On the two Macs, chat shows the running model at startup. If both are idle, your last two-Mac choice loads on the first request. Type `/models`, then click a model or use ↑ ↓ and Enter. Esc closes the picker. `/list` and `/model N` also work.
+1. **Use the running model or switch.** On the two Macs, chat shows the running model at startup. If both are idle, your last managed model loads on the first request. For Flash 1214, pick **M5-only** for the host or **Two Macs** for both Thunderbolt links. Type `/models`, then click a model or use ↑ ↓ and Enter. Esc closes the picker. `/list` and `/model N` also work.
 2. **Choose a target.** Use `/chrome` for a browser game or `/800png` for the P800 desktop and KU5P board.
 3. **Choose how to review.** Use `/mode wait` to play each build with `/open` and give feedback, or `/mode auto` to let checks and repairs continue automatically.
 4. **Choose a game.** Type `/games` and pick a title with the same controls as `/models`. The first Enter loads the editable brief. Press Enter again to start. Use `/games 67` to load the Star Wars trench run directly. For your own idea, use `/new` followed by the goal and controls.
@@ -39,6 +39,9 @@ When a brief explicitly asks to verify entry to the next level, the model suppli
 
 ## Recover saved work
 
+- Use `/recover` or `/recover ID` to save the latest complete HTML response beside its media, even if the build was rejected. Chrome mode opens the copy in your browser. The command leaves the working game and its review status alone. It can run while a session is paused.
+- Each run keeps the original replies in `traces/<run>.replies/` before checking them. Patches and partial replies stay there as text. Recovery exports complete documents only, without applying later patches. Use `/resume` for the latest saved working revision.
+
 - Use `/progress` to see the current revision, checklist, pending feedback and latest check. `/progress list` shows session IDs. In a second chat use `/progress ID` to inspect a session without sending it a message.
 - Select the same target and use `/resume ID` after a session stops. With no ID it selects the latest checkpoint. The chat checks the file hash, restores the goal, text context, checklist, probes and media paths, and continues with the selected model. P800 restores its plan and reloads packed art. Review and release checks still apply.
 - Checkpoints contain private session text under `~/.local/state/agent_learning/sessions`. They need a saved source file. Keep its companion files in place. Live browser state, streamed partial replies and image attachments are excluded.
@@ -58,6 +61,19 @@ cd ~/Agent_learning
 ```
 
 Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUSTER.md). The [four-GPU Ubuntu setup](DEV.md) runs Qwen through vLLM on GPUs 0–1 and queues media on GPUs 2–3.
+
+### Coding settings
+
+The model selected in `/models` sets sampling for planning, builds and fixes. OpenCode uses the same defaults through `~/local.py`. Explicit sampling choices take priority. The run trace records the settings in `stream_start`.
+
+| Model | Temperature | Top-p | Other settings |
+|---|---:|---:|---|
+| [Ergo MXFP4](https://huggingface.co/Amazon-FMR/Ergo) | 1.0 | 0.99 | Native sampling |
+| [DeepSeek V4.1 Flash 1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) and [1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 1.0 | 1.0 | Lossless and oQ4e |
+| [GLM 5.3](https://huggingface.co/zai-org/GLM-5.3/blob/main/generation_config.json) | 1.0 | 0.95 | Generation defaults |
+| [Qwen 3.8](https://huggingface.co/Qwen/Qwen3.8-27B) and [Qwen 4](https://huggingface.co/Qwen/Qwen4-35B-A3B) with thinking | 1.0 | 0.95 | Top-k 20, min-p 0, presence 0, repetition 1 |
+| Qwen with thinking off | 0.7 | 0.80 | Top-k 20, min-p 0, presence 1.5, repetition 1 |
+| [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/main/generation_config.json) | 1.0 | Model default | No added top-k filter |
 
 ## Use OpenCode and shared tools
 

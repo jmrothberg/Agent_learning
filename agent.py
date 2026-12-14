@@ -1602,8 +1602,7 @@ class GameAgent(
         # pause) on a bonus iter so the edit is not silently lost. Bounded.
         self._auto_retry_pending: bool = False
         self._feedback_no_code_retries: int = 0
-        # Did the most recent iteration actually materialize code? Drives the
-        # honest step-mode pause label ("complete" vs "produced no code").
+        # The step-mode label reports what was saved, not what was generated.
         self._last_iter_materialized: bool = False
 
     # Read-through to the resolved backend's model id. Existing call sites
@@ -3779,6 +3778,7 @@ class GameAgent(
                 "text_len": len(text),
                 "candidate_index": cand_i,
             }
+            self._archive_reply(text)
             scoped_violation = self._scoped_reply_violation(text)
             if scoped_violation:
                 extra["scoped_violation"] = scoped_violation
@@ -6250,9 +6250,6 @@ class GameAgent(
                 probe_nudge = self._probe_quality_nudge()
                 if probe_nudge:
                     build_msg = probe_nudge + "\n\n" + build_msg
-                # Mirror the seed-file branch: apply scope lock from
-                # the initial goal so iter 1 of a strict goal honors it.
-                build_msg = self._apply_initial_goal_scoping(goal, build_msg)
                 # Run06: draw contract must be the last line the model sees
                 # before writing iter 1 (after asset prelude + nudges).
                 if self._session_assets:
@@ -6262,7 +6259,7 @@ class GameAgent(
                     )
                 self._messages.append({
                     "role": "user",
-                    "content": self._flush_user_injections(build_msg),
+                    "content": self._flush_user_injections(build_msg, first_build=True),
                 })
 
 
@@ -6310,6 +6307,7 @@ class GameAgent(
         revert_bonus_cap = max(1, self.max_iters // 2)
         syntax_retries = 2
         hard_max = end_iter + revert_bonus_cap + syntax_retries
+        scope_rejection = ""
 
         for iteration in range(start_iter, hard_max + 1):
             if self._user_force_done:
@@ -6397,13 +6395,13 @@ class GameAgent(
                     "iteration": iteration,
                 })
             elif self._step_mode and iteration > start_iter:
-                # Phase 0D-4: honest label — say "produced no code" when the
-                # prior iter materialized nothing, instead of always "complete".
                 _iter_status = (
-                    "saved but blocked before browser testing"
+                    f"reply rejected by edit rules ({scope_rejection}) · /recover for full HTML"
+                    if scope_rejection
+                    else "saved but blocked before browser testing"
                     if self._last_iter_materialized and (self._previous_report or {}).get("title") == "(pre-flight)"
                     else "complete" if self._last_iter_materialized
-                    else "produced no code"
+                    else "saved no changes"
                 )
                 yield self._record(AgentEvent(
                     "await_user",
@@ -6427,6 +6425,8 @@ class GameAgent(
                     self._step_pause_flush_feedback()
                 self._step_continue = False  # consume signal
 
+            scope_rejection = ""
+            self._last_iter_materialized = False
             self._last_iter_run = iteration
             if continuation:
                 rel = iteration - start_iter + 1
@@ -6883,6 +6883,7 @@ class GameAgent(
                     # Fall through (no continue): the usable code is
                     # materialized by the normal path below.
                 else:
+                    scope_rejection = violation
                     self._trace({
                         "kind": "scoped_reply_rejected",
                         "iteration": iteration,
@@ -6890,7 +6891,7 @@ class GameAgent(
                     })
                     yield self._record(AgentEvent(
                         "info",
-                        f"scoped guard: {violation}",
+                        f"Edit rule blocked this reply. {violation} Use /recover for the latest full HTML.",
                     ))
                     self._messages.append({
                         "role": "user",
@@ -9901,7 +9902,7 @@ class GameAgent(
                 if violation:
                     yield self._record(AgentEvent(
                         "info",
-                        f"scoped guard (bonus turn): {violation}",
+                        f"Edit rule blocked the bonus reply. {violation} Use /recover for the latest full HTML.",
                     ))
                     self._messages.append({
                         "role": "user",

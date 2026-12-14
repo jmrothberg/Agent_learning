@@ -13,6 +13,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from durable_files import archive_reply
 
 from agent_helpers import (
     AgentEvent,
@@ -739,6 +740,7 @@ class StreamMaterializeMixin:
             # bug for days — see _trace_exception docstring.
             self._trace_exception("format_doctor_error", e)
             return None
+        self._archive_reply(text)
         self._trace({
             "kind": "format_doctor_stream_done",
             "len": len(text),
@@ -749,6 +751,19 @@ class StreamMaterializeMixin:
             "crashed": bool(getattr(result, "crashed", False)),
         })
         return text or None
+
+    def _archive_reply(self, text: str) -> None:
+        """Save before any classifier can discard a document or patch."""
+        if not text:
+            return
+        try:
+            path = archive_reply(self.trace_path, text)
+        except (OSError, UnicodeError) as exc:
+            self._queue_stream_ui_event(AgentEvent(
+                "info", f"Could not save a recovery copy ({exc}). Keeping the reply in the session.",
+            ))
+        else:
+            self._trace({"kind": "reply_archived", "file": path.name})
 
     async def _stream(
         self, on_token, *,
@@ -778,7 +793,7 @@ class StreamMaterializeMixin:
         active_backend = self.get_backend(role)
         if active_backend is None:
             raise RuntimeError(f"no backend configured for role={role!r}")
-        from backend import mlx_cluster_endpoint
+        from backend import chat_template_thinking_kwargs, coding_sampling, mlx_cluster_endpoint
 
         cluster = bool(mlx_cluster_endpoint(active_backend.info.model))
         is_vlm_active = await self._detect_vlm(role)
@@ -967,17 +982,25 @@ class StreamMaterializeMixin:
                     "forced": bool(prefill_force and not self._use_prefill),
                 })
 
-        # Build-turn temperature. 0.6 is the Qwen3.6 vendor "thinking-mode /
-        # precise-coding (WebDev)" preset (temp 0.6, top_p 0.95, top_k 20 —
-        # the tail-truncation half lives in backend.MLXBackend._stream_once).
-        # Was 0.7; lowered 2026-05-31 alongside wiring up top_p/top_k, after
-        # the dojo-fight trace looped at temp 0.7 with NO tail truncation.
-        # Fix-mode patch turns stay tighter (0.25) — surgical edits want
-        # determinism, deliberately below the build preset.
-        temp = override_temp if override_temp is not None else (
-            0.25 if self._fix_mode else 0.6
+        # Select after routing so model switches and secondary roles use
+        # their own checkpoint. A real assistant prefill closes thinking.
+        model = active_backend.info.model
+        closed = prefill_used and not prefill_folded_into_user
+        mode = chat_template_thinking_kwargs(model, stage=stage, thinking_closed_prefill=closed)
+        thinking = not (closed or mode.get("enable_thinking") is False
+                        or mode.get("reasoning_effort") == "off")
+        sampling = coding_sampling(model, thinking=thinking)
+        if "presence_penalty" in sampling and closed and os.getenv("QWEN_PRESENCE_PENALTY"):
+            try:
+                value = float(os.environ["QWEN_PRESENCE_PENALTY"])
+                if -2 <= value <= 2:
+                    sampling["presence_penalty"] = value
+            except ValueError:
+                pass
+        temp = override_temp if override_temp is not None else sampling.get(
+            "temperature", 0.25 if self._fix_mode else 0.6
         )
-        if override_temp is None and self._restart_attempt_idx > 0:
+        if not sampling and override_temp is None and self._restart_attempt_idx > 0:
             bias = self._restart_temperature_bias(self._restart_attempt_idx)
             temp = max(0.05, min(1.2, temp + bias))
             self._trace({
@@ -1040,6 +1063,7 @@ class StreamMaterializeMixin:
             _turn_input = None
         self._trace({
             "kind": "stream_start",
+            **sampling,
             "temperature": temp,
             "fix_mode": self._fix_mode,
             "keep_alive": self._keep_alive_for_backend(active_backend),
@@ -1269,7 +1293,7 @@ class StreamMaterializeMixin:
 
         result = None
         try:
-            opts: dict[str, Any] = {"temperature": temp, "num_ctx": self.num_ctx}
+            opts: dict[str, Any] = {**sampling, "temperature": temp, "num_ctx": self.num_ctx}
             if getattr(self, "_p800_mode", False):
                 opts["_p800_mode"] = True
             if self._restart_attempt_seed is not None:
@@ -1312,14 +1336,6 @@ class StreamMaterializeMixin:
                         "stage": stage,
                         "held_at": "plan_default",
                     })
-                # Qwen non-thinking guidance: presence_penalty on prefilled
-                # (thinking-closed) patch turns. Env override wins.
-                import os as _os
-                _pp = (_os.environ.get("QWEN_PRESENCE_PENALTY") or "1.5").strip()
-                try:
-                    opts["presence_penalty"] = float(_pp)
-                except ValueError:
-                    opts["presence_penalty"] = 1.5
             if getattr(active_backend, "info", None) and active_backend.info.name == "ollama":
                 try:
                     import gpu_status as _gs
@@ -1371,6 +1387,7 @@ class StreamMaterializeMixin:
                 else:
                     self._set_role_activity(role, "idle")
 
+        self._archive_reply(result.text)
         # Stash the streaming-abort signals so callers (the format-
         # rejection branch in run()) can consult them without
         # re-plumbing every _stream() call. Cleared at the top of every

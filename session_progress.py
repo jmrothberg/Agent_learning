@@ -109,6 +109,62 @@ def describe(data):
     return "\n".join(lines)
 
 
+def _original_document(reply):
+    """Return a literal span of a reply. Never complete tags or apply edits."""
+    from agent_helpers import _HTML_RE, _strip_thinking
+
+    visible = _strip_thinking(reply)
+    wrapped = _HTML_RE.search(visible)
+    if wrapped:
+        visible = wrapped.group(1)
+    elif re.search(r"<patch>|<<<<<<< SEARCH", visible, re.I):
+        return None
+    start = re.search(r"<!doctype\s+html\b|<html\b", visible, re.I)
+    if start:
+        # A quoted closing tag inside a script must not truncate the file.
+        ends = list(re.finditer(r"</html\s*>", visible, re.I))
+        if ends and ends[-1].start() > start.start():
+            return visible[start.start():ends[-1].end()]
+    return None
+
+
+def recover(data):
+    """Read-only with respect to the checkpoint, active game and approval state."""
+    from durable_files import export_document
+
+    source = Path(data["file"])
+    trace = Path(__file__).resolve().parent / data["trace"]
+    folder = trace.with_suffix(".replies")
+    for path in sorted(folder.glob("*.txt"), reverse=True):
+        raw = path.read_bytes()
+        if path.stem.split("-")[-1] != sha256(raw).hexdigest():
+            raise ValueError(f"Recovery checksum failed for {path}. The game is unchanged.")
+        html = _original_document(raw.decode())
+        if html:
+            return export_document(source, html)
+
+    # Older sessions may have only the trace or the checkpoint's conversation.
+    latest = None
+    if trace.is_file():
+        with trace.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # A running session can be appending the final line.
+                if event.get("kind") == "assistant_reply":
+                    text = event.get("reply") or event.get("content") or ""
+                    latest = _original_document(text) or latest
+    if latest:
+        return export_document(source, latest)
+    for message in reversed(data["messages"]):
+        if message["role"] == "assistant":
+            html = _original_document(message["content"])
+            if html:
+                return export_document(source, html)
+    raise ValueError(f"No complete HTML document found. See {folder if folder.exists() else trace}")
+
+
 def verify(data):
     if data["pid"]:
         try:

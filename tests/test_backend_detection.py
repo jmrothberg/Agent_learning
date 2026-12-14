@@ -1782,6 +1782,29 @@ def test_ergo_listed_offline_and_ready_only_after_both_ranks(monkeypatch, tmp_pa
     assert backend.running_mlx_cluster_models() == []
 
 
+def test_1214_single_mac_and_pair_share_weights_but_start_independently(monkeypatch, tmp_path):
+    checkpoint = "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp"
+    solo = "DeepSeek-V4.1-Flash-1214-M5-only"
+    pair = "MLX_DEEPSEEK_1214_CLUSTER"
+    for prefix, model, port in [(pair, checkpoint, 8084), ("MLX_DEEPSEEK_1214_M5", solo, 8085)]:
+        monkeypatch.setenv(prefix + "_MODEL", model)
+        monkeypatch.setenv(prefix + "_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv(prefix + "_CHECKPOINT", checkpoint)
+        monkeypatch.setenv(prefix + "_STARTUP_LOG", str(tmp_path / prefix))
+    endpoint = backend.mlx_cluster_endpoint(solo)
+    assert endpoint == "http://127.0.0.1:8085"
+    assert backend.mlx_cluster_endpoint(checkpoint) == "http://127.0.0.1:8084"
+    assert backend.mlx_m5_only(solo) and not backend.mlx_m5_only(checkpoint)
+    assert backend._mlx_cluster_prefix(checkpoint, endpoint) == "MLX_DEEPSEEK_1214_M5"
+    assert backend.mlx_server_api_model_id(solo, endpoint) == checkpoint
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({
+        endpoint + "/v1/models": {"data": [{"id": checkpoint}]},
+    }))
+    assert [m.model for m in backend.running_mlx_cluster_models()] == [solo]
+    monkeypatch.setattr(backend.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    backend.ensure_mlx_cluster_server(solo, timeout=0)
+
+
 def test_switch_checks_every_other_configured_cluster(monkeypatch, tmp_path):
     for port, prefix in enumerate(backend._MLX_CLUSTER_PREFIXES, 8081):
         monkeypatch.setenv(f"{prefix}_MODEL", prefix)
@@ -1803,7 +1826,10 @@ def test_switch_checks_every_other_configured_cluster(monkeypatch, tmp_path):
     monkeypatch.setattr(backend, "_stop_idle_mlx_cluster", check)
     with pytest.raises(backend.MLXClusterBusy, match="Ergo busy"):
         backend.ensure_mlx_cluster_server("MLX_CLUSTER", allow_switch=True)
-    assert checked == ["MLX_DEEPSEEK_CLUSTER", "MLX_ERGO_CLUSTER"]
+    assert checked == [
+        "MLX_DEEPSEEK_CLUSTER", "MLX_DEEPSEEK_1214_CLUSTER",
+        "MLX_DEEPSEEK_1214_M5", "MLX_ERGO_CLUSTER",
+    ]
 
 
 def test_cluster_switch_waits_for_existing_request(monkeypatch):

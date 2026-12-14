@@ -1702,7 +1702,7 @@ async def run_game(agent, goal, *, continuation=False, plan_only=False, patch_on
 
 async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tasks, scratch):
     from agent import AgentEvent
-    from backend import _mlx_cluster_prefix, classify_model_modality, managed_ada_model
+    from backend import _DEEPSEEK_PREFIXES, _mlx_cluster_prefix, classify_model_modality, managed_ada_model
     from p800_library import pending_repair_key, read_pending_repair, save_pending_repair
     from player_review import p800_art_digest, p800_feedback_frames, p800_player_retest, saved_p800_retest
 
@@ -1714,7 +1714,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     board_rules = f"{P800_BUILD_RULES}\nUse {stem}.HTM on the card and the game's requested name on screen."
     backend = agent.get_backend("coder")
     info = backend.info
-    parallel_review = _mlx_cluster_prefix(info.model, getattr(info, "endpoint", None)) == "MLX_DEEPSEEK_CLUSTER"
+    parallel_review = _mlx_cluster_prefix(info.model, getattr(info, "endpoint", None)) in _DEEPSEEK_PREFIXES
     ada_qwen = info.name == "vllm" and managed_ada_model(info.model, info.endpoint)
     retry_empty_build = False
     stop = agent._ensure_stop_event()
@@ -1804,6 +1804,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             messages, options=options, cancel_event=stop,
             on_token=token_callback if stream else None,
         )
+        agent._archive_reply(getattr(response, "text", ""))
         if stop.is_set():
             raise asyncio.CancelledError
         failure = next((flag for flag in ("connection_failed", "crashed", "looped", "stalled")

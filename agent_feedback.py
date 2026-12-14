@@ -1209,7 +1209,9 @@ class FeedbackRoutingMixin:
         changes" but scoping only kicked in for mid-session feedback,
         not the very first build turn.
         """
-        if not goal:
+        # Style limits in a new brief can look like edit instructions.
+        # A patch or media-only turn requires actual source to preserve.
+        if not self._current_file or not goal:
             return build_msg
         if self.seed_file is not None:
             brief, separator, feedback = goal.partition("\n\n")
@@ -1539,6 +1541,11 @@ class FeedbackRoutingMixin:
         patches = extract_patches(reply)
         patch_count = len(patches)
         has_html = self._extract_html(reply) is not None
+        # A note can arrive on a retry before the first file exists. There
+        # is nothing to rewrite yet. Keep the normal HTML and browser checks.
+        if has_html and not self._current_file and not self.out_path.is_file():
+            self._clear_scoped_constraints()
+            return None
         mode = str(cfg.get("mode") or "single_patch")
         probes = None
         corrects_failed_probes = False
@@ -2327,7 +2334,7 @@ class FeedbackRoutingMixin:
             )
         return head + "\n".join(lines) + "\n=========================================================================="
 
-    def _flush_user_injections(self, base_message: str) -> str:
+    def _flush_user_injections(self, base_message: str, *, first_build: bool = False) -> str:
         """Main router: drain queued user input, inject directives, and
         record the routing decisions consumed by `_stream` to emit one
         `turn_contract` trace row per stream. False positives in the
@@ -2734,7 +2741,11 @@ class FeedbackRoutingMixin:
                 + "\n- ".join(fb[:240] for fb in force_honor_via_escalation)
                 + "\n=================================================================="
             )
-        if self._pending_feedback and not getattr(self, "_use_feedback_directives", True):
+        # Notes queued during planning belong to the first build too. Keep
+        # them all verbatim, even if one sounds like a narrow edit request.
+        if first_build and self._scoped_constraints:
+            self._clear_scoped_constraints()
+        if self._pending_feedback and (first_build or not getattr(self, "_use_feedback_directives", True)):
             # RAW FEEDBACK MODE — /rawfeedback on. Pass every queued
             # user note through verbatim, with ONLY the basic USER
             # FEEDBACK (HIGHEST PRIORITY) wrapper. Skip strict-scope
@@ -2769,14 +2780,19 @@ class FeedbackRoutingMixin:
                         "raw_mode": True,
                         "text_preview": joined_raw[:240],
                     })
-                parts.append(
-                    "================ USER FEEDBACK (HIGHEST PRIORITY) ================\n"
+                guidance = (
+                    "Include these requirements in the first complete file.\n"
+                    if first_build else
                     "The user just typed this while watching your game. It OVERRIDES\n"
                     "any plan or default behavior. Address each requested change in this turn. "
                     "For code corrections, check each request against the current file "
                     "and use exact SEARCH text. In <notes>, state what changed and "
                     "identify any request still unresolved. A passing unrelated probe "
                     "does not verify a correction.\n"
+                )
+                parts.append(
+                    "================ USER FEEDBACK (HIGHEST PRIORITY) ================\n"
+                    f"{guidance}"
                     f"\n[USER NOTE]\n{repeat_prefix_raw}- {joined_raw}\n[/USER NOTE]\n"
                     "=================================================================="
                 )
@@ -2810,7 +2826,7 @@ class FeedbackRoutingMixin:
             feedback_items = list(self._pending_feedback)
             self._trace({
                 "kind": "feedback_directives_suppressed",
-                "reason": "raw_feedback_mode",
+                "reason": "no_edit_baseline" if first_build else "raw_feedback_mode",
                 "count": len(feedback_items),
             })
             self._last_drained_feedback = list(feedback_items)
