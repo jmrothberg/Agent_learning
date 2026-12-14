@@ -10274,8 +10274,14 @@ class GameAgent(
                 "temp_bias": self._restart_temperature_bias(k),
                 "force_first_build_prefill": self._force_first_build_prefill,
             })
+            connection_failed = False
             async for ev in self.run(goal):
+                if ev.kind == "error" and (ev.data or {}).get("connection_failed"):
+                    connection_failed = True
                 yield ev
+            if connection_failed and not canonical_best.exists() and not self.out_path.exists():
+                self._trace({"kind": "restart_skipped", "reason": "model_unavailable"})
+                break
             if self._user_force_done:
                 # User pressed Ctrl+D / requested ship — never launch another
                 # restart attempt or overwrite their shipped build (DONKEYK2 20261128).

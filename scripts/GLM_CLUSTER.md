@@ -1,4 +1,4 @@
-# Two-Mac GLM and DeepSeek setup
+# Two-Mac models
 
 ## What is installed
 
@@ -29,6 +29,14 @@ The DeepSeek launcher uses mlx-serve’s batched decode with `--max-concurrent 6
 The DeepSeek picker name, local server address, launcher, and startup log are set by `MLX_DEEPSEEK_CLUSTER_*` in the private `.env` file. `MLX_CLUSTER_SWAP_LOCK` lets chat wait for an active request before switching models. The server waits for the worker to confirm it has the same checkpoint. Both Macs load the existing files from disk.
 
 To disable DeepSeek, finish its current request, quit chat, and stop its launcher on the main Mac with `pkill -TERM -f '/deepseek-lossless/launch-deepseek-rdma[.]sh$'`. Remove the `MLX_DEEPSEEK_CLUSTER_*` lines from `.env` to remove its picker entry. The model files remain on disk.
+
+## Amazon Ergo
+
+Open **Start Agent.command** and type `/models` to select **Amazon-Ergo-1.1T-MXFP4**. The server listens at `http://127.0.0.1:8083`. Each Mac holds a full copy of the [pinned MXFP4 checkpoint](https://huggingface.co/ale-che/Ergo-mlx-mxfp4/tree/b6800e9a25e5785f792fdb77445bdb49cd8ac9a3). The worker processes the first 32 layers and the primary processes the last 32. This setup uses MLX 0.32.5, MLX-LM 0.32.2 and the [Ergo adapter](ergo/serve.py) on both machines. MLX uses JACCL over a direct Thunderbolt link. SSH starts the worker. Each prompt batch contains up to 128 tokens. The adapter keeps the weights resident on both Macs and finishes local GPU work before each transfer. These MLX settings apply only to Ergo.
+
+Set the private `MLX_ERGO_CLUSTER_` variables in `.env`. Use `MODEL` for the picker name, `URL` for the loopback server, `CHECKPOINT` for the absolute primary model directory, `LAUNCHER` for the executable, `READY_FILE` for the verification marker and `STARTUP_LOG` for the server log. All three models share `MLX_CLUSTER_SWAP_LOCK`. The adapter expects `~/MLX_Downloads/Ergo-mlx-mxfp4` on the primary and `/Users/Shared/MLX/Ergo-mlx-mxfp4` on the worker.
+
+The launcher starts both ranks with `mlx.launch` and a private JACCL host file. Keep it in the supervisor process group. Readiness requires both rank messages, the expected checkpoint and a healthy generation thread. A model listing alone cannot establish readiness. Chat checks ownership and active requests before replacing a failed server.
 
 ## Thunderbolt settings on both Macs
 

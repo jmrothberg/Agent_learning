@@ -85,8 +85,8 @@ def clear_env(monkeypatch):
     for key in ("OLLAMA_MODEL", "CHAT_OLLAMA_MODEL", "MLX_MODEL", "LLM_BACKEND",
                 "OLLAMA_HOST", "MLX_SERVER_URL", "MLX_HOST", "OMLX_SERVER_URL", "VLLM_SERVER_URL", "VLLM_SERVER_URL2", "VLLM_SERVER_URL3"):
         monkeypatch.delenv(key, raising=False)
-    for prefix in ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER"):
-        for suffix in ("MODEL", "URL", "CHECKPOINT"):
+    for prefix in backend._MLX_CLUSTER_PREFIXES:
+        for suffix in ("MODEL", "URL", "CHECKPOINT", "STARTUP_LOG", "LAUNCHER", "READY_FILE", "SWAP_LOCK"):
             monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
     # A relocated oMLX port must not leak into the next test.
     monkeypatch.setattr(backend, "_OMLX_ENDPOINT_OVERRIDE", None)
@@ -1755,6 +1755,55 @@ def test_lossless_deepseek_keeps_both_existing_model_routes(monkeypatch, tmp_pat
     assert backend.requires_omlx_server(flash)
     with pytest.raises(RuntimeError, match="still downloading or copying"):
         backend.ensure_mlx_cluster_server(lossless, allow_switch=True)
+
+
+def test_ergo_listed_offline_and_ready_only_after_both_ranks(monkeypatch, tmp_path):
+    model, url = "Amazon-Ergo-1.1T-MXFP4", "http://127.0.0.1:8083"
+    checkpoint = str(tmp_path / "Ergo-mlx-mxfp4")
+    log = tmp_path / "cluster.log"
+    for key, value in dict(MODEL=model, URL=url, CHECKPOINT=checkpoint, STARTUP_LOG=str(log)).items():
+        monkeypatch.setenv(f"MLX_ERGO_CLUSTER_{key}", value)
+    monkeypatch.setattr(backend, "_mlx_server_mode_requested", lambda: True)
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({}))
+    assert backend.list_mlx_inventory() == ([model], None)
+    assert backend.mlx_endpoint_for_model(model) == url
+    assert backend.mlx_server_api_model_id(model, url) == "default_model"
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({
+        url + "/v1/models": {"data": [{"id": checkpoint}]},
+    }))
+    monkeypatch.setattr(backend, "_ergo_health", lambda _: True)
+    log.write_text("Rank 1 ready, layers 32 through 63\n")
+    assert backend.running_mlx_cluster_models() == []
+    with log.open("a") as out:
+        out.write("Rank 0 ready, layers 0 through 31\n")
+    assert [info.model for info in backend.running_mlx_cluster_models()] == [model]
+    backend.ensure_mlx_cluster_server(model)
+    monkeypatch.setattr(backend, "_ergo_health", lambda _: False)
+    assert backend.running_mlx_cluster_models() == []
+
+
+def test_switch_checks_every_other_configured_cluster(monkeypatch, tmp_path):
+    for port, prefix in enumerate(backend._MLX_CLUSTER_PREFIXES, 8081):
+        monkeypatch.setenv(f"{prefix}_MODEL", prefix)
+        monkeypatch.setenv(f"{prefix}_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("MLX_CLUSTER_LAUNCHER", __file__)
+    monkeypatch.setenv("MLX_CLUSTER_READY_FILE", "")
+    monkeypatch.setenv("MLX_CLUSTER_SWAP_LOCK", str(tmp_path / "switch.lock"))
+    monkeypatch.setenv("MLX_CLUSTER_STARTUP_LOG", str(tmp_path / "startup.log"))
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({}))
+    monkeypatch.setattr(backend, "_make_room_for_mlx_cluster", lambda: None)
+    monkeypatch.setattr(backend.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    checked = []
+
+    def check(prefix, *, allow_switch):
+        checked.append(prefix)
+        if prefix == "MLX_ERGO_CLUSTER":
+            raise backend.MLXClusterBusy("Ergo busy")
+
+    monkeypatch.setattr(backend, "_stop_idle_mlx_cluster", check)
+    with pytest.raises(backend.MLXClusterBusy, match="Ergo busy"):
+        backend.ensure_mlx_cluster_server("MLX_CLUSTER", allow_switch=True)
+    assert checked == ["MLX_DEEPSEEK_CLUSTER", "MLX_ERGO_CLUSTER"]
 
 
 def test_cluster_switch_waits_for_existing_request(monkeypatch):

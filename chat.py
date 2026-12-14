@@ -201,6 +201,20 @@ class ContextMenuOverlay(Vertical):
             event.stop()
 
 
+class ChoicePicker(OptionList):
+    """Shared keyboard and mouse controls for /models and /games."""
+
+    DEFAULT_CSS = """
+    ChoicePicker { dock: top; height: auto; max-height: 65%; border: round $accent; }
+    """
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "escape":
+            event.stop()
+            self.remove()
+            self.app.query_one("#user-input", Input).focus()
+
+
 class MultilinePasteInput(Input):
     """Single-line Input that accepts multi-line paste by flattening
     newlines to spaces.
@@ -757,6 +771,10 @@ class CodingBoxApp(App):
         # session keeps whatever it was constructed with. None = let
         # backend.detect_backend pick.
         self._next_model: str | None = None
+        self._live_clusters: set[str] = set()
+        self._connecting_cluster = ""
+        self._cluster_started = 0.0
+        self._cluster_scan_pending = False
         # /backend stages a backend preference for the NEXT session.
         # None / "auto" = probe both daemons and pick whichever has a
         # model loaded (MLX wins ties). "ollama" / "mlx" = force.
@@ -960,13 +978,18 @@ class CodingBoxApp(App):
         # Show what model we'll use when the user submits a goal. One call,
         # one line. Override with OLLAMA_MODEL env var if you want.
         try:
-            preview = backend_mod.detect_backend(self._next_backend)
+            if os.environ.get("MLX_CLUSTER_SWAP_LOCK"):
+                self._live_clusters = {m.model for m in backend_mod.running_mlx_cluster_models()}
+                self._show_cluster_status()
+                self.set_interval(8, self._refresh_cluster_status)
+            preview = self._default_chat_backend()
             self._log_info(
                 f"Will use [b]{preview.name.upper()}[/b] · "
                 f"[b]{_esc(preview.model)}[/b] [dim]({_esc(preview.source)})[/dim]"
             )
         except RuntimeError as e:
             self._log_error(str(e))
+        self._log_info("[b]/models[/b] choose a model with ↑ ↓ and Enter, or click")
         self._log_info("[b]/chrome[/b] regular browser · [b]/800png[/b] P800 desktop and KU5P")
         self._log_info("[b]/mode wait[/b] review each build · [b]/mode auto[/b] continue automatically")
         self._log_info("Type an idea or choose [b]/games[/b] · [b]/help[/b] for controls")
@@ -2079,6 +2102,12 @@ class CodingBoxApp(App):
                     slot_gpus, snap, vram_gib=vram_gib,
                 )
             if bi and bi.name == "mlx":
+                if backend_mod.mlx_cluster_endpoint(model or ""):
+                    if model in getattr(self, "_live_clusters", ()):
+                        return "Two Macs · running"
+                    if model == getattr(self, "_connecting_cluster", None):
+                        return "Two Macs · connecting"
+                    return "Two Macs · offline"
                 # oMLX is a different process than chat.py — PID GPU map
                 # always said "not loaded" while GLM sat in oMLX. Star/label
                 # only when /v1/models/status says loaded=true.
@@ -3097,7 +3126,12 @@ class CodingBoxApp(App):
                 self._cmd_help(arg)
             elif cmd in ("tools", "mcp"):
                 self.run_worker(self._studio_tools(arg), group="studio-tools", exclusive=False)
-            elif cmd in ("list", "models"):
+            elif cmd == "models":
+                if arg:
+                    self._cmd_set_model(arg)
+                else:
+                    await self._open_model_picker()
+            elif cmd == "list":
                 self._cmd_list_models()
             elif cmd in ("model", "load"):
                 self._cmd_set_model(arg)
@@ -3116,7 +3150,7 @@ class CodingBoxApp(App):
             elif cmd == "publish":
                 self._cmd_publish(arg)
             elif cmd in ("games", "game", "library", "prompts"):
-                self._cmd_games(arg)
+                await self._cmd_games(arg)
             elif cmd in ("goodgame", "good"):
                 self._cmd_goodgame()
             elif cmd == "ship":
@@ -3285,6 +3319,83 @@ class CodingBoxApp(App):
         listing.extend(("vllm", info.model) for info in backend_mod.list_vllm_inventory())
         self._last_listing = listing
         return listing
+
+    def _default_chat_backend(self):
+        if not self._next_backend and os.environ.get("MLX_CLUSTER_SWAP_LOCK") and not os.getenv("MLX_MODEL"):
+            if live := backend_mod.running_mlx_cluster_models():
+                return live[0]
+            try:
+                model = self._cluster_preference().read_text().strip()
+            except OSError:
+                model = ""
+            if endpoint := backend_mod.mlx_cluster_endpoint(model):
+                return backend_mod.BackendInfo("mlx", model, "last selection · loads on demand", endpoint)
+        return backend_mod.detect_backend(self._next_backend)
+
+    @staticmethod
+    def _cluster_preference() -> Path:
+        return Path(os.environ["MLX_CLUSTER_SWAP_LOCK"]).with_name("chat-model.txt")
+
+    def _show_cluster_status(self) -> None:
+        status = "Running · " + ", ".join(sorted(self._live_clusters)) if self._live_clusters else "Two Macs · idle"
+        if self._connecting_cluster:
+            elapsed = int(time.monotonic() - self._cluster_started)
+            status += f"\nConnecting · {self._connecting_cluster} · {elapsed}s"
+        self.query_one("#status-title", Static).update(Text(status))
+
+    async def _refresh_cluster_status(self) -> None:
+        if self._cluster_scan_pending:
+            return
+        self._cluster_scan_pending = True
+        try:
+            live = await asyncio.to_thread(backend_mod.running_mlx_cluster_models)
+            self._live_clusters = {m.model for m in live}
+            self._show_cluster_status()
+        finally:
+            self._cluster_scan_pending = False
+
+    async def _open_model_picker(self) -> None:
+        listing = self._refresh_listing()
+        if not listing:
+            self._log_error("No models available.")
+            return
+        self._live_clusters = {info.model for info in backend_mod.running_mlx_cluster_models()}
+        chosen = self._next_model or self._session_model
+        options = []
+        highlight = 0
+        for i, (provider, model) in enumerate(listing):
+            running = provider == "mlx" and model in self._live_clusters
+            label = f"{i+1:2}  {Path(model).name}  ·  {provider.upper()}"
+            if provider == "mlx" and backend_mod.mlx_cluster_endpoint(model):
+                label += "  ·  Two Macs"
+            if running:
+                label += "  ● running"
+            if model == chosen:
+                label += "  ✓ selected"
+            if model == chosen or (not chosen and running):
+                highlight = i
+            options.append(Option(Text(label), id=f"pick-{i+1}"))
+        await self._open_picker("model-picker", "Models", options, highlight)
+
+    async def _open_picker(self, picker_id: str, title: str, options: list[Option], highlight: int) -> None:
+        for previous in self.query(ChoicePicker):
+            await previous.remove()
+        picker = ChoicePicker(*options, id=picker_id)
+        picker.border_title = f"{title} · ↑ ↓ Enter to select · Esc to close"
+        await self.mount(picker)
+        picker.highlighted = highlight
+        picker.focus()
+
+    async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if not isinstance(event.option_list, ChoicePicker):
+            return
+        event.stop()
+        await event.option_list.remove()
+        self.query_one("#user-input", Input).focus()
+        if event.option_list.id == "game-picker":
+            await self._cmd_games(event.option_id.removeprefix("game-"))
+        else:
+            self._cmd_set_model(str(event.option_index + 1))
 
     def _cmd_list_models(self) -> None:
         listing = self._refresh_listing()
@@ -3821,21 +3932,23 @@ class CodingBoxApp(App):
         )
 
     async def _start_selected_mlx_cluster(self, model: str, *, allow_switch: bool = True) -> None:
+        if allow_switch:
+            self._connecting_cluster = model
+            self._cluster_started = time.monotonic()
+            self._show_cluster_status()
         self._log_info(f"[dim]Connecting to {_esc(model)} across both Macs…[/dim]")
         try:
-            await asyncio.to_thread(
-                backend_mod.ensure_mlx_cluster_server, model, allow_switch=allow_switch,
+            ready = await backend_mod.wait_for_mlx_cluster_server(
+                model, allow_switch=allow_switch, on_wait=lambda msg: self._log_info(_esc(msg)),
             )
-        except backend_mod.MLXClusterBusy as exc:
-            self._log_info(f"[dim]{_esc(str(exc))}[/dim]")
-            return
+            if ready:
+                self._log_info(f"[green]{_esc(model)} connected across both Macs.[/green]")
         except RuntimeError as exc:
             self._log_error(str(exc))
-            return
-        self._log_info(
-            f"[green]{_esc(model)} server connected.[/green] "
-            "[dim]The first request may wait for the weights to load.[/dim]"
-        )
+        finally:
+            if allow_switch and self._connecting_cluster == model:
+                self._connecting_cluster = ""
+            await self._refresh_cluster_status()
 
     def _mlx_endpoint_for_chosen(self, chosen_name: str) -> str:
         """Resolve MLX endpoint. Starts oMLX when this pick uses it and it is down."""
@@ -4289,7 +4402,13 @@ class CodingBoxApp(App):
             self.run_worker(self._prepare_selected_ada_model(), group="ada-model-start", exclusive=True)
 
         if chosen_backend == "mlx" and backend_mod.mlx_cluster_endpoint(chosen_name):
-            self.run_worker(self._start_selected_mlx_cluster(chosen_name, allow_switch=slot == 1))
+            if slot == 1 and os.environ.get("MLX_CLUSTER_SWAP_LOCK"):
+                try:
+                    self._cluster_preference().write_text(chosen_name + "\n")
+                except OSError as exc:
+                    self._log_error(f"Could not remember this choice: {exc}")
+            self.run_worker(self._start_selected_mlx_cluster(chosen_name, allow_switch=slot == 1),
+                            group=f"model-switch-{slot}", exclusive=True)
 
         # Most MLX picks: start oMLX now if it is not already up.
         if slot == 1 and chosen_backend == "mlx" and self._mlx_uses_omlx(chosen_name):
@@ -4550,7 +4669,7 @@ class CodingBoxApp(App):
         finally:
             self._publish_running = False
 
-    def _cmd_games(self, arg: str) -> None:
+    async def _cmd_games(self, arg: str) -> None:
         """/games — list curated prompts; /games <N> loads prompt #N into input.
 
         Loaded prompts go into the input box for review/edit; pressing Enter
@@ -4571,40 +4690,18 @@ class CodingBoxApp(App):
             return
         arg = (arg or "").strip()
         if not arg:
-            # Do not use "[/640 ...]" — Rich treats "[/name]" as a closing
-            # markup tag and crashes the log pane (restart + /640 + /games).
-            mode = (
-                " (/640png sheet goals)"
-                if getattr(self, "_jmr_png_mode", False)
-                else (" (/640 pixel-map goals)" if self._simulator_mode else "")
-            )
-            if getattr(self, "_p800_mode", False):
-                mode = " (/png800 KU5P goals)"
-            self._log_info(
-                f"[bold]Curated game prompts{mode}[/bold] — /games <N> to load:"
-            )
-            for g in games:
-                mark = ""
-                if not g.get("browser_only") and str(g.get("prompt_640") or "").strip():
-                    if getattr(self, "_jmr_png_mode", False):
-                        mark = " (640png)"
-                    elif self._simulator_mode:
-                        mark = " (640)"
-                self._log(f"  [cyan]{g['n']:>2}[/cyan]  {_esc(g['title'])}{mark}")
-            self._log_info(
-                f"e.g. [b]/games 1[/b] loads prompt #1 into the input — "
-                "press Enter to build, or edit it first."
-                + (
-                    " With /640png on, loads prompt_640 rewritten for STEM-N.png "
-                    "sheets (same JMR walls as /640 — no three.js/CDN/WebGL)."
-                    if getattr(self, "_jmr_png_mode", False)
-                    else (
-                        " With /640 on, loads the prompt_640 (pixel-map) variant."
-                        if self._simulator_mode
-                        else ""
-                    )
-                )
-            )
+            target = ("800png" if getattr(self, "_p800_mode", False) else
+                      "640png" if getattr(self, "_jmr_png_mode", False) else
+                      "640" if self._simulator_mode else "Chrome")
+            options = []
+            highlight = 0
+            for i, game in enumerate(games):
+                number = game["n"]
+                if number == getattr(self, "_last_game_number", None):
+                    highlight = i
+                label = f"{number:2}  {game['title']}"
+                options.append(Option(Text(label), id=f"game-{number}"))
+            await self._open_picker("game-picker", f"Games · {target}", options, highlight)
             return
         try:
             n = int(arg.split()[0])
@@ -4635,6 +4732,7 @@ class CodingBoxApp(App):
         try:
             inp = self.query_one("#user-input", Input)
             inp.value = goal_text
+            self._last_game_number = n
             self._p800_catalog_choice = (match["name"], goal_text)
             variant = (
                 "640png"
@@ -5450,7 +5548,7 @@ class CodingBoxApp(App):
                 endpoint=backend_mod.ollama_endpoint_url(1),
             )
         try:
-            info = backend_mod.detect_backend(self._next_backend)
+            info = self._default_chat_backend()
         except RuntimeError as e:
             self._log_error(str(e))
             return None
@@ -6582,7 +6680,7 @@ class CodingBoxApp(App):
             )
         else:
             try:
-                info = backend_mod.detect_backend(self._next_backend)
+                info = self._default_chat_backend()
             except RuntimeError as e:
                 self._log_error(str(e))
                 self._session_done = True
@@ -6990,6 +7088,8 @@ class CodingBoxApp(App):
         """Periodic refresh of the status panel — only repaints when
         there's something time-sensitive to update (active stream,
         non-idle activity). Idle UI doesn't need re-renders."""
+        if getattr(self, "_connecting_cluster", ""):
+            self._show_cluster_status()
         folder = getattr(self, "_batch_watch", None)
         if folder and time.monotonic() >= self._batch_next_check:
             from eval.p800_batch_chat import batch_status

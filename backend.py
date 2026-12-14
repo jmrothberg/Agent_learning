@@ -2443,6 +2443,11 @@ class MLXServerBackend(Backend):
                         )
                         if detail:
                             error_message = f"{error_message}: {detail}"
+                        if cluster_prefix == "MLX_ERGO_CLUSTER" and "generation thread died" in detail:
+                            return StreamResult(
+                                "", 0, 0.0, True, connection_failed=True,
+                                error_message="Ergo's generation worker stopped. The next request will reload both Macs.",
+                            )
                         raise httpx.HTTPStatusError(
                             error_message,
                             request=response.request,
@@ -4511,7 +4516,7 @@ def omlx_default_endpoint() -> str:
     return "http://127.0.0.1:8000"
 
 
-_MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER")
+_MLX_CLUSTER_PREFIXES = ("MLX_CLUSTER", "MLX_DEEPSEEK_CLUSTER", "MLX_ERGO_CLUSTER")
 
 
 def _mlx_cluster_prefix(model: str, endpoint: str | None = None) -> str | None:
@@ -4538,17 +4543,100 @@ def mlx_cluster_endpoint(model: str) -> str | None:
     return os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") or None
 
 
+def _cluster_log_path(prefix: str) -> Path:
+    launcher = os.environ.get(f"{prefix}_LAUNCHER", "").strip() or "mlx-cluster"
+    return Path(os.environ.get(f"{prefix}_STARTUP_LOG") or Path(launcher).with_suffix(".startup.log"))
+
+
+def _ergo_ranks_ready(log_path: Path) -> bool:
+    # MLX can open the HTTP listener while the two ranks are still loading.
+    try:
+        with log_path.open("rb") as log:
+            pending = {b"Rank 0 ready, layers", b"Rank 1 ready, layers"}
+            for line in log:
+                pending = {marker for marker in pending if marker not in line}
+                if not pending:
+                    return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _ergo_health(endpoint: str) -> bool | None:
+    """MLX-LM keeps advertising its model even after the generation thread dies."""
+    try:
+        with urllib.request.urlopen(endpoint + "/health", timeout=1.0) as resp:
+            return True if json.load(resp).get("status") == "ok" else None
+    except urllib.error.HTTPError as exc:
+        return False if exc.code == 503 else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _deepseek_shutting_down(prefix: str) -> bool:
+    if prefix != "MLX_DEEPSEEK_CLUSTER":
+        return False
+    try:
+        with _cluster_log_path(prefix).open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
+            return b"Shutting down gracefully..." in log.read().splitlines()
+    except OSError:
+        return False
+
+
+def _abandoned_deepseek_listener(prefix: str, pid: str, port: int) -> bool:
+    """Identify a coordinator orphaned mid-shutdown, never an arbitrary listener."""
+    if not _deepseek_shutting_down(prefix):
+        return False
+    checkpoint = os.environ.get(f"{prefix}_CHECKPOINT", "").strip()
+    if not checkpoint:
+        return False
+    proc = subprocess.run(
+        ["/bin/ps", "-ww", "-p", pid, "-o", "ppid=,pgid=,uid=,command="],
+        capture_output=True, text=True, timeout=5,
+    )
+    fields = proc.stdout.split(None, 3)
+    if (proc.returncode or len(fields) != 4 or fields[0] != "1"
+            or fields[1] == pid or fields[2] != str(os.getuid())):
+        return False
+    args = fields[3].split()
+    if (Path(args[0]).name != "mlx-serve" or "--serve" not in args
+            or "--dist-coordinator" not in args):
+        return False
+    try:
+        if (args[args.index("--host") + 1] != "127.0.0.1"
+                or args[args.index("--port") + 1] != str(port)
+                or Path(args[args.index("--dist-model") + 1]).name != Path(checkpoint).name):
+            return False
+    except (ValueError, IndexError):
+        return False
+    # Both file descriptors must still point to this launcher's actual log file.
+    log = str(_cluster_log_path(prefix))
+    fds = subprocess.run(
+        ["/usr/sbin/lsof", "-nP", "-a", "-p", pid, "-d", "1,2", "-Fn", log],
+        capture_output=True, text=True, timeout=5,
+    )
+    return (fds.returncode == 0 and not fds.stderr
+            and fds.stdout.splitlines() == [f"p{pid}", "f1", "n" + log, "f2", "n" + log])
+
+
 def running_mlx_cluster_models() -> list[BackendInfo]:
     """Return configured two-Mac models confirmed by their live servers."""
     running = []
     for prefix in _MLX_CLUSTER_PREFIXES:
         model = os.environ.get(f"{prefix}_MODEL", "").strip()
         endpoint = mlx_cluster_endpoint(model)
-        if not endpoint:
+        if not endpoint or _deepseek_shutting_down(prefix):
             continue
         payload = _http_get_json(endpoint + "/v1/models", timeout=0.5)
         rows = payload.get("data", []) if isinstance(payload, dict) else []
-        expected = mlx_server_api_model_id(model, endpoint)
+        # mlx_lm advertises its absolute checkpoint path but accepts default_model
+        # for inference so each rank can resolve its own copy.
+        expected = os.environ.get(f"{prefix}_CHECKPOINT", "").strip() or mlx_server_api_model_id(model, endpoint)
+        if prefix == "MLX_ERGO_CLUSTER" and (
+            not _ergo_ranks_ready(_cluster_log_path(prefix)) or not _ergo_health(endpoint)
+        ):
+            continue
         if any(isinstance(row, dict) and row.get("id") == expected for row in (rows or [])):
             running.append(BackendInfo("mlx", model, "two-Mac Thunderbolt server is running", endpoint))
     return running
@@ -4589,10 +4677,8 @@ def _stop_idle_mlx_cluster(prefix: str, *, allow_switch: bool) -> None:
     if not endpoint:
         return
     host, port = _endpoint_host_port(endpoint)
-    if port is None or not _loopback_host(host) or not _tcp_port_open(host, port):
+    if port is None or not _loopback_host(host):
         return
-    if not allow_switch:
-        raise _MLXClusterSwitchPending(f"{model} is still in memory. The next generation will switch when it is idle.")
 
     def sockets(state: str) -> set[str]:
         result = subprocess.run(
@@ -4604,7 +4690,12 @@ def _stop_idle_mlx_cluster(prefix: str, *, allow_switch: bool) -> None:
         return set(result.stdout.split())
 
     listener_pids = sockets("LISTEN")
-    if not listener_pids or sockets("ESTABLISHED"):
+    if not listener_pids:
+        return
+    if not allow_switch:
+        raise _MLXClusterSwitchPending(f"{model} is still in memory. The next generation will switch when it is idle.")
+
+    if sockets("ESTABLISHED"):
         raise MLXClusterBusy(f"Waiting for active {model} work to finish.")
     supervisor = Path(__file__).with_name("mlx_cluster_launcher.py")
     launcher = os.environ.get(f"{prefix}_LAUNCHER", "").strip()
@@ -4614,14 +4705,36 @@ def _stop_idle_mlx_cluster(prefix: str, *, allow_switch: bool) -> None:
     owner_groups = {pid for pid, group, command in rows if pid == group and launcher
                     and command.endswith(f" {supervisor} {launcher}")}
     port_groups = {group for pid, group, _ in rows if pid in listener_pids}
-    if len(port_groups) != 1 or not port_groups <= owner_groups:
-        raise RuntimeError(f"{model} is running outside chat.py. Close its server before switching models.")
-    os.killpg(int(next(iter(port_groups))), signal.SIGTERM)
-    deadline = time.monotonic() + 20
-    while _tcp_port_open(host, port):
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"{model} is still releasing both Macs. Try the request again.")
-        time.sleep(0.2)
+    supervised = len(port_groups) == 1 and port_groups <= owner_groups
+    if supervised:
+        os.killpg(int(next(iter(port_groups))), signal.SIGTERM)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if not sockets("LISTEN"):
+                return
+            time.sleep(0.5)
+
+    # A stuck mlx-serve can retain the port after its supervisor and SSH worker
+    # have exited. Under the switch lock, recheck ownership and idle state.
+    if not sockets("LISTEN"):
+        return
+    if len(listener_pids) == 1:
+        pid = next(iter(listener_pids))
+        if (_abandoned_deepseek_listener(prefix, pid, port)
+                and sockets("LISTEN") == listener_pids and not sockets("ESTABLISHED")):
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if not sockets("LISTEN"):
+                    return
+                time.sleep(0.5)
+            raise RuntimeError(f"{model} has not released port {port}.")
+    if supervised:
+        raise RuntimeError(f"{model} is still releasing both Macs. Try the request again.")
+    raise RuntimeError(f"{model} is running outside chat.py. Close its server before switching models.")
 
 
 def _make_room_for_mlx_cluster() -> None:
@@ -4720,7 +4833,7 @@ async def wait_for_mlx_cluster_server(
     return False
 
 
-def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switch: bool = False) -> None:
+def ensure_mlx_cluster_server(model: str, *, timeout: float | None = None, allow_switch: bool = False) -> None:
     """Start the configured cluster once, or reuse the matching endpoint."""
     endpoint = mlx_cluster_endpoint(model)
     if not endpoint:
@@ -4729,9 +4842,14 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switc
     expected = os.environ.get(f"{prefix}_CHECKPOINT", "").strip()
     launch_path = os.environ.get(f"{prefix}_LAUNCHER", "").strip()
     ready_path = os.environ.get(f"{prefix}_READY_FILE", "").strip()
-    log_path = Path(os.environ.get(f"{prefix}_STARTUP_LOG") or Path(launch_path or "mlx-cluster").with_suffix(".startup.log"))
+    log_path = _cluster_log_path(prefix)
+
+    if timeout is None:
+        timeout = 1200.0 if prefix == "MLX_ERGO_CLUSTER" else 120.0
 
     def reachable() -> bool:
+        if _deepseek_shutting_down(prefix):
+            return False
         payload = _http_get_json(endpoint + "/v1/models", timeout=1.0)
         if payload is None:
             return False
@@ -4740,6 +4858,8 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switc
         } if isinstance(payload, dict) else set()
         if expected and expected not in ids:
             raise RuntimeError(f"{endpoint} is occupied by a different model server.")
+        if prefix == "MLX_ERGO_CLUSTER":
+            return _ergo_ranks_ready(log_path) and _ergo_health(endpoint) is True
         if prefix == "MLX_DEEPSEEK_CLUSTER":
             # The headless endpoint advertises the model before the worker
             # has joined and verified that it has the same checkpoint.
@@ -4774,8 +4894,19 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switc
                 return
             _make_room_for_mlx_cluster()
             if swap_lock:
-                peer = next(candidate for candidate in _MLX_CLUSTER_PREFIXES if candidate != prefix)
-                _stop_idle_mlx_cluster(peer, allow_switch=allow_switch)
+                if _deepseek_shutting_down(prefix) or (
+                    prefix == "MLX_ERGO_CLUSTER" and _ergo_health(endpoint) is False
+                ):
+                    # Only an explicit HTTP 503 proves a dead generation thread.
+                    # A timeout alone must never terminate a working server.
+                    _stop_idle_mlx_cluster(prefix, allow_switch=True)
+                    if prefix == "MLX_ERGO_CLUSTER":
+                        # The worker needs time to release the RDMA queue pair
+                        # even after the primary listener has closed.
+                        time.sleep(8)
+                for peer in _MLX_CLUSTER_PREFIXES:
+                    if peer != prefix and os.environ.get(f"{peer}_MODEL", "").strip():
+                        _stop_idle_mlx_cluster(peer, allow_switch=allow_switch)
             with log_path.open("wb") as log:
                 process = subprocess.Popen(
                     [sys.executable, str(supervisor), launch_path],
@@ -4786,6 +4917,11 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float = 120.0, allow_switc
             ready = False
             try:
                 while time.monotonic() < deadline:
+                    if prefix == "MLX_ERGO_CLUSTER" and not _ergo_ranks_ready(log_path):
+                        if process.poll() is not None or _ergo_health(endpoint) is False:
+                            break
+                        time.sleep(1.0)
+                        continue
                     ready = reachable()
                     if ready:
                         return

@@ -21,7 +21,7 @@ def quick_start_lines() -> list[str]:
         "[b]Choose when to review[/b]",
         "  [b]/mode wait[/b]   Play each build and type feedback or press Enter",
         "  [b]/mode auto[/b]   Continue checks and repairs on its own",
-        "[b]Start[/b]   [b]/games[/b] lists briefs · [b]/games N[/b] loads one · [b]/new[/b] starts fresh",
+        "[b]Start[/b]   [b]/games[/b] opens the picker · [b]/games N[/b] loads one · [b]/new[/b] starts fresh",
         "[b]/open[/b] play · [b]/status[/b] progress · [b]done[/b] finish",
         "[b]/help batch[/b] parallel games · [b]/help commands[/b] shortcuts · [b]/help topics[/b] details",
     ]
@@ -43,7 +43,7 @@ _HELP_TOPICS = {
         "Use /status to see the current mode. /wait on and /wait off also work.",
     ],
     "games": [
-        "[b]/games[/b] lists the numbered briefs for your next target.",
+        "[b]/games[/b] opens the picker. Click a title or use ↑ ↓ and Enter. Esc closes it.",
         "[b]/games N[/b] loads the brief. Read or edit it, then press Enter.",
         "For your own game, type [b]/new[/b] followed by your idea and controls.",
     ],
@@ -54,13 +54,14 @@ _HELP_TOPICS = {
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
         "[b]/progress[/b]   show checklist and evidence · /progress list · /resume [i]ID[/i]",
         "[b]Continue[/b]   /seed path · /assets path · /ref image",
-        "[b]Model[/b]   /list · /model N",
+        "[b]Model[/b]   /models · /list · /model N",
         "[b]/tools[/b]   list shared MCP tools · /tools local_status · /tools render_image --help",
         "[b]Inspect[/b]   /status · /log · /edit · /ask question",
         "[b]Library[/b]   /goodgame · /help publish before using /publish",
         "[b]Exit[/b]   /quit",
     ],
     "models": [
+        "[b]/models[/b] opens the picker. Click a model or use ↑ ↓ and Enter. Esc closes it.",
         "[b]/list[/b] shows available models and marks the active selection.",
         "[b]/model N[/b] selects one model. The two-Mac entry uses Thunderbolt.",
         "Use [b]/status[/b] to see the current and next selections.",
@@ -73,7 +74,7 @@ _HELP_TOPICS = {
     "gpu": [
         "On the four-GPU Ubuntu workstation, keep GPU 0 and GPU 1 for Qwen.",
         "Media jobs queue on GPUs 2 and 3. Keep inference on the GPUs.",
-        "On Mac, choose the MLX model with /list and /model N.",
+        "On Mac, use the running model or choose one with /models.",
     ],
     "check": [
         "The harness checks the game in Chrome after a build.",
@@ -341,6 +342,7 @@ _HELP_TOPICS = {
         "[b]/edit[/b]     open Asset Studio in the default browser (http://127.0.0.1:8765/)",
         "[b]/clear[/b]    clear agent log pane only",
         "[b]/audit[/b]    playbook bullet earnings from traces",
+        "[b]/models[/b]   choose a model",
         "[b]/list[/b]     model inventory",
     ],
     "publish": [

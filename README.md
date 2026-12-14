@@ -8,10 +8,10 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, run `cd ~/Agent_learning && .venv/bin/python chat.py`.
 
-1. **Choose a model.** Use `/list`, then `/model N`. Check the selection with `/status`.
+1. **Use the running model or switch.** On the two Macs, chat shows the running model at startup. If both are idle, your last two-Mac choice loads on the first request. Type `/models`, then click a model or use ↑ ↓ and Enter. Esc closes the picker. `/list` and `/model N` also work.
 2. **Choose a target.** Use `/chrome` for a browser game or `/800png` for the P800 desktop and KU5P board.
 3. **Choose how to review.** Use `/mode wait` to play each build with `/open` and give feedback, or `/mode auto` to let checks and repairs continue automatically.
-4. **Choose a game.** Type `/games` to browse, then `/games 67` to load the Star Wars trench run. Edit the brief and press Enter to start. For your own idea, use `/new` followed by the goal and controls.
+4. **Choose a game.** Type `/games` and pick a title with the same controls as `/models`. The first Enter loads the editable brief. Press Enter again to start. Use `/games 67` to load the Star Wars trench run directly. For your own idea, use `/new` followed by the goal and controls.
 
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.
 
@@ -82,4 +82,4 @@ Double-click **Start OpenCode.command** or run `~/local.py` in a trusted project
 
 OpenCode’s `/games` picker uses the same catalog as Agent_learning. It loads browser briefs by default. Enter `/800png` to target the P800 desktop for any app, utility or game. This choice persists across launcher restarts and is independent of Agent_learning chat. Use `/800png status` to check it or `/800png off` to switch back.
 
-Use `/help` in OpenCode for local commands. [OpenCode setup and modes](https://github.com/jmrothberg/local_MCP_tools#optional-p800-mode) · [Progress and recovery](https://github.com/jmrothberg/local_MCP_tools/blob/main/docs/RECOVERY.md)
+Use `/models` in OpenCode to switch between configured models on the next request. Use `/help` for local commands. [OpenCode setup and modes](https://github.com/jmrothberg/local_MCP_tools#optional-p800-mode) · [Progress and recovery](https://github.com/jmrothberg/local_MCP_tools/blob/main/docs/RECOVERY.md)
