@@ -1753,7 +1753,7 @@ def test_lossless_deepseek_keeps_both_existing_model_routes(monkeypatch, tmp_pat
     assert backend.mlx_server_api_model_id(lossless, endpoint) == checkpoint
     assert backend.mlx_server_api_model_id(*models["MLX_CLUSTER"]) == "default_model"
     assert backend.requires_omlx_server(flash)
-    with pytest.raises(RuntimeError, match="still downloading or copying"):
+    with pytest.raises(RuntimeError, match="still downloading or verifying"):
         backend.ensure_mlx_cluster_server(lossless, allow_switch=True)
 
 

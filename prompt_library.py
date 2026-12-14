@@ -144,7 +144,10 @@ def _prompt_640_to_640png(text: str) -> str:
 def _with_delivery(rec: dict, key: str) -> str:
     brief = rec["prompt"].strip()
     delivery = str(rec.get(key) or "").strip()
-    return brief + "\n" + delivery if delivery else brief
+    # A saved brief may already end with its complete delivery instructions.
+    if not delivery or brief == delivery or brief.endswith("\n" + delivery):
+        return brief
+    return brief + "\n" + delivery
 
 
 def effective_prompt(

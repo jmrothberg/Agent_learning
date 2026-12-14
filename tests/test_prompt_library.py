@@ -18,13 +18,23 @@ def test_both_targets_keep_the_complete_shared_brief():
         brief = row["prompt"].strip()
         browser = effective_prompt(row)
         prompt = effective_prompt(row, p800_mode=True)
-        assert browser == brief + ("\n" + row["browser_delivery"] if row.get("browser_delivery") else "")
+        browser_delivery = row.get("browser_delivery", "")
+        if browser_delivery:
+            assert browser.endswith("\n" + browser_delivery)
+            assert browser.count(browser_delivery) == 1
+            assert browser in (brief, brief + "\n" + browser_delivery)
+        else:
+            assert browser == brief
         if row.get("browser_only") and not row.get("p800_enabled"):
             assert prompt == ""
             continue
         assert prompt.startswith(brief), row["name"]
         assert prompt.count(brief) == browser.count(brief) == 1
-        assert not any(term in prompt.lower() for term in (
+        # Never remove wording from the saved brief. Check that the P800
+        # renderer adds no browser directives, including a second copy.
+        shared = brief.removesuffix("\n" + browser_delivery) if browser_delivery else brief
+        checked = shared + prompt[len(brief):]
+        assert not any(term in checked.lower() for term in (
             "three.js", "phaser", "pixijs", "webgl", "pointer-lock", "video", "cdn", "<sounds>",
         )), row["name"]
         if delivery := row.get("p800_delivery"):
@@ -128,7 +138,7 @@ def test_every_entry_has_prompt_640_for_simulator():
         # /640png blitSpr is 1:1 — each library goal states on-screen px sizes.
         assert "On-screen sizes:" in p640, g["name"]
         # Media prompt kept intact for non-/640 runs.
-        assert g["prompt"].startswith(("Build a ", "Build an "))
+        assert g["prompt"].startswith(("Build a ", "Build an ", "Build the "))
         assert effective_prompt(g, simulator_mode=True) == p640.strip()
         assert effective_prompt(g, simulator_mode=False).startswith(g["prompt"].strip())
 

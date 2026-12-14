@@ -1,5 +1,19 @@
 # Agent_learning
 
+## Install or reconnect Local Codex and MCP tools
+
+From either `~/Agent_learning` or `~/local_MCP_tools`, run one command on macOS or Ubuntu.
+
+```sh
+./setup.sh
+```
+
+**Open Local Codex** from the Mac Desktop or Ubuntu Applications menu and pick a local model. The shortcut opens Codex CLI in `~/Agent_learning`.
+
+Setup clones the missing repository and reuses an existing Agent_learning environment. On a fresh Apple Silicon Mac or Ubuntu x86-64 machine, the full install can download tens of GB. A fresh DGX Spark gets core tools and keeps its native GPU setup separate. Install coding models separately.
+
+[First-time prerequisites](https://github.com/jmrothberg/local_MCP_tools#install) · [Local model setup](https://github.com/jmrothberg/local_MCP_tools/blob/main/LOCAL_CODEX.md)
+
 Build HTML and JavaScript games with a local model. The model plans, writes and repairs each game. Agent_learning runs it, captures what happened and feeds the results back to the model.
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
@@ -56,7 +70,7 @@ Use Python 3.10+ on Apple Silicon or Ubuntu. Setup installs dependencies, Chromi
 ```sh
 git clone https://github.com/jmrothberg/Agent_learning.git ~/Agent_learning
 cd ~/Agent_learning
-./scripts/setup.sh
+./setup.sh
 .venv/bin/python chat.py
 ```
 
@@ -79,7 +93,7 @@ The model selected in `/models` sets sampling for planning, builds and fixes. Op
 
 For a fresh browser project, place existing PNG and OGG files in `NAME/` and use `--out NAME/NAME.html`. The planner sees the filenames and can reuse matching names. Keep other projects in separate folders. Use `--seed` for an existing game.
 
-Install [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools#install) alongside this checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
+On a new Mac or Ubuntu workstation, [Local MCP Tools setup](https://github.com/jmrothberg/local_MCP_tools#install) installs both repositories with `./setup.sh`. The same command connects an existing configured Agent_learning checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/Agent_learning/games`.
 
 With automatic feedback enabled, Agent_learning selects Playproof for motion and GameLab for performance issues. It reuses the observed start control, records the build hash, and allows one automatic repeat after a change. Missing evidence is marked unverified. Three-Live needs an isolated scene and OpenBone needs separate PNG parts, so the coder requests those tools when the inputs are available.
 

@@ -3251,9 +3251,11 @@ class CodingBoxApp(App):
             return
         try:
             args = shlex.split(arg)
-            self._log_info("MCP · ~/local_MCP_tools/workspace")
+            project = Path(__file__).resolve().parent / "games"
+            project.mkdir(exist_ok=True)
+            self._log_info(f"MCP · {project}")
             proc = await asyncio.create_subprocess_exec(
-                str(root / "studio"), *args, cwd=root / "workspace",
+                str(root / "studio"), *args, cwd=project,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             try:
                 output, _ = await proc.communicate()
