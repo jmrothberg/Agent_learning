@@ -301,8 +301,7 @@ def test_png_conversion_preserves_game_specific_controls_and_rules():
     assert "NO <videos>/<assets>" not in qte
 
 
-def test_briefs_and_category_helpers_do_not_supply_level_layouts():
-    import json
+def test_player_briefs_do_not_supply_level_layouts():
     import re
     from prompt_library import effective_prompt
 
@@ -317,9 +316,26 @@ def test_briefs_and_category_helpers_do_not_supply_level_layouts():
                                     "staggered timers", "return through the door", "tile center"):
                     assert requirement in goal, (mode, requirement)
                 assert "board below" not in goal and "through D" not in goal
+
+
+def test_category_helpers_allow_examples_without_reusing_the_original_levels():
+    import hashlib
+    import json
+    import re
+
+    # Fingerprint only the two removed answers. Other examples may use the same
+    # format, dimensions or number of platforms without being the same level.
+    removed = (
+        (r"(?m)^[.#oPDH]{19}$", 15, "87d293231a9c8e882ea105ee4be627762f91a300066e5f6546539bd42a4000b4"),
+        (r"\[[.0-9]+,[.0-9]+,[.0-9]+,(?:left|right)\]", 5, "dbb2baa10439370086d230fe0e32665347e54aed54f4d5df7e31c7494b3a209f"),
+    )
     for line in (_SHIPPED.parent / "playbook.jsonl").read_text().splitlines():
         helper = json.loads(line)
-        assert not rows.search(helper["content"]) and not ramps.search(helper["content"]), helper["id"]
+        for pattern, size, digest in removed:
+            matches = re.findall(pattern, helper["content"])
+            for start in range(len(matches) - size + 1):
+                level = "".join(matches[start:start + size])
+                assert hashlib.sha256(level.encode()).hexdigest() != digest, helper["id"]
 
 
 def test_player_briefs_leave_the_solution_to_the_model():

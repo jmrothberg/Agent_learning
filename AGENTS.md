@@ -4,7 +4,9 @@
 
 Never water down, sanitize, rename, paraphrase, replace or silently narrow Jonathan's prompts. Preserve titles, named references, characters, mechanics, controls, scope and acceptance criteria. Only change a prompt when Jonathan explicitly asks for that edit. If a prompt cannot be run as written, explain the specific limit and ask before substituting anything.
 
-When Jonathan requests a curated game brief or an edit, describe what a player should see, hear and do. Keep the requested controls, rules, scores, timing and difficulty. Leave out ready-made maps, coordinate tables, formulas, algorithm choices and code. Put reusable techniques and checks in the category JSON or JSONL support files. A category helper must work across different games without supplying a particular game's level or answer. This guidance never authorizes changing Jonathan's own wording without his request.
+Saved prompts are a convenience for the player. Write curated briefs as a person asking for the game they want to play, in their own words. Preserve the requested controls, rules, scoring, timing and difficulty. Describe what the player sees and does. Avoid machine-facing checklists, internal field names and instructions about how to implement or test the game. Keep platform requirements and evaluation scaffolding separate from the player's request. Preserve Jonathan’s own prompts verbatim unless he asks for an edit.
+
+The shared JSON libraries extend what local models can do. JSON and JSONL support files may contain complete, ready-to-use helpers for a game category, including code, formulas, algorithms, templates and worked examples. A helper should work for different games by changing inputs or parameters. Keep it separate from the player brief. Do not supply a solution tailored to one program, such as its exact level layout or its scripted sequence of answers.
 
 For comparisons, load the exact saved brief for the chosen number and target, verify both harnesses receive identical text, and keep tool hints out of the user prompt. Record any deviations separately.
 

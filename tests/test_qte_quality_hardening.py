@@ -65,7 +65,7 @@ def test_timed_scene_helpers_leave_the_story_and_actions_to_the_brief():
     for key in ("user goal", "number of scenes", "visible threat", "input window", "retry"):
         assert key in recipe["scene_design"]
     rec = _jsonl_record("memory/playbook.jsonl", "id", "timed-reaction-scene-design")
-    assert "Drawbridge" not in rec["content"]
+    assert "Drawbridge JUMP, Slime SWORD, Blade DUCK+JUMP" not in rec["content"]
     assert "early input" in rec["content"] and "a miss" in rec["content"]
     assert "reaction" in rec["tags"] and "qte" in rec["tags"]
     assert isinstance(rec.get("harmful"), int)
