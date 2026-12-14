@@ -716,7 +716,9 @@ def test_p800_repairs_missing_art_plan_before_code_generation(tmp_path):
     assert "<probes>" not in current[2][0]["content"]
     assert options[3]["_stage"] == options[4]["_stage"] == "p800_probe"
     assert not options[3].get("_p800_retry") and options[4]["_p800_retry"]
-    assert get_prompt(4)["p800_art_reference"] in current[2][1]["content"]
+    for call in current[:3]:
+        assert get_prompt(4)["p800_art_reference"] in call[0]["content"]
+        assert get_prompt(4)["p800_art_reference"] not in call[1]["content"]
     assert all(get_prompt(4)["prompt"] in call[1]["content"] for call in current)
 
 

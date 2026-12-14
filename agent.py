@@ -5045,9 +5045,10 @@ class GameAgent(
                 plan_msg = self._project_media_inventory() + plan_msg
             if campaign_review.needs_route(goal) and not self._simulator_mode and not self._jmr_png_mode:
                 plan_msg = campaign_review.GUIDE + "\n" + plan_msg
-            studio_brief = await self._studio_game_brief(goal, "chrome")
-            if studio_brief:
-                plan_msg = studio_brief + plan_msg
+            if not (self._simulator_mode or self._jmr_png_mode):
+                studio_brief = await self._studio_game_brief(goal, "chrome")
+                if studio_brief:
+                    plan_msg = studio_brief + plan_msg
 
             # Stop-Losing-To-OneShot todo #6 — when the active prompt
             # module exposes build_system_prompt (v1+), pass model_class

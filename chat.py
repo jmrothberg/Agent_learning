@@ -4698,7 +4698,7 @@ class CodingBoxApp(App):
         starts the build (the goal path handles a clean relaunch after a
         finished session). A running session is refused, mirroring /new.
         """
-        from prompt_library import load_prompt_library, effective_prompt
+        from prompt_library import load_prompt_library, player_draft
 
         try:
             games = load_prompt_library()
@@ -4742,7 +4742,7 @@ class CodingBoxApp(App):
                 f"first, then /games {n}"
             )
             return
-        goal_text = effective_prompt(
+        goal_text = player_draft(
             match,
             simulator_mode=bool(self._simulator_mode),
             jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),

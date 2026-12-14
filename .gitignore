@@ -24,6 +24,7 @@ memory/*
 !memory/playbook.jsonl
 !memory/visual_playtests.jsonl
 !memory/prompt_library.jsonl
+!memory/browser_tools.json
 # Precomputed architect opening library — hand-curated mechanism outlines
 # retrieved by retrieve_implementation_outline (k=1, no prompt-bloat risk).
 # Distinct from games/game-memory/ which is per-machine learned memory.

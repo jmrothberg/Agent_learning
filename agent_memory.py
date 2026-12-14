@@ -662,7 +662,8 @@ class MemoryRetrievalMixin:
                             finally:
                                 pending_path.unlink(missing_ok=True)
                     runtime_path = f"./browser-libs/{runtime.name}"
-                    if "local three.js helper" in goal.casefold():
+                    from prompt_library import catalog_record
+                    if "local three.js helper" in goal.casefold() or catalog_record(goal):
                         self._required_browser_runtime = runtime_path
                 except OSError as exc:
                     browser_tools = False

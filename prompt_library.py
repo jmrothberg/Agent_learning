@@ -6,10 +6,10 @@
      "tags": [...], "prompt": "Build a …", "prompt_640": "Build a … TARGET=/640 …"}
 
 `prompt` = complete shared gameplay, controls, progression and visual brief.
-`browser_delivery` and `p800_delivery` = optional platform instructions only.
+`browser_delivery` and `p800_delivery` = optional player-facing differences only.
 `prompt_640` = JMR native single-file /640 path (pixel maps, no sidecars).
 `/640png` = same JMR walls as `/640` (no three.js/CDN/WebGL) but art is
-generated STEM-N.png sheets via `jmr:spr:N` — derived from `prompt_640`.
+handled by the active target instructions, separately from the editable draft.
 
 The TUI `/games` command lists them by number; `/games <N>` loads prompt #N
 into the input box (press Enter to build). When `/640` or `/640png` is on,
@@ -24,23 +24,8 @@ from pathlib import Path
 
 _REL = Path("memory") / "prompt_library.jsonl"
 
-# Shared TARGET footers on every prompt_640 line. /640png keeps the same
-# JMR walls (no CDN/WebGL/three.js) but swaps pixel-map art for STEM-N sheets.
-_TARGET_640_RE = re.compile(r"TARGET=/640\b.*$", re.S)
-# The runtime and sheet addressing rules belong to the JMR support material.
-_TARGET_640PNG = (
-    "TARGET=/640png JMR native. Deliver one 640×480 HTML file with no CDN, "
-    "fetch, WebGL or three.js. Supply <assets> for each pose, grouped into at "
-    "most 16 STEM-N.png sheets. Give each pose its actual on-screen size. "
-    "Keep the artwork crisp, show real characters instead of placeholder boxes "
-    "and let them move smoothly across the edges of the screen. Keep the HUD "
-    "readable on the canvas. Avoid black flashes. Leave out sound and video."
-)
-_TARGET_640PNG_WIREFRAME = (
-    "TARGET=/640png JMR native. Deliver one 640×480 HTML file with no CDN, "
-    "fetch, WebGL or three.js. Use crisp 2D wireframe lines and a readable "
-    "HUD on the canvas. Leave out sprite sheets, sound and video."
-)
+# Only batch tools need the target marker. The editor already knows the mode.
+_TARGET_640_RE = re.compile(r"\s*TARGET=/640(?:png)?\s*$")
 
 
 def _resolve_path(path: str | Path | None) -> Path:
@@ -96,42 +81,10 @@ def get_prompt(n: int, path: str | Path | None = None) -> dict | None:
 
 
 def _prompt_640_to_640png(text: str) -> str:
-    """Same /640 game rules; rewrite art contract to STEM-N.png sheets.
-
-    Starts from `prompt_640` so Doom/Minecraft never pull the media
-    three.js CDN wording. Softens in-body pixel-map language, then applies
-    the sheet TARGET footer last so body rewrites cannot mangle it.
-    """
-    body = (text or "").strip()
-    if not body:
-        return body
-    # Drop old /640 TARGET before body rewrites.
-    body = _TARGET_640_RE.sub("", body).rstrip()
-    body = re.sub(r"\bFOR /640\b", "FOR /640png", body, flags=re.I)
-    # Vector-stroke class: PNG sheets + "Emit <assets>" contradict 2D line
-    # art (BATTLE10). Keep strokes; do not rewrite to the sprite TARGET.
-    if "wireframe" in body.lower():
-        return (body + " " + _TARGET_640PNG_WIREFRAME).strip()
-    replacements = (
-        (r"\bpixel-map(?:s)?\b", "PNG-sheet"),
-        (r"\bpixel maps?\b", "PNG sheets"),
-        (r"\bPIXEL MAPS\b", "PNG SHEETS"),
-        (r"\bpixel sprites?\b", "PNG sprites"),
-        (r"\bpixel art\b", "sheet art"),
-        (r"\bpixel poses?\b", "sheet poses"),
-        (r"\bpixel tiles?\b", "sheet tiles"),
-        (
-            r"Do NOT emit assets, sounds, or videos tags",
-            "Emit <assets> for sheets; do NOT emit sounds or videos tags",
-        ),
-        (
-            r"do NOT emit assets, sounds, or videos tags",
-            "emit <assets> for sheets; do NOT emit sounds or videos tags",
-        ),
-    )
-    for pat, repl in replacements:
-        body = re.sub(pat, repl, body, flags=re.I)
-    return (body + " " + _TARGET_640PNG).strip()
+    """Keep the art direction. The active system instructions handle sheet packing."""
+    body = _TARGET_640_RE.sub("", text).rstrip()
+    body = re.sub(r"\bFOR /640\b", "for /640png", body, flags=re.I)
+    return body + " TARGET=/640png"
 
 
 def _with_delivery(rec: dict, key: str) -> str:
@@ -151,21 +104,14 @@ def effective_prompt(
     `/640` (simulator): prefer `prompt_640` when present so arcade pixel-map
     goals replace video/CDN/asset-pipeline wording.
     `/640png`: same `prompt_640` base (no three.js / CDN / WebGL) with the
-    TARGET/art lines rewritten for STEM-N.png + jmr:spr:N sheets.
+    target marker used by batch jobs. Tool choices stay in planner context.
     Browser and P800 start with the same complete brief. Only delivery differs.
     Browser-only entries must explicitly opt into P800.
     """
     if p800_mode:
         if rec.get("browser_only") and not rec.get("p800_enabled"):
             return ""
-        goal = _with_delivery(rec, "p800_delivery")
-        if method := rec.get("p800_art_mode"):
-            goal += f" Artwork method: {method}."
-        if reference := rec.get("p800_art_reference"):
-            goal += f" Art reference: {reference}."
-        if outline := rec.get("p800_outline") or rec.get("expect", {}).get("outline"):
-            goal += " Game class: " + outline.removeprefix("outline-") + "."
-        return goal
+        return _with_delivery(rec, "p800_delivery")
     if rec.get("browser_only") and (simulator_mode or jmr_png_mode):
         return ""
     if jmr_png_mode:
@@ -180,3 +126,20 @@ def effective_prompt(
         if isinstance(alt, str) and alt.strip():
             return alt.strip()
     return _with_delivery(rec, "browser_delivery")
+
+def player_draft(rec: dict, **modes) -> str:
+    """Keep batch routing metadata out of the editable request."""
+    goal = effective_prompt(rec, **modes)
+    if modes.get("simulator_mode") or modes.get("jmr_png_mode"):
+        return _TARGET_640_RE.sub("", goal)
+    return goal
+
+
+def catalog_record(goal: str, *, p800_mode: bool = False) -> dict:
+    """Recover planner metadata for an exact saved brief without guessing by title."""
+    goal = goal.strip()
+    if goal:
+        for row in load_prompt_library():
+            if effective_prompt(row, p800_mode=p800_mode) == goal:
+                return row
+    return {}

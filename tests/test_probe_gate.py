@@ -380,7 +380,8 @@ def test_b1_3d_negated_threejs_is_not_3d_intent():
         Path(__file__).resolve().parents[1] / "memory" / "prompt_library.jsonl"
     )}
     png = effective_prompt(lib["dig-dug"], jmr_png_mode=True)
-    assert "no three.js" in png.lower()
+    assert "three.js" not in png.lower()
+    assert prompts_v1._detect_3d_intent(png + " No WebGL, no three.js.") == []
     assert prompts_v1._detect_3d_intent(png) == []
     assert prompts_v1._detect_3d_intent(
         "Build a maze. No CDN, no WebGL, no three.js."

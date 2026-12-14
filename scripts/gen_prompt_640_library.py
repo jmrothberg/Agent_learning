@@ -22,16 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "memory" / "prompt_library.jsonl"
 
-FOOTER = (
-    " TARGET=/640 JMR native: ONE 640×480 HTML file. Do NOT emit assets, "
-    "sounds, or videos tags; no CDN, no fetch, no WebGL. Art MUST be classic "
-    "arcade animated PIXEL MAPS (compact 2D 0/1 or palette-index arrays, blit "
-    "with fillRect per texel) or at most 16 inline data:image sheets — include "
-    "at least 2 frames for idle/walk/attack wherever motion matters so "
-    "animation reads clearly. imageSmoothingEnabled=false. HUD via canvas "
-    "fillText. Never ship solid colored squares/circles as the final look "
-    "for playfield units."
-)
+FOOTER = " TARGET=/640"
 
 _TARGET_640_RE = re.compile(r"\s*TARGET=/640\b.*$", re.S)
 

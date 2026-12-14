@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from prompt_library import load_prompt_library, get_prompt  # noqa: E402
+from prompt_library import load_prompt_library, get_prompt, catalog_record, player_draft  # noqa: E402
 
 
 def test_both_targets_keep_the_complete_shared_brief():
@@ -40,11 +40,10 @@ def test_both_targets_keep_the_complete_shared_brief():
         if delivery := row.get("p800_delivery"):
             assert prompt.startswith(brief + "\n" + delivery)
             assert delivery not in browser
-        if reference := row.get("p800_art_reference"):
-            assert f"Art reference: {reference}." in prompt
-        game_class = (row.get("p800_outline") or row["expect"]["outline"]).removeprefix("outline-")
-        assert prompt.endswith(f"Game class: {game_class}.")
-        assert "Game class:" not in effective_prompt(row)
+        # Art and evaluation metadata remain available to the agent outside the draft.
+        assert catalog_record(prompt, p800_mode=True)["n"] == row["n"]
+        assert "Game class:" not in prompt and "Art reference:" not in prompt
+        assert "Artwork method:" not in prompt
         assert "<done/>" not in prompt
         if row["name"] == "asteroids":
             assert "deep, uneven notches" in prompt
@@ -143,46 +142,22 @@ def test_every_entry_has_prompt_640_for_simulator():
         assert effective_prompt(g, simulator_mode=False).startswith(g["prompt"].strip())
 
 
-def test_640png_uses_jmr_prompt_not_media_threejs():
-    """/640png = /640 rules + STEM-N sheets — never the media three.js goal."""
+def test_all_editable_drafts_keep_tool_selection_out_of_player_text():
+    import re
     from prompt_library import effective_prompt
 
-    by_name = {g["name"]: g for g in load_prompt_library(_SHIPPED)}
-    doom = by_name["doom"]
-    media = effective_prompt(doom).lower()
-    assert "three.js" in media
-    png = effective_prompt(doom, jmr_png_mode=True).lower()
-    assert "three.js" in png  # only as forbidden ("no three.js")
-    assert "using three.js from cdn" not in png
-    assert "target=/640png" in png
-    assert "stem-n.png" in png and "16" in png and "on-screen size" in png
-    assert "jmr:spr" not in png and "img.src" not in png
-    # The addressing contract is still available in the category helper.
-    import json
-    helpers = [json.loads(line) for line in (_SHIPPED.parent / "playbook.jsonl").read_text().splitlines()]
-    sheets = next(r["content"] for r in helpers if r["id"] == "jmr-png-sheets")
-    assert "jmr:spr:N" in sheets and "quoted literal" in sheets
-    assert "<assets>" in png or "emit <assets>" in png
-    assert "webglrenderer" not in png
-    # Minecraft media also pushes three.js — 640png must not.
-    mc = effective_prompt(by_name["minecraft"], jmr_png_mode=True).lower()
-    assert "voxel sandbox with three.js" not in mc
-    assert "target=/640png" in mc
-    for g in load_prompt_library(_SHIPPED):
-        out = effective_prompt(g, jmr_png_mode=True)
-        if g.get("browser_only"):
-            assert not out
-            continue
-        assert "TARGET=/640png" in out, g["name"]
-        assert "using three.js from CDN" not in out, g["name"]
-    # Vector-stroke class: /640png must not demand PNG sheets or "columns"
-    # (BATTLE10 strong-hooked canvas-puzzle-grid from that appendix).
-    for name in ("battlezone", "star-wars"):
-        out = effective_prompt(by_name[name], jmr_png_mode=True)
-        assert "TARGET=/640png" in out, name
-        assert "drawImage columns" not in out, name
-        assert "Emit <assets>" not in out, name
-        assert "jmr:spr" not in out, name
+    tool = re.compile(r"\b(?:three[ .]?js|phaser|pixi(?:\.?js)?|webgl|webgpu|rapier|blender|cdn|"
+                      r"jmr|ku5p|canvas|pngs?|harness|javascript|html|ogg)\b|"
+                      r"TARGET=/|<(?:assets|sounds|videos|patch)>|Game class:|Artwork method:", re.I)
+    for row in load_prompt_library(_SHIPPED):
+        for modes in ({}, {"p800_mode": True}, {"simulator_mode": True}, {"jmr_png_mode": True}):
+            draft = player_draft(row, **modes)
+            assert not tool.search(draft), (row["n"], modes, tool.search(draft))
+            if modes.get("jmr_png_mode") and draft:
+                assert effective_prompt(row, **modes).endswith("TARGET=/640png")
+            if modes.get("simulator_mode") and draft:
+                assert effective_prompt(row, **modes).endswith("TARGET=/640")
+    assert catalog_record("My own game with a similar name", p800_mode=True) == {}
 
 
 def test_prompt_640_fieldrunners_demands_pixel_sprites_not_boxes():
@@ -359,13 +334,14 @@ def test_quake_uses_explicit_p800_prompt_without_browser_dependencies():
     assert quake["title"] == "Quake"
     goal = effective_prompt(quake, p800_mode=True)
     assert goal.startswith(quake["prompt"])
-    assert "Artwork method: generated PNGs." in goal
-    assert "Game class: 3d-first-person." in goal
-    assert "800×600 canvas" in goal
+    metadata = catalog_record(goal, p800_mode=True)
+    assert metadata["p800_art_mode"] == "generated PNGs"
+    assert metadata["expect"]["outline"] == "outline-3d-first-person"
+    assert "disappear behind walls" in goal
     assert "local Three.js helper" not in goal
     assert not effective_prompt(quake, jmr_png_mode=True)
     assert not effective_prompt(quake, simulator_mode=True)
-    assert "local Three.js helper" in effective_prompt(quake)
+    assert "mouse" in effective_prompt(quake) and "fullscreen" in effective_prompt(quake)
 
 
 def test_heading_game_prompts_use_arrow_turn_and_forward_backward():

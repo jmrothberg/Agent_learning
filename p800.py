@@ -1862,15 +1862,23 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     brief = agent._goal if continuation else goal
     yield AgentEvent("phase", "Preparing P800 controls and art")
     request = brief.strip()
+    from prompt_library import catalog_record
+    record = catalog_record(request, p800_mode=True)
+    art_method = record.get("p800_art_mode")
+    # Older sessions stored these fields in the request itself.
     game_class = re.search(r"\bGame class: ([a-z0-9-]+)\.\s*$", request)
     game_request = "Game request: " + (request[:game_class.start()].rstrip() if game_class else request)
     if continuation:
         game_request += "\nRequested change: " + goal
     art_match = re.search(r"\bArt reference: (.+?)(?:\. Game class:|$)", request)
     art_reference = art_match[1].strip().rstrip(".") if art_match else ""
+    art_reference = record.get("p800_art_reference") or art_reference
+    outline_id = record.get("p800_outline") or record.get("expect", {}).get("outline")
+    if game_class:
+        outline_id = "outline-" + game_class[1]
     replay_request = game_request
     art_view = ""
-    if game_class and (outline := agent._memory._outline_item_by_id("outline-" + game_class[1])):
+    if outline_id and (outline := agent._memory._outline_item_by_id(outline_id)):
         replay_goal = outline.item.recipe.get("p800_playtest")
         if isinstance(replay_goal, str) and replay_goal:
             replay_request += "\nChoose tests from the brief and its original controls. Optional category ideas, when relevant: " + replay_goal
@@ -1885,7 +1893,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     plan_request += "\nReturn only the requested planning tags."
     plan = getattr(agent, "_p800_resume_plan", "")
     recheck_source = bool(source and plan)
-    native_art = not continuation and "Artwork method: native drawing." in brief
+    native_art = not continuation and (art_method == "native drawing" or "Artwork method: native drawing." in brief)
     from scene_review import capture_reference, needs_guide, scene_brief, scene_reference, sprite_padding
     alignment = scene_brief(brief)
     input_rules = P800_PROBE_RULES
@@ -1896,6 +1904,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             "Never guess a letter. Use ordinary keys only for fixed commands or a deliberate wrong press."
         )
     planning_rules = input_rules if native_art else input_rules + "\n" + P800_ASSET_RULES
+    if art_reference and record and not native_art:
+        art_view = (art_view + "\nVisual reference: " + art_reference).strip()
     if alignment and not native_art:
         planning_rules += "\n" + alignment
     if art_view and not native_art:
@@ -1906,7 +1916,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if studio_brief:
             plan_request = (await studio_brief(brief, "p800")) + plan_request
         plan = await ask(plan_request, planning_rules, stream=True, stage="p800_plan")
-    needs_art = "Artwork method: generated PNGs." in brief and not sheets
+    needs_art = (art_method == "generated PNGs" or "Artwork method: generated PNGs." in brief) and not sheets
     if not plan.strip():
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "Requesting P800 controls and art"})
         plan = await ask(plan_request + "\nYour last reply contained no visible plan. Return the planning tags directly.",

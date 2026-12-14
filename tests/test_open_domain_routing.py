@@ -131,7 +131,8 @@ def test_negated_threejs_in_640png_suffix_is_not_3d(mem):
         if name not in lib:
             continue
         png = effective_prompt(lib[name], jmr_png_mode=True)
-        assert "no three.js" in png.lower()
+        assert "three.js" not in png.lower()
+        assert detect_3d_intent(png + " No WebGL, no three.js.") == []
         assert detect_3d_intent(png) == [], name
         assert mem.retrieve_skeleton(png).name not in _SPECIALIZED_3D, name
 

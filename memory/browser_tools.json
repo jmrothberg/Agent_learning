@@ -1,0 +1,22 @@
+[
+  {
+    "category": "Line art and wireframe",
+    "patterns": ["wireframe", "vector outlines?", "vector (?:art|lines?|strokes?)"],
+    "advice": "For a line-only game, prefer native Canvas 2D paths. Keep outlines crisp without a sprite engine."
+  },
+  {
+    "category": "Spatial 3D",
+    "patterns": ["3d", "first[- ]person", "third[- ]person", "voxel", "mouse look"],
+    "advice": "For a true 3D scene, consider Three.js for cameras, lighting and textured geometry. Prefer a supplied local runtime when available."
+  },
+  {
+    "category": "2D platform, action and physics",
+    "patterns": ["platformers?", "platforms?", "girders?", "ladders?", "jumping over", "beat[- ]em[- ]up", "fighters?", "side[- ]scroll(?:ing|er)", "pinball", "flippers?", "tower defense", "gravity", "bounce[sd]?"],
+    "advice": "Consider Phaser when the game needs coordinated 2D movement, collisions, animation and input. Check that contacts match what the player sees. Use simpler drawing and collision logic when that is enough."
+  },
+  {
+    "category": "Sprite-based 2D",
+    "patterns": ["maze chase", "grid of", "fixed shooter", "bullet hell", "match[- ]three", "sprite[s]?", "formation", "pellets?", "animated enemies"],
+    "advice": "Consider PixiJS for many moving 2D sprites and textures. Use ordinary Canvas 2D when the scene is small or dependency-free delivery matters."
+  }
+]
