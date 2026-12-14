@@ -63,7 +63,7 @@ Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUS
 
 For a fresh browser project, place existing PNG and OGG files in `NAME/` and use `--out NAME/NAME.html`. The planner sees the filenames and can reuse matching names. Keep other projects in separate folders. Use `--seed` for an existing game.
 
-Install [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools#install) alongside this checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
+On a new Mac or Ubuntu workstation, [Local MCP Tools setup](https://github.com/jmrothberg/local_MCP_tools#install) installs both repositories with `./setup.sh --all`. Use `./setup.sh --agent` to connect an existing configured Agent_learning checkout. Agent_learning then requests a planning checklist automatically. Use `/tools` to browse the tools or `/tools local_status` to check backends. Manual tool outputs go to `~/local_MCP_tools/workspace`.
 
 With automatic feedback enabled, Agent_learning selects Playproof for motion and GameLab for performance issues. It reuses the observed start control, records the build hash, and allows one automatic repeat after a change. Missing evidence is marked unverified. Three-Live needs an isolated scene and OpenBone needs separate PNG parts, so the coder requests those tools when the inputs are available.
 

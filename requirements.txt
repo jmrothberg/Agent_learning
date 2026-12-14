@@ -64,6 +64,8 @@ anthropic>=0.40
 # Loads .env (gitignored, chmod 600) at chat.py / coder.py startup so
 # OPENAI_API_KEY + ANTHROPIC_API_KEY work without manual shell export.
 python-dotenv>=1.0
+# Local MCP workers read the shared toolkit configuration.
+PyYAML>=6.0
 
 # OPTIONAL — GPU stack (~5 GB): Z-Image sprites + Stable Audio sounds.
 # Run ./scripts/install_diffuser.sh — it installs torch/diffusers AND ends with

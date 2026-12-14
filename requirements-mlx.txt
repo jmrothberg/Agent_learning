@@ -4,6 +4,9 @@
 #
 # Not pulled into requirements.txt so Linux/Ollama-only installs stay lean.
 
-mlx-lm>=0.21.0
+mlx-lm>=0.32.2
 # GLM-5.3-Flash (`glm5_next`) lives in mlx-vlm, not mlx-lm. 0.6.17+ required.
-mlx-vlm>=0.6.17
+mlx-vlm>=0.8.4
+# Qwen4 MoE tokenizer and structured output support.
+tiktoken
+xgrammar
