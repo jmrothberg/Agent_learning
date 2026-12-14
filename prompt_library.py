@@ -27,26 +27,19 @@ _REL = Path("memory") / "prompt_library.jsonl"
 # Shared TARGET footers on every prompt_640 line. /640png keeps the same
 # JMR walls (no CDN/WebGL/three.js) but swaps pixel-map art for STEM-N sheets.
 _TARGET_640_RE = re.compile(r"TARGET=/640\b.*$", re.S)
+# The runtime and sheet addressing rules belong to the JMR support material.
 _TARGET_640PNG = (
-    "TARGET=/640png JMR native: ONE 640×480 HTML file. No CDN, no fetch, "
-    "no WebGL, no three.js. Emit <assets> (one name per pose; harness packs "
-    "related frames onto STEM-N.png strips, ≤16 sheets); paint with "
-    "img.src=\"jmr:spr:N\" + 9-arg crop / blitSpr — not sprite()/ASSETS, not "
-    "fillRect-as-sprite placeholders, not solid colored boxes for playfield "
-    "units. src must be a quoted literal (not \"jmr:spr:\"+i). Dest x,y>=0 "
-    "(crop dest AND source if off-glass). No 1px drawImage columns, no "
-    "full-glass black wipe then splash. Do NOT emit <sounds> or <videos>. "
-    "imageSmoothingEnabled=false. HUD via canvas fillText. Each <assets> "
-    "\"size\" is on-screen px on the 640×480 glass (blitSpr draws 1:1) — "
-    "pick how many fit across the playfield and state it per entity."
+    "TARGET=/640png JMR native. Deliver one 640×480 HTML file with no CDN, "
+    "fetch, WebGL or three.js. Supply <assets> for each pose, grouped into at "
+    "most 16 STEM-N.png sheets. Give each pose its actual on-screen size. "
+    "Keep the artwork crisp, show real characters instead of placeholder boxes "
+    "and let them move smoothly across the edges of the screen. Keep the HUD "
+    "readable on the canvas. Avoid black flashes. Leave out sound and video."
 )
-# Vector-stroke class (/640png): keep JMR walls, do NOT demand PNG sheets.
-# BATTLE10: the sprite TARGET's "drawImage columns" strong-hooked puzzle-grid.
 _TARGET_640PNG_WIREFRAME = (
-    "TARGET=/640png JMR native: ONE 640×480 HTML file. No CDN, no fetch, "
-    "no WebGL, no three.js. Draw with 2D canvas strokes (beginPath/lineTo/"
-    "stroke) — do NOT emit <assets>, <sounds>, or <videos>. "
-    "HUD via canvas fillText."
+    "TARGET=/640png JMR native. Deliver one 640×480 HTML file with no CDN, "
+    "fetch, WebGL or three.js. Use crisp 2D wireframe lines and a readable "
+    "HUD on the canvas. Leave out sprite sheets, sound and video."
 )
 
 

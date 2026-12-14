@@ -47,7 +47,7 @@ def test_both_targets_keep_the_complete_shared_brief():
         assert "Game class:" not in effective_prompt(row)
         assert "<done/>" not in prompt
         if row["name"] == "asteroids":
-            assert "65 and 100 percent" in prompt
+            assert "deep, uneven notches" in prompt
 
 _REPO = Path(__file__).parent.parent
 _SHIPPED = _REPO / "memory" / "prompt_library.jsonl"
@@ -155,8 +155,13 @@ def test_640png_uses_jmr_prompt_not_media_threejs():
     assert "three.js" in png  # only as forbidden ("no three.js")
     assert "using three.js from cdn" not in png
     assert "target=/640png" in png
-    assert "jmr:spr" in png
-    assert "quoted literal" in png or "not \"jmr:spr:\"+i" in png or "dest x,y>=0" in png
+    assert "stem-n.png" in png and "16" in png and "on-screen size" in png
+    assert "jmr:spr" not in png and "img.src" not in png
+    # The addressing contract is still available in the category helper.
+    import json
+    helpers = [json.loads(line) for line in (_SHIPPED.parent / "playbook.jsonl").read_text().splitlines()]
+    sheets = next(r["content"] for r in helpers if r["id"] == "jmr-png-sheets")
+    assert "jmr:spr:N" in sheets and "quoted literal" in sheets
     assert "<assets>" in png or "emit <assets>" in png
     assert "webglrenderer" not in png
     # Minecraft media also pushes three.js — 640png must not.
@@ -292,43 +297,43 @@ def test_png_conversion_preserves_game_specific_controls_and_rules():
     ):
         assert requirement in effective_prompt(get_prompt(n), jmr_png_mode=True)
     qte = effective_prompt(get_prompt(27), jmr_png_mode=True)
-    assert "frame counter" in qte and "data:image" not in qte
+    assert "fair reaction window" in qte and "data:image" not in qte
     assert "NO <videos>/<assets>" not in qte
 
 
-def test_maze_prompt_has_reachable_pickups_and_one_home_door():
+def test_briefs_and_category_helpers_do_not_supply_level_layouts():
+    import json
+    import re
     from prompt_library import effective_prompt
 
-    record = get_prompt(4)
-    boards = []
-    for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}, {"p800_mode": True}):
-        goal = effective_prompt(record, **mode)
-        boards.append([line for line in goal.splitlines() if line.startswith("#")])
-    board = boards[0]
-    assert boards[1:] == [board] * 3
-    assert len(board) == 15 and all(len(row) == 19 for row in board)
+    rows = re.compile(r"(?m)^(?:[.#oPDH]{8,}\n){3,}")
+    ramps = re.compile(r"\[\s*[.0-9]+,\s*[.0-9]+,\s*[.0-9]+,\s*(?:left|right)\]")
+    for row in load_prompt_library(_SHIPPED):
+        for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}, {"p800_mode": True}):
+            goal = effective_prompt(row, **mode)
+            assert not rows.search(goal) and not ramps.search(goal), (row["name"], mode)
+            if row["n"] == 4:
+                for requirement in ("19×15", "reach every dot", "one clearly visible door",
+                                    "staggered timers", "return through the door", "tile center"):
+                    assert requirement in goal, (mode, requirement)
+                assert "board below" not in goal and "through D" not in goal
+    for line in (_SHIPPED.parent / "playbook.jsonl").read_text().splitlines():
+        helper = json.loads(line)
+        assert not rows.search(helper["content"]) and not ramps.search(helper["content"]), helper["id"]
 
-    tiles = {(x, y): tile for y, row in enumerate(board) for x, tile in enumerate(row)}
-    start, = [pos for pos, tile in tiles.items() if tile == "P"]
-    door, = [pos for pos, tile in tiles.items() if tile == "D"]
-    corridors = {pos for pos, tile in tiles.items() if tile in ".oP"}
-    home = {pos for pos, tile in tiles.items() if tile == "H"}
 
-    def neighbors(pos):
-        x, y = pos
-        return {(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)}
+def test_player_briefs_leave_the_solution_to_the_model():
+    import re
+    from prompt_library import effective_prompt
 
-    assert len(home) >= 4
-    assert neighbors(door) & home and neighbors(door) & corridors
-    pen_boundary = set().union(*(neighbors(pos) for pos in home)) - home
-    assert {pos for pos in pen_boundary if tiles.get(pos) != "#"} == {door}
-    reached = {start}
-    pending = [start]
-    while pending:
-        more = (neighbors(pending.pop()) & corridors) - reached
-        reached.update(more)
-        pending.extend(more)
-    assert reached == corridors
+    implementation = re.compile(
+        r"\b(?:negamax|alpha[- ]beta|BFS|DFS|raycast(?:ing)?|lerp|scaleX|drawX|drawY|charCode|"
+        r"floorTrail|rollFrame|frame counter|history trail|scissored viewport|instanced geometry)\b"
+        r"|[+-]cos\b|ctx\.rotate|(?:king|man|P|Q)\s*=\s*\d|palette-index arrays", re.I)
+    for row in load_prompt_library(_SHIPPED):
+        for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True}, {"p800_mode": True}):
+            match = implementation.search(effective_prompt(row, **mode))
+            assert not match, (row["n"], mode, match.group())
 
 
 def test_quake_uses_explicit_p800_prompt_without_browser_dependencies():
@@ -375,8 +380,8 @@ def test_gameplay_cannot_disappear_from_both_targets_together():
     requirements = {
         2: ("five-floor", "every 2–3 seconds", "lands on the next floor", "scores once"),
         3: ("two live chains", "one fewer segment", "mushroom at the hit tile"),
-        4: ("staggered timers", "return through D", "leave through D again", "tile center"),
-        6: ("65 and 100 percent", "momentum", "saucer fires back"),
+        4: ("staggered timers", "return through the door", "leave through the door again", "tile center"),
+        6: ("deep, uneven notches", "momentum", "saucer fires back"),
         23: ("time runs out", "scenery slows you down", "speed, time, and distance"),
         27: ("eight playable peril scenes", "elapsed time", "retry and deduct one life"),
         34: ("alternating colors", "empty column", "auto-flip"),

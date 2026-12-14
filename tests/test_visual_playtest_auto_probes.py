@@ -367,26 +367,18 @@ def test_facing_probe_fails_when_both_facing_zero() -> None:
     assert _eval_facing_probe(0, 0) is False
 
 
-def test_named_maze_check_distinguishes_connected_pen_from_broken_layout():
+def test_marked_grid_probe_checks_connectivity_independent_of_level_design():
     import json
-    import re
     import subprocess
 
-    from prompt_library import get_prompt, effective_prompt
-
-    record = get_prompt(4)
-    layouts = [
-        re.findall(r"^[#.oPDH]{19}$", effective_prompt(record, **mode), re.M)
-        for mode in ({}, {"simulator_mode": True}, {"jmr_png_mode": True})
-    ]
-    assert len(layouts[0]) == 15 and layouts[0] == layouts[1] == layouts[2]
     recipe = next(r for r in _load_seeded_recipes() if r.id == "canvas-grid-navigation")
     probe = next(p for p in recipe.recipe["auto_probes"] if p["name"] == "auto_marked_maze_home_and_routes")
-    valid = layouts[0]
+    # Minimal topology fixture, independent of any saved game or screen size.
+    valid = ["P.o.", "##D#", "##H#"]
     missing_door = [row.replace("D", "#") for row in valid]
-    public_opening = valid.copy()
-    public_opening[6] = public_opening[6][:8] + "." + public_opening[6][9:]
-    for rows, expected in ((valid, True), (missing_door, False), (public_opening, False)):
+    public_opening = [*valid[:1], ".#D#", "..H#"]
+    isolated = [*valid, "####", ".###"]
+    for rows, expected in ((valid, True), (missing_door, False), (public_opening, False), (isolated, False)):
         source = f"global.window={{state:{{maze:{json.dumps(rows)}}}}};"
         result = subprocess.run(
             ["node", "-e", source + f"console.log({probe['expr']});"],

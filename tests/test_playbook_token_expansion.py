@@ -2,7 +2,7 @@
 expansion path added 2026-05-21.
 
 Evidence: May 21 FPS trace retrieved `pathfinding-bfs-grid` and
-`tetris-matrix-rotation` for a Doom goal because Jaccard over short goals
+`falling-block-rotation` for a Doom goal because Jaccard over short goals
 is too sparse to discriminate. Token expansion via the modality detector
 appends rendering-shape keywords to the query so modality-tagged bullets
 clear the noise floor and irrelevant bullets do not win on a single
@@ -60,7 +60,7 @@ def test_pacman_modality_expansion_boosts_corner_sliding(tmp_path: Path) -> None
 
 def test_doom_modality_expansion_drops_tetris_noise(tmp_path: Path) -> None:
     """The May 21 FPS trace's biggest indicator of retrieval being
-    broken was `tetris-matrix-rotation` retrieved for a Doom goal —
+    broken was `falling-block-rotation` retrieved for a Doom goal —
     pure Jaccard noise (one-token coincidence on 'rotation' / 'matrix').
     With 3D modality tokens appended, more 3D-tagged bullets compete
     and tetris loses its top-K slot."""
@@ -73,7 +73,7 @@ def test_doom_modality_expansion_drops_tetris_noise(tmp_path: Path) -> None:
         ],
     )
     ids = [h.bullet.id for h in expanded]
-    assert "tetris-matrix-rotation" not in ids, (
+    assert "falling-block-rotation" not in ids, (
         f"tetris should not retrieve for Doom; got {ids}"
     )
 

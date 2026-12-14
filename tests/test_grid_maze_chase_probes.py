@@ -40,7 +40,7 @@ def _plan_playbook_ids(goal: str) -> list[str]:
 
 def test_ms_pacman_goal_retrieves_maze_bullets() -> None:
     ids = _plan_playbook_ids("Ms Pac-Man maze chase pellets four pursuers")
-    assert "pacman-maze-copy-dont-generate" in ids or "grid-chase-vulnerability-timer" in ids
+    assert "grid-maze-reachable-pickups" in ids or "grid-chase-vulnerability-timer" in ids
 
 
 def test_reskin_pursuer_goal_retrieves_maze_bullets() -> None:
@@ -49,7 +49,7 @@ def test_reskin_pursuer_goal_retrieves_maze_bullets() -> None:
         "power pickup makes them flee — naked people instead of ghosts"
     )
     ids = _plan_playbook_ids(goal)
-    assert "pacman-maze-copy-dont-generate" in ids or "grid-chase-vulnerability-timer" in ids
+    assert "grid-maze-reachable-pickups" in ids or "grid-chase-vulnerability-timer" in ids
 
 
 def test_grid_recipe_keywords_include_chaser_modality() -> None:

@@ -56,25 +56,18 @@ def test_dragons_lair_prompt_requires_generated_media_wiring():
         assert term in prompt, f"missing {term!r}"
 
 
-def test_dragons_lair_outline_lists_eight_canonical_scenes():
+def test_timed_scene_helpers_leave_the_story_and_actions_to_the_brief():
     outline = _jsonl_record(
         "memory/implementation_outlines.jsonl", "id", "outline-cutscene-qte"
     )
-    scenes = outline["recipe"]["dragons_lair_scenes"]
-    assert len(scenes) == 8  # reference template when goal is silent
-    assert scenes[0]["bg"] == "bg_drawbridge"
-    assert scenes[-1]["bg"] == "bg_dragons_lair"
-    assert sum(len(s["steps"]) for s in scenes) == 14  # 2 single-beat + 6 dual-beat scenes
-    note = outline["recipe"].get("dragons_lair_scenes_note", "")
-    assert "user goal" in note.lower() or "follow the user goal" in note.lower()
-
-
-def test_dragons_lair_eight_scenes_playbook_exists():
-    rec = _jsonl_record("memory/playbook.jsonl", "id", "dragons-lair-eight-scenes")
-    assert "default template" in rec["content"].lower()
-    assert "cartoon" in rec["content"].lower()
-    assert "flexible" in rec["tags"] or "override" in rec["tags"]
-    # Credit from run_14 may bump harmful — content contract matters, not zeros.
+    recipe = outline["recipe"]
+    assert "dragons_lair_scenes" not in recipe
+    for key in ("user goal", "number of scenes", "visible threat", "input window", "retry"):
+        assert key in recipe["scene_design"]
+    rec = _jsonl_record("memory/playbook.jsonl", "id", "timed-reaction-scene-design")
+    assert "Drawbridge" not in rec["content"]
+    assert "early input" in rec["content"] and "a miss" in rec["content"]
+    assert "reaction" in rec["tags"] and "qte" in rec["tags"]
     assert isinstance(rec.get("harmful"), int)
 
 

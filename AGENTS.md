@@ -4,6 +4,8 @@
 
 Never water down, sanitize, rename, paraphrase, replace or silently narrow Jonathan's prompts. Preserve titles, named references, characters, mechanics, controls, scope and acceptance criteria. Only change a prompt when Jonathan explicitly asks for that edit. If a prompt cannot be run as written, explain the specific limit and ask before substituting anything.
 
+When Jonathan requests a curated game brief or an edit, describe what a player should see, hear and do. Keep the requested controls, rules, scores, timing and difficulty. Leave out ready-made maps, coordinate tables, formulas, algorithm choices and code. Put reusable techniques and checks in the category JSON or JSONL support files. A category helper must work across different games without supplying a particular game's level or answer. This guidance never authorizes changing Jonathan's own wording without his request.
+
 For comparisons, load the exact saved brief for the chosen number and target, verify both harnesses receive identical text, and keep tool hints out of the user prompt. Record any deviations separately.
 
 On the four-GPU Ubuntu workstation, keep model inference GPU-only. Never use CPU inference or offload model weights to system RAM. Keep GPUs 0–1 for Qwen and queue media on GPUs 2–3. Preserve the Mac path.

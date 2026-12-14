@@ -82,14 +82,14 @@ def test_run20_recipe_auto_probes_and_conditional_ensures():
             active_recipe_id="canvas-grid-navigation",
         )
     )
-    assert "pacman-maze-copy-dont-generate" in pac
+    assert "grid-maze-reachable-pickups" in pac
     dig = " ".join(
         mem.collect_recipe_ensure_ids(
             "Build a Dig Dug game dig tunnels harpoon soil",
             active_recipe_id="canvas-grid-navigation",
         )
     )
-    assert "pacman-maze-copy-dont-generate" not in dig
+    assert "grid-maze-reachable-pickups" not in dig
     assert "discrete-tile-stepping" in dig
 
 
@@ -99,6 +99,6 @@ def test_prompt_library_run20_title_nudges():
         r = json.loads(line)
         by_n[r["n"]] = r
     assert "3 lives" in by_n[7]["prompt_640"] or "Start with 3" in by_n[7]["prompt_640"]
-    assert "BOTTOM" in by_n[2]["prompt_640"]
+    assert "bottom floor" in by_n[2]["prompt_640"].lower()
     assert "Scatter mushrooms" in by_n[3]["prompt_640"] or "scatter" in by_n[3]["prompt_640"].lower()
     assert "Space MUST fire" in by_n[28]["prompt_640"] or "Space MUST fire" in by_n[28]["prompt"]

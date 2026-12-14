@@ -252,7 +252,7 @@ def test_fix_b_works_across_all_game_shapes(tmp_path):
         "previous-user-fix-is-locked",
         # Shape-specific bullets that ARE directly responsive
         "fps-camera-and-movement-vectors",   # exact arrow-flip fix
-        "breakout-ball-launch",              # paddle/ball physics
+        "paddle-ball-launch",              # paddle/ball physics
         "ball-paddle-angle-bias",            # paddle/ball physics
         "chess-board-orientation",           # board games
     }
