@@ -524,3 +524,33 @@ def test_p800_qwen_uses_plan_reasoning_and_visible_writing_by_default(monkeypatc
     assert effort(False, "first_build") != "off"
     monkeypatch.setenv("REASONING_EFFORT", "high")
     assert effort(True, "first_build") == "high"
+
+
+@pytest.mark.parametrize("name", ["mlx", "vllm"])
+def test_open_output_grace_is_bounded_and_server_preserves_html(monkeypatch, name):
+    import asyncio
+    import backend
+    import httpx
+    import json
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    service = backend.MLXServerBackend(backend.BackendInfo(
+        name=name, model="fixture", source="test", endpoint="http://fixture"))
+
+    def replay(parts):
+        async def stream(self):
+            for piece in parts:
+                yield "data: " + json.dumps({"choices": [{"delta": {"content": piece}}]})
+            yield "data: [DONE]"
+
+        monkeypatch.setattr(_FakeKeepaliveResponse, "aiter_lines", stream)
+        return asyncio.run(service._stream_once([], on_token=None, options={},
+                                               stall_seconds=30, overall_seconds=60))
+
+    blocks = ["<html_file>\n", "<div>" * 5 + "\n", *["</div>\n"] * 5, "</html_file>\n"]
+    clean = replay(blocks)
+    assert clean.text == "".join(blocks) and not clean.looped and not clean.loop_grace_used
+    ambiguous = replay(["<html_file>\n", *["value=0;\n"] * 4, "next();\n", "</html_file>\n"])
+    assert ambiguous.loop_grace_used and not ambiguous.looped
+    stuck = replay(["<html_file>\n", *["value=0;\n"] * 100])
+    assert stuck.looped and stuck.loop_grace_used and stuck.tokens < 12
+    assert replay(["value=0;\n"] * 8).looped

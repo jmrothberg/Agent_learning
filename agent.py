@@ -59,7 +59,6 @@ from assets import (
     _DERIVED_FRAME_MIN_DELTA,
     generate_assets,
     parse_assets_block,
-    parse_assets_block_with_meta,
     try_load_image_generator,
 )
 from sounds import (
@@ -74,7 +73,6 @@ from videos import (
     generate_videos,
     parse_videos_block,
     render_video_paths_block,
-    try_load_video_generator,
 )
 from backend import Backend, BackendInfo, detect_backend, make_backend, mlx_cluster_endpoint
 from memory import (
@@ -88,8 +86,6 @@ from memory import (
     OpeningBookItem,
     Playbook,
     PLAYTESTS_FILENAME,
-    ASSET_AUDITS_FILENAME,
-    ANIMATION_AUDITS_FILENAME,
     SkeletonHit,
     lookup_bullet,
     signature_for_report,
@@ -127,31 +123,19 @@ from agent_stream import StreamMaterializeMixin, _repetition_loop_abort_message
 from agent_feedback import FeedbackRoutingMixin
 from agent_feedback import (
     _ART_NOUNS,
-    _BEHAVIOR_BUG_COMPLAINT_RE,
-    _BEHAVIOR_BUG_NEGATION_RE,
-    _BEHAVIOR_VERB_ALT,
-    _BLOCKER_NEGATION_RE,
     _HARNESS_ADVISORY_SENTINEL,
     _MEDIA_VERBS,
-    _SEED_EDIT_MAX_PATCHES,
     _feedback_is_art_change,
     _feedback_is_behavior_bug,
     _feedback_is_orientation_change,
     _feedback_is_sound_change,
-    _feedback_is_strict_scope,
     _feedback_is_ui_feature,
     _feedback_locks_code,
     _feedback_mentions_scoped_behavior_change,
     _feedback_requests_existing_media,
-    _feedback_requests_explicit_new_art,
-    _feedback_requests_img2img_chain,
     _feedback_requests_size_change,
     _feedback_requests_style_rebrand,
-    _feedback_vocab,
     _goal_is_small_scope_edit,
-    _has_audio_context,
-    _matched_names_in_text,
-    _name_in_text,
     _phrase_is_negated,
     _resolve_fuzzy_asset_stems,
     _scoped_probe_keywords,
@@ -165,22 +149,12 @@ from agent_helpers import (
     AgentEvent,
     _ANTHROPIC_NON_RETRYABLE_400_PHRASES,
     _ASSETS_OPEN_RE,
-    _BARE_DOCTYPE_RE,
-    _BARE_HTML_ELEMENT_RE,
-    _BLOAT_BLOCK_LINES,
-    _BLOAT_MAX_REPEATS,
-    _BLOAT_MIN_BLOCK_BYTES,
     _COMPACT_MESSAGE_CAP,
     _COMPACT_PRESSURE,
     _COMPACT_TOKEN_CEILING,
     _CONFIRM_RE,
-    _COSMETIC_SPRITE_WARNING_PREFIXES,
     _CRITERIA_RE,
-    _DIAGNOSE_RE,
     _DONE_RE,
-    _HTML_FENCE_RE,
-    _HTML_RE,
-    _IMAGE_EXTS,
     _LOOKUP_BULLET_RE,
     _MAX_BULLET_LOOKUPS_PER_TURN,
     _NOTES_RE,
@@ -191,29 +165,19 @@ from agent_helpers import (
     _PRUNE_KEEP_RECENT_TURNS,
     _QUESTION_RE,
     _REPORT_BLOCK_BEGIN,
-    _REPORT_BLOCK_END,
-    _REPORT_BLOCK_RE,
-    _SEED_ASSET_RE,
-    _SEED_SOUND_RE,
     _SKELETON_MAX_BYTES,
     _SKELETON_MIN_BODY_BYTES,
     _SOUNDS_OPEN_RE,
-    _SOUND_EXTS,
     _STRUCTURED_PRUNE_THRESHOLD,
     _STUCK_BON_ESCALATION_CAP,
-    _SUMMARIZE_MIN_HTML_BYTES,
-    _SUMMARIZE_MIN_PROBES_BYTES,
     _TODOS_RE,
-    _UNCLOSED_HTML_FILE_RE,
     _baseline_structurally_broken,
     _detect_block_bloat,
     _detect_skeleton_payload,
-    _declared_seed_media_names,
     _declared_stems_complete,
     _missing_declared_stems,
     _is_degenerate_baseline,
     _is_placeholder_first_build,
-    _looks_like_placeholder_html_payload,
     _normalize_extracted_html,
     _patch_set_bracket_break,
     _png_dims,
@@ -3522,49 +3486,8 @@ class GameAgent(
             return None
 
     def _dump_conversation(self) -> None:
-        # One-complete-trace (2026-06-14): the .conversation.md sibling is
-        # retired. Canonical user turns (with all injected blocks) and assistant
-        # replies are captured directly in the .jsonl; the system prompt has a
-        # compact hash/size manifest. This redundant file is no longer written.
-        # Kept as a no-op (rather than ripping out ~6 call sites) to keep the
-        # change surgical; existing .conversation.md files on disk are untouched.
+        """Compatibility hook. Session traces already contain the conversation."""
         return
-        try:
-            self.conversation_path.parent.mkdir(parents=True, exist_ok=True)
-            lines: list[str] = [
-                f"# Conversation dump — {self.model}",
-                f"_session: {self._session_id}_  ",
-                f"_artifact: {self._artifact_id}_  ",
-                f"_goal: {self._goal or '(not set)'}_  ",
-                f"_trace: {self.trace_path}_  ",
-                f"_game: {self.out_path}_  ",
-                f"_iteration count: {self._snapshot_n}_  ",
-                f"_messages: {len(self._messages)}_",
-                "",
-            ]
-            for i, msg in enumerate(self._messages):
-                role = msg.get("role", "?")
-                content = msg.get("content", "") or ""
-                model_role = msg.get("model_role")
-                model_name = msg.get("model_name")
-                
-                role_label = f"{role.upper()}"
-                if role == "assistant":
-                    m_role = model_role or "coder"
-                    m_name = model_name or self.model
-                    role_label += f" — Role: {m_role} ({m_name})"
-                elif role == "system" and model_role:
-                    role_label += f" — Role: {model_role}"
-                    
-                lines.append(f"## [{i:02d}] {role_label}")
-                lines.append("")
-                lines.append("```")
-                lines.append(content)
-                lines.append("```")
-                lines.append("")
-            save_text(self.conversation_path, "\n".join(lines))
-        except Exception:
-            pass
 
     # -- conversation pruning ----------------------------------------------
 
@@ -4588,13 +4511,19 @@ class GameAgent(
                     yield AgentEvent("activity", "idle")
                     yield AgentEvent("error", f"P800 model request failed: {error}")
                 return
-            async for ev in self._run_phase_a_and_first_build(
-                goal,
-                continuation=continuation,
-                plan_only=plan_only,
-                patch_only=patch_only,
-            ):
-                yield ev
+            if continuation and getattr(self, "_resume_first_build", False):
+                self._resume_first_build = False
+                continuation = False
+                self._trace({"kind": "resumed_first_build"})
+                yield self._record(AgentEvent("phase", "Resuming first build from the saved plan"))
+            else:
+                async for ev in self._run_phase_a_and_first_build(
+                    goal,
+                    continuation=continuation,
+                    plan_only=plan_only,
+                    patch_only=patch_only,
+                ):
+                    yield ev
             if self._run_session_complete:
                 return
             async for ev in self._run_build_iterate_loop(
@@ -5238,7 +5167,6 @@ class GameAgent(
                 })
                 self._extract_and_queue_lookups(plan_reply)
                 self._capture_todos(plan_reply)
-                self._dump_conversation()
                 yield self._record(AgentEvent("plan", plan_reply))
                 crit = self._extract_criteria(plan_reply)
                 if crit:
@@ -5333,7 +5261,6 @@ class GameAgent(
                             })
                         self._extract_and_queue_lookups(retry_reply)
                         self._capture_todos(retry_reply)
-                        self._dump_conversation()
                         yield self._record(AgentEvent("plan", retry_reply))
                         plan_reply = retry_reply
                         if _nc:
@@ -5431,7 +5358,6 @@ class GameAgent(
                         })
                         self._extract_and_queue_lookups(pq_reply)
                         self._capture_todos(pq_reply)
-                        self._dump_conversation()
                         yield self._record(AgentEvent("plan", pq_reply))
                         plan_reply = pq_reply
                         probes = _np
@@ -5626,7 +5552,6 @@ class GameAgent(
                                 })
                                 self._extract_and_queue_lookups(syn_reply)
                                 self._capture_todos(syn_reply)
-                                self._dump_conversation()
                                 yield self._record(AgentEvent("plan", syn_reply))
                                 probes = merged_probes
                                 self._probes = merged_probes
@@ -5712,7 +5637,6 @@ class GameAgent(
                     })
                     self._extract_and_queue_lookups(plan_reply)
                     self._capture_todos(plan_reply)
-                    self._dump_conversation()
                     yield self._record(AgentEvent("plan", plan_reply))
 
                 # Consolidated plan-outcome trace — one event a reviewer (or the
@@ -5742,7 +5666,6 @@ class GameAgent(
             if plan_only:
                 # Dry-run: stop cleanly after Phase A. No coder-warm, no
                 # asset/sound generation (no diffuser), no build loop.
-                self._dump_conversation()
                 yield self._record(AgentEvent(
                     "info",
                     "plan-only mode: Phase A complete — stopping before "
@@ -6850,7 +6773,6 @@ class GameAgent(
             self._last_drained_feedback = []
             self._extract_and_queue_lookups(reply)
             self._capture_todos(reply)
-            self._dump_conversation()
             self._trace({
                 "kind": "assistant_reply",
                 "iteration": iteration,
@@ -7459,7 +7381,7 @@ class GameAgent(
                         rejection_kind=format_rejection.kind,
                     ):
                         self._trace({
-                            "kind": "format_doctor_skipped_inline_data_bloat",
+                            "kind": "format_doctor_skipped_truncated_stream",
                             "iteration": iteration,
                             "rejection_kind": format_rejection.kind,
                             "loop_kind": self._last_stream_loop_kind,
@@ -9876,7 +9798,6 @@ class GameAgent(
                 yield self._record(AgentEvent("activity", "idle"))
                 self._messages.append({"role": "assistant", "content": reply})
                 self._extract_and_queue_lookups(reply)
-                self._dump_conversation()
                 self._trace({
                     "kind": "assistant_reply",
                     "iteration": self.max_iters + 1,
@@ -10084,7 +10005,6 @@ class GameAgent(
                     "model_role": exit_role,
                     "model_name": self.get_backend(exit_role).info.model
                 })
-                self._dump_conversation()
                 self._trace({
                     "kind": "exit_decision_reply",
                     "len": len(exit_reply),

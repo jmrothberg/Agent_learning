@@ -175,6 +175,10 @@ import re as _re
 _IDENT_SUFFIX_DIGITS_RE = _re.compile(r"(?<=[A-Za-z_])\d+")
 _DIM_TOKEN_RE = _re.compile(r"\b\d+x\d+\b", _re.IGNORECASE)
 _HAS_SIGNAL_RE = _re.compile(r"[A-Za-z_]")
+# A closing tag is structural only while an earlier opening tag accounts
+# for it. Preserve the runaway-close detector after the balance reaches zero.
+_MARKUP_TAG = _re.compile(r"<(/?)([A-Za-z][\w:.-]*)(?=[\s/>])")
+_CLOSERS_ONLY = _re.compile(r"(?:</[A-Za-z][\w:.-]*\s*>\s*)+")
 # Logical-unit boundaries inside the streaming line buffer. Newlines are
 # the obvious separator, but a model that fires off a long
 # `const A1=…;const A2=…;…` chain on ONE line never produces \n, so the
@@ -363,13 +367,14 @@ class RepetitionDetector:
     """
 
     __slots__ = (
-        "_line_buf", "_recent_lines", "_recent_lines_norm",
+        "_line_buf", "_recent_lines", "_recent_lines_norm", "_tag_depth",
         "_all_lines", "_block_counts", "stall_reason",
         "_adjacent_tail", "_adjacent_tail_raw", "loop_line", "_intra_scan_at",
     )
 
     def __init__(self) -> None:
         self._line_buf = ""
+        self._tag_depth: dict[str, int] = {}
         # Window 5 — last buffer length at which we ran the intra-line scan,
         # so we only re-scan every _INTRA_LINE_SCAN_STEP chars (not per token).
         self._intra_scan_at = 0
@@ -400,6 +405,22 @@ class RepetitionDetector:
         # The actual repeated line (normalized) — surfaced in coaching so
         # the model can see *what* it was looping on.
         self.loop_line: str | None = None
+
+    def _structural_close(self, line: str) -> bool:
+        """Track nesting across stream chunks and semicolon-split HTML entities."""
+        if "<" not in line:
+            return False
+        structural = bool(_CLOSERS_ONLY.fullmatch(line))
+        for slash, tag in _MARKUP_TAG.findall(line):
+            name = tag.lower()
+            depth = self._tag_depth.get(name, 0)
+            if not slash:
+                self._tag_depth[name] = depth + 1
+            elif depth:
+                self._tag_depth[name] -= 1
+            else:
+                structural = False
+        return structural
 
     def feed(self, piece: str) -> bool:
         """Append `piece` to the internal line buffer; on every newline,
@@ -436,6 +457,10 @@ class RepetitionDetector:
             s = ln.strip()
             if not s:
                 continue
+            if self._structural_close(s):
+                self._adjacent_tail.clear()
+                self._adjacent_tail_raw.clear()
+                continue
             if _is_repeat_signal_line(s) and len(s) <= _REPEAT_LINE_MAX_LEN:
                 self._recent_lines.append(s)
                 if len(self._recent_lines) > _REPEAT_WINDOW_LINES:
@@ -455,6 +480,11 @@ class RepetitionDetector:
                 # BATTLE10: fire at N=4 only when the RAW lines are identical
                 # (true stuck loop). Lines that only match after digit strip
                 # (`c1`/`c2`/`c3`/`c4 = { x:0, y:0 }`) need a longer run.
+                # Nested containers and repeated table cells can be literal
+                # duplicates. Leave those to the longer rolling windows.
+                if s.startswith("<") and s.endswith(">") and not s.startswith("</"):
+                    self._adjacent_tail.clear()
+                    self._adjacent_tail_raw.clear()
                 tail_raw = self._adjacent_tail_raw[-_ADJACENT_SPAM_REPEATS:]
                 if (
                     len(tail_raw) == _ADJACENT_SPAM_REPEATS

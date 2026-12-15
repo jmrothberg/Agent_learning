@@ -345,6 +345,20 @@ def parse_assets_block(reply: str, *, max_assets: int | Literal["all"] | None = 
     return specs
 
 
+def _asset_json_body(reply: str) -> str | None:
+    body = _extract_assets_body(reply)
+    if body is None:
+        return None
+    body = re.sub(r"^```(?:json|JSON)?\s*\n", "", body.strip())
+    return re.sub(r"\n?```$", "", body).strip()
+
+
+def requested_assets(reply: str) -> bool:
+    """An explicit empty list requests no art. Malformed input still needs feedback."""
+    body = _asset_json_body(reply)
+    return body is not None and not re.fullmatch(r"\[\s*\]", body)
+
+
 def parse_assets_block_with_meta(
     reply: str, *, max_assets: int | Literal["all"] | None = None,
 ) -> tuple[list[dict], list[str], list[dict]]:
@@ -371,12 +385,9 @@ def parse_assets_block_with_meta(
         effective_cap = max(1, int(effective_cap))
     if not reply:
         return [], [], []
-    body = _extract_assets_body(reply)
+    body = _asset_json_body(reply)
     if body is None:
         return [], [], []
-    body = body.strip()
-    body = re.sub(r"^```(?:json|JSON)?\s*\n", "", body)
-    body = re.sub(r"\n?```$", "", body).strip()
     try:
         obj = json.loads(body)
     except Exception:

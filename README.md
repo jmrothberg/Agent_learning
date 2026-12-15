@@ -63,7 +63,7 @@ When a brief explicitly asks to verify entry to the next level, the model suppli
 - Each run keeps the original replies in `traces/<run>.replies/` before checking them. Patches and partial replies stay there as text. Recovery exports complete documents only, without applying later patches. Use `/resume` for the latest saved working revision.
 
 - Use `/progress` to see the current revision, checklist, pending feedback and latest check. `/progress list` shows session IDs. In a second chat use `/progress ID` to inspect a session without sending it a message.
-- Select the same target and use `/resume ID` after a session stops. With no ID it selects the latest checkpoint. The chat checks the file hash, restores the goal, text context, checklist, probes and media paths, and continues with the selected model. P800 restores its plan and reloads packed art. Review and release checks still apply.
+- Select the same target and use `/resume ID` after a session stops. With no ID it selects the latest checkpoint. If the first browser build stopped before saving HTML, a checkpoint with a plan and build request can resume directly from that request with available media. For a saved revision the chat checks the file hash, restores the goal, text context, checklist, probes and media paths, and continues with the selected model. P800 restores its plan and reloads packed art. Review and release checks still apply.
 - Checkpoints contain private session text under `~/.local/state/agent_learning/sessions`. They need a saved source file. Keep its companion files in place. Live browser state, streamed partial replies and image attachments are excluded.
 
 - In a finished chat, use `/retry` followed by the remaining task. Without a usable file, this can restart planning.

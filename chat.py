@@ -6850,8 +6850,11 @@ class CodingBoxApp(App):
         games_dir.mkdir(parents=True, exist_ok=True)
         public_folder = seed_assets = None
         if checkpoint:
-            self._out_path = self._session_seed = seed
+            self._out_path = seed
             self._best_path = seed.with_suffix(".best.html")
+            if not checkpoint["sha256"]:
+                seed = None
+            self._session_seed = seed
             public_folder = Path(checkpoint["public"]) if checkpoint["public"] else None
         elif getattr(self, "_p800_mode", False):
             from p800_library import new_game, source_record
@@ -6890,10 +6893,6 @@ class CodingBoxApp(App):
             folder.mkdir(parents=True, exist_ok=True)
             self._out_path = folder / f"{name}.html"
             self._best_path = folder / f"{name}.best.html"
-        # Single source of truth for the basename downstream code uses —
-        # works for both seeded (canonical from _resolve_seed_target)
-        # and fresh paths.
-        basename = self._out_path.stem
         self._log_info(f"Game file: [b]{self._out_path}[/b]")
 
         # One timeout policy for every model — activity-aware stall
@@ -7054,7 +7053,10 @@ class CodingBoxApp(App):
                 raise
             self._feedback_ledger = checkpoint["feedback"]
             self._save_progress("resuming")
-            self._log_info("Restored saved revision. Continuing with the current model.")
+            if getattr(self.agent, "_resume_first_build", False):
+                self._log_info("Restored the plan and available media. Retrying the first build.")
+            else:
+                self._log_info("Restored saved revision. Continuing with the current model.")
         self.run_worker(self._consume_events(goal, continuation=bool(checkpoint)), exclusive=True)
 
     def _reset_status_state(self) -> None:

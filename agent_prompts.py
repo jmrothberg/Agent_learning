@@ -21,8 +21,6 @@ from agent_helpers import (
     _POLISH_TURN_CAP,
     _REPORT_BLOCK_BEGIN,
     _REPORT_BLOCK_END,
-    _SUMMARIZE_MIN_HTML_BYTES,
-    _SUMMARIZE_MIN_PROBES_BYTES,
     _baseline_structurally_broken,
     _is_degenerate_baseline,
     _truncation_reason,

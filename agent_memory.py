@@ -40,7 +40,7 @@ from memory import (
     render_vlm_checklist_section,
     VLM_CHECKLIST_SKIP_IDS,
 )
-from modality import allow_three, jmr_target_forbids_webgl
+from modality import allow_three
 
 _THREE_RUNTIME = Path(__file__).resolve().parent / "game-helpers" / "three" / "three-game-r160.min.js"
 

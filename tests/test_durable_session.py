@@ -150,3 +150,58 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(p.parent.iterdir()),[p])
             save_text(p,'new')
             self.assertEqual(p.read_text(),'new')
+
+
+def test_plan_only_resume_preserves_original_request_and_media(tmp_path, monkeypatch):
+    import session_progress as progress
+    from agent import GameAgent
+    monkeypatch.setattr(progress, "CHECKPOINTS", tmp_path / "sessions")
+    source = tmp_path / "new.html"
+    media = tmp_path / "media.png"
+    media.write_bytes(b"fixture")
+    messages = [{"role": "system", "content": "rules"},
+                {"role": "user", "content": "original request"},
+                {"role": "assistant", "content": "<plan>accepted</plan>"},
+                {"role": "user", "content": "exact first build turn"},
+                {"role": "assistant", "content": "<html_file>incomplete"},
+                {"role": "user", "content": "stale retry advice"}]
+    previous = SimpleNamespace(_goal="original request", _criteria="criteria", _snapshot_n=0,
+                               _messages=messages, out_path=source, trace_path=tmp_path / "trace",
+                               _session_assets={"art": media}, _session_looping={"music"})
+    key = progress.save(previous, "stopped", active=False)
+    data = progress.load(key)
+    other = GameAgent(model="stub", out_path=source, browser=None, memory_root=tmp_path / "memory")
+    assert progress.restore(other, data) == previous._goal
+    assert other._messages == messages[:4] and len(data["messages"]) == 6
+    assert other._session_assets == {"art": media} and other._session_looping == {"music"}
+    assert not source.exists()
+    with pytest.raises(ValueError, match="active"):
+        progress.verify(data)
+
+    async def stop_at_build(*, continuation):
+        assert not continuation
+        other._run_session_complete = True
+        yield "ready"
+    other._run_build_iterate_loop = stop_at_build
+
+    async def run():
+        return [event async for event in other.run(other._goal, continuation=True)]
+    assert asyncio.run(run())[-1] == "ready"
+    progress.release(other)
+    assert not source.exists()
+    source.write_text("independent work")
+    with pytest.raises(ValueError, match="appeared"):
+        progress.verify(data)
+    assert source.read_text() == "independent work"
+    source.unlink()
+    for change in ({"target": "800png"}, {"sha256": "old"}, {"messages": []}):
+        with pytest.raises(ValueError):
+            progress.verify(dict(data, **change))
+
+
+def test_explicit_empty_assets_is_not_a_parse_error():
+    from assets import requested_assets
+    assert not requested_assets("<assets> [ ] </assets>")
+    assert not requested_assets("nothing requested")
+    assert requested_assets("<assets>bad json</assets>")
+    assert requested_assets('<assets>[{"name":"missing prompt"}]</assets>')

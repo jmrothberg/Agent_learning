@@ -59,6 +59,7 @@ def save(agent, phase, feedback=(), *, active=True, report=None):
         agent._checkpoint_review = (digest, report[:3000])
     reviewed, notes = getattr(agent, "_checkpoint_review", ("", ""))
     state = {k: getattr(agent, k) for k in FIELDS if hasattr(agent, k)}
+    state["_session_looping"] = sorted(getattr(agent, "_session_looping", ()))
     media = {k: {name: str(Path(p).resolve()) for name, p in getattr(agent, k, {}).items()
                  if isinstance(p, (str, Path))} for k in MEDIA}
     history = [{"role": m["role"], "content": m["content"]} for m in agent._messages
@@ -103,6 +104,8 @@ def describe(data):
              str(state.get("_goal") or "")[:180], data["file"]]
     lines.extend(("✓ " if done else "□ ") + text for done, text in tasks)
     lines.extend("Pending · " + f["text"] for f in data["feedback"] if f.get("status") in ("queued", "applying"))
+    if _first_build_turn(data) is not None:
+        lines.append("Plan saved. First build pending. Use /resume " + data["key"] + " after the session stops.")
     lines.append(data["review"][:500] or "No check recorded for this revision.")
     if state.get("_studio_evidence"):
         lines.append("Latest tool report · " + state["_studio_evidence"])
@@ -165,7 +168,36 @@ def recover(data):
     raise ValueError(f"No complete HTML document found. See {folder if folder.exists() else trace}")
 
 
-def verify(data):
+def _first_build_turn(data):
+    """Find the original build request, before any truncated reply or retry."""
+    state = data.get("state", {})
+    if (data.get("target") != "chrome" or data.get("sha256") or state.get("_snapshot_n")
+            or not state.get("_goal") or not state.get("_criteria")):
+        return None
+    messages = data.get("messages", [])
+    for i, turn in enumerate(messages[:-1]):
+        if (turn.get("role") == "assistant" and "<plan>" in turn.get("content", "").lower()
+                and messages[i+1].get("role") == "user" and messages[i+1].get("content")):
+            return i + 1
+    return None
+
+
+def _read_revision(data, path):
+    if not data["sha256"]:
+        if path.exists() or path.is_symlink():
+            raise ValueError("A file appeared after this checkpoint. Inspect it and use /seed to continue.")
+        if _first_build_turn(data) is not None:
+            return ""
+        raise ValueError("No saved source or build request to resume. See " + data["trace"])
+    if not path.is_file():
+        raise ValueError("No saved source to resume. See " + data["trace"])
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != data["sha256"]:
+        raise ValueError("Source changed since this checkpoint. Inspect it and use /seed to continue.")
+    return raw.decode()
+
+
+def verify(data, *, claim_for=None):
     if data["pid"]:
         try:
             os.kill(data["pid"], 0)
@@ -174,31 +206,42 @@ def verify(data):
         else:
             raise ValueError("That session is active. Continue in its own window.")
     path = Path(data["file"])
-    if not data["sha256"] or not path.is_file():
-        raise ValueError("No saved source to resume. See " + data["trace"])
-    with _claim(path):
-        raw = path.read_bytes()
-    if sha256(raw).hexdigest() != data["sha256"]:
-        raise ValueError("Source changed since this checkpoint. Inspect it and use /seed to continue.")
-    return raw.decode()
+    # Verify while holding the same lock used for the resumed run.
+    lock = _claim(path)
+    try:
+        source = _read_revision(data, path)
+        if claim_for is not None:
+            claim_for._checkpoint_lock = lock
+            lock = None
+        return source
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def restore(agent, data):
-    source = verify(data)
     if mode(agent) != data["target"] or agent.out_path.resolve() != Path(data["file"]):
         raise ValueError("Session target changed during recovery")
-    agent._checkpoint_lock = _claim(agent.out_path.resolve())
+    source = verify(data, claim_for=agent)
     for k in FIELDS:
         if k in data["state"]:
             setattr(agent, k, data["state"][k])
     for k in MEDIA:
         setattr(agent, k, {n: Path(p) for n, p in data["media"][k].items() if Path(p).is_file()})
+    agent._session_looping = set(data["state"].get("_session_looping", ()))
     if data["target"] == "800png":
         agent._p800_resume_plan = data["state"].get("_checkpoint_plan", "")
     agent._messages = data["messages"]
     agent._current_file = source
     agent._checkpoint_review = (data["sha256"], data["review"])
     pending = [f["text"] for f in data["feedback"] if f.get("status") in ("queued", "applying")]
+    build = _first_build_turn(data)
+    if build is not None:
+        agent._resume_first_build = True
+        agent._messages = [dict(m) for m in data["messages"][:build + 1]]
+        if pending:
+            agent._messages[-1]["content"] += "\n\n" + "\n".join(pending)
+        return agent._goal
     remaining = [text for done, text in getattr(agent, "_todos_items", []) if not done]
     return "\n".join(["Resume from the saved revision. Check what is already complete before making changes. "
                       "Preserve existing work and replay the original controls.",

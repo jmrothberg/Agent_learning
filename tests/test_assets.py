@@ -1267,14 +1267,25 @@ const PATHS = {
     assert {"ape_idle", "ape_pickup", "ape_throw", "hero"} <= refs
 
 
-def test_deferred_sound_pass_does_not_flag_phantom_asset_format_error() -> None:
-    """DONKEYK2 20261128: phase_a_deferred with media_kinds={'sounds','videos'}
-    must not emit assets_parse_failed when reply has an <assets> tag."""
-    import inspect
+def test_deferred_sound_pass_does_not_flag_phantom_asset_format_error(tmp_path: Path) -> None:
+    """Only a requested, malformed asset list should trigger a correction."""
+    import asyncio
     from agent import GameAgent
 
-    src = inspect.getsource(GameAgent._maybe_generate_assets_and_sounds)
-    assert "if _want_assets and not asset_specs and _ASSETS_OPEN_RE.search" in src
+    async def check(reply, kinds):
+        agent = GameAgent(model="stub", out_path=tmp_path / "test.html",
+                          memory_root=tmp_path / "memory", browser=None)
+        events = []
+        agent._trace = events.append
+        async for _ in agent._maybe_generate_assets_and_sounds(
+                reply, trigger="phase_a_deferred", media_kinds=kinds):
+            pass
+        return any(e.get("kind") == "assets_parse_failed" for e in events)
+
+    malformed = '<assets>[{"name":"no_prompt"}]</assets>'
+    assert not asyncio.run(check(malformed, {"sounds", "videos"}))
+    assert not asyncio.run(check("<assets>[]</assets>", {"assets"}))
+    assert asyncio.run(check(malformed, {"assets"}))
 
 
 def test_strip_idle_pose_preserves_character_and_style():

@@ -18,21 +18,14 @@ from durable_files import archive_reply
 from agent_helpers import (
     AgentEvent,
 
-    _ASSETS_OPEN_RE,
     _BARE_DOCTYPE_RE,
     _BARE_HTML_ELEMENT_RE,
     _baseline_structurally_broken,
-    _BLOAT_BLOCK_LINES,
 
-    _CONFIRM_RE,
     _DIAGNOSE_RE,
-    _DONE_RE,
     _HTML_FENCE_RE,
     _HTML_RE,
-    _PLAN_OPEN_RE,
-    _PROBES_OPEN_RE,
     _QUESTION_RE,
-    _SOUNDS_OPEN_RE,
 
     _UNCLOSED_HTML_FILE_RE,
 
@@ -44,7 +37,6 @@ from agent_helpers import (
 
     _is_degenerate_baseline,
 
-    _is_placeholder_first_build,
 
     _looks_like_placeholder_html_payload,
 
@@ -56,7 +48,6 @@ from agent_helpers import (
 
     _strip_thinking,
 
-    _truncation_reason,
 
 )
 
@@ -253,19 +244,12 @@ class StreamMaterializeMixin:
         last_stream_loop_kind: str | None,
         rejection_kind: str,
     ) -> bool:
-        """Skip doctor when a known high-cost/non-recovering pattern hits.
+        """Formatting cannot restore the missing tail of an interrupted build.
 
-        Donkey-kong traces showed this sequence repeatedly:
-          inline_data_bloat loop abort -> unclosed_html_file rejection.
-        Re-streaming the same huge partial reply through format-doctor
-        usually burns minutes and still truncates. Let the next iter use
-        direct recovery coaching instead.
+        Keep the original request and media in the normal code retry path.
+        A complete document missing only its wrapper can still be recovered.
         """
-        return (
-            last_stream_looped
-            and last_stream_loop_kind == "inline_data_bloat"
-            and rejection_kind in ("unclosed_html_file", "unclosed_patch")
-        )
+        return last_stream_looped and rejection_kind in ("unclosed_html_file", "unclosed_patch")
 
     @staticmethod
     def _no_usable_code_fallback(

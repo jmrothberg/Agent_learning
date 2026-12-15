@@ -2045,7 +2045,6 @@ class MLXBackend(Backend):
                     # exception text (worker formatted it at the catch
                     # site) and free GPU state so the next stream
                     # doesn't inherit a stuck Metal allocator.
-                    crashed = True
                     err_payload = payload if isinstance(payload, str) else None
                     self._drop_after_crash()
                     return StreamResult(
@@ -2414,6 +2413,8 @@ class MLXServerBackend(Backend):
         cached_prompt_tokens: int | None = None  # oMLX usage.prompt_tokens_details
         max_tokens_hit = False
         repeat = RepetitionDetector()
+        deferred: set[tuple[str, str]] = set()
+        loop_grace_reason = None
         prompt_eval_done_at: float | None = None
         _MLX_GENERATION_KICKOFF_SECONDS = 30.0
         # Activity-aware stall (mirrors in-process MLX): SSE prefill progress
@@ -2649,6 +2650,20 @@ class MLXServerBackend(Backend):
                             except Exception:
                                 pass
                         if repeat.feed(piece):
+                            # Give a suspicious pattern inside an open document
+                            # one chance to progress. The same pattern twice
+                            # still stops a genuine runaway stream promptly.
+                            signature = (repeat.stall_reason or "", repeat.loop_line or "")
+                            if signature not in deferred and _should_grace_inline_data_bloat(
+                                stall_reason=repeat.stall_reason,
+                                assembled_text="".join(parts),
+                                grace_already_used=bool(deferred),
+                                completion_tokens=n_tokens,
+                            ):
+                                deferred.add(signature)
+                                loop_grace_reason = f"{repeat.stall_reason}_unclosed_output_block"
+                                repeat = RepetitionDetector()
+                                continue
                             looped = True
                             stall_at = n_tokens
                             break
@@ -2697,6 +2712,8 @@ class MLXServerBackend(Backend):
             error_message=error_message,
             loop_kind=repeat.stall_reason if looped else None,
             loop_line=repeat.loop_line if looped else None,
+            loop_grace_used=bool(deferred),
+            loop_grace_reason=loop_grace_reason,
             max_tokens_hit=max_tokens_hit,
             thinking_tokens=n_think,
             cached_prompt_tokens=cached_prompt_tokens,
@@ -4251,7 +4268,6 @@ def _ollama_full_fallback() -> BackendInfo | None:
     Used only as a last resort. /api/tags is a guess (the daemon will
     have to load the model on first request, which is slow).
     """
-    endpoint = _ollama_endpoint()
     for base in _ollama_endpoints():
         installed = _ollama_installed_models(base)
         chat_installed = [n for n in installed if _is_chat_capable_tag(n)]

@@ -1149,7 +1149,6 @@ class Machine:
             "clearRect": self._nat_clear_rect,
             "clear": self._nat_clear,
             "swapBuffers": self._nat_swap,
-            "setFillStyle": self._nat_fill_style,
             "joy": self._nat_joy,
             "getJoy": self._nat_joy,
             "joyX": self._nat_joy_x,
@@ -1694,10 +1693,6 @@ class Machine:
         self.canvas.swap()
         # One-shot demos keep pixels after RUN returns to READY
         self._keep_fb = True
-        return None
-
-    def _nat_fill_style(self, idx):
-        self.canvas.fill_style = int(idx) & 0xFF
         return None
 
     def _nat_joy(self):

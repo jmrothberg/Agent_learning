@@ -3649,7 +3649,6 @@ def _check_sprite_draw_wiring(
         from pathlib import Path
         out = Path(out_path)
         base = out.parent
-        session_prefix = (out.stem or "").lower()
         if not base.is_dir():
             return []
     except Exception:
@@ -3767,7 +3766,6 @@ def _check_paths_key_coverage(
         from pathlib import Path
         out = Path(out_path)
         base = out.parent
-        session_prefix = (out.stem or "").lower()
         if not base.is_dir():
             return []
     except Exception:
@@ -5118,7 +5116,6 @@ class LiveBrowser:
         for _ in range(3):
             await asyncio.sleep(seg)
             state_samples.append(await self._safe_eval(_GAMESTATE_SNAPSHOT_JS))
-        canvas_first = await self._safe_eval(_CANVAS_PROBE_JS)
         hash_first = await self._safe_eval(_CANVAS_HASH_JS)
         # Optional "before-input" screenshot — captures the t=startup
         # state so a VLM can later see motion as a before/after pair.
@@ -6565,8 +6562,6 @@ class LiveBrowser:
         for p in (report.get("probes") or []):
             if p.get("ok"):
                 continue
-            name = p.get("name", "probe")
-            expr = (p.get("expr") or "")[:80]
             report["soft_warnings"].append(_format_probe_failure_warning(p))
         # Stop-Losing-To-OneShot todo #2 — criteria/probe coverage gate.
         # The model authors its own <probes>; mid-tier models often write

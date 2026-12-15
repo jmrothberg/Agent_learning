@@ -62,8 +62,8 @@ def test_plan_instruction_simulator_suppresses_art_nudge():
     assert "canvas-entity" not in sim.lower() or "EMIT <assets>" not in sim
 
 
-def test_game_agent_media_pipeline_toggle():
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+def test_game_agent_media_pipeline_toggle(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     assert a.media_pipeline_enabled()
     a.set_simulator_mode(True)
     assert not a.media_pipeline_enabled()
@@ -81,8 +81,8 @@ def test_canvas_default_size_hint_640_in_simulator_mode():
     assert "800" not in msg
 
 
-def test_maybe_generate_assets_skipped_in_simulator_mode():
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+def test_maybe_generate_assets_skipped_in_simulator_mode(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     reply = '<assets>[{"name":"hero","prompt":"knight"}]</assets>'
 
@@ -95,10 +95,10 @@ def test_maybe_generate_assets_skipped_in_simulator_mode():
     assert asyncio.run(_run()) == []
 
 
-def test_simulator_falls_back_skeleton_with_asset_refs():
+def test_simulator_falls_back_skeleton_with_asset_refs(tmp_path):
     from memory import SkeletonHit
 
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     skel = SkeletonHit(
         name="won_fieldrunners.html",
@@ -111,12 +111,12 @@ def test_simulator_falls_back_skeleton_with_asset_refs():
     assert "simulator" in reason
 
 
-def test_simulator_falls_back_browser_api_skeleton():
+def test_simulator_falls_back_browser_api_skeleton(tmp_path):
     """canvas_grid and canvas_basic teach e.code. The chip must start
     from the JMR scaffold. A browser agent keeps the browser skeleton."""
     from memory import SkeletonHit
 
-    a = GameAgent(model="stub", out_path=Path("games/test_sim_skel.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim_skel.html")
     a.set_simulator_mode(True)
     skel = SkeletonHit(
         name="canvas_grid_basic.html",
@@ -132,14 +132,14 @@ def test_simulator_falls_back_browser_api_skeleton():
     assert "keyCode" in chip.html
     assert "e.code" not in chip.html
     assert "performance.now" not in chip.html
-    browser = GameAgent(model="stub", out_path=Path("games/test_browser_skel.html"))
+    browser = GameAgent(model="stub", out_path=tmp_path / "test_browser_skel.html")
     assert browser._local_should_fallback_skeleton(skel)[0] is False
 
 
-def test_simulator_falls_back_oversized_skeleton():
+def test_simulator_falls_back_oversized_skeleton(tmp_path):
     from memory import SkeletonHit
 
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     skel = SkeletonHit(
         name="won_huge.html",
@@ -152,9 +152,9 @@ def test_simulator_falls_back_oversized_skeleton():
     assert "too large" in reason
 
 
-def test_simulator_lean_budget_prefers_components():
+def test_simulator_lean_budget_prefers_components(tmp_path):
     """Mirror Fieldrunners 20260829: opening ate budget, BFS components dropped."""
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     a.set_lean_prompt(True)
     opening = "O" * 4064
@@ -166,11 +166,11 @@ def test_simulator_lean_budget_prefers_components():
     assert len(cb) >= len(ob)  # components kept preferentially
 
 
-def test_simulator_lean_budget_keeps_outline_traps_when_full_opening_drops():
+def test_simulator_lean_budget_keeps_outline_traps_when_full_opening_drops(tmp_path):
     """CENTIPED/ANIMATIO/BATTLE10 (Sept 2026): `dropped_opening=True` on every
     /640 first build. When the full opening does not fit, the traps-only slice
     of the same outline must be kept (kept_opening_mode="traps_only")."""
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     a.set_lean_prompt(True)
     a._goal = "centipede fixed shooter"
@@ -192,9 +192,9 @@ def test_simulator_lean_budget_keeps_outline_traps_when_full_opening_drops():
     assert ev[-1]["dropped_opening"] is False
 
 
-def test_simulator_lean_budget_drops_opening_when_no_room_for_traps():
+def test_simulator_lean_budget_drops_opening_when_no_room_for_traps(tmp_path):
     """Below _LEAN_OPENING_TRAPS_MIN_CHARS remaining → drop as before."""
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     a.set_lean_prompt(True)
     a._goal = "centipede fixed shooter"
@@ -366,8 +366,8 @@ def test_standard_prompt_rejects_box_entities_as_final_art():
     assert "solid fillRect" in sp or "colored boxes" in sp.lower() or "NEVER leave solid" in sp
 
 
-def test_simulator_ensures_pixel_map_playbook():
-    a = GameAgent(model="stub", out_path=Path("games/test_sim.html"))
+def test_simulator_ensures_pixel_map_playbook(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_sim.html")
     a.set_simulator_mode(True)
     ids = a._first_build_playbook_ensure_ids("open-field tower defense maze")
     assert ids is not None
@@ -448,8 +448,8 @@ def test_jmr_png_plan_instruction_expects_assets():
     assert "No <sounds>" in plan or "No <sounds>/<videos>" in plan
 
 
-def test_jmr_png_enables_sprite_pipeline():
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr.png.html"))
+def test_jmr_png_enables_sprite_pipeline(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr.png.html")
     a.set_jmr_png_mode(True)
     assert a.media_pipeline_enabled()
     assert a._simulator_mode
@@ -458,15 +458,15 @@ def test_jmr_png_enables_sprite_pipeline():
     assert not a.media_pipeline_enabled()
 
 
-def test_jmr_png_wireframe_disables_sprite_pipeline():
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr_wf.html"))
+def test_jmr_png_wireframe_disables_sprite_pipeline(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr_wf.html")
     a.set_jmr_png_mode(True)
     a._goal = "Build a 2D wireframe vector tank game, glowing lines on black"
     assert not a.media_pipeline_enabled()
 
 
-def test_jmr_png_playbook_pin():
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr.png.html"))
+def test_jmr_png_playbook_pin(tmp_path):
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr.png.html")
     a.set_jmr_png_mode(True)
     ids = a._first_build_playbook_ensure_ids("open-field tower defense maze")
     assert ids is not None
@@ -477,10 +477,10 @@ def test_jmr_png_playbook_pin():
     assert "classic-arcade-pixel-maps" not in ids
 
 
-def test_jmr_png_no_threejs_footer_still_pins_sheets_not_webgl():
+def test_jmr_png_no_threejs_footer_still_pins_sheets_not_webgl(tmp_path):
     """DIGDUGD2: TARGET says 'no three.js' / 'no WebGL'. That must not
     flip webgl_or_voxel (which skipped jmr-png-sheets and draw-sprites)."""
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr_dug.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr_dug.html")
     a.set_jmr_png_mode(True)
     a._session_assets = {"digger_idle": "x.png"}
     goal = (
@@ -497,10 +497,10 @@ def test_jmr_png_no_threejs_footer_still_pins_sheets_not_webgl():
     assert "fps-camera-and-movement-vectors" not in ids
 
 
-def test_jmr_png_playbook_retrieve_drops_inline_pixel_maps():
+def test_jmr_png_playbook_retrieve_drops_inline_pixel_maps(tmp_path):
     """DIGDUGD2 first-build Jaccard injected classic-arcade-pixel-maps next
     to jmr-png-sheets (contradictory art → inline_data_bloat)."""
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr_dug2.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr_dug2.html")
     a.set_jmr_png_mode(True)
     # Phrase that would otherwise Jaccard-rank the /640 pixel-map bullet,
     # plus the /640png TARGET that must suppress it.
@@ -524,10 +524,10 @@ def test_jmr_png_playbook_retrieve_drops_inline_pixel_maps():
     assert "draw-generated-sprites-not-boxes" not in ids
 
 
-def test_jmr_playbook_drops_browser_ecode_bullet():
+def test_jmr_playbook_drops_browser_ecode_bullet(tmp_path):
     """ecode-not-ekey tells the model keyCode is deprecated. The chip
     requires keyCode. Browser retrieval still keeps the bullet."""
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr_keys.html"))
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr_keys.html")
     goal = "keyboard arrow keys space move the player"
     events: list[dict] = []
     a._trace = lambda obj: events.append(obj)
@@ -556,8 +556,14 @@ def test_jmr_png_first_build_asks_for_jmr_spr():
     assert "Date.now()" in msg
 
 
-def test_jmr_png_maybe_generate_not_skipped():
-    a = GameAgent(model="stub", out_path=Path("games/test_jmr.png.html"))
+def test_jmr_png_maybe_generate_not_skipped(tmp_path, monkeypatch):
+    import agent_assets
+    generated = []
+    def generate(specs, out_dir, **kwargs):
+        generated.extend(specs)
+        return {}
+    monkeypatch.setattr(agent_assets, "generate_assets", generate)
+    a = GameAgent(model="stub", out_path=tmp_path / "test_jmr.png.html")
     a.set_jmr_png_mode(True)
     reply = '<assets>[{"name":"hero","prompt":"knight"}]</assets>'
 
@@ -567,9 +573,9 @@ def test_jmr_png_maybe_generate_not_skipped():
             events.append(ev)
         return events
 
-    # Pipeline is enabled; stub has no diffuser so we get info events, not [].
-    events = asyncio.run(_run())
-    assert events != []
+    a._asset_generator = object()
+    asyncio.run(_run())
+    assert [spec["name"] for spec in generated] == ["hero"]
 
 
 def test_jmr_png_size_floor_reaches_generator_and_traces(tmp_path, monkeypatch):

@@ -745,3 +745,29 @@ def test_prose_only_markdown_fence_not_graced():
         assembled_text=code_fence,
         grace_already_used=False,
     ) is True
+
+
+def test_nested_structural_closures_survive_chunking_and_entity_boundaries():
+    markup = ("<html_file>\n<body>\n" + "<div>\n" * 6 +
+              "<div>&#8592;</div>\n" + "  </DIV>\n" * 6 + "</body>\n</html_file>\n")
+    for size in (1, 3, 7, 29, len(markup)):
+        detector = ollama_io.RepetitionDetector()
+        assert not any(detector.feed(markup[i:i+size]) for i in range(0, len(markup), size))
+        assert detector.feed("</div>\n" * 10)
+        assert detector.stall_reason == "adjacent_line_spam"
+
+
+def test_structural_closures_do_not_mask_real_repetition():
+    for spam in ("</div>\n", "reset = false;\n", "<div>\n"):
+        detector = ollama_io.RepetitionDetector()
+        assert not detector.feed("<div><div><div><div>\n" + "</div>\n" * 4)
+        assert any(detector.feed(spam) for _ in range(40))
+
+
+def test_format_only_retry_skips_truncated_outputs():
+    from agent import GameAgent
+    for reason in ("inline_data_bloat", "adjacent_line_spam", "short_line_loop"):
+        assert GameAgent._should_skip_format_doctor(
+            last_stream_looped=True, last_stream_loop_kind=reason, rejection_kind="unclosed_html_file")
+    assert not GameAgent._should_skip_format_doctor(
+        last_stream_looped=False, last_stream_loop_kind=None, rejection_kind="unclosed_html_file")
