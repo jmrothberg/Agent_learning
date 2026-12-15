@@ -121,7 +121,7 @@ _TAGGED_EDIT = re.compile(
 _UNWRAPPED_EDIT = re.compile(
     r"\s*(?:<search>|<<<<<<< SEARCH)[ \t]*\r?\n(?P<search>.*?)\r?\n=======[ \t]*\r?\n"
     # A deletion ends on the very next line. Do not swallow the next edit.
-    r"(?P<replace>(?=>>>>>>> REPLACE)|.*?\r?\n)>>>>>>> REPLACE[ \t]*(?=\r?\n|$)",
+    r"(?P<replace>(?=>>>>>>> REPLACE)|.*?\r?\n)>>>>>>> REPLACE[ \t]*(?:</patch>[ \t]*)?(?=\r?\n|$)",
     re.IGNORECASE | re.DOTALL,
 )
 _EDIT_BOUNDARY = re.compile(
@@ -477,7 +477,7 @@ def corrected_player_check(previous, proposed, has_actions):
 
 
 def bind_probe_sample(probe):
-    """Bind a numbered baseline only when it directly compares the sampled property."""
+    """Bind a baseline alias only for a comparison or difference with the sampled property."""
     sample = probe.get("before", "")
     if not re.fullmatch(r"(?:window\.)?state(?:\.\w+|\[\d+\])+", sample):
         return
@@ -485,19 +485,20 @@ def bind_probe_sample(probe):
     edits = []
     for field in ("expr", "wait_after_input"):
         text = probe.get(field, "")
-        if not re.search(r"\b(?:b\d+|_before)\b", text):
+        if "before" not in text and not re.search(r"\bb\d+\b", text):
             continue
         try:
             tokens = esprima.tokenize(text, range=True)
         except esprima.Error:
             return
         for i, token in enumerate(tokens):
-            if token.type != "Identifier" or not re.fullmatch(r"b\d+|_before", token.value):
+            if token.type != "Identifier" or not re.fullmatch(r"b\d+|[_$]before", token.value):
                 continue
             if i and tokens[i-1].value == ".":
                 continue
             start, end = token.range
-            if not re.search(r"(?<![\w$.])" + re.escape(sample) + r"\s*(?:[<>]=?|[!=]==?)\s*$", text[:start]):
+            if (not re.search(r"(?<![\w$.])" + re.escape(sample) + r"\s*(?:-|[<>]=?|[!=]==?)\s*$", text[:start])
+                    or text[end:].lstrip().startswith((".", "(", "[", "=>"))):
                 return
             edits.append((field, start, end, token.value))
     if len({alias for _, _, _, alias in edits}) == 1:
@@ -1387,7 +1388,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
 
 
 def logic_boundary_warning(html):
-    """Flag literal collection returns used across the two script runtimes."""
+    """Flag collections passed from the versioned logic to the drawing script."""
     if "data-ku5p-logic" not in html.lower():
         return ""
     import esprima
@@ -1411,11 +1412,24 @@ def logic_boundary_warning(html):
             continue
         if "data-ku5p-logic" in script[1].lower():
             for fn in body:
-                if fn["type"] == "FunctionDeclaration" and any(
-                    node.get("type") == "ReturnStatement" and
-                    (node.get("argument") or {}).get("type") in ("ArrayExpression", "ObjectExpression")
-                    for node in nodes(fn["body"])
-                ):
+                if fn["type"] != "FunctionDeclaration":
+                    continue
+                local, reassigned, returned = set(), set(), set()
+                literals = ("ArrayExpression", "ObjectExpression")
+                for node in nodes(fn["body"]):
+                    kind = node.get("type")
+                    if kind == "VariableDeclarator" and (node.get("init") or {}).get("type") in literals:
+                        if node["id"]["type"] == "Identifier":
+                            local.add(node["id"]["name"])
+                    elif kind == "AssignmentExpression" and node["left"]["type"] == "Identifier":
+                        reassigned.add(node["left"]["name"])
+                    elif kind == "ReturnStatement":
+                        value = node.get("argument") or {}
+                        if value.get("type") in literals:
+                            collections.add(fn["id"]["name"])
+                        elif value.get("type") == "Identifier":
+                            returned.add(value["name"])
+                if returned & (local - reassigned):
                     collections.add(fn["id"]["name"])
         else:
             # Include calls inside the game's main loop and closures.

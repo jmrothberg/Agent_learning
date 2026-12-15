@@ -26,6 +26,13 @@ def test_versioned_logic_collections_crossing_into_drawing_script():
     assert not logic_boundary_warning(source.replace("data-ku5p-logic", "") + "<script>sizes(1)</script>")
     warning = logic_boundary_warning(source + "<script>function play(){draw(stats().x,sizes(1)[1])}</script>")
     assert "sizes" in warning and "stats" in warning and "width" not in warning
+    source = """<script data-ku5p-logic>
+    function makeList(){var rows=[]; rows.push({x:3}); return rows;}
+    function count(){var out=[]; out=out.length; return out;}
+    function first(){var a=[4]; return a[0];}
+    </script><script>draw(makeList(),count(),first())</script>"""
+    warning = logic_boundary_warning(source)
+    assert "makeList" in warning and "count" not in warning and "first" not in warning
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
@@ -4388,6 +4395,9 @@ def test_numbered_probe_sample_must_match_one_supplied_field():
     bind_probe_sample(probe)
     assert probe["expr"] == "window.state.px > before && state.b2 !== 'b2'"
     assert probe["wait_after_input"] == "window.state.px>before"
+    delta = dict(before="state.x", expr="Math.abs(state.x - $before) > 0.02")
+    bind_probe_sample(delta)
+    assert delta["expr"] == "Math.abs(state.x - before) > 0.02"
     for expr in ("state.x>b0 && state.x<b1", "state.y>b0", "a.some(b0 => state.x>b0)",
                  "other.state.x>b0", "'state.x>b0'"):
         probe = dict(before="state.x", expr=expr)
@@ -4403,3 +4413,12 @@ def test_sustained_action_uses_the_planned_key_and_avoids_unrelated_controls():
     assert sustained_action(probes[:2]) is None
     assert sustained_action(probes) == "ArrowUp"
     assert sustained_action([{"name": "fire", "controls": ["Space", 2]}]) == "Space"
+
+
+def test_bare_edits_can_close_each_complete_block_with_a_tag():
+    from p800 import extract_p800_edits
+    block = "<<<<<<< SEARCH\nfirst\n=======\nsecond\n>>>>>>> REPLACE</patch>"
+    pair = block + "\n\n" + block.replace("first", "third")
+    assert [edit.search for edit in extract_p800_edits(pair)] == ["first", "third"]
+    assert extract_p800_edits(pair + "\n<<<<<<< SEARCH\nincomplete") == []
+    assert extract_p800_edits(pair.replace("second", "second\n=======")) == []
