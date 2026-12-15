@@ -15,6 +15,16 @@ def active():
         return False
 
 
+def flush_offsets(batch, mx):
+    # Ergo's full attention has no RoPE. Nothing in its forward pass reads
+    # BatchKVCache.offset, so the lazy chain of additions otherwise stays
+    # alive as long as even one client remains in the continuous batch.
+    batch._offset_steps = getattr(batch, "_offset_steps", 0) + 1
+    if batch._offset_steps >= 64:
+        mx.eval([cache.offset for cache in batch.prompt_cache])
+        batch._offset_steps = 0
+
+
 def install(server, mx, rank):
     # The distributed default initially polls only every 25 steps. A step
     # during prefill can include a full 1024-token chunk on both machines.
@@ -64,6 +74,7 @@ def install(server, mx, rank):
         result = step(batch)
         tokens = batch._next_tokens
         mx.eval(tokens, batch._next_logprobs)
+        flush_offsets(batch, mx)
         chosen = tokens.astype(mx.int32) if rank == 0 else mx.zeros(tokens.shape, mx.int32)
         batch._next_tokens = mx.distributed.all_sum(chosen).astype(tokens.dtype)
         count = len(batch.uids)

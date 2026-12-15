@@ -308,6 +308,31 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     assert backend._mlx_cluster_prefix(served, "http://127.0.0.1:9000") is None
 
 
+def test_ergo_incomplete_stream_is_not_a_finished_edit(monkeypatch):
+    import asyncio
+    import httpx
+    import backend
+
+    class Response(_FakeKeepaliveResponse):
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"unfinished"},"finish_reason":null}]}'
+
+    class Client(_FakeAsyncClient):
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCtx(Response())
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_MODEL", "Ergo")
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_URL", "http://127.0.0.1:8083")
+    be = backend.MLXServerBackend(backend.BackendInfo("mlx", "Ergo", "test", "http://127.0.0.1:8083"))
+    result = asyncio.run(be._stream_once(
+        [{"role": "user", "content": "Fix the score."}], on_token=None,
+        options={}, stall_seconds=2, overall_seconds=2,
+    ))
+    assert result.crashed and result.text == "unfinished"
+    assert "incomplete" in result.error_message
+
+
 def test_ergo_shared_p800_repair_uses_direct_output(monkeypatch):
     import asyncio
     import httpx

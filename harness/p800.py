@@ -1215,6 +1215,19 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
 
             await require_running_game(PlayerStartupFault)
             await on_ready()
+            # The plan predates the finished game's title screen. Honor a
+            # visible start instruction before probing gameplay behind it.
+            opening_key = await game.evaluate("document.querySelector('canvas').getContext('2d')._openingKey")
+            if opening_key in ("Enter", "Space") and opening_key != opening_input(probes):
+                await page.keyboard.press(opening_key, delay=90)
+                await page.wait_for_timeout(400)
+                sent_any_input = True
+                await capture_input("Start from title", (opening_key,))
+                try:
+                    await require_running_game()
+                except GameplayFault as exc:
+                    exc.player_observation = f"The title asks for {opening_key}, but the game stopped when I pressed it."
+                    raise
             published_fields = await published_probe_fields(game, probes)
             checked = []
             for probe in probes:
@@ -1358,7 +1371,7 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             # Short controls interleaved with resets can miss a crash when the
             # first wave reaches the player. Replay from a clean launch.
             key = sustained_action(probes)
-            start = opening_input(probes)
+            start = opening_key or opening_input(probes)
             if key and start in ("Enter", "Space", key):
                 await page.reload(wait_until="domcontentloaded")
                 await page.wait_for_function("""() => document.querySelector('#status').classList.contains('error')

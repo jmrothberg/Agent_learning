@@ -2416,6 +2416,7 @@ class MLXServerBackend(Backend):
         if cluster_prefix == "MLX_ERGO_CLUSTER" and _ergo_batch_client.get():
             # Consumed by our scheduler before rendering the chat template.
             body.setdefault("chat_template_kwargs", {})["_suite_request"] = True
+        saw_finish = False
         started = time.monotonic()
         parts: list[str] = []
         n_tokens = 0
@@ -2559,6 +2560,11 @@ class MLXServerBackend(Backend):
                             completed, pending_read = pending_read, None
                             line = completed.result()
                         except StopAsyncIteration:
+                            # A failed MLX-LM generator can close an HTTP 200
+                            # stream mid-edit without a protocol exception.
+                            if cluster_prefix == "MLX_ERGO_CLUSTER" and not saw_finish:
+                                crashed = True
+                                error_message = "Ergo closed the response before its finish marker. The reply is incomplete."
                             break
                         except asyncio.TimeoutError:
                             # Must run on read timeout — after prefill the SSE
@@ -2642,6 +2648,7 @@ class MLXServerBackend(Backend):
                             continue
                         delta = choices[0].get("delta") or {}
                         fr = choices[0].get("finish_reason")
+                        saw_finish |= bool(fr)
                         if fr in ("length", "max_tokens"):
                             max_tokens_hit = True
                         # Hidden CoT is not parser-visible but must reset the
@@ -5005,6 +5012,11 @@ def ensure_mlx_cluster_server(model: str, *, timeout: float | None = None, allow
                 for peer in _MLX_CLUSTER_PREFIXES:
                     if peer != prefix and os.environ.get(f"{peer}_MODEL", "").strip():
                         _stop_idle_mlx_cluster(peer, allow_switch=allow_switch)
+            if prefix == "MLX_ERGO_CLUSTER" and log_path.exists():
+                # Preserve the most recent generation failure through restarts.
+                with log_path.open("rb") as current:
+                    if any(b"generation thread died" in line for line in current):
+                        log_path.replace(log_path.with_suffix(".failure.log"))
             with log_path.open("wb") as log:
                 process = subprocess.Popen(
                     [sys.executable, str(supervisor), launch_path],

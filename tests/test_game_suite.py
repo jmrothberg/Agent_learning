@@ -110,3 +110,24 @@ def test_batch_and_editor_choose_the_same_distributed_model(monkeypatch, prefix)
         assert (info.name, info.model) == ("mlx", "Pair")
         assert backend.mlx_server_api_model_id(info.model, endpoint) == "default_model"
         assert backend.p800_batch_parallelism(info.model, endpoint) == 6
+
+
+def test_ergo_full_attention_offsets_release_lazy_history():
+    from io import StringIO
+    from types import SimpleNamespace
+    mx = pytest.importorskip("mlx.core")
+    cache = pytest.importorskip("mlx_lm.models.cache")
+    from scripts.ergo.ergo_batch import flush_offsets
+
+    # One token per row. Ordinary attention consumes keys and values only.
+    kv = cache.BatchKVCache([0, 0])
+    batch = SimpleNamespace(prompt_cache=[kv], _offset_steps=61)
+    x = mx.zeros((2, 1, 1, 1))
+    for _ in range(3):
+        mx.eval(*kv.update_and_fetch(x, x))
+        flush_offsets(batch, mx)
+    graph = StringIO()
+    mx.export_to_dot(graph, kv.offset)
+    assert "Add" not in graph.getvalue()
+    assert kv.offset.tolist() == [3, 3]
+    assert batch._offset_steps == 0

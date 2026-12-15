@@ -4185,6 +4185,10 @@ def test_p800_hud_review_requires_stable_overlapping_text_runs():
       display._reviewText("SOUTH", 200, 540, 2);
       display._reviewText("WEST", 224, 556, 2);
     }
+    display._reviewText("Press Enter to restart", 260, 240, 2);
+    if (display._openingKey) throw Error("Restart isn't a title");
+    display._reviewText("Press Enter to start", 260, 240, 2);
+    if (display._openingKey !== "Enter") throw Error("Missed start key");
     console.log([...display._controlLabelReview.values()].filter(row => row.confirmed)
       .map(row => [row.label, row.width, row.height].join(" ")).join());
     """

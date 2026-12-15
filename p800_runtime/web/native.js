@@ -690,6 +690,11 @@ class Ctx {
   _reviewText(s, x, y, scale) {
     const cw = 8 * scale, end = x + s.length * cw;
     if (end <= 0 || x >= this._w || y + cw <= 0 || y + cw > this._h) return;
+    // Only the review harness reads this. A title may require a key absent
+    // from the planner's controls, even when the brief starts with movement.
+    const prompt = s.trim().match(/^(?:press\s+)?(enter|space)\s+to\s+(?:start|play|begin)[!.]*$/i);
+    if (prompt && y >= 22 && x >= 0 && end <= this._w)
+      this._openingKey = prompt[1].toLowerCase() === 'enter' ? 'Enter' : 'Space';
     let issue;
     // Compare the occupied cells of separate HUD runs in this frame. Keep
     // only repeated collisions at fixed positions, ignoring shadow passes.

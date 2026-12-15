@@ -94,7 +94,7 @@ class Provider(server.ModelProvider):
         if not self.is_batchable:
             raise RuntimeError("Ergo caches do not support native MLX-LM batching")
         mx.distributed.all_sum(1)
-        print(f'Rank {rank} ready, layers 0 through 63 (tensor parallel) · adaptive batching',flush=True)
+        print(f'Rank {rank} ready, layers 0 through 63 (tensor parallel) · adaptive batching · bounded offsets',flush=True)
 
 if __name__=='__main__':
     if '--metadata' in sys.argv:
