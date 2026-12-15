@@ -1743,6 +1743,15 @@ class JsHwVm:
         if handle is None:
             return None
         slot = value_payload(handle)
+        # Plain objects can spill into HyperRAM. The hardware model keeps
+        # builtin type metadata only for its on-chip slots.
+        if slot >= len(self._value_object_builtins):
+            kind = "Image" if builtin == BUILTIN_IMAGE else "builtin object"
+            self._value64_fault(
+                f"on-chip object capacity exhausted before {kind} creation at IP {ip}. "
+                "Initialize builtins before allocating large collections."
+            )
+            return None
         self._value_object_builtins[slot] = builtin
         obj = self._value_objects[slot]
         for name, value in (fields or {}).items():

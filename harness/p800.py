@@ -476,6 +476,35 @@ def corrected_player_check(previous, proposed, has_actions):
     return fixed if has_actions or player_action(fixed) else None
 
 
+def bind_probe_sample(probe):
+    """Bind a numbered baseline only when it directly compares the sampled property."""
+    sample = probe.get("before", "")
+    if not re.fullmatch(r"(?:window\.)?state(?:\.\w+|\[\d+\])+", sample):
+        return
+    import esprima
+    edits = []
+    for field in ("expr", "wait_after_input"):
+        text = probe.get(field, "")
+        if not re.search(r"\b(?:b\d+|_before)\b", text):
+            continue
+        try:
+            tokens = esprima.tokenize(text, range=True)
+        except esprima.Error:
+            return
+        for i, token in enumerate(tokens):
+            if token.type != "Identifier" or not re.fullmatch(r"b\d+|_before", token.value):
+                continue
+            if i and tokens[i-1].value == ".":
+                continue
+            start, end = token.range
+            if not re.search(r"(?<![\w$.])" + re.escape(sample) + r"\s*(?:[<>]=?|[!=]==?)\s*$", text[:start]):
+                return
+            edits.append((field, start, end, token.value))
+    if len({alias for _, _, _, alias in edits}) == 1:
+        for field, start, end, _ in reversed(edits):
+            probe[field] = probe[field][:start] + "before" + probe[field][end:]
+
+
 def plan_probes(agent, reply, *, fresh=False):
     probes = agent._extract_probes(reply, include_controls=True)
     if not probes:
@@ -502,6 +531,7 @@ def plan_probes(agent, reply, *, fresh=False):
                 ))):
             probe["before"], probe["expr"] = (part.strip() for part in snapshot.groups())
         if fresh and (player_action(probe) or probe.get("wait_frames")):
+            bind_probe_sample(probe)
             # Only a direct comparison with one unambiguous sampled field.
             # Leave property names, strings and callback bindings untouched.
             for field in ("expr", "wait_after_input"):
@@ -1001,6 +1031,17 @@ def checks_visible_movement(probe):
     return False
 
 
+def sustained_action(probes):
+    """Find a documented hold action for a second, uninterrupted playthrough."""
+    for probe in probes:
+        name = probe.get("name", "").replace("_", " ")
+        if not re.search(r"\b(?:fire|firing|shoot\w*|shots?|thrust|accelerat\w*)\b", name, re.I):
+            continue
+        keys = [key for key in probe.get("controls", ())[::2] if key]
+        if len(keys) == 1 and keys[0] in ("Space", "ArrowUp", "KeyW", "KeyZ", "KeyX"):
+            return keys[0]
+
+
 async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, capture_root=None,
                    startup_only=False, camera=False):
     """Run probes in the game realm, where the resident Toolbox is linked."""
@@ -1313,6 +1354,32 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             )
             await sound_button.click()
             await require_running_game()
+            # Short controls interleaved with resets can miss a crash when the
+            # first wave reaches the player. Replay from a clean launch.
+            key = sustained_action(probes)
+            start = opening_input(probes)
+            if key and start in ("Enter", "Space", key):
+                await page.reload(wait_until="domcontentloaded")
+                await page.wait_for_function("""() => document.querySelector('#status').classList.contains('error')
+                    || document.querySelector('iframe')?.contentWindow?._tbSRole === 8""")
+                game = page.frames[-1]
+                await require_running_game(PlayerStartupFault)
+                await page.keyboard.press(start, delay=90)
+                await page.wait_for_timeout(1000)
+                await page.keyboard.down(key)
+                try:
+                    for _ in range(9):
+                        await page.wait_for_timeout(1000)
+                        await require_running_game()
+                except GameplayFault as exc:
+                    await capture("Stopped while holding " + key)
+                    fault = GameplayFault(f"After {start}, holding {key}: {exc}")
+                    fault.player_observation = f"The game stopped when I pressed {start} and held {key}."
+                    raise fault from exc
+                finally:
+                    await page.keyboard.up(key)
+                if observe:
+                    observe({"kind": "p800_sustained_input", "start": start, "held_key": key})
         except BrowserError as exc:
             raise ValueError(f"P800 Chrome check: {exc}") from exc
         finally:
@@ -1706,7 +1773,7 @@ Request a separate image for every pose. The exporter packs the sheets. Give rel
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
-Use the resident KU5P Toolbox for input and timing. The desktop covers rows 0–21. Fit every letter below the menu, including the part above its baseline. Leave a full line of clearance before the first score baseline. Keep all play and controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
+Use the resident KU5P Toolbox for input and timing. Its functions are already loaded. Call them directly without importing a script. The desktop covers rows 0–21. Fit every letter below the menu, including the part above its baseline. Leave a full line of clearance before the first score baseline. Keep all play and controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Draw scenery, text, effects and packed art directly on the board’s single framebuffer with one named 2D context. Canvas-to-canvas copies are unavailable. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
 tbSessionListen takes an event name and handler. The keyboard handler receives an event object. Read its key property on keydown and keyup. A pointer press uses the position of that press, even before the next frame. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
 Use the game clock and a reusable palette. Ordinary scripts support native Math.sin, cos, tan, asin, acos, atan, atan2, sqrt, hypot, pow, exp, log, abs, min, max, floor, ceil, round, trunc, sign, random, imul and clz32. Use Math.pow for powers. Number.isFinite, isInteger, isNaN, isSafeInteger and try/catch/finally/throw work across calls.

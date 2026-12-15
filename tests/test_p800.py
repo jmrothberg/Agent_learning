@@ -1160,6 +1160,7 @@ def test_p800_batch_uses_the_served_identifier_for_the_thunderbolt_model(monkeyp
 
 
 @pytest.mark.parametrize("source", [
+    '<script src="toolbox.js"></script>',
     '<script src="./browser-libs/three-game-r160.min.js"></script>',
     '<script>const renderer = new THREE.WebGLRenderer();</script>',
     '<script>canvas.getContext("webgl2");</script>',
@@ -3464,6 +3465,10 @@ assert read(model, 'bitResult') == 65
 assert '1025' in execute('var a=[];a.length=1025;').error
 big_arr = execute('var a=new Array(1025);a[1024]=77;var v=a[1024],n=a.length;')
 assert not big_arr.error and read(big_arr, 'v') == 77 and read(big_arr, 'n') == 1025
+from hardware_model.js_vm import MAX_OBJECTS
+fill = 'var table=new Array(1100);for(var i=0;i<' + str(MAX_OBJECTS) + ';i++){table[i]={n:i};}'
+assert 'capacity exhausted before Image' in execute(fill+'var im=new Image();').error
+assert not execute('var im=new Image();'+fill).error
 big_obj = execute('var record={'+fields+',extra:64};var keys=Object.keys(record);var kn=keys.length,ev=record.extra;')
 assert not big_obj.error and read(big_obj, 'kn') == 65 and read(big_obj, 'ev') == 64
 assert execute('var a=new Array(70000);').error
@@ -4374,3 +4379,27 @@ def test_probe_body_checks_are_wrapped_before_side_effect_checks():
     # A statement loop must not become executable through this adapter.
     loop = "var s=state; while(s.live){} return s.done"
     assert probe_expression(loop) == loop
+
+
+def test_numbered_probe_sample_must_match_one_supplied_field():
+    from p800 import bind_probe_sample
+    probe = dict(before="window.state.px", expr="window.state.px > b2 && state.b2 !== 'b2'",
+                 wait_after_input="window.state.px>b2")
+    bind_probe_sample(probe)
+    assert probe["expr"] == "window.state.px > before && state.b2 !== 'b2'"
+    assert probe["wait_after_input"] == "window.state.px>before"
+    for expr in ("state.x>b0 && state.x<b1", "state.y>b0", "a.some(b0 => state.x>b0)",
+                 "other.state.x>b0", "'state.x>b0'"):
+        probe = dict(before="state.x", expr=expr)
+        bind_probe_sample(probe)
+        assert probe["expr"] == expr
+
+
+def test_sustained_action_uses_the_planned_key_and_avoids_unrelated_controls():
+    from p800 import sustained_action
+    probes = [{"name": "Space jumps", "controls": ["Space", 2]},
+              {"name": "select shot", "click": [12, 18]},
+              {"name": "accelerate_forward", "controls": ["ArrowUp", 12]}]
+    assert sustained_action(probes[:2]) is None
+    assert sustained_action(probes) == "ArrowUp"
+    assert sustained_action([{"name": "fire", "controls": ["Space", 2]}]) == "Space"

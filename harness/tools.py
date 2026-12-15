@@ -3238,6 +3238,7 @@ def native_canvas_runtime_error(html: str) -> str:
                       if re.search(r"(?:^|\s)src\s*=", script[1], re.I)]
     if external_lines:
         return (f"External scripts on HTML lines {', '.join(external_lines)} are unavailable on /800png. "
+                "Remove the script imports. The board already provides the KU5P Toolbox functions. "
                 "Put all game logic and native Canvas 2D drawing inside the HTML file.")
     for script in scripts:
         body = script[2]
