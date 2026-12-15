@@ -5,18 +5,6 @@
     "sha256": "e2cdc7043a487f8c640f0c76040e9db133f966b673d08fbf97d7f44468bdbd53",
     "curated": true
   },
-  "asteroids": {
-    "title": "Asteroids",
-    "file": "build-the-classic-asteroids-ga_20260612_222054.html",
-    "sha256": "d54fad08845b72a7d5dca502e54cd3155af5ee59da0c29cf5824d55416bd34dd",
-    "curated": true
-  },
-  "centipede-arcade": {
-    "title": "Centipede Arcade",
-    "file": "centipede-game-with-super-nice_20260512_180020.best.html",
-    "sha256": "5346ce420336de26618f7aa4adbad5b4a8c58df97a8776fe7f767790607c2a03",
-    "curated": true
-  },
   "girder-climb": {
     "title": "Girder Climb",
     "file": "build-a-single-screen-arcade-p_20260620_225138.best.html",
