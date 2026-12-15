@@ -263,7 +263,7 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
         raise ValueError("\n".join(diagnostics))
 
 
-def prepare_preview(path, stage, expected_sheets=None):
+def prepare_preview(path, stage, expected_sheets=None, *, chrome_only=False):
     original = path.read_bytes()
     html = original.decode("utf-8")
     from tools.game_export import prepare_game
@@ -271,17 +271,20 @@ def prepare_preview(path, stage, expected_sheets=None):
     original = html.encode("utf-8")
     canvas = CanvasSize()
     canvas.feed(html)
-    if canvas.sizes != (("800", "600"),):
+    if not chrome_only and canvas.sizes != (("800", "600"),):
         raise ValueError('Declare one canvas with width="800" and height="600".')
     # Collect literal filenames before versioned constructors are lowered.
     sounds = audio_files_in_html(html.encode())
     siblings = {p.name.upper(): p for p in path.parent.iterdir() if p.is_file()}
     for name in sounds:
+        if chrome_only and name not in siblings:
+            continue
         if name not in siblings:
             raise ValueError(f"Referenced card sound {name} is missing beside the game HTML.")
         copyfile(siblings[name], stage.parent / name)
     try:
-        html = lower_game_logic(html, chrome_float32=True, trace_unbound_reads=True)
+        if not chrome_only:
+            html = lower_game_logic(html, chrome_float32=True, trace_unbound_reads=True)
     except CompileError as error:
         # A versioned script can stop lowering before the normal preflight sees
         # independent browser calls. Point to those in the unmodified author file.
@@ -300,18 +303,18 @@ def prepare_preview(path, stage, expected_sheets=None):
         raise
     code = _game_source(html)
     declared = read_jmr_spr(html)
-    if declared is not None and expected_sheets and declared != expected_sheets:
+    if not chrome_only and declared is not None and expected_sheets and declared != expected_sheets:
         raise ValueError(f"The game's PNG list disagrees with the generated order: {json.dumps(expected_sheets)}.")
     # The packer already knows its generated sheet order. Card HTML uses handles
     # and a sibling ARTX, so a second copy of the list in the source is optional.
     names = expected_sheets or declared or []
-    tokens = _tokenize(code) if expected_sheets or "jmr:spr:" in code else []
+    tokens = _tokenize(code) if not chrome_only and (expected_sheets or "jmr:spr:" in code) else []
     strings = {value[1:-1] for kind, value, *_ in tokens if kind in ("STR", "STR2")}
     literal_handles = {m[1] for text in strings if (m := re.fullmatch(r"jmr:spr:(\d+)", text))}
     artwork_errors = []
     if any("jmr:spr:" in text for text in strings) and not literal_handles:
         artwork_errors.append('Bind each sprite using a quoted literal such as "jmr:spr:0".')
-    if expected_sheets:
+    if expected_sheets and not chrome_only:
         expected = {name.casefold(): name for name in expected_sheets}
         filename_sources = set()
         for dot, field, equals, value in zip(tokens, tokens[1:], tokens[2:], tokens[3:]):
@@ -576,7 +579,7 @@ def check_game(path, stage, expected_sheets=None, *, full_model_check=False):
     return verify_game(stage, html, art, full_model_check=full_model_check)
 
 
-def make_preview(stage, html, art):
+def make_preview(stage, html, art, *, chrome_only=False):
     web = ROOT / "web"
     storage = ROOT / "storage"
     name = stage.with_suffix(".HTM").name
@@ -599,8 +602,12 @@ def make_preview(stage, html, art):
     code = extended_canvas(code, sprites=sprites,
                            explicit=bool(re.search(r"<script\b[^>]*\bdata-ku5p-canvas\b", html, re.I)),
                            linked="jmr-toolbox: resident-v2" in html)
-    words = [token[1] for token in _tokenize(code)]
-    if any(words[i:i+2] == ["new", "Audio"] for i in range(len(words))):
+    if chrome_only:
+        uses_audio = re.search(r"\bnew\s+Audio\s*\(", code)
+    else:
+        words = [token[1] for token in _tokenize(code)]
+        uses_audio = any(words[i:i+2] == ["new", "Audio"] for i in range(len(words)))
+    if uses_audio:
         from functional_model.game_source import lower_game_source
         code = lower_game_source(code)
         if "function _ku_audio(" not in code:
@@ -631,11 +638,21 @@ def make_preview(stage, html, art):
     )
 
 
+def chrome_draft(args):
+    """Package the browser copy independently of the board compiler and export."""
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / (args.stem + ".HTML")
+        html, art = prepare_preview(args.source, stage, args.sheet, chrome_only=True)
+        return make_preview(stage, html, art, chrome_only=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("preview", type=Path)
     parser.add_argument("--stem", required=True)
+    parser.add_argument("--chrome-only", action="store_true",
+                        help="Make a local browser draft without a board verdict or export.")
     parser.add_argument("--preview-on-inconclusive", action="store_true",
                         help="Allow a Chrome preview if model verification reaches its watchdog.")
     parser.add_argument("--preview-on-failure", action="store_true",
@@ -654,18 +671,23 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / (args.stem + ".HTML")
-            html, art = prepare_preview(args.source, stage, args.sheet)
+            if args.chrome_only:
+                if args.export_dir:
+                    parser.error("A browser draft cannot be exported to the board.")
+                args.preview.write_text(chrome_draft(args))
+                return 0
             try:
+                html, art = prepare_preview(args.source, stage, args.sheet)
                 html, art, report = verify_game(stage, html, art,
                                                 full_model_check=args.full_model_check, first_input=args.first_input)
-            except (CompileError, ValueError) as failure:
-                if (isinstance(failure, CompileError) and failure.message.startswith("V1 WALL: .entries()")
+            except Exception as failure:
+                if (stage.is_file() and isinstance(failure, CompileError) and failure.message.startswith("V1 WALL: .entries()")
                         and enumeration_diagnostic(stage.read_text(), "entries", failed_line=failure.line)):
                     entries_location = enumeration_diagnostic(args.source.read_text(), "entries")
                 if args.preview_on_failure:
                     try:
-                        args.preview.write_text(make_preview(stage, html, art))
-                    except (CompileError, ValueError, OSError) as preview_error:
+                        args.preview.write_text(chrome_draft(args))
+                    except Exception as preview_error:
                         print(f"Chrome preview unavailable: {preview_error}", file=sys.stderr)
                 raise
             if report["model_status"] == "inconclusive" and not args.preview_on_inconclusive:

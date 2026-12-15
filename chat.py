@@ -4838,6 +4838,8 @@ class CodingBoxApp(App):
             if not target.is_file():
                 target = failed_preview_path(self._out_path)
             if not target.is_file():
+                target = self._out_path.with_name(self._out_path.stem + "-failed.p800.html")
+            if not target.is_file():
                 self._log_error("This build has no P800 Chrome preview yet.")
                 return
         url = target.resolve().as_uri()

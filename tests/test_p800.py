@@ -1744,6 +1744,27 @@ def test_p800_ordinary_packed_array_above_record_limit(tmp_path):
     assert preview_path(source).is_file()
 
 
+def test_chrome_draft_survives_artwork_preflight(tmp_path):
+    from p800 import P800ValidationError, failed_preview_path, validate
+
+    root = machine_root()
+    starter = re.search(r"```html\n(.*?)\n```", (root / "P800.md").read_text(), re.S)[1]
+    source = tmp_path / "PADDLE.html"
+    sheet = tmp_path / "PADDLE-0.png"
+    Image.new("RGBA", (4, 4), "blue").save(sheet)
+    original = starter.replace("var ctx", 'var i=0; var img=new Image(); img.src="jmr:spr:"+i;\nvar ctx', 1)
+    source.write_text(original)
+    events = []
+    with pytest.raises(P800ValidationError, match="quoted literal") as rejected:
+        asyncio.run(validate(source, "PADDLE", [], root, sheets=[sheet.name], observe=events.append))
+    assert rejected.value.preview == failed_preview_path(source)
+    assert {"kind": "p800_draft_startup", "status": "opened"} in events
+    assert "KU5P validation failed" in rejected.value.preview.read_text()
+    assert source.read_text() == original
+    assert not (tmp_path / "for_storage").exists()
+    assert not preview_path(source).exists()
+
+
 def test_failed_native_build_remains_playable_in_chrome(tmp_path):
     from p800 import P800ValidationError, failed_preview_path, playtest, validate
 

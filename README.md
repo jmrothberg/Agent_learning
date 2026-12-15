@@ -57,6 +57,8 @@ Each run saves the exact selected briefs, model, checks and logs in a dated room
 
 **Edit in Agent_learning** opens the current source for a finished entry. A passing edit replaces the game in that room. Its original test results stay with the batch.
 
+In an **800png** room, **Try in Chrome** opens a browser draft even when the board compiler rejects it. In chat, use `/open`. The draft can have errors. **Play** keeps the last version that passed startup on both the board model and Chrome.
+
 Suites run up to six games together. Open **Edit in Agent_learning** during a run to share the same server. Ergo allows a seventh request for editing and moves it ahead of waiting game prompts. The next standalone request after the last batch closes uses DSpark. DeepSeek and oMLX schedule concurrent requests automatically. A long prompt can still take time to process.
 
 ### Build several games in one chat

@@ -7,6 +7,51 @@ import game_links
 import game_portal as room
 
 
+def test_chrome_trials_in_a_suite_are_distinct_from_releases(tmp_path):
+    import json
+    from eval.p800_project import render
+
+    project = tmp_path / "suite-123"
+    work = project / "source"
+    case = work / "01-demo"
+    case.mkdir(parents=True)
+    row = dict(n=1, name="demo", title="Example", batch=1, needs=None, mode="p800")
+    (project / "catalog.json").write_text(json.dumps([row]))
+    (project / "suite.json").write_text('{"mode":"p800"}')
+    (case / "events.jsonl").write_text('{"kind":"error","text":"No verified build"}\n')
+    (case / "DEMO.html").write_text("first")
+    (case / "DEMO-failed.p800.html").write_text("first trial")
+    index = project / "index.html"
+    render(project)
+    assert "Try in Chrome" in index.read_text()
+    assert "0 passed startup" in index.read_text()
+    assert 'class="play"' not in index.read_text()
+    release = project / "demo.p800.html"
+    release.write_text("good")
+    record = work / ".sources" / "demo"
+    record.parent.mkdir()
+    record.symlink_to(case / "DEMO.html")
+    (case / "events.jsonl").write_text(
+        '{"kind":"test","text":"","data":{"iteration":1,"p800_run_status":"passed","p800_review":{"exported":true}}}\n'
+        '{"kind":"done","text":""}\n')
+    render(project)
+    assert 'class="trial"' not in index.read_text()
+    edit = work / "demo-2026-12-15-111701-b1aucn2k"
+    edit.mkdir()
+    (edit / "DEMO.html").write_text("last")
+    (edit / "DEMO-chrome.p800.html").write_text("new trial")
+    (edit / "DEMO-failed.p800.html").write_text("legacy preview")
+    other = work / "demo-other"
+    other.mkdir()
+    (other / "OTHER-failed.p800.html").write_text("other game")
+    render(project)
+    assert "1 passed startup" in index.read_text()
+    assert 'href="demo.p800.html"' in index.read_text()
+    assert f'href="source/{edit.name}/DEMO-chrome.p800.html"' in index.read_text()
+    assert "OTHER" not in index.read_text()
+    assert release.read_text() == "good"
+
+
 def test_project_edit_replaces_the_same_entry_only_on_publish(tmp_path, monkeypatch):
     import json
     from eval.p800_project import render

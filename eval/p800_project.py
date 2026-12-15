@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
-from game_portal import _replace, project_game
+from game_portal import _replace, project_game, project_preview
 
 
 def events(case):
@@ -25,6 +25,7 @@ def render(root):
     catalog = json.loads((root / "catalog.json").read_text())
     suite = json.loads((root / "suite.json").read_text()) if (root / "suite.json").exists() else {}
     status = (root / "status.txt").read_text() if (root / "status.txt").exists() else ""
+    stopped = status.startswith("Stopped")
     browser = suite.get("mode") == "regular"
     groups = {}
     published = reviewed = started = held = attempts = issues = 0
@@ -44,7 +45,7 @@ def render(root):
         finished = any(e["kind"] == "done" for e in log)
         reviewed += notes.exists()
         link = ""
-        state = "Queued"
+        state = "Not started" if stopped else "Queued"
         if row["needs"]:
             state = escape(row["needs"])
         elif log:
@@ -65,6 +66,8 @@ def render(root):
                 state = "Playtest"
             elif last["kind"] == "error" and last["text"].startswith("P800 reached its iteration count"):
                 state = "No verified build"
+            if stopped and last["kind"] not in ("done", "error", "exception"):
+                state = "Stopped"
             page = root / (slug + ".p800.html")
             game = project_game(root, row, last)
             edited = game and game[0]["edited"]
@@ -76,11 +79,20 @@ def render(root):
                     t.get("p800_review", {}).get("exported") for t in tests))):
                 published += 1
                 state = "Updated in Agent_learning" if edited else "Passed startup"
-                issue = case / "gameplay-issue.txt"
-                if not edited and issue.is_file():
-                    issues += 1
-                    state += " · " + escape(issue.read_text().strip())
                 link = f'<a class="play" href="{quote(page.name)}">Play ↗</a>'
+            issue = case / "gameplay-issue.txt"
+            if not edited and issue.is_file():
+                issues += 1
+                state += " · " + escape(issue.read_text().strip())
+            if not browser and (trial := project_preview(root, row)):
+                # Restoring an older passing build rewrites the public page last.
+                # Compare with the frozen preview's original build time instead.
+                verified = game[1].with_suffix(".p800.html") if game else page
+                if not verified.is_file():
+                    verified = page
+                if not link or trial.stat().st_mtime_ns > verified.stat().st_mtime_ns:
+                    label = "Try newer draft in Chrome" if link else "Try in Chrome"
+                    link += f'<a class="trial" href="{quote(str(trial.relative_to(root)))}">{label} ↗</a>'
             if game:
                 link += f'<a class="edit" href="agentlearning://edit/{game[0]["key"]}">Edit in Agent_learning</a>'
         details = ""
@@ -117,6 +129,7 @@ def render(root):
             .replace("<!--TITLE-->", escape(suite.get("title", "Ergo · 800png")))
             .replace("<!--STATUS-->", escape(status))
             .replace("<!--CHECKS-->", "the browser checks" if browser else "KU5P and Chrome startup")
+            .replace("<!--DRAFTS-->", "" if browser else "Try in Chrome opens an unverified draft. It may have errors.")
             .replace("<!--REVIEW-->", "Automated checks" if suite else "Reviews")
             .replace("<!--ROWS-->", body)
             .replace("<!--TOTAL-->", f"{started} of {len(catalog)} started · {attempts} {'build' if attempts == 1 else 'builds'} checked · "

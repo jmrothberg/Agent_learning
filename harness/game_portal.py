@@ -130,6 +130,24 @@ def edit_source(item, root=GAMES):
     return source
 
 
+def project_preview(project, row):
+    """Latest local browser attempt, including edits made outside the batch."""
+    slug = row["name"]
+    if row.get("needs") or not re.fullmatch(r"[a-z0-9_-]+", slug):
+        return None
+    work = project / "source"
+    dirs = [work / f"{row['n']:02d}-{slug}", work / slug]
+    dirs.extend(p for p in work.glob(slug + "-*")
+                if re.fullmatch(re.escape(slug) + r"-\d{4}-\d\d-\d\d-\d{6}-[a-z0-9_]+", p.name))
+    previews = {p for folder in dirs if folder.resolve() == folder
+                for p in folder.glob("*.p800.html") if p.is_file() and p.resolve() == p}
+    # A separate Chrome draft supersedes the old failure wrapper in the same run.
+    for path in tuple(previews):
+        if path.name.endswith("-chrome.p800.html"):
+            previews.discard(path.with_name(path.name.replace("-chrome.p800.html", "-failed.p800.html")))
+    return max(previews, key=lambda p: p.stat().st_mtime_ns, default=None)
+
+
 def project_game(project, row, last):
     """Resolve a completed batch entry to its current authoring file."""
     slug = row["name"]
@@ -150,15 +168,23 @@ def project_game(project, row, last):
     source = record.resolve()
     if not record.is_file():
         # A failed final build can still be opened for correction.
+        trial = project_preview(project, row)
         drafts = [p for p in case.glob("*.html") if "." not in p.stem]
-        if len(drafts) != 1:
+        candidate = None
+        if trial:
+            stem = re.sub(r"(?:-chrome|-failed)?\.p800\.html$", "", trial.name)
+            candidate = trial.with_name(stem + ".html")
+        if candidate and candidate.is_file():
+            source = candidate
+        elif len(drafts) == 1:
+            source = drafts[0]
+        else:
             return None
-        source = drafts[0]
     if (not source.is_relative_to(work) or source.resolve() != source or not source.is_file()
             or source.suffix != ".html" or "." in source.stem or (project / slug).is_symlink()):
         return None
     return dict(kind="p800", project=project.name, id=slug, title=row["title"],
-                key=_key(project.name, slug), edited=not source.is_relative_to(case)), source
+                key=_key(project.name, slug), edited=record.is_file() and not source.is_relative_to(case)), source
 
 
 def lookup(key, root=GAMES):

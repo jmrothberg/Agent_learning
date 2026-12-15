@@ -47,7 +47,7 @@ def preview_path(source):
 
 
 def failed_preview_path(source):
-    return source.with_name(source.stem + "-failed.p800.html")
+    return source.with_name(source.stem + "-chrome.p800.html")
 
 
 class P800ValidationError(ValueError):
@@ -1587,10 +1587,6 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
     from tools import native_canvas_runtime_error
 
     runtime_error = native_canvas_runtime_error(source.read_text(encoding="utf-8"))
-    if runtime_error:
-        error = P800ValidationError(runtime_error)
-        error.stage = "board"
-        raise error
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         preview = Path(tmp) / "preview.html"
         export = Path(tmp) / "for_storage"
@@ -1608,11 +1604,12 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
             marked.write_text(candidate.read_text().replace("<body>", "<body>\n" + banner, 1))
             error.preview = marked.replace(failed_preview_path(source))
 
-        async def run_board_check(target, *, full=False):
+        async def run_board_check(target, *, full=False, chrome_only=False):
+            mode = ("--chrome-only",) if chrome_only else (
+                "--export-dir", str(export.resolve()), "--preview-on-inconclusive", "--preview-on-failure")
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, str(root / "tools/p800_preview.py"), str(source.resolve()), str(target),
-                "--stem", stem, "--export-dir", str(export.resolve()),
-                "--preview-on-inconclusive", "--preview-on-failure",
+                "--stem", stem, *mode,
                 *(("--full-model-check",) if full else ()),
                 *(("--first-input", json.dumps(first_input)) if first_input is not None else ()),
                 *(arg for sheet in sheets for arg in ("--sheet", sheet)),
@@ -1627,6 +1624,12 @@ async def validate(source, stem, probes, root, sheets=(), *, browser=None, obser
                     proc.kill()
                     await proc.wait()
 
+        if runtime_error:
+            error = P800ValidationError(runtime_error)
+            error.stage = "board"
+            if not (await run_board_check(preview, chrome_only=True))[0]:
+                save_failed_preview(error, preview, "Chrome only · KU5P validation failed")
+            raise error
         code, out, err = await run_board_check(preview)
         full_check_stalled = False
         if not code and json.loads(out)["model_status"] == "inconclusive":
@@ -2691,6 +2694,11 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             review["preview"] = "draft"
             report["failed_preview"] = str(failure_preview)
             agent._p800_published_preview = failure_preview
+            directory = getattr(agent, "_p800_public_folder", None)
+            if directory:
+                from game_portal import after_save, is_project
+                if is_project(directory.parent):
+                    after_save(failure_preview, folder=directory)
         # Freeze before yielding control. A redraw can replace art even if the
         # next model response never produces a testable document.
         if ready and (agent._step_mode or attempt < attempts_available):
