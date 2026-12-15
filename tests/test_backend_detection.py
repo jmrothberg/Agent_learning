@@ -1757,6 +1757,31 @@ def test_lossless_deepseek_keeps_both_existing_model_routes(monkeypatch, tmp_pat
         backend.ensure_mlx_cluster_server(lossless, allow_switch=True)
 
 
+def test_picker_shows_launch_options_once_per_route(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "MLX_Models"
+    glm = str(root / "glm-tensor")
+    flash = str(root / "flash")
+    other = str(tmp_path / "other" / "flash")
+    monkeypatch.setattr(backend, "_mlx_server_mode_requested", lambda: False)
+    monkeypatch.setattr(backend, "list_local_mlx_models", lambda: [glm, flash, other])
+    monkeypatch.setattr(backend.MLXBackend, "_loaded_path", None)
+    monkeypatch.setenv("MLX_MODEL", glm)
+    for prefix in backend._MLX_CLUSTER_PREFIXES:
+        monkeypatch.delenv(prefix + "_MODEL", raising=False)
+    for prefix, name, path in [
+        ("MLX_CLUSTER", "glm", glm),
+        ("MLX_DEEPSEEK_1214_CLUSTER", "flash", "flash"),
+        ("MLX_DEEPSEEK_1214_M5", "flash-m5", "flash"),
+    ]:
+        monkeypatch.setenv(prefix + "_MODEL", name)
+        monkeypatch.setenv(prefix + "_CHECKPOINT", path)
+        monkeypatch.setenv(prefix + "_URL", "http://localhost:8081")
+    assert backend.list_mlx_inventory() == ([other, "glm", "flash", "flash-m5"], None)
+    monkeypatch.delenv("MLX_CLUSTER_URL")
+    assert glm in backend.list_mlx_inventory()[0]
+
+
 def test_ergo_listed_offline_and_ready_only_after_both_ranks(monkeypatch, tmp_path):
     model, url = "Amazon-Ergo-1.1T-MXFP4", "http://127.0.0.1:8083"
     checkpoint = str(tmp_path / "Ergo-mlx-mxfp4")

@@ -21,7 +21,7 @@ The primary Mac runs chat and serves GLM on `http://127.0.0.1:8081`, reachable o
 
 The full 8-bit checkpoint uses about **790 GB of disk space on each Mac**. During use, each Mac holds roughly half the weights in unified memory, plus working memory. The server stays loaded so the next request can reuse it. Both Macs keep up to four prompt-cache entries so a short helper request can coexist with the coding conversation. When a later request starts with the same text, they can reuse that work. The cache clears when the server stops.
 
-The cluster settings live in the repo’s local `.env` file, which Git ignores. The `MLX_CLUSTER_MODEL` name controls the picker entry. The URL, launcher, checkpoint path, startup log, and memory allowance use the other `MLX_CLUSTER_*` settings. The launcher, weights, and SSH key are stored outside this repo in the local Codex workspace. The worker’s weights are under `/Users/jonathanrothberg/MLX_Models/`. Keep the key and credentials out of Git.
+The cluster settings live in the repo’s local `.env` file, which Git ignores. The `MLX_CLUSTER_MODEL` name controls the picker entry. The URL, launcher, checkpoint path, startup log, and memory allowance use the other `MLX_CLUSTER_*` settings. The launcher and SSH key live outside the repo. Both Macs use `~/MLX_Models/GLM-5.3-MLX-8bit-tensor` for the single GLM picker entry. Keep the key and credentials out of Git.
 
 ## Using GLM in chat
 
@@ -41,11 +41,10 @@ Use `/models` in Agent_learning or in OpenCode launched by `~/local_MCP_tools/op
 |---|---|---|
 | DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp | M5 and M3 Ultra | 8084 |
 | DeepSeek-V4.1-Flash-1214-M5-only | M5 Ultra alone | 8085 |
-| DeepSeek-V4.1-Flash-1017-Lossless | M5 and M3 Ultra | 8082 |
 
-The paired launchers check both Thunderbolt connections in the order shown above. They use tensor parallelism, with `rdma_en3+rdma_en4` on the M5 and `rdma_en4+rdma_en5` on the M3. [MLX-Serve 26.12.4](https://github.com/ddalcu/mlx-serve/blob/v26.12.4/docs/cli.md) splits transfers of 512 KB and up across both cables. Smaller messages can use one link. M5-only mode starts a local server without SSH or a worker.
+The two-Mac launcher checks both Thunderbolt connections in the order shown above. It uses tensor parallelism, with `rdma_en3+rdma_en4` on the M5 and `rdma_en4+rdma_en5` on the M3. [MLX-Serve 26.12.4](https://github.com/ddalcu/mlx-serve/blob/v26.12.4/docs/cli.md) splits transfers of 512 KB and up across both cables. Smaller messages can use one link. M5-only mode starts a local server without SSH or a worker.
 
-Keep one installation at `~/.local/share/mlx-serve` on each Mac. For upgrades, replace the executable and its companion libraries together on both Macs. Keep the local launch scripts and verify the matching versions before restarting. The private `.env` uses `MLX_DEEPSEEK_CLUSTER_*`, `MLX_DEEPSEEK_1214_CLUSTER_*` and `MLX_DEEPSEEK_1214_M5_*` for the three routes. They share `MLX_CLUSTER_SWAP_LOCK`.
+Keep one installation at `~/.local/share/mlx-serve` on each Mac. For upgrades, replace the executable and its companion libraries together on both Macs. Keep the local launch scripts and verify the matching versions before restarting. The private `.env` uses `MLX_DEEPSEEK_1214_CLUSTER_*` and `MLX_DEEPSEEK_1214_M5_*` for the two routes. They share `MLX_CLUSTER_SWAP_LOCK`.
 
 ## Amazon Ergo
 
@@ -71,7 +70,7 @@ cluster_home="$(cd "$(dirname "$cluster_launcher")/.." && pwd)"
 worker_ssh="$(.venv/bin/python -c 'import json, sys; print(json.load(open(sys.argv[1]))["hosts"][1]["ssh"])' "$cluster_home/work/glm-tools/hosts.json")"
 
 # Stop only this deployment's GLM processes on the primary and worker.
-pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model .*/glm53-rdma-tensor( |$)' || true
+pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model /Users/jonathanrothberg/MLX_Models/GLM-5[.]3-MLX-8bit-tensor( |$)' || true
 ssh -i "$cluster_home/work/glm-tools/worker_ed25519" \
   -o IdentitiesOnly=yes -o BatchMode=yes "$worker_ssh" \
   "pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model /Users/jonathanrothberg/MLX_Models/GLM-5[.]3-MLX-8bit-tensor( |$)' || true"

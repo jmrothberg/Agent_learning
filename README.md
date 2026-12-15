@@ -103,7 +103,7 @@ The model selected in `/models` sets sampling for planning, builds and fixes. Op
 | Model | Temperature | Top-p | Other settings |
 |---|---:|---:|---|
 | [Ergo MXFP4](https://huggingface.co/Amazon-FMR/Ergo) | 1.0 | 0.99 | Native sampling |
-| [DeepSeek V4.1 Flash 1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) and [1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 1.0 | 1.0 | Lossless and oQ4e |
+| [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 1.0 | 1.0 | oQ4e on the M5 alone or both Macs |
 | [GLM 5.3](https://huggingface.co/zai-org/GLM-5.3/blob/main/generation_config.json) | 1.0 | 0.95 | Generation defaults |
 | [Qwen 3.8](https://huggingface.co/Qwen/Qwen3.8-27B) and [Qwen 4](https://huggingface.co/Qwen/Qwen4-35B-A3B) with thinking | 1.0 | 0.95 | Top-k 20, min-p 0, presence 0, repetition 1 |
 | Qwen with thinking off | 0.7 | 0.80 | Top-k 20, min-p 0, presence 1.5, repetition 1 |

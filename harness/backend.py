@@ -6266,8 +6266,21 @@ def list_ollama_inventory() -> tuple[list[str], set[str]]:
 
 def list_mlx_inventory() -> tuple[list[str], str | None]:
     """(downloaded_chat_models, active_model_or_None) — for /list display."""
-    cluster_models = [model for prefix in _MLX_CLUSTER_PREFIXES
-                      if mlx_cluster_endpoint(model := os.environ.get(f"{prefix}_MODEL", "").strip())]
+    cluster_models = []
+    managed_paths = set()
+    for prefix in _MLX_CLUSTER_PREFIXES:
+        model = os.environ.get(f"{prefix}_MODEL", "").strip()
+        if not mlx_cluster_endpoint(model):
+            continue
+        cluster_models.append(model)
+        # A single checkpoint can have multiple launch options. Show those
+        # choices without offering the raw folder as another local model.
+        checkpoint = os.environ.get(f"{prefix}_CHECKPOINT", "").strip()
+        if checkpoint:
+            path = Path(checkpoint).expanduser()
+            if not path.is_absolute():
+                path = Path.home() / "MLX_Models" / path
+            managed_paths.add(str(path))
     if _mlx_server_mode_requested():
         endpoint = _mlx_server_endpoint_url()
         data = _http_get_json(endpoint.rstrip("/") + "/v1/models", timeout=1.0)
@@ -6300,7 +6313,7 @@ def list_mlx_inventory() -> tuple[list[str], str | None]:
     local_paths = list_local_mlx_models()
 
     merged: list[str] = []
-    seen: set[str] = set()
+    seen: set[str] = managed_paths.copy()
     for path in local_paths:
         base = os.path.basename(path)
         if path in seen or base in seen:
