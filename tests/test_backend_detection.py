@@ -1879,7 +1879,7 @@ def test_managed_ada_context_matches_launcher(monkeypatch):
     monkeypatch.setenv("AGENT_MANAGE_ADA_QWEN4", "1")
     monkeypatch.setenv("VLLM_SERVER_URL", backend._ADA_ENDPOINT)
     monkeypatch.setattr(backend, "_http_get_json", lambda *args, **kwargs: None)
-    launcher = (Path(backend.__file__).parent / "scripts/serve_qwen4_ada.sh").read_text()
+    launcher = (Path(backend.__file__).parents[1] / "scripts/serve_qwen4_ada.sh").read_text()
     window = int(re.search(r"--max-model-len (\d+)", launcher)[1])
     assert backend.list_vllm_inventory()[0].context_length == window
     assert window > 32768

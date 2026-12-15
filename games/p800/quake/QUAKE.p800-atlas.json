@@ -1,0 +1,64 @@
+[
+  {
+    "file": "QUAKE-0.png",
+    "names": [
+      "wall_stone",
+      "wall_metal"
+    ],
+    "cell_w": 64,
+    "cell_h": 64
+  },
+  {
+    "file": "QUAKE-1.png",
+    "names": [
+      "enemy_idle",
+      "enemy_attack",
+      "enemy_hit"
+    ],
+    "cell_w": 64,
+    "cell_h": 96
+  },
+  {
+    "file": "QUAKE-2.png",
+    "names": [
+      "pickup_health",
+      "pickup_ammo"
+    ],
+    "cell_w": 32,
+    "cell_h": 32
+  },
+  {
+    "file": "QUAKE-3.png",
+    "names": [
+      "keycard_red"
+    ],
+    "cell_w": 32,
+    "cell_h": 32
+  },
+  {
+    "file": "QUAKE-4.png",
+    "names": [
+      "exit_door"
+    ],
+    "cell_w": 64,
+    "cell_h": 96
+  },
+  {
+    "file": "QUAKE-5.png",
+    "names": [
+      "weapon_idle",
+      "weapon_fire",
+      "weapon_recoil"
+    ],
+    "cell_w": 320,
+    "cell_h": 200
+  },
+  {
+    "file": "QUAKE-6.png",
+    "names": [
+      "muzzle_flash"
+    ],
+    "cell_w": 64,
+    "cell_h": 64
+  }
+]

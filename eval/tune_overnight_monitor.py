@@ -27,6 +27,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "harness"))
 
 from eval.inter_game_sync import (  # noqa: E402
     pending_awaiting_fix,

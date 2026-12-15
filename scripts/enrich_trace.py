@@ -424,6 +424,7 @@ def _print_timeline(trace: Path) -> None:
     """
     try:
         sys.path.insert(0, str(REPO_ROOT))
+        sys.path.insert(0, str(REPO_ROOT / "harness"))
         from agent import render_run_summary
     except Exception as e:  # pragma: no cover - import guard
         print(f"(timeline unavailable: {e})")

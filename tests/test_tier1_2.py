@@ -35,7 +35,7 @@ import prompts_v1  # noqa: E402
 def test_11_async_launch_args_include_cors_flags():
     """Read tools.py and verify the LiveBrowser launch_args list
     includes both flags. Avoids actually starting Chromium."""
-    src = Path("tools.py").read_text()
+    src = Path("harness/tools.py").read_text()
     # Grep around the async launch site.
     assert "--allow-file-access-from-files" in src
     assert "--disable-web-security" in src
@@ -54,7 +54,7 @@ def test_11_async_launch_args_include_cors_flags():
 def test_12_non_blank_example_does_not_use_getImageData():
     """Old example called getImageData; the new one falls back via
     try/catch so even on a tainted canvas it returns truthy."""
-    src = Path("prompts_v1.py").read_text()
+    src = Path("harness/prompts_v1.py").read_text()
     # The example now uses toDataURL with a try/catch fallback to
     # plain dimension check.
     assert 'name":"non_blank"' in src
@@ -71,7 +71,7 @@ def test_12_taint_signal_phrases_recognized():
     """The probe-runner downgrades probes whose err contains tainted /
     cross-origin / SecurityError. Verify these phrases match the
     detection in tools.py."""
-    src = Path("tools.py").read_text()
+    src = Path("harness/tools.py").read_text()
     # The detection section should reference all three phrases.
     for phrase in ("tainted", "cross-origin", "securityerror"):
         assert phrase in src.lower()
@@ -197,7 +197,7 @@ def test_13_chromakey_border_majority_when_figure_fills_most_edges():
 def test_21_probes_full_text_logged_in_agent():
     """Read agent.py source to confirm the probes_parsed trace dict
     has a 'full' field with name+expr per probe (not just count)."""
-    src = Path("agent.py").read_text()
+    src = Path("harness/agent.py").read_text()
     # The probes_parsed trace should now build a 'full' list.
     assert "probes_parsed" in src
     assert '"full":' in src
@@ -277,7 +277,7 @@ def test_22_per_asset_stats_capture_chromakey(tmp_path):
 
 
 def test_23_code_snapshot_trace_includes_sha256():
-    src = Path("agent.py").read_text()
+    src = Path("harness/agent.py").read_text()
     # The new trace block emits "code_snapshot" with html_sha256.
     assert '"kind": "code_snapshot"' in src
     assert "html_sha256" in src
@@ -339,7 +339,7 @@ def test_24_format_falls_back_to_union_when_split_missing():
 def test_24_taint_downgrade_logic_in_source():
     """Verify the runner has the downgrade branch for tainted-canvas
     probe failures (so a bogus harness-side error doesn't gate ship)."""
-    src = Path("tools.py").read_text()
+    src = Path("harness/tools.py").read_text()
     assert "downgraded" in src
     # The downgrade triggers on the taint phrases.
     assert "tainted" in src

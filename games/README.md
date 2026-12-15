@@ -1,7 +1,8 @@
-# Your games
+# Games
 
-Double-click a `.p800.html` file here to play in Chrome. The folder beside it with the same name contains the game source, artwork and available sounds. Earlier versions have their own names and folders.
+Open [Game room](index.html) to play, or double-click **Play Games.command** in the project root to rebuild the picker.
 
-For KU5P storage, copy the uppercase `.HTML`, `.ARTX` when present, and any `.WAV` files together. The numbered PNG sheets and atlas description are for rebuilding the artwork. In the FPGA host GUI you can also press F8, choose KU5P microSD over FT2232 JTAG → Host file, and open the uppercase HTML directly.
+- [Regular](regular/) contains browser games with their own art, audio and scripts.
+- [P800](p800/) contains browser previews and KU5P board files.
 
-An empty folder means that title still needs a board build. In chat, enter `/png800` and then `/batch missing` to generate those titles.
+Use the title folder when sharing a game. The review file records checks by content hash.

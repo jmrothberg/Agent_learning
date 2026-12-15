@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-from p800_library import p800_package_ready, history_dir, new_run, read_case_events, staged_package_present
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
+from p800_library import p800_package_ready, source_dir, new_run, read_case_events, staged_package_present
 from prompt_library import effective_prompt, load_prompt_library
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,7 +119,7 @@ def batch_command(arg, games, endpoint, folder=None, *, wait=False, model=None):
     action = words[0].lower()
     if action in ("status", "feedback", "accept"):
         if folder is None:
-            folder = max(history_dir(games).glob("batch-*"), default=None)
+            folder = max(source_dir(games).glob("batch-*"), default=None)
         if not folder:
             return "You have no previous game batch.", None
         if action == "status":

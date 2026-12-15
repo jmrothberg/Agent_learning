@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Game room</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101316;color:#f6f6ee;font:16px -apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif}
+main{max-width:1500px;margin:auto;padding:clamp(18px,4vw,64px)}
+header,nav,.info,.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{justify-content:space-between;padding-bottom:28px;border-bottom:1px solid #393e41}
+h1{font-size:clamp(36px,5vw,68px);letter-spacing:-.065em;line-height:1.04;margin:0}
+h1:before{content:"";display:inline-block;width:.54em;height:.54em;background:#bdff57;margin-right:.25em;box-shadow:.09em .09em #49652a}
+nav{padding:24px 0;justify-content:space-between}
+input,button,select{font:inherit;color:inherit;border-radius:8px;border:1px solid #454b52;background:#1b2025;padding:12px 16px}
+input{width:min(100%,350px)}
+button,select{cursor:pointer}
+button[aria-pressed=true]{color:#14210a;background:#bdff57;border-color:#bdff57;font-weight:700}
+button:hover,select:hover{border-color:#bdff57}
+:focus-visible{outline:3px solid #bdff57;outline-offset:4px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,252px),1fr));gap:20px}
+a{text-decoration:none;color:inherit;display:block;background:#1c2024;border:1px solid #343a40;border-radius:12px;overflow:hidden}
+a:hover{border-color:#bdff57;transform:translateY(-2px)}
+.art{background:#090b0e;aspect-ratio:16/10;position:relative;display:grid;place-items:center;overflow:hidden}
+img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
+.initial{font:900 56px monospace;letter-spacing:-4px}
+.info{padding:16px;justify-content:space-between;flex-wrap:nowrap}
+.title{font-size:17px;font-weight:650;line-height:1.25;letter-spacing:-.02em;overflow-wrap:anywhere}
+small{font:12px ui-monospace,monospace;display:block;text-transform:uppercase;margin-top:8px;color:#b6bec7}
+.play{color:#bdff57;font-size:19px}
+#empty{padding:40px 0;color:#ccc}
+@media(max-width:560px){.controls{gap:5px}button,select{padding:10px;font-size:14px}input{width:100%}}
+</style>
+<main>
+<header><h1>Game room</h1><input id="search" type="search" autocomplete="off" aria-label="Search games" placeholder="Search games"></header>
+<nav aria-label="Collections"><div class="controls"><button data-kind="all">All</button><button data-kind="regular">Regular</button><button data-kind="p800">P800</button></div>
+<select aria-label="Sort games" id="order"><option value="recent">Newest first</option><option value="name">A to Z</option></select></nav>
+<div id="grid"></div><p id="empty" hidden>No matching games. Try another title or collection.</p>
+</main>
+<script>
+const games=/*GAMES*/;
+const grid=document.querySelector('#grid'),search=document.querySelector('#search'),order=document.querySelector('#order');
+let kind='all';
+const buttons=document.querySelectorAll('button');
+function node(tag,cls,value){const el=document.createElement(tag);el.className=cls;el.textContent=value;return el}
+function draw(){
+ const q=search.value.trim().toLowerCase();
+ const results=games.filter(g=>(g.title+' '+g.id).toLowerCase().includes(q));
+ for(const b of buttons){
+  const k=b.dataset.kind;
+  b.setAttribute('aria-pressed',String(k===kind));
+  b.textContent=(k==='all'?'All':k==='regular'?'Regular':'P800')+'  '+results.filter(g=>k==='all'||g.kind===k).length;
+ }
+ if(order.value==='name')results.sort((a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true}));
+ grid.replaceChildren();
+ for(const g of results){
+  if(kind!=='all'&&g.kind!==kind)continue;
+  const link=node('a','','');link.href=g.file;link.title=g.title+' · '+g.id;
+  const art=node('div','art','');
+  if(g.cover){const img=new Image();img.alt='';img.loading='lazy';img.src=g.cover;art.append(img)}
+  else{const mark=node('span','initial',g.title.slice(0,2).toUpperCase());mark.style.color=g.kind==='p800'?'#fabc63':'#9ac8ff';art.append(mark)}
+  const info=node('div','info',''),title=node('div','title',g.title);
+  title.append(node('small','',g.kind+(g.saved?' · Saved, unverified':'')));
+  info.append(title,node('span','play','▶'));link.append(art,info);grid.append(link);
+ }
+ document.querySelector('#empty').hidden=!!grid.children.length;
+}
+for(const b of buttons)b.onclick=()=>{kind=b.dataset.kind;draw()};
+search.oninput=order.onchange=draw;draw();
+</script>
+</html>

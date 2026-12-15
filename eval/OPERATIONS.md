@@ -85,7 +85,7 @@ If the agent must launch for them: `bash eval/overnight.sh --interactive` (opens
 | **Seed-edit eval** | `MLX_MODEL=~/MLX_Models/GLM-5.2-MLX-4bit .venv/bin/python eval/eval_seed_edits.py` | Materialization only (`browser=None`). |
 | **One game headless** | `.venv/bin/python coder.py "snake" --max-iters 4 --headless` | Single session; trace under `games/traces/`. |
 | **Interactive TUI** | `.venv/bin/python chat.py` | Visible Chromium; `/wait on` (`local_manual`) and `/bestof off` by default. |
-| **System smoke (browser)** | `python system_tests.py run --suite smoke --three-model` | Slow; confirms full loop. |
+| **System smoke (browser)** | `python harness/system_tests.py run --suite smoke --three-model` | Slow; confirms full loop. |
 | **Timeline a trace** | `.venv/bin/python scripts/enrich_trace.py <path-or-stem> --timeline` | Primary triage; see `HARNESS_DEBUG.md`. |
 | **Compare tune runs (scoreboard)** | `.venv/bin/python eval/compare_runs.py run_15 run_16` | Cross-run fresh_pass / wasted_iters / failure_class — measure before/after harness changes. Also reports avg ttft_s / cached_prompt / media_s / ttf_test_s (Phase 1 timing columns). |
 | **Run 10 graphics-heavy games (run_16)** | **completed** — `games/tune_serial10/run_16/` | **5/10 fresh_pass** · GLM-5.2 · `--max-iters 3` · scoreboard below. |

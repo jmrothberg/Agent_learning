@@ -207,7 +207,7 @@ def test_exit_prompt_constant_lists_forbidden_tags():
     `<plan>`, `<diagnose>`) so the model can't slip through with
     a small patch."""
     agent_py = (
-        Path(__file__).parent.parent / "agent.py"
+        Path(__file__).parent.parent / "harness/agent.py"
     ).read_text(encoding="utf-8")
     # The exit-prompt text lives inline in `run()`. Grep-pin the
     # specific phrases so a refactor flags us.
@@ -222,7 +222,7 @@ def test_exit_prompt_constant_lists_forbidden_tags():
 
 def test_exit_prompt_offers_both_done_and_question_options():
     agent_py = (
-        Path(__file__).parent.parent / "agent.py"
+        Path(__file__).parent.parent / "harness/agent.py"
     ).read_text(encoding="utf-8")
     # The prompt enumerates the two options as 1. and 2.
     assert "1. <done/>" in agent_py
@@ -233,7 +233,7 @@ def test_exit_decision_done_wins_over_question_in_source():
     """run_11 overnight: exit reply matched both tags → infinite wait.
     Source must skip question extraction when exit_done_chosen."""
     agent_py = (
-        Path(__file__).parent.parent / "agent.py"
+        Path(__file__).parent.parent / "harness/agent.py"
     ).read_text(encoding="utf-8")
     assert "exit_done_chosen" in agent_py
     assert "if not exit_done_chosen else None" in agent_py
@@ -242,7 +242,7 @@ def test_exit_decision_done_wins_over_question_in_source():
 def test_exit_decision_question_skips_wait_when_no_auto_step():
     """Unattended batch (--no-auto-step) must not block on exit question."""
     agent_py = (
-        Path(__file__).parent.parent / "agent.py"
+        Path(__file__).parent.parent / "harness/agent.py"
     ).read_text(encoding="utf-8")
     assert "_auto_step_on_failure else 0.0" in agent_py
 
@@ -295,7 +295,7 @@ def test_exit_decision_trace_kinds_named_in_source():
     """Pin the trace event kinds so they're stable across edits —
     useful for downstream observability."""
     agent_py = (
-        Path(__file__).parent.parent / "agent.py"
+        Path(__file__).parent.parent / "harness/agent.py"
     ).read_text(encoding="utf-8")
     assert "exit_decision_turn_prompted" in agent_py
     assert "exit_decision_reply" in agent_py

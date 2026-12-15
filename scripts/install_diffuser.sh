@@ -103,7 +103,7 @@ $PIP install --upgrade transformers accelerate safetensors pillow
 
 echo
 echo "[4/4] Layering requirements-diffuser.txt (soundfile, torchsde, mflux on macOS) …"
-$PIP install -r requirements-diffuser.txt
+$PIP install -r scripts/requirements-diffuser.txt
 
 echo
 echo "Verifying GPU + diffusers + sprites + audio Python deps …"

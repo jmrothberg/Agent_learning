@@ -86,7 +86,7 @@ def _real_html(marker: str = "v2") -> str:
 
 
 def test_load_and_test_never_touches_report_before_creation() -> None:
-    src = (ROOT / "tools.py").read_text(encoding="utf-8")
+    src = (ROOT / "harness/tools.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     fn = None
     for node in ast.walk(tree):
@@ -121,7 +121,7 @@ def test_load_and_test_never_touches_report_before_creation() -> None:
 
 
 def test_harness_crash_message_does_not_blame_the_game() -> None:
-    src = (ROOT / "agent.py").read_text(encoding="utf-8")
+    src = (ROOT / "harness/agent.py").read_text(encoding="utf-8")
     assert "Please simplify the page and try again" not in src
     assert "HARNESS FAILURE (not a game bug)" in src
     # Traceback capture exists on the crash path.

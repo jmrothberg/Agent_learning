@@ -1,5 +1,7 @@
 # Two-Mac models
 
+Keep the checkpoints in ~/MLX_Models on **each** Mac. The M5 launches the model and coordinates the M3 worker. Each worker reads its own local weights. Keep the checkpoint name identical on the two machines.
+
 ## Transferring model files over both Thunderbolt cables
 
 Download the pinned snapshot once on the primary Mac. For the copy to the worker, use **`mlx_lm share` over MLX JACCL** with both RDMA devices configured. SSH starts the worker and coordinates the two processes. An ordinary `scp`, `rsync` over SSH, or Python pipe to SSH follows the IP route, which can be much slower even when both cables are connected.
@@ -19,7 +21,7 @@ The primary Mac runs chat and serves GLM on `http://127.0.0.1:8081`, reachable o
 
 The full 8-bit checkpoint uses about **790 GB of disk space on each Mac**. During use, each Mac holds roughly half the weights in unified memory, plus working memory. The server stays loaded so the next request can reuse it. Both Macs keep up to four prompt-cache entries so a short helper request can coexist with the coding conversation. When a later request starts with the same text, they can reuse that work. The cache clears when the server stops.
 
-The cluster settings live in the repo’s local `.env` file, which Git ignores. The `MLX_CLUSTER_MODEL` name controls the picker entry. The URL, launcher, checkpoint path, startup log, and memory allowance use the other `MLX_CLUSTER_*` settings. The launcher, weights, and SSH key are stored outside this repo in the local Codex workspace. The worker’s weights are under `/Users/Shared/MLX/`. Keep the key and credentials out of Git.
+The cluster settings live in the repo’s local `.env` file, which Git ignores. The `MLX_CLUSTER_MODEL` name controls the picker entry. The URL, launcher, checkpoint path, startup log, and memory allowance use the other `MLX_CLUSTER_*` settings. The launcher, weights, and SSH key are stored outside this repo in the local Codex workspace. The worker’s weights are under `/Users/jonathanrothberg/MLX_Models/`. Keep the key and credentials out of Git.
 
 ## Using GLM in chat
 
@@ -33,7 +35,7 @@ Chat still applies its existing context limits for very long sessions.
 
 ## Choosing DeepSeek
 
-Use `/models` in Agent_learning or in OpenCode launched by `~/local.py`. Select with ↑ ↓ and Enter. Switching waits for the active request to finish. The two 1214 entries share the same M5 checkpoint and sampling settings.
+Use `/models` in Agent_learning or in OpenCode launched by `~/local_MCP_tools/opencode_launcher.py`. Select with ↑ ↓ and Enter. Switching waits for the active request to finish. The two 1214 entries share the same M5 checkpoint and sampling settings.
 
 | Picker entry | Hardware | Local port |
 |---|---|---|
@@ -49,7 +51,7 @@ Keep one installation at `~/.local/share/mlx-serve` on each Mac. For upgrades, r
 
 Open **Start Agent.command** and type `/models` to select **Amazon-Ergo-1.1T-MXFP4**. The server listens at `http://127.0.0.1:8083`. Each Mac holds a full copy of the [pinned MXFP4 checkpoint](https://huggingface.co/ale-che/Ergo-mlx-mxfp4/tree/b6800e9a25e5785f792fdb77445bdb49cd8ac9a3). The worker processes the first 32 layers and the primary processes the last 32. This setup uses MLX 0.32.5, MLX-LM 0.32.2 and the [Ergo adapter](ergo/serve.py) on both machines. MLX uses JACCL over a direct Thunderbolt link. SSH starts the worker. Each prompt batch contains up to 128 tokens. The adapter keeps the weights resident on both Macs and finishes local GPU work before each transfer. These MLX settings apply only to Ergo.
 
-Set the private `MLX_ERGO_CLUSTER_` variables in `.env`. Use `MODEL` for the picker name, `URL` for the loopback server, `CHECKPOINT` for the absolute primary model directory, `LAUNCHER` for the executable, `READY_FILE` for the verification marker and `STARTUP_LOG` for the server log. All three models share `MLX_CLUSTER_SWAP_LOCK`. The adapter expects `~/MLX_Downloads/Ergo-mlx-mxfp4` on the primary and `/Users/Shared/MLX/Ergo-mlx-mxfp4` on the worker.
+Set the private `MLX_ERGO_CLUSTER_` variables in `.env`. Use `MODEL` for the picker name, `URL` for the loopback server, `CHECKPOINT` for the absolute primary model directory, `LAUNCHER` for the executable, `READY_FILE` for the verification marker and `STARTUP_LOG` for the server log. All three models share `MLX_CLUSTER_SWAP_LOCK`. The adapter expects `~/MLX_Models/Ergo-mlx-mxfp4` on both Macs.
 
 The launcher starts both ranks with `mlx.launch` and a private JACCL host file. Keep it in the supervisor process group. Readiness requires both rank messages, the expected checkpoint and a healthy generation thread. A model listing alone cannot establish readiness. Chat checks ownership and active requests before replacing a failed server.
 
@@ -72,7 +74,7 @@ worker_ssh="$(.venv/bin/python -c 'import json, sys; print(json.load(open(sys.ar
 pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model .*/glm53-rdma-tensor( |$)' || true
 ssh -i "$cluster_home/work/glm-tools/worker_ed25519" \
   -o IdentitiesOnly=yes -o BatchMode=yes "$worker_ssh" \
-  "pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model /Users/Shared/MLX/GLM-5[.]3-MLX-8bit-tensor( |$)' || true"
+  "pkill -TERM -f '^/.*[Pp]ython[^ ]* -m mlx_lm server --model /Users/jonathanrothberg/MLX_Models/GLM-5[.]3-MLX-8bit-tensor( |$)' || true"
 ```
 
 The worker SSH address comes from the cluster host file. This stops GLM only. Other model servers and macOS services are separate.

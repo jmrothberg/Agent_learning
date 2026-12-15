@@ -4,4 +4,4 @@ root="$HOME/local_MCP_tools"
 cd "${0:A:h}"
 mkdir -p games
 cd games
-exec "$root/local.py"
+exec "$root/opencode_launcher.py" "$@"

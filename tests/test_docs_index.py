@@ -6,7 +6,7 @@ from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
 _TESTS = _REPO / "tests"
-_TEST_MD = _REPO / "TEST.md"
+_TEST_MD = _REPO / "docs/TEST.md"
 
 _BEGIN = "<!-- BEGIN AUTO-TEST-INDEX -->"
 _END = "<!-- END AUTO-TEST-INDEX -->"

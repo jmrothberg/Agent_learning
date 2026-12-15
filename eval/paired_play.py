@@ -18,6 +18,7 @@ from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "harness"))
 from scripts.build_game_index import catalog_build_verified
 from prompt_library import load_prompt_library
 from player_review import frame_evidence

@@ -1,0 +1,104 @@
+{
+  "open-field-tower-defense": {
+    "title": "Open Field Tower Defense",
+    "file": "build-an-open-field-tower-defe_20260625_144848 copy.html",
+    "sha256": "e2cdc7043a487f8c640f0c76040e9db133f966b673d08fbf97d7f44468bdbd53",
+    "curated": true
+  },
+  "asteroids": {
+    "title": "Asteroids",
+    "file": "build-the-classic-asteroids-ga_20260612_222054.html",
+    "sha256": "d54fad08845b72a7d5dca502e54cd3155af5ee59da0c29cf5824d55416bd34dd",
+    "curated": true
+  },
+  "centipede-arcade": {
+    "title": "Centipede Arcade",
+    "file": "centipede-game-with-super-nice_20260512_180020.best.html",
+    "sha256": "5346ce420336de26618f7aa4adbad5b4a8c58df97a8776fe7f767790607c2a03",
+    "curated": true
+  },
+  "centipede-shooter": {
+    "title": "Centipede Shooter",
+    "file": "build-a-centipede-style-fixed_20260615_154952.html",
+    "sha256": "98520bbfd1fd14fb16ce2ddabd370a751336bfb508b0d12c303df7b3651a8f2f",
+    "curated": true
+  },
+  "girder-climb": {
+    "title": "Girder Climb",
+    "file": "build-a-single-screen-arcade-p_20260620_225138.best.html",
+    "sha256": "eb6ced3b032e1e66a6e13fda429fba0931265ca717a519431945b1cb71643451",
+    "curated": true
+  },
+  "dragons-lair-deluxe": {
+    "title": "Dragon's Lair Deluxe",
+    "file": "dragons-lair-deluxe.html",
+    "sha256": "1e8c425c106a76dd1f0645e03f835e31ac2f7eb600481ac2c4c661e092dbd99d",
+    "curated": true
+  },
+  "street-fighter": {
+    "title": "Street Fighter",
+    "file": "a-game-of-street-figher-a-two_20260525_151525.html",
+    "sha256": "56adb536e82c3b8a0fc01439d2376b896364c434873491a520aead6f6547c303",
+    "curated": true
+  },
+  "mortal-kombat": {
+    "title": "Mortal Kombat",
+    "file": "game-of-mortal-kombat-fighing_20260524_101226.html",
+    "sha256": "dfe3d2e1f973343891a98612d1f57b1e6eaefaa4e33f3754bc7f986c666ec1e9",
+    "curated": true
+  },
+  "dojo-fighters": {
+    "title": "Dojo Fighters",
+    "file": "build-a-single-screen-2d-fight_20260615_181442.html",
+    "sha256": "ce87a375a9d35c019fa13ff1067cc5e45e3e42320b38654a2f3c3a35eced716a",
+    "curated": true
+  },
+  "space-invaders": {
+    "title": "Space Invaders",
+    "file": "game-of-space-invaders-with-an_20260512_165800.best.html",
+    "sha256": "6d8969b875104a626fb3528807a3b80087dd0aadace01e3e259c730d0c846ed2",
+    "curated": true
+  },
+  "chess-classic": {
+    "title": "Chess",
+    "file": "mechanics-standard-chess-on-an_20260522_163629.html",
+    "sha256": "42396e1fad5e369b5e791a9dbc6e56e69d00eb9fd3ba4a1d321ab3c7cbfe0dee",
+    "curated": true
+  },
+  "the-secret-of-skull-island": {
+    "title": "The Secret of Skull Island",
+    "file": "build-a-point-and-click-advent_20260621_150955.html",
+    "sha256": "f4f006a15cab92e1ccf48e93cf00dc95937eda75420044347340ef0d7f4bf637",
+    "curated": true
+  },
+  "galaxian-640": {
+    "title": "Galaxian (640)",
+    "file": "GALAXIAN.HTML",
+    "sha256": "1dcd97d8dfa94fe498b9df7f9aa5e692589a39e05552aca2e6c81c3b2c5cee8b",
+    "curated": true
+  },
+  "defender-640": {
+    "title": "Defender (640)",
+    "file": "DEFENDER.HTML",
+    "sha256": "a0fb4bb77715b2d45b5f4a0ac050927da63bb23276011f9e4d237cd08943d73e",
+    "curated": true
+  },
+  "lander-640": {
+    "title": "Lander (640)",
+    "file": "LANDER.HTML",
+    "sha256": "d2b1c2a08806c86b70e5340833f2f3488bed7a2c68857aefcdb82bc7cc99161f",
+    "curated": true
+  },
+  "breakout-640": {
+    "title": "Breakout (640)",
+    "file": "BREAKOUT.HTML",
+    "sha256": "3a07f62fccf0539d9f005aa52c8cb7185d356da4ac302741f45c8453268943f6",
+    "curated": true
+  },
+  "mario-640": {
+    "title": "Mario (640)",
+    "file": "MARIO.HTML",
+    "sha256": "91e25f828970a54780a61f20d3e814400b8cd23282d4d55b7b6bcbf51e9a813c",
+    "curated": true
+  }
+}

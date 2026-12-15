@@ -25,8 +25,8 @@ def packages():
     library = (ROOT / "memory" / "prompt_library.jsonl").read_text(encoding="utf-8")
     titles = {row["name"]: row["title"] for row in map(json.loads, library.splitlines())}
     games = {}
-    source_root = ROOT / "goodgame"
-    folders = sorted(source_root.glob("800png-*/*")) + sorted((source_root / "800png").glob("*"))
+    source_root = ROOT / "games/p800"
+    folders = [source_root / name for name in json.loads((source_root / "published.json").read_text())]
     for folder in folders:
         if not folder.is_dir() or not re.fullmatch(r"[a-z0-9-]+", folder.name):
             continue
@@ -52,10 +52,10 @@ def stage(destination):
     destination.mkdir(parents=True, exist_ok=True)
     games = packages()
     if not games:
-        raise ValueError("No published /800png games under goodgame/800png/")
+        raise ValueError("No published /800png games under games/p800/")
     card = {}
     for path in (ROOT / "p800_runtime" / "storage").iterdir():
-        if path.is_file():
+        if path.is_file() and path.name != "README.md":
             add_card_file(card, path)
     cards = []
     for slug, (title, source) in games:
@@ -90,10 +90,15 @@ def stage(destination):
 def stage_regular(destination):
     destination.mkdir(parents=True, exist_ok=True)
     cards = []
-    for folder in sorted((ROOT / "goodgame" / "regular").glob("*")):
-        if not folder.is_dir() or not re.fullmatch(r"[a-z0-9-]+", folder.name):
+    regular = ROOT / "games/regular"
+    published = json.loads((regular / "published.json").read_text())
+    for folder in sorted(regular.iterdir()):
+        if not folder.is_dir() or not re.fullmatch(r"[A-Za-z0-9-]+", folder.name):
             continue
-        source = folder / "index.html"
+        if folder.name not in published and not (folder / ".keeper").is_file():
+            continue
+        filename = (folder / ".keeper").read_text().strip() if (folder / ".keeper").exists() else published[folder.name]["file"]
+        source = folder / Path(filename).name
         if not source.is_file():
             sources = list(folder.glob("*.html"))
             if len(sources) != 1:
@@ -103,6 +108,8 @@ def stage_regular(destination):
             relative = file.relative_to(folder)
             if (not file.is_file() or file.is_symlink() or file.suffix.lower() not in STATIC_SUFFIXES
                     or any(part.startswith(".") or part in EXCLUDED_DIRS for part in relative.parts)):
+                continue
+            if file.suffix.lower() == ".html" and file != source:
                 continue
             target = destination / folder.name / relative
             target.parent.mkdir(parents=True, exist_ok=True)

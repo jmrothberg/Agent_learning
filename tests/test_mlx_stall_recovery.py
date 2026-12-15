@@ -11,7 +11,7 @@ from agent import GameAgent  # noqa: E402
 
 
 def test_mlx_stall_recovery_prunes_before_continue():
-    agent_src = (Path(__file__).parent.parent / "agent.py").read_text()
+    agent_src = (Path(__file__).parent.parent / "harness/agent.py").read_text()
     idx = agent_src.index('"kind": "mlx_stall_recovery"')
     block = agent_src[max(0, idx - 1200):idx + 1200]
     assert "_force_compact_after_stall = True" in block

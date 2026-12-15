@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SUPERMAR.HTM</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+</head>
+<body>
+<!-- jmr-toolbox: resident-v2 -->
+<!-- jmr-clean-ui: session-v3-explicit -->
+<canvas id="game" width="800" height="600"></canvas>
+<script data-ku5p-logic>
+"use ku5p 1";
+var L_logicState = {
+  // shardPos[i] = [x, y, z]  (y is the raw shard height; drawn +40 higher)
+  shardPos: [
+    [-120, 40, 0],    // P0 left side
+    [90, 80, 260],    // P1 right side
+    [-90, 120, 470],  // P2 left side
+    [90, 160, 690],   // P3 right side
+    [110, 100, 0],    // above the lift
+    [0, 40, 90]       // P0 forward path
+  ],
+  // platformPos[i] = [cx, cz, width, depth]
+  platformPos: [
+    [0, 0, 340, 240],     // P0 start ledge  x[-170,170] z[-120,120]
+    [0, 260, 320, 200],   // P1              x[-160,160] z[160,360]
+    [0, 470, 300, 180],   // P2              x[-150,150] z[380,560]
+    [0, 690, 280, 160]    // P3              x[-140,140] z[610,770]
+  ],
+  platformY: [0, 40, 80, 120],
+  hazardPhase: [0.0, 0.35, 0.7, 0.2]
+};
+function logic_shardCount() { return L_logicState.shardPos.length; }
+function logic_platCount() { return L_logicState.platformPos.length; }
+function logic_shardX(i) { return L_logicState.shardPos[i][0]; }
+function logic_shardY(i) { return L_logicState.shardPos[i][1]; }
+function logic_shardZ(i) { return L_logicState.shardPos[i][2]; }
+function logic_platX(i) { return L_logicState.platformPos[i][0]; }
+function logic_platZ(i) { return L_logicState.platformPos[i][1]; }
+function logic_platW(i) { return L_logicState.platformPos[i][2]; }
+function logic_platD(i) { return L_logicState.platformPos[i][3]; }
+function logic_platTop(i) { return L_logicState.platformY[i]; }
+function logic_hazardPhase(i) { return L_logicState.hazardPhase[i]; }
+function logic_hazardOn(t, i) {
+  var ph = L_logicState.hazardPhase[i] || 0;
+  var cyc = (t * 0.6 + ph) % 1;
+  if (cyc < 0) cyc += 1;
+  return cyc < 0.5;
+}
+function logic_pointOnPlat(px, pz, i) {
+  var x = L_logicState.platformPos[i][0], z = L_logicState.platformPos[i][1];
+  var w = L_logicState.platformPos[i][2], d = L_logicState.platformPos[i][3];
+  return (px >= x - w/2 && px <= x + w/2 && pz >= z - d/2 && pz <= z + d/2);
+}
+</script>
+<script>
+(function(){
+"use strict";
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');
+var W = 800, H = 600;
+canvas.width = W; canvas.height = H;
+
+tbSessionProgram('SUPERMAR.HTM');
+tbSessionProperty(ctx, 0, 8);
+tbSessionProperty(ctx, 1, 0);
+tbSessionProperty(ctx, 2, 'Floating Ruins Explorer');
+
+// ---------- sprite handles ----------
+var spr0, spr1, spr2, spr3, spr4, spr5;
+function loadSheets(){
+  spr0 = new Image(); spr0.src = 'jmr:spr:0';
+  spr1 = new Image(); spr1.src = 'jmr:spr:1';
+  spr2 = new Image(); spr2.src = 'jmr:spr:2';
+  spr3 = new Image(); spr3.src = 'jmr:spr:3';
+  spr4 = new Image(); spr4.src = 'jmr:spr:4';
+  spr5 = new Image(); spr5.src = 'jmr:spr:5';
+}
+loadSheets();
+
+var CROPS = {
+  bg_ruin_sky: [0,0,1024,1024],
+  bg_ruin_stone: [0,0,512,512],
+  bg_ruin_vine: [512,0,512,512],
+  hero_idle: [0,0,256,256],
+  hero_run_01: [256,0,256,256],
+  hero_run_02: [512,0,256,256],
+  hero_jump: [768,0,256,256],
+  hero_land: [1024,0,256,256],
+  shard: [0,0,128,128],
+  lift: [0,0,256,128],
+  exit_portal: [0,0,256,384]
+};
+
+// ---------- world constants ----------
+var LIFT_CX = 110, LIFT_CZ = 0, LIFT_HALF = 60;
+var EXIT_X = 0, EXIT_Y = 120, EXIT_Z = 690;
+var HAZARD_R = 45;
+
+// ---------- live state ----------
+var state = {
+  scene: 'title',
+  showControls: false,
+  hudVisible: true,
+  won: false,
+  shards: 0,
+  exit: { open: false },
+  lift: { carrying: false },
+  player: {
+    x: 0, y: 0, z: 0, vy: 0,
+    grounded: true, falling: false, respawned: false,
+    checkpointY: 0, nearShard: false, onLift: false,
+    pose: 'idle', animT: 0
+  }
+};
+window.state = state;
+
+var keys = {};
+var pressed = {};
+var camYaw = 0;
+var clock = 0;
+var liftPhase = -Math.PI / 2;
+var liftY = 0;
+var respawnTimer = 0;
+var checkpoint = { x: 0, y: 0, z: 0 };
+var collected = [false,false,false,false,false,false];
+var hintLift = false;
+var hintJump = false;
+var riddenLift = false;
+
+var plats = [];
+for (var i=0;i<logic_platCount();i++){
+  plats.push({
+    idx: i,
+    x: logic_platX(i), z: logic_platZ(i),
+    w: logic_platW(i), d: logic_platD(i),
+    top: logic_platTop(i)
+  });
+}
+
+function resetGame(){
+  state.shards = 0;
+  state.exit.open = false;
+  state.won = false;
+  state.lift.carrying = false;
+  state.player.x = 0;
+  state.player.z = 0;
+  state.player.y = 0;
+  state.player.vy = 0;
+  state.player.grounded = true;
+  state.player.falling = false;
+  state.player.respawned = false;
+  state.player.nearShard = false;
+  state.player.onLift = false;
+  state.player.checkpointY = 0;
+  state.player.pose = 'idle';
+  state.player.animT = 0;
+  for (var i=0;i<collected.length;i++) collected[i] = false;
+  checkpoint.x = 0; checkpoint.y = 0; checkpoint.z = 0;
+  camYaw = 0;
+  liftPhase = -Math.PI / 2;
+  liftY = 0;
+  respawnTimer = 0;
+  hintLift = false;
+  hintJump = false;
+  riddenLift = false;
+  camPos.x = 0; camPos.y = 200; camPos.z = -340;
+  camTarget.x = 0; camTarget.y = 70; camTarget.z = 0;
+  camPitch = 0.365;
+}
+
+// ---------- input ----------
+function normalizeKey(e){
+  var c = e.code || '';
+  if (c === 'Space') return 'Space';
+  if (c === 'ArrowUp') return 'ArrowUp';
+  if (c === 'ArrowDown') return 'ArrowDown';
+  if (c === 'ArrowLeft') return 'ArrowLeft';
+  if (c === 'ArrowRight') return 'ArrowRight';
+  var k = e.key || '';
+  if (k === ' ' || k === 'Spacebar') return 'Space';
+  if (k === 'Enter') return 'Enter';
+  if (k === 'ArrowUp' || k === 'Up') return 'ArrowUp';
+  if (k === 'ArrowDown' || k === 'Down') return 'ArrowDown';
+  if (k === 'ArrowLeft' || k === 'Left') return 'ArrowLeft';
+  if (k === 'ArrowRight' || k === 'Right') return 'ArrowRight';
+  if (k.length === 1) {
+    var up = k.toUpperCase();
+    if (up === 'W') return 'ArrowUp';
+    if (up === 'S') return 'ArrowDown';
+    if (up === 'A') return 'ArrowLeft';
+    if (up === 'D') return 'ArrowRight';
+    if (up === 'R') return 'KeyR';
+    if (up === 'H') return 'KeyH';
+  }
+  return k;
+}
+function keydownHandler(e){
+  var k = normalizeKey(e);
+  if (!k) return;
+  if (!keys[k]) pressed[k] = true;
+  keys[k] = true;
+  if (k === 'Space' || k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
+    if (e.preventDefault) e.preventDefault();
+  }
+}
+function keyupHandler(e){
+  var k = normalizeKey(e);
+  if (!k) return;
+  keys[k] = false;
+}
+tbSessionListen('keydown', keydownHandler);
+tbSessionListen('keyup', keyupHandler);
+
+function isDown(k){ return !!keys[k]; }
+function justPressed(k){ return !!pressed[k]; }
+function clearPressed(){ pressed = {}; }
+
+function forwardVec(){ return { x: Math.sin(camYaw), z: Math.cos(camYaw) }; }
+function rightVec(){ return { x: Math.cos(camYaw), z: -Math.sin(camYaw) }; }
+
+// ---------- camera (pitched follow camera keeps hero fully on screen) ----------
+var CAM_DIST = 340;
+var CAM_HEIGHT = 200;
+var CAM_TARGET_UP = 70;
+var camPos = { x: 0, y: 200, z: -340 };
+var camTarget = { x: 0, y: 70, z: 0 };
+var camPitch = 0.365;
+
+function updateCamera(dt){
+  var p = state.player;
+  var fx = Math.sin(camYaw);
+  var fz = Math.cos(camYaw);
+  var tx = p.x, ty = p.y + CAM_TARGET_UP, tz = p.z;
+  var wantX = tx - fx * CAM_DIST;
+  var wantY = p.y + CAM_HEIGHT;
+  var wantZ = tz - fz * CAM_DIST;
+  var descending = (wantY < camPos.y);
+  var rate = descending ? 24 : 9;
+  var k = 1 - Math.exp(-rate * dt);
+  if (k > 1) k = 1;
+  camPos.x += (wantX - camPos.x) * k;
+  camPos.y += (wantY - camPos.y) * k;
+  camPos.z += (wantZ - camPos.z) * k;
+  camTarget.x = tx;
+  camTarget.y = ty;
+  camTarget.z = tz;
+  var ahead = (camTarget.x - camPos.x) * fx + (camTarget.z - camPos.z) * fz;
+  if (ahead < 40) ahead = 40;
+  camPitch = Math.atan2(camPos.y - camTarget.y, ahead);
+}
+
+// Camera sits above and behind, looking down at the hero:
+// view space is built from yaw plus that downward pitch.
+function project(x, y, z){
+  var cx = camPos.x, cy = camPos.y, cz = camPos.z;
+  var fx = Math.sin(camYaw), fz = Math.cos(camYaw);
+  var rx = fz, rz = -fx;
+  var dx = x - cx, dy = y - cy, dz = z - cz;
+  var hz = dx * fx + dz * fz;
+  var vx = dx * rx + dz * rz;
+  var cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+  var vz = hz * cp - dy * sp;
+  var vy = hz * sp + dy * cp;
+  var f = 620;
+  if (vz <= 12) return null;
+  return { x: W/2 + (vx / vz) * f, y: H*0.52 - (vy / vz) * f, s: f / vz, depth: vz };
+}
+
+function doJump(){
+  var p = state.player;
+  if (p.grounded){
+    p.vy = 260;
+    p.grounded = false;
+    p.falling = false;
+    p.pose = 'jump';
+    p.animT = 0;
+  }
+}
+
+var moveSpeed = 160;
+
+function respawn(){
+  var p = state.player;
+  p.x = checkpoint.x;
+  p.y = checkpoint.y + 12;
+  p.z = checkpoint.z;
+  p.vy = 0;
+  p.grounded = false;
+  p.falling = true;
+  p.respawned = true;
+  respawnTimer = 0.45;
+}
+
+function update(dt){
+  clock += dt;
+  liftPhase += dt * 0.7;
+  liftY = 40 + Math.sin(liftPhase) * 40;
+
+  if (state.scene === 'title'){
+    if (justPressed('Enter') || justPressed('Space') || justPressed('ArrowUp')){
+      state.scene = 'play';
+    }
+    clearPressed();
+    return;
+  }
+
+  if (justPressed('KeyR')){
+    resetGame();
+    state.scene = 'title';
+    clearPressed();
+    return;
+  }
+  if (justPressed('KeyH')){
+    state.showControls = !state.showControls;
+  }
+
+  var p = state.player;
+  var fwd = forwardVec();
+  var rgt = rightVec();
+  var mx = 0, mz = 0;
+  if (isDown('ArrowUp'))    { mx += fwd.x; mz += fwd.z; }
+  if (isDown('ArrowDown'))  { mx -= fwd.x; mz -= fwd.z; }
+  if (isDown('ArrowRight')) { mx += rgt.x; mz += rgt.z; }
+  if (isDown('ArrowLeft'))  { mx -= rgt.x; mz -= rgt.z; }
+  var len = Math.sqrt(mx*mx + mz*mz);
+  if (len > 0.001){ mx /= len; mz /= len; }
+
+  if (justPressed('Space')) doJump();
+
+  p.x += mx * moveSpeed * dt;
+  p.z += mz * moveSpeed * dt;
+
+  p.vy -= 520 * dt;
+  p.y += p.vy * dt;
+
+  // ---- support resolution ----
+  var supportY = -9999;
+  var onLift = false;
+
+  for (var i=0;i<plats.length;i++){
+    var pl = plats[i];
+    if (p.x >= pl.x - pl.w/2 && p.x <= pl.x + pl.w/2 &&
+        p.z >= pl.z - pl.d/2 && p.z <= pl.z + pl.d/2){
+      if (pl.top > supportY) supportY = pl.top;
+    }
+  }
+
+  var onLiftFoot = (Math.abs(p.x - LIFT_CX) < LIFT_HALF &&
+                    Math.abs(p.z - LIFT_CZ) < LIFT_HALF);
+  if (onLiftFoot && liftY > supportY && p.y >= liftY - 45){
+    supportY = liftY;
+    onLift = true;
+  }
+
+  var landed = false;
+  var snapTol = onLift ? 20 : 0.5;
+  if (p.vy <= 0 && p.y <= supportY + snapTol){
+    if (!p.grounded && p.vy < -30){ p.pose = 'land'; p.animT = 0; }
+    p.y = supportY;
+    p.vy = 0;
+    p.grounded = true;
+    landed = true;
+  } else {
+    p.grounded = false;
+  }
+
+  p.falling = !p.grounded && p.vy < -20;
+  p.onLift = onLift;
+  state.lift.carrying = onLift && p.grounded;
+  if (state.lift.carrying) { p.y = liftY; p.vy = 0; }
+  if (state.lift.carrying) riddenLift = true;
+
+  // ---- pose ----
+  if (p.pose === 'land'){
+    if (p.grounded && p.animT > 0.22){ p.pose = (mx || mz) ? 'run' : 'idle'; }
+  } else {
+    if (p.grounded) p.pose = (mx || mz) ? 'run' : 'idle';
+    else p.pose = 'jump';
+  }
+  p.animT += dt;
+  if (p.animT > 1) p.animT = 0;
+
+  if (respawnTimer > 0){
+    respawnTimer -= dt;
+    if (respawnTimer <= 0){ p.respawned = false; respawnTimer = 0; }
+  }
+
+  // ---- checkpoint on landing on a static platform ----
+  if (landed && !onLift && supportY >= checkpoint.y - 0.5){
+    checkpoint.x = p.x;
+    checkpoint.y = supportY;
+    checkpoint.z = p.z;
+    p.checkpointY = supportY;
+  }
+
+  // ---- fall respawn ----
+  if (p.y < checkpoint.y - 260){
+    respawn();
+  }
+
+  // ---- timed hazards (central danger zone) ----
+  for (var h=0;h<plats.length;h++){
+    if (h === 0) continue;
+    var ph = plats[h];
+    if (!logic_hazardOn(clock, h)) continue;
+    if (Math.abs(p.x - ph.x) < HAZARD_R && Math.abs(p.z - ph.z) < HAZARD_R &&
+        p.y < ph.top + 8 && p.y > ph.top - 20){
+      respawn();
+    }
+  }
+
+  // ---- shards ----
+  p.nearShard = false;
+  for (var s=0;s<logic_shardCount();s++){
+    if (collected[s]) continue;
+    var sx = logic_shardX(s), sy = logic_shardY(s), sz = logic_shardZ(s);
+    var dx = p.x - sx, dz = p.z - sz, dy = p.y - sy;
+    var dist = Math.sqrt(dx*dx + dz*dz + dy*dy);
+    if (dist < 60){
+      collected[s] = true;
+      state.shards++;
+    } else if (dist < 140){
+      p.nearShard = true;
+    }
+  }
+  if (state.shards >= 6) state.exit.open = true;
+
+  // ---- exit ----
+  if (state.exit.open && !state.won){
+    var ddx = p.x - EXIT_X, ddz = p.z - EXIT_Z;
+    if (Math.sqrt(ddx*ddx + ddz*ddz) < 70 && Math.abs(p.y - EXIT_Y) < 90){
+      state.won = true;
+    }
+  }
+
+  // ---- first-use hints ----
+  if (!hintLift && Math.abs(p.x - LIFT_CX) < 180 && Math.abs(p.z - LIFT_CZ) < 180){
+    hintLift = true;
+  }
+  if (!hintJump && p.z > 30){
+    hintJump = true;
+  }
+
+  updateCamera(dt);
+  clearPressed();
+}
+
+// ---------- drawing ----------
+function drawScene(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.clearRect(0,0,W,H);
+
+  if (state.scene === 'title'){
+    drawTitle();
+    return;
+  }
+
+  if (spr0 && spr0.complete && spr0.naturalWidth){
+    ctx.drawImage(spr0, 0,0,1024,1024, 0,0,W,H);
+  } else {
+    var g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#7ec9ff'); g.addColorStop(1,'#ffd9a0');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  }
+  ctx.fillStyle = 'rgba(255,240,210,0.10)';
+  ctx.fillRect(0,0,W,H);
+
+  drawWorld();
+  drawHUD();
+}
+
+function drawWorld(){
+  var p = state.player;
+  var drawList = [];
+
+  for (var i=0;i<plats.length;i++){
+    var pl = plats[i];
+    var q = project(pl.x, pl.top, pl.z);
+    if (!q) continue;
+    drawList.push({ type:'plat', depth: q.depth, pl: pl, q: q });
+  }
+  var lq = project(LIFT_CX, liftY, LIFT_CZ);
+  if (lq) drawList.push({ type:'lift', depth: lq.depth, q: lq });
+
+  for (var s=0;s<logic_shardCount();s++){
+    if (collected[s]) continue;
+    var sq = project(logic_shardX(s), logic_shardY(s) + 40, logic_shardZ(s));
+    if (sq) drawList.push({ type:'shard', depth: sq.depth, i: s, q: sq });
+  }
+
+  var exq = project(EXIT_X, EXIT_Y, EXIT_Z);
+  if (exq) drawList.push({ type:'exit', depth: exq.depth, q: exq });
+
+  var pq = project(p.x, p.y, p.z);
+  if (pq) drawList.push({ type:'player', depth: pq.depth, q: pq });
+
+  drawList.sort(function(a,b){ return b.depth - a.depth; });
+
+  for (var k=0;k<drawList.length;k++){
+    var d = drawList[k];
+    if (d.type === 'plat') drawPlatform(d.pl, d.q);
+    else if (d.type === 'lift') drawLift(d.q);
+    else if (d.type === 'shard') drawShard(d.i, d.q);
+    else if (d.type === 'exit') drawExit(d.q);
+    else if (d.type === 'player') drawPlayer(d.q);
+  }
+}
+
+function drawPlatform(pl, q){
+  var c2 = project(pl.x - pl.w/2, pl.top, pl.z - pl.d/2);
+  var c3 = project(pl.x + pl.w/2, pl.top, pl.z - pl.d/2);
+  var c4 = project(pl.x + pl.w/2, pl.top, pl.z + pl.d/2);
+  var c5 = project(pl.x - pl.w/2, pl.top, pl.z + pl.d/2);
+  if (!(c2 && c3 && c4 && c5)) return;
+
+  var scale = q.s;
+  var wpx = pl.w * scale;
+  var dpx = pl.d * scale;
+  var hgt = 60 * scale;
+
+  // side walls (extrusion downward)
+  ctx.fillStyle = '#65513c';
+  poly([c2,c3,{x:c3.x,y:c3.y+hgt},{x:c2.x,y:c2.y+hgt}]);
+  ctx.fillStyle = '#4e3e2d';
+  poly([c3,c4,{x:c4.x,y:c4.y+hgt},{x:c3.x,y:c3.y+hgt}]);
+  ctx.fillStyle = '#7a6448';
+  poly([c5,c2,{x:c2.x,y:c2.y+hgt},{x:c5.x,y:c5.y+hgt}]);
+  ctx.fillStyle = '#887353';
+  poly([c4,c5,{x:c5.x,y:c5.y+hgt},{x:c4.x,y:c4.y+hgt}]);
+
+  // stone top
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(c2.x, c2.y);
+  ctx.lineTo(c3.x, c3.y);
+  ctx.lineTo(c4.x, c4.y);
+  ctx.lineTo(c5.x, c5.y);
+  ctx.closePath();
+  ctx.clip();
+  if (spr1 && spr1.complete && spr1.naturalWidth){
+    var bs = CROPS.bg_ruin_stone;
+    ctx.drawImage(spr1, bs[0], bs[1], bs[2], bs[3], c2.x-40, c2.y-40, wpx+80, dpx+80);
+  } else {
+    ctx.fillStyle = '#a89472';
+    ctx.fillRect(c2.x-40, c2.y-40, wpx+80, dpx+80);
+  }
+  if (spr1 && spr1.complete && spr1.naturalWidth){
+    var vc = CROPS.bg_ruin_vine;
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(spr1, vc[0], vc[1], vc[2], vc[3], c2.x, c2.y, wpx*0.5, dpx*0.5);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+
+  // hazard overlay (timed, central zone)
+  if (pl.idx !== 0 && logic_hazardOn(clock, pl.idx)){
+    var hz2 = project(pl.x - HAZARD_R, pl.top, pl.z - HAZARD_R);
+    var hz3 = project(pl.x + HAZARD_R, pl.top, pl.z - HAZARD_R);
+    var hz4 = project(pl.x + HAZARD_R, pl.top, pl.z + HAZARD_R);
+    var hz5 = project(pl.x - HAZARD_R, pl.top, pl.z + HAZARD_R);
+    if (hz2 && hz3 && hz4 && hz5){
+      ctx.fillStyle = 'rgba(255,60,30,0.55)';
+      poly([hz2,hz3,hz4,hz5]);
+      ctx.fillStyle = '#ffcc33';
+      for (var t=0;t<4;t++){
+        var fx = pl.x - HAZARD_R*0.6 + t * (HAZARD_R*1.2/3);
+        var fq = project(fx, pl.top + 18, pl.z);
+        if (fq){
+          ctx.beginPath();
+          ctx.moveTo(fq.x - 6, fq.y);
+          ctx.lineTo(fq.x, fq.y - 18);
+          ctx.lineTo(fq.x + 6, fq.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+  } else if (pl.idx !== 0){
+    ctx.fillStyle = 'rgba(120,220,255,0.12)';
+    poly([c2,c3,c4,c5]);
+  }
+}
+
+function drawLift(q){
+  var wpx = 120 * q.s;
+  var hpx = 20 * q.s;
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  if (spr4 && spr4.complete && spr4.naturalWidth){
+    var c = CROPS.lift;
+    ctx.drawImage(spr4, c[0], c[1], c[2], c[3], -wpx/2, -hpx/2 - 20, wpx, hpx*2 + 40);
+  } else {
+    ctx.fillStyle = '#a08a60';
+    ctx.fillRect(-wpx/2, -hpx, wpx, hpx*2);
+  }
+  ctx.strokeStyle = '#3a2a1a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-wpx/2+6, -hpx*2);
+  ctx.lineTo(-wpx/2+6, -hpx*20);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(wpx/2-6, -hpx*2);
+  ctx.lineTo(wpx/2-6, -hpx*20);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawShard(i, q){
+  var s = q.s;
+  var bob = Math.sin(clock*3 + i) * 10;
+  var w = 60 * s;
+  var h = 60 * s;
+  ctx.save();
+  ctx.translate(q.x, q.y + bob);
+  var grad = ctx.createRadialGradient(0,0,0, 0,0, w*1.5);
+  grad.addColorStop(0,'rgba(120,240,255,0.65)');
+  grad.addColorStop(1,'rgba(120,240,255,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(0,0,w*1.5,0,Math.PI*2); ctx.fill();
+  if (spr3 && spr3.complete && spr3.naturalWidth){
+    var c = CROPS.shard;
+    ctx.drawImage(spr3, c[0], c[1], c[2], c[3], -w/2, -h/2, w, h);
+  } else {
+    ctx.fillStyle = '#9ef0ff';
+    ctx.beginPath();
+    ctx.moveTo(0,-h/2); ctx.lineTo(w/2,0); ctx.lineTo(0,h/2); ctx.lineTo(-w/2,0);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawExit(q){
+  var s = q.s;
+  var w = 100 * s;
+  var h = 150 * s;
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  if (state.exit.open){
+    var grad = ctx.createRadialGradient(0,0,0, 0,0, w*2);
+    grad.addColorStop(0,'rgba(255,240,150,0.85)');
+    grad.addColorStop(1,'rgba(255,200,60,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(0,0,w*2,0,Math.PI*2); ctx.fill();
+  }
+  if (spr5 && spr5.complete && spr5.naturalWidth){
+    var c = CROPS.exit_portal;
+    ctx.globalAlpha = state.exit.open ? 1 : 0.45;
+    ctx.drawImage(spr5, c[0], c[1], c[2], c[3], -w/2, -h, w, h);
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.fillStyle = state.exit.open ? '#ffe066' : '#666';
+    ctx.beginPath();
+    ctx.ellipse(0, -h/2, w/2, h/2, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawPlayer(q){
+  var p = state.player;
+  var s = q.s;
+  var w = 96 * s * 0.8;
+  var h = 148 * s * 0.8;
+  ctx.save();
+  ctx.translate(q.x, q.y);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.30)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, w*0.42, h*0.10, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  var crop = CROPS.hero_idle;
+  var pose = p.pose;
+  if (pose === 'run'){
+    crop = (Math.floor(p.animT * 10) % 2 === 0) ? CROPS.hero_run_01 : CROPS.hero_run_02;
+  } else if (pose === 'jump'){
+    crop = CROPS.hero_jump;
+  } else if (pose === 'land'){
+    crop = CROPS.hero_land;
+  }
+
+  if (spr2 && spr2.complete && spr2.naturalWidth){
+    ctx.drawImage(spr2, crop[0], crop[1], crop[2], crop[3], -w/2, -h*0.86, w, h);
+  } else {
+    ctx.fillStyle = '#ffcc66';
+    ctx.fillRect(-w/2, -h*0.85, w, h*0.85);
+  }
+  ctx.restore();
+}
+
+function poly(pts){
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (var i=1;i<pts.length;i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Text is drawn in 8px multiples so each glyph occupies a square of that size.
+// All HUD panels start at row 24 so the resident menu bar (rows 0-21) never
+// covers the shard counter or the objective labels.
+function drawHUD(){
+  if (!state.hudVisible) return;
+  ctx.save();
+  ctx.textAlign = 'left';
+
+  // --- shard counter (left, below the menu bar) ---
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(16, 24, 280, 72);
+  ctx.strokeStyle = '#ffe066';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(16, 24, 280, 72);
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('SHARDS ' + state.shards + '/6', 28, 56);
+  ctx.font = 'bold 16px monospace';
+  if (state.exit.open){
+    ctx.fillStyle = '#9ef0ff';
+    ctx.fillText('EXIT OPEN', 28, 84);
+  } else {
+    ctx.fillStyle = '#9aa8bb';
+    ctx.fillText('EXIT LOCKED', 28, 84);
+  }
+
+  // --- objective (right, below the menu bar and inside 800px) ---
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(504, 24, 280, 96);
+  ctx.strokeStyle = '#9ef0ff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(504, 24, 280, 96);
+  ctx.fillStyle = '#e0f6ff';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText('Find 6 shards', 516, 52);
+  ctx.fillText('Then reach exit', 516, 76);
+  ctx.fillStyle = '#ffe066';
+  ctx.fillText('H help R restart', 516, 100);
+
+  // --- help overlay (toggle with H) ---
+  if (state.showControls){
+    ctx.fillStyle = 'rgba(8,18,34,0.88)';
+    ctx.fillRect(150, 140, 420, 330);
+    ctx.strokeStyle = '#9ef0ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(150, 140, 420, 330);
+    ctx.fillStyle = '#9ef0ff';
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText('CONTROLS', 170, 174);
+    ctx.fillStyle = '#e0f6ff';
+    ctx.font = '16px monospace';
+    ctx.fillText('Up    move into scene', 170, 204);
+    ctx.fillText('Down  move out of scene', 170, 228);
+    ctx.fillText('Left  move sideways', 170, 252);
+    ctx.fillText('Right move sideways', 170, 276);
+    ctx.fillText('Space jump', 170, 300);
+    ctx.fillText('Stand on lift to ride it', 170, 324);
+    ctx.fillText('Red zones hurt on a cycle', 170, 348);
+    ctx.fillText('H  toggle this help', 170, 372);
+    ctx.fillText('R  restart game', 170, 396);
+  }
+
+  // --- first-use hints ---
+  if (!state.showControls){
+    var hintY = 132;
+    if (hintLift && !riddenLift){
+      ctx.fillStyle = 'rgba(0,0,0,0.60)';
+      ctx.fillRect(16, hintY, 352, 34);
+      ctx.strokeStyle = '#9ef0ff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(16, hintY, 352, 34);
+      ctx.fillStyle = '#9ef0ff';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('Stand on lift to ride', 26, hintY + 23);
+      hintY += 42;
+    }
+    if (hintJump && state.shards < 1){
+      ctx.fillStyle = 'rgba(0,0,0,0.60)';
+      ctx.fillRect(16, hintY, 332, 34);
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(16, hintY, 332, 34);
+      ctx.fillStyle = '#ffe066';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('Press SPACE to jump', 26, hintY + 23);
+    }
+  }
+
+  if (state.player.respawned){
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,90,60,0.95)';
+    ctx.font = 'bold 32px monospace';
+    ctx.fillText('RESPAWNED', W/2, 240);
+    ctx.fillStyle = '#ffe066';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText('Back to last checkpoint', W/2, 272);
+    ctx.textAlign = 'left';
+  }
+
+  if (state.won){
+    ctx.fillStyle = 'rgba(10,20,40,0.78)';
+    ctx.fillRect(0,0,W,H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe066';
+    ctx.font = 'bold 48px monospace';
+    ctx.fillText('YOU ESCAPED!', W/2, 280);
+    ctx.fillStyle = '#9ef0ff';
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText('Press R to play again', W/2, 330);
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+}
+
+function drawTitle(){
+  if (spr0 && spr0.complete && spr0.naturalWidth){
+    ctx.drawImage(spr0, 0,0,1024,1024, 0,0,W,H);
+  } else {
+    var g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#7ec9ff'); g.addColorStop(1,'#ffd9a0');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  }
+  ctx.fillStyle = 'rgba(16,24,42,0.55)';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 48px monospace';
+  ctx.fillText('FLOATING RUINS', W/2, 96);
+  ctx.fillStyle = '#9ef0ff';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('THIRD-PERSON PLATFORMER', W/2, 136);
+
+  // objective card
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(100, 160, 600, 120);
+  ctx.strokeStyle = '#9ef0ff';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(100, 160, 600, 120);
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('OBJECTIVE', W/2, 192);
+  ctx.fillStyle = '#e0f6ff';
+  ctx.font = '16px monospace';
+  ctx.fillText('Collect all 6 glowing shards', W/2, 224);
+  ctx.fillText('Then reach the golden exit', W/2, 248);
+  ctx.fillText('Avoid red hazard zones', W/2, 272);
+
+  // controls card
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(100, 292, 600, 208);
+  ctx.strokeStyle = '#ffe066';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(100, 292, 600, 208);
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('CONTROLS', W/2, 322);
+  ctx.fillStyle = '#e0f6ff';
+  ctx.font = '16px monospace';
+  ctx.fillText('Up / Down : into / out of scene', W/2, 352);
+  ctx.fillText('Left / Right : move sideways', W/2, 376);
+  ctx.fillText('Space : jump', W/2, 400);
+  ctx.fillText('Stand on the lift to ride it', W/2, 424);
+  ctx.fillText('H : toggle help', W/2, 448);
+  ctx.fillText('R : restart', W/2, 472);
+
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px monospace';
+  var pulse = 0.5 + 0.5 * Math.sin(clock * 4);
+  ctx.globalAlpha = 0.6 + pulse * 0.4;
+  ctx.fillText('Press ENTER to start', W/2, 552);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+// ---------- frame loop ----------
+function nowMs(){
+  if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function'){
+    return performance.now();
+  }
+  return Date.now();
+}
+var lastTs = nowMs();
+var frameFn = function(){
+  var t = nowMs();
+  var dt = (t - lastTs) / 1000;
+  if (!(dt > 0)) dt = 0.016;
+  if (dt > 0.05) dt = 0.05;
+  lastTs = t;
+  update(dt);
+  drawScene();
+  tbSessionFrame(frameFn);
+};
+tbSessionFrame(frameFn);
+
+// Paint the title screen immediately so the start screen is present
+// before the first scheduled frame runs.
+drawScene();
+
+})();
+</script>
+</body>
+</html>

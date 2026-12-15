@@ -1078,7 +1078,7 @@ def test_public_folder_matches_top_level_preview_across_rebuilds(tmp_path):
     publish(packed, folder, source)
     assert folder.with_suffix(".p800.html").read_text() == "preview two"
     assert not (folder / "SFX.WAV").exists()
-    assert next((tmp_path / "build-history").glob("previous-*/*/SFX.WAV")).is_file()
+    assert not list((tmp_path / "games/source").rglob("SFX.WAV"))
 
 
 def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatch):
@@ -1088,7 +1088,7 @@ def test_chat_batch_passes_game_numbers_and_single_endpoint(tmp_path, monkeypatc
     monkeypatch.setattr(batch.subprocess, "Popen", lambda command, **opts: calls.append(command))
     games = tmp_path / "games"
     msg, folder = batch.batch_command("4 9 21 --parallel 8", games, "http://localhost:5555")
-    assert folder.parent == tmp_path / "build-history"
+    assert folder.parent == games / "source"
     assert "Started 3 games" in msg
     command, = calls
     assert command[-3:] == ["4", "9", "21"]

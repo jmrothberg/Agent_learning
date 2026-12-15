@@ -12,12 +12,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent / "harness"))
 
 import assets
 
 
 def main() -> int:
-    out_dir = Path(__file__).parent.parent / "games" / "_smoke"
+    out_dir = Path(__file__).parent.parent / "games/regular" / "_smoke"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("[1] Constructing ZImageTurboGenerator (no model load yet) …")
@@ -47,7 +48,7 @@ def main() -> int:
     paths = assets.generate_assets(
         spec,
         session_dir=out_dir,
-        cache_dir=Path(__file__).parent.parent / "games" / "_asset_cache",
+        cache_dir=Path(__file__).parent.parent / "games/regular" / "_asset_cache",
         image_generator=gen,
     )
     elapsed = time.time() - t0

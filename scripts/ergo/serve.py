@@ -10,7 +10,7 @@ import mlx.core as mx
 from mlx_lm import server, utils
 
 rank = int(os.environ.get('MLX_RANK', '0'))
-root = (Path.home()/'MLX_Downloads' if rank == 0 else Path('/Users/Shared/MLX'))/'Ergo-mlx-mxfp4'
+root = (Path.home()/'MLX_Models')/'Ergo-mlx-mxfp4'
 if (version('mlx'), version('mlx-lm')) != ('0.32.5','0.32.2'):
     raise RuntimeError('This launcher targets MLX 0.32.5 and MLX-LM 0.32.2')
 source = root/'ergo.py'

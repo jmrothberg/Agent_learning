@@ -27,7 +27,7 @@ def test_pending_video_block_includes_missing_files(tmp_path):
     assert "intro" in block
 
 def test_phase_a_overlap_wiring_in_agent_source():
-    src = (Path(__file__).resolve().parents[1] / "agent.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "harness/agent.py").read_text()
     assert 'media_kinds={"assets"}' in src
     assert 'media_kinds={"sounds", "videos"}' in src
     assert "media_overlapped_seconds" in src

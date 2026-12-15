@@ -30,7 +30,8 @@ def regular_result(href, root, old):
 
 
 def collect_regular(archive, folder, previous, catalog):
-    jobs = {}
+    saved = ROOT / "games/regular/catalog.json"
+    jobs = {"regular/" + slug: row["n"] for slug, row in read(saved).items() if row.get("n")} if saved.exists() else {}
     for manifest in sorted((ROOT / "games").glob("catalog-overnight-*/jobs.json")):
         for job in read(manifest):
             match = re.fullmatch(r"prompt catalog #(\d+)", job.get("source", ""))
@@ -40,6 +41,8 @@ def collect_regular(archive, folder, previous, catalog):
     extras = []
     for href, label in re.findall(r'<li><a href="([^"]+)">([^<]+)</a></li>', archive):
         href, label = unescape(href), unescape(label)
+        if href.startswith("p800/"):
+            continue
         old = old_regular.get(href, {})
         n = jobs.get(str(Path(unquote(href)).parent), old.get("n"))
         row = catalog.get(n)
@@ -108,6 +111,8 @@ def collect_p800(folder, catalog, previous):
     packaged = set(re.findall(r'class="play" href="([a-z0-9-]+)/"', package_page.read_text())) if package_page.exists() else set()
     batches = sorted((ROOT / "games").glob("p800-catalog-playthrough-*/catalog-player-iterations/p800-runtime-results.json"))
     results = read(batches[-1]) if batches else {}
+    saved = ROOT / "games/p800/catalog.json"
+    previews = {row["n"]: (slug, row) for slug, row in read(saved).items() if row.get("n")} if saved.is_file() else {}
     replay = {}
     if batches:
         review = batches[-1].parent
@@ -125,7 +130,7 @@ def collect_p800(folder, catalog, previous):
             # A curated package can be a different revision from the latest batch.
             href = "../800png/" + row["slug"] + "/"
             checksum = None
-            packages = sorted((ROOT / "goodgame").glob("800png-*")) + [ROOT / "goodgame/800png"]
+            packages = [ROOT / "games/p800"]
             for package in packages:
                 for source in (package / row["slug"]).glob("*.HTML"):
                     digest = sha256(source.read_bytes() + source.with_suffix(".ARTX").read_bytes())
@@ -144,6 +149,14 @@ def collect_p800(folder, catalog, previous):
             e = replay[n]
             href = saved_preview(folder, row, ROOT / e["original"], e["sha256"])
             row["p800"] = entry("yellow", "Chrome and KU5P startup passed. Controls unconfirmed.", href, e["sha256"])
+        elif n in previews and not result:
+            slug, package = previews[n]
+            href = "p800/" + slug + "/" + package["file"]
+            file = folder / href
+            if file.is_file() and sha256(file.read_bytes()).hexdigest() == package["sha256"]:
+                row["p800"] = entry("yellow", "Saved KU5P preview. Gameplay review pending.", href, package["revision"])
+            else:
+                row["p800"] = old or entry("yellow", "Preview unavailable.")
         elif old and (not result or (old.get("href", "") and old.get("revision") != rev.get("sha256") and old.get("revision"))):
             row["p800"] = old
         elif result.get("status") == "failed":
@@ -212,7 +225,7 @@ def stage_launcher(folder):
     extras = collect_regular(archive.read_text(), folder, previous, catalog)
     collect_p800(folder, catalog, previous)
     rows = [*catalog.values(), *extras]
-    apply_player_reviews(rows, read(ROOT / "goodgame/browser-reviews.json"))
+    apply_player_reviews(rows, read(ROOT / "games/browser-reviews.json"))
     rendered = []
     for row in rows:
         title = row["title"]

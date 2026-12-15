@@ -33,7 +33,7 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LIVE_MEM = REPO_ROOT / "games" / "game-memory"
+LIVE_MEM = REPO_ROOT / "memory" / "learned"
 SHORT_TERM = REPO_ROOT / "games"
 
 

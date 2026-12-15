@@ -66,6 +66,8 @@ from pathlib import Path
 # is populating os.environ for THIS process (it never writes back to
 # disk or to the parent shell). The .env file is gitignored and chmod
 # 600 — see .gitignore + scripts/setup.sh.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "harness"))
+
 try:
     from dotenv import load_dotenv
     # override=True so a project-level .env wins over stale empty
@@ -299,7 +301,8 @@ def _widget_has_id(widget: Widget | None, widget_id: str) -> bool:
 # file inside here named "<goal-slug>_<timestamp>.html" so prior runs are
 # never overwritten. Snapshots, traces, logs and best.html all derive from
 # the same stem (see agent.py).
-GAMES_DIR = Path("games")
+GAMES_DIR = Path("games/regular")
+P800_DIR = Path("games/p800")
 
 
 # Short, unambiguous "I'm satisfied" phrases — typed at the input box these
@@ -4646,7 +4649,7 @@ class CodingBoxApp(App):
         active_endpoint = info.endpoint if info and info.name == "vllm" and (not selected or info.model == selected) else None
         endpoint = cluster_endpoint or active_endpoint or backend_mod.vllm_endpoint_url()
         try:
-            message, folder = batch_command(arg, (Path(__file__).resolve().parent / GAMES_DIR).resolve(), endpoint,
+            message, folder = batch_command(arg, (Path(__file__).resolve().parent / P800_DIR).resolve(), endpoint,
                                             getattr(self, "_p800_batch_folder", None), wait=self._effective_step_mode(),
                                             model=selected if cluster_endpoint or active_endpoint else None)
         except (OSError, ValueError) as error:
@@ -4830,7 +4833,7 @@ class CodingBoxApp(App):
             self._log_error(f"could not open browser: {e}")
 
     def _cmd_goodgame(self) -> None:
-        """/goodgame — copy current session HTML + asset dirs into goodgame/."""
+        """/goodgame — mark a keeper in games/regular/."""
         if self._out_path is None:
             self._log_info("no session yet — build a game first, then /goodgame")
             return
@@ -4843,7 +4846,7 @@ class CodingBoxApp(App):
                 assets_dir=self._assets_dir,
                 sounds_dir=self._sounds_dir,
             )
-        except FileNotFoundError as e:
+        except OSError as e:
             self._log_error(str(e))
             return
         stem = self._out_path.stem
@@ -6845,7 +6848,7 @@ class CodingBoxApp(App):
         # games/<basename>.html. The seed's HTML content is still
         # what gets written into out_path; only the BASENAME is taken
         # from the canonical path so _session_id is right.
-        games_dir = ((Path(__file__).resolve().parent / GAMES_DIR).resolve()
+        games_dir = ((Path(__file__).resolve().parent / P800_DIR).resolve()
                      if getattr(self, "_p800_mode", False) else GAMES_DIR)
         games_dir.mkdir(parents=True, exist_ok=True)
         public_folder = seed_assets = None
@@ -6891,6 +6894,8 @@ class CodingBoxApp(App):
             name = unique_game_folder_name(goal, GAMES_DIR)
             folder = GAMES_DIR / name
             folder.mkdir(parents=True, exist_ok=True)
+            from goodgame import describe_game_folder
+            describe_game_folder(folder)
             self._out_path = folder / f"{name}.html"
             self._best_path = folder / f"{name}.best.html"
         self._log_info(f"Game file: [b]{self._out_path}[/b]")
@@ -7330,6 +7335,9 @@ class CodingBoxApp(App):
             self._flush_stream()
             self._phase_label = "failed" if terminal_error else "finished"
             self._save_progress(self._phase_label, active=False)
+            if not terminal_error:
+                from game_portal import after_save
+                after_save(self._out_path)
             if terminal_error:
                 self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
                 self._activity_label = "failed · " + terminal_error.splitlines()[0]

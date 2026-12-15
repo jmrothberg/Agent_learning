@@ -8,6 +8,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
 from eval import p800_catalog as catalog
 from assets import jmr_title_stem
 from prompt_library import effective_prompt

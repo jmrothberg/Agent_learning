@@ -50,9 +50,9 @@ For playable games, review the art at normal play size and capture movement in t
 
 Improve the **verification loop and agent**, not generated `games/*.html`. Start here:
 
-1. **[`HARNESS_TUNING.md`](HARNESS_TUNING.md) § “New agent — harness improvement”** — read order, harness vs memory, fix loop, do-not list
-2. **[`HARNESS_DEBUG.md`](HARNESS_DEBUG.md)** — gates, traces, when TEST OK lies
-3. **[`TEST.md`](TEST.md)** — pytest map; extend existing test file for your failure class
+1. **[`HARNESS_TUNING.md`](docs/HARNESS_TUNING.md) § “New agent — harness improvement”** — read order, harness vs memory, fix loop, do-not list
+2. **[`HARNESS_DEBUG.md`](docs/HARNESS_DEBUG.md)** — gates, traces, when TEST OK lies
+3. **[`TEST.md`](docs/TEST.md)** — pytest map; extend existing test file for your failure class
 4. Run **`.venv/bin/python -m pytest tests/ -q`** after every change (must stay green)
 
 **Overnight batches:** two processes (Terminal batch + Cursor watcher). Full HARD RULES live only in **`eval/OPERATIONS.md` § HARD RULES** (short pointer: **`HARNESS_TUNING.md` §3b**).
@@ -76,9 +76,9 @@ Trace → fix loop: **§4** below. Batch commands: **`eval/OPERATIONS.md`**.
 | Memory data | `memory/*.jsonl`, `memory/skeletons/` |
 | Eval | `eval/*.py`, `eval/*.jsonl`, `eval/fixtures/`, `eval/*.txt` goal lists |
 | Tests / scripts | `tests/`, `scripts/`, `system_tests.py` |
-| Curated samples | `goodgame/` (promoted via TUI `/goodgame`) |
+| Curated samples | `games/regular/` (promoted via TUI `/goodgame`) |
 
-**Memory vs test prompts (always):** see **[`HARNESS_TUNING.md`](HARNESS_TUNING.md) §2 “Standing rule — game titles vs game classes”** (canonical). Short form: game-specific wording only in `prompt_library` / eval goals; memory pins and harness teach **classes** (fixed-shooter, pinball, …), never a single title.
+**Memory vs test prompts (always):** see **[`HARNESS_TUNING.md`](docs/HARNESS_TUNING.md) §2 “Standing rule — game titles vs game classes”** (canonical). Short form: game-specific wording only in `prompt_library` / eval goals; memory pins and harness teach **classes** (fixed-shooter, pinball, …), never a single title.
 
 Use the current numbered catalog title verbatim in game requests and reports. Keep the catalog number when two entries share a title. An older build made from a different brief may be reported as historical evidence under its number.
 
@@ -95,17 +95,17 @@ Do **not** patch random `games/*.html` to fix the agent — change harness/memor
 
 | Module | Concern |
 |--------|---------|
-| [`agent.py`](agent.py) | `GameAgent` shell, `run()` orchestration, public API, re-exports |
-| [`agent_helpers.py`](agent_helpers.py) | Pure helpers: seed media scan, HTML normalize/extract regexes, compaction constants |
-| [`agent_feedback.py`](agent_feedback.py) | Feedback routing, scope locks, `_apply_scoped_check_to_report` |
-| [`agent_prompts.py`](agent_prompts.py) | `_build_fix_prompt`, structured summary, seed HTML for prompts |
-| [`agent_compaction.py`](agent_compaction.py) | `_prune_messages`, continuation context reset |
-| [`agent_stream.py`](agent_stream.py) | HTML extract, format doctor, stall/repetition recovery |
-| [`agent_probes.py`](agent_probes.py) | Probe extract/lint/classify, quarantine, impossible-probe downgrade |
-| [`agent_memory.py`](agent_memory.py) | Playbook / opening-book / components / lean budget retrieval |
-| [`agent_gates.py`](agent_gates.py) | Report post-processing gates (`_apply_*_to_report` except scoped check) |
-| [`agent_critic.py`](agent_critic.py) | VLM / visual playtest / autonomous playtest |
-| [`agent_assets.py`](agent_assets.py) | Mid-session asset/sound generation and alignment |
+| [`agent.py`](harness/agent.py) | `GameAgent` shell, `run()` orchestration, public API, re-exports |
+| [`agent_helpers.py`](harness/agent_helpers.py) | Pure helpers: seed media scan, HTML normalize/extract regexes, compaction constants |
+| [`agent_feedback.py`](harness/agent_feedback.py) | Feedback routing, scope locks, `_apply_scoped_check_to_report` |
+| [`agent_prompts.py`](harness/agent_prompts.py) | `_build_fix_prompt`, structured summary, seed HTML for prompts |
+| [`agent_compaction.py`](harness/agent_compaction.py) | `_prune_messages`, continuation context reset |
+| [`agent_stream.py`](harness/agent_stream.py) | HTML extract, format doctor, stall/repetition recovery |
+| [`agent_probes.py`](harness/agent_probes.py) | Probe extract/lint/classify, quarantine, impossible-probe downgrade |
+| [`agent_memory.py`](harness/agent_memory.py) | Playbook / opening-book / components / lean budget retrieval |
+| [`agent_gates.py`](harness/agent_gates.py) | Report post-processing gates (`_apply_*_to_report` except scoped check) |
+| [`agent_critic.py`](harness/agent_critic.py) | VLM / visual playtest / autonomous playtest |
+| [`agent_assets.py`](harness/agent_assets.py) | Mid-session asset/sound generation and alignment |
 
 ### `run()` section index
 
@@ -136,7 +136,7 @@ Thin `run()` delegates to phase methods. Grep helpers: `GameAgent.run_loop_inspe
 
 ## 2. Artifact tree — read for triage, never edit as source
 
-Session output under `games/` is **generated at runtime** for debugging. The whole directory is gitignored. Wipe with `./scripts/clean_artifacts.sh`. Curated keepers belong in **`goodgame/`** only.
+Local game outputs live under games/regular and games/p800. Preserve player projects and explicitly published games.
 
 ### Trace and log paths
 
@@ -167,8 +167,8 @@ tail -f games/tune_serial10/run_XX/overnight.log
 
 ## 3. Curated games — read-only samples
 
-- **`goodgame/`** only — hand-promoted wins, tracked in git.
-- Session output under `games/` is disposable; use `/goodgame` to preserve a winner.
+- **`games/regular/`** only — hand-promoted wins, tracked in git.
+- Use `/goodgame` to preserve a winner.
 
 ---
 
@@ -203,5 +203,3 @@ tail -f games/tune_serial10/run_XX/overnight.log
 ---
 
 ## 5. Cleanup
-
-`./scripts/clean_artifacts.sh` wipes stale `games/` output (including `games/tune_serial10/`). **Never** touches `goodgame/` or `memory/playbook.jsonl`. Do not run during an active tune batch.

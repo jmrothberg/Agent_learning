@@ -263,7 +263,7 @@ def test_lint_probe_syntax_catches_bracket_imbalance():
 
 
 def test_hotspot_alignment_err_includes_viewport_coords():
-    src = Path(__file__).parent.parent.joinpath("tools.py").read_text()
+    src = Path(__file__).parent.parent.joinpath("harness/tools.py").read_text()
     assert "viewport click" in src
     assert "produced no scene, inventory, or dialogue change" in src
 

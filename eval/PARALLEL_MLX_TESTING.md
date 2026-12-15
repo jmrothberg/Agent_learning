@@ -179,7 +179,7 @@ Terminal 1                          Terminal 2 (batch runner)
 
 Implementation (already in repo):
 
-- [`backend.py`](../backend.py) — `MLXServerBackend` (HTTP SSE to `/v1/chat/completions`);
+- [`backend.py`](../harness/backend.py) — `MLXServerBackend` (HTTP SSE to `/v1/chat/completions`);
   `MLXBackend` remains in-process default.
 - [`eval/batch_parallel.py`](batch_parallel.py) — orchestrator: `--jobs N`, goals file,
   `--seed-edits`, summary JSON.
@@ -355,6 +355,6 @@ exit codes and generated HTML under `--out-dir`.
 ## Related docs
 
 - [`eval/tune_serial_loop.py`](tune_serial_loop.py) — serial VLM tuning runner (primary)
-- [`TEST.md`](../TEST.md) — short parallel section in Layer 2b
-- [`DEV.md`](../DEV.md) — `MLX_SERVER_URL` env var
-- [`backend.py`](../backend.py) — `MLXServerBackend`, `MLXBackend`, `detect_backend`
+- [`TEST.md`](../docs/TEST.md) — short parallel section in Layer 2b
+- [`DEV.md`](../docs/DEV.md) — `MLX_SERVER_URL` env var
+- [`backend.py`](../harness/backend.py) — `MLXServerBackend`, `MLXBackend`, `detect_backend`

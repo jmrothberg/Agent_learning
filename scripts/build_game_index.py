@@ -1,4 +1,5 @@
 """Build the local launcher from harness-accepted builds and curated samples."""
+from hashlib import sha256
 from html import escape, unescape
 import json
 from pathlib import Path
@@ -8,10 +9,10 @@ from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / "games"
-OUTPUT = GAMES / "index.html"
+OUTPUT = GAMES / "browser-builds.html"
 RECENT = "player-review-24"
 OLDER_BATCHES = {"deepseek-3d-arcade", "deepseek-art-pass", "deepseek-tuning"}
-IGNORED = {"eval_seed_edits", "traces", "goals", "game-memory"}
+IGNORED = {"p800", "eval_seed_edits", "traces", "goals", "game-memory"}
 GENERIC_TITLES = {"game", "html game", "untitled", "game prototype"}
 
 
@@ -124,15 +125,26 @@ def accepted_games() -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
     return recent, earlier
 
 
+def saved_collection(folder: Path) -> list[tuple[str, Path]]:
+    """A compact collection keeps the exact bytes accepted at export."""
+    manifest = folder / "catalog.json"
+    if not manifest.is_file():
+        return []
+    items = []
+    for name, row in json.loads(manifest.read_text()).items():
+        if row.get("saved") or row.get("curated") or name.isupper():
+            continue
+        game = folder / name / row["file"]
+        if (game.resolve().is_relative_to(folder.resolve()) and game.is_file()
+                and sha256(game.read_bytes()).hexdigest() == row["sha256"]):
+            items.append((row.get("title") or name.replace("-", " ").title(), game))
+    return items
+
+
 def curated_games() -> list[tuple[str, Path]]:
-    folder = ROOT / "goodgame"
-    page = (folder / "index.html").read_text(encoding="utf-8")
-    entries = []
-    for href, title in re.findall(r'<a class="game" href="([^"]+)"><strong>([^<]+)</strong>', page):
-        path = folder / unquote(href)
-        if path.is_file():
-            entries.append((unescape(title), path))
-    return entries
+    folder = GAMES / "regular"
+    rows = json.loads((folder / "published.json").read_text())
+    return [(row["title"], folder / name / row["file"]) for name, row in rows.items()]
 
 
 def section(label: str, games: list[tuple[str, Path]]) -> str:
@@ -165,9 +177,11 @@ def main() -> None:
             recent = [game for game in recent if game not in current]
             status = f"<p>Current catalog has {len(current)} of {len(names)} builds that passed.</p>"
     sections = "\n".join((
+        section("Browser games", saved_collection(GAMES / "regular")),
+        section("800png previews", saved_collection(GAMES / "p800")),
         section("Current catalog", current),
         section("Recent builds", recent),
-        section("Earlier builds", earlier),
+        section("Saved projects", earlier),
         section("Curated examples", curated),
     ))
     page = """<!doctype html>

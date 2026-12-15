@@ -1,2 +1,4 @@
 training/checkpoints/**/*.safetensors filter=lfs diff=lfs merge=lfs -text
 training/checkpoints/**/*.safetensors.part-* filter=lfs diff=lfs merge=lfs -text
+# Bundled browser releases contain minified third-party libraries.
+games/regular/*/dist/index.html -diff linguist-generated=true

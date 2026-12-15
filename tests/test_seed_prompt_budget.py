@@ -169,7 +169,7 @@ def test_protect_playbook_keeps_playbook_when_opening_fills_budget() -> None:
 def test_first_build_call_sites_pass_protect_playbook_for_session_assets() -> None:
     """Retrieval success must not mask prompt-drop — both first-build paths
     must wire protect_playbook=bool(self._session_assets)."""
-    src = (Path(__file__).parent.parent / "agent.py").read_text(encoding="utf-8")
+    src = (Path(__file__).parent.parent / "harness/agent.py").read_text(encoding="utf-8")
     assert src.count("protect_playbook=bool(self._session_assets)") >= 2
 
 def test_local_saved_game_repair_has_one_consistent_output_contract(tmp_path):

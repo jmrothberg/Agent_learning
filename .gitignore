@@ -13,12 +13,10 @@ env/
 # Dedicated video-generation venv (mlx-gen pins its own mlx; setup.sh step 7)
 .venv-video/
 
-# Generated session output. Curated keepers live in goodgame/, not here.
+# Local builds stay private. Explicitly tracked releases live beside them.
 /games/*
 !/games/README.md
 !/games/.hidden
-/build-history/*
-!/build-history/README.md
 memory/*
 !memory/README.md
 !memory/playbook.jsonl

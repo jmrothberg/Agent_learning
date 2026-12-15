@@ -81,7 +81,7 @@ done
 
 print_library() {
   "$REPO_ROOT/.venv/bin/python" - <<'PY'
-from prompt_library import load_prompt_library
+from harness.prompt_library import load_prompt_library
 for p in load_prompt_library():
     print(f"{p['n']:3d}  {p.get('name','')}  —  {p.get('title','')}")
 PY
@@ -243,7 +243,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from prompt_library import effective_prompt, load_prompt_library, get_prompt
+from harness.prompt_library import effective_prompt, load_prompt_library, get_prompt
 
 sel = [s.strip() for s in os.environ["OVERNIGHT_PROMPTS"].split(",") if s.strip()]
 if not sel:

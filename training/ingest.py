@@ -20,7 +20,7 @@ RAW = ROOT / "raw"
 JSONL = ROOT / "jsonl" / "added.jsonl"
 SEED = ROOT / "jsonl" / "seed.jsonl"
 STATE = ROOT / "logs" / "ingest.json"
-GOODGAME = AGENT / "goodgame"
+GOODGAME = AGENT / "games/regular"
 
 # Public HTML-game trees. 404s are skipped. js13k org repos are added at runtime.
 SEED_REPOS = [

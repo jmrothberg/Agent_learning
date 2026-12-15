@@ -4,14 +4,11 @@ import argparse
 from pathlib import Path
 import re
 import shutil
-import subprocess
 from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX = Path("games/index.html")
-PUBLIC_TREES = {"games", "goodgame", "converted_640", "_asset_cache", "_sound_cache"}
-LEGACY_FILES = {"my_asteroids.html", "apple-touch-icon.png"}
+INDEX = Path("games/browser-builds.html")
 STATIC_SUFFIXES = {
     ".html", ".css", ".js", ".mjs", ".json", ".bin", ".wasm", ".glb", ".gltf",
     ".png", ".apng", ".jpg", ".jpeg", ".webp", ".avif", ".gif", ".svg", ".ico",
@@ -28,7 +25,7 @@ def public_path(relative: Path) -> bool:
         return False
     if any(part.startswith(".") or part in EXCLUDED_DIRS for part in relative.parts[1:]):
         return False
-    return relative.parts[0] in PUBLIC_TREES or relative.as_posix() in LEGACY_FILES
+    return relative.parts[0] == "games" or relative.as_posix() == "apple-touch-icon.png"
 
 
 def stage(destination: Path) -> int:
@@ -47,11 +44,7 @@ def stage(destination: Path) -> int:
             raise ValueError(f"Missing published game {href}")
         pending.add(game)
 
-    legacy = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", *sorted(PUBLIC_TREES - {"games"}), *sorted(LEGACY_FILES)],
-        cwd=ROOT,
-    )
-    pending.update(ROOT / Path(name) for name in legacy.decode().split("\0") if name)
+    pending.add(ROOT / "apple-touch-icon.png")
     copied = set()
     while pending:
         source = pending.pop().resolve()
@@ -60,14 +53,21 @@ def stage(destination: Path) -> int:
         relative = source.relative_to(ROOT)
         if not public_path(relative):
             continue
-        output = destination / relative
+        output = destination / ("games/index.html" if relative == INDEX else relative)
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, output)
         copied.add(source)
 
+        if source.name.endswith(".p800.html"):
+            continue  # Board previews already embed their assets.
         if source.suffix.lower() in {".html", ".css", ".js", ".mjs", ".gltf"}:
             for href in QUOTED_PATH.findall(source.read_text(encoding="utf-8", errors="replace")):
-                dependency = (source.parent / unquote(urlsplit(href).path)).resolve()
+                path = Path(unquote(urlsplit(href).path))
+                if len(href) > 1000 or any(len(part.encode()) > 255 for part in path.parts):
+                    continue
+                dependency = (source.parent / path).resolve()
+                if not dependency.is_relative_to(ROOT / "games"):
+                    continue
                 if dependency.is_dir() and dependency.is_relative_to(ROOT):
                     pending.update(file for file in dependency.rglob("*") if file.is_file())
                 elif dependency.is_file():

@@ -1,0 +1,55 @@
+[
+  {
+    "file": "SUPERMAR-0.png",
+    "names": [
+      "bg_ruin_sky"
+    ],
+    "cell_w": 1024,
+    "cell_h": 1024
+  },
+  {
+    "file": "SUPERMAR-1.png",
+    "names": [
+      "bg_ruin_stone",
+      "bg_ruin_vine"
+    ],
+    "cell_w": 512,
+    "cell_h": 512
+  },
+  {
+    "file": "SUPERMAR-2.png",
+    "names": [
+      "hero_idle",
+      "hero_run_01",
+      "hero_run_02",
+      "hero_jump",
+      "hero_land"
+    ],
+    "cell_w": 256,
+    "cell_h": 256
+  },
+  {
+    "file": "SUPERMAR-3.png",
+    "names": [
+      "shard"
+    ],
+    "cell_w": 128,
+    "cell_h": 128
+  },
+  {
+    "file": "SUPERMAR-4.png",
+    "names": [
+      "lift"
+    ],
+    "cell_w": 256,
+    "cell_h": 128
+  },
+  {
+    "file": "SUPERMAR-5.png",
+    "names": [
+      "exit_portal"
+    ],
+    "cell_w": 256,
+    "cell_h": 384
+  }
+]

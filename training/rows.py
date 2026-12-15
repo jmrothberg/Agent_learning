@@ -55,6 +55,7 @@ DB_PATH = ROOT / "games.sqlite"
 TOKEN_BUDGET = 8128
 
 sys.path.insert(0, str(AGENT))
+sys.path.insert(0, str(AGENT / "harness"))
 
 from prompt_library import _TARGET_640PNG, _TARGET_640PNG_WIREFRAME  # noqa: E402
 from prompts_v1 import build_system_prompt  # noqa: E402
@@ -326,7 +327,7 @@ def game_rank(line: str) -> int:
     """
     if '"kind": "gold"' in line or '"kind":"gold"' in line:
         return 2
-    if "/goodgame/" in line.lower():
+    if "/goodgame/" in line.lower() or "/games/regular/" in line.lower():
         return 2
     cut = line.rfind("<html_file>")
     html = line[cut:].lower() if cut >= 0 else ""

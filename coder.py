@@ -43,6 +43,8 @@ from pathlib import Path
 
 # Load .env (gitignored, chmod 600) so cloud-backend keys are visible
 # without manual shell export. Mirrors the loader in chat.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "harness"))
+
 try:
     from dotenv import load_dotenv
     # override=True so .env wins over empty/stale shell vars; matches chat.py.
@@ -74,11 +76,13 @@ def _resolve_out_path(arg_out: str, goal: str) -> Path:
     `--out` is respected verbatim."""
     if arg_out != _DEFAULT_OUT:
         return Path(arg_out)
-    games = Path("games")
+    games = Path("games/regular")
     games.mkdir(parents=True, exist_ok=True)
     name = unique_game_folder_name(goal, games)
     folder = games / name
     folder.mkdir(parents=True, exist_ok=True)
+    from goodgame import describe_game_folder
+    describe_game_folder(folder)
     return folder / f"{name}.html"
 
 
@@ -361,6 +365,8 @@ async def _run(
     if rc == 0 and not shipped:
         rc = 1
     if shipped:
+        from game_portal import after_save
+        after_save(out_path)
         _stdout_print(f"\nAccepted game saved to: {best_path}", flush=True)
     elif out_path.is_file():
         _stdout_print(f"\nCandidate saved to: {out_path}. Checks have not passed.", flush=True)

@@ -7,6 +7,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
 from agent import GameAgent
 
 

@@ -49,7 +49,7 @@ def _state(**kw) -> None:
 
 
 def _wait_seed() -> None:
-    _state(state="waiting_for_seed", detail="indexing goodgame/")
+    _state(state="waiting_for_seed", detail="indexing games/regular/")
     # MULTI-LORA: a project with rows already in jsonl/ does not need the goodgame seed.
     have_rows = any(p.exists() and p.stat().st_size > 0 for p in (CORPUS, ROOT / "jsonl" / "added.jsonl"))
     while not have_rows and (not READY.exists() or not SEED.exists() or SEED.stat().st_size == 0):

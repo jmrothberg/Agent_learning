@@ -210,7 +210,7 @@ ok "pip upgraded"
 
 step "3/9" "Core Python deps (requirements.txt)"
 
-"$VENV_PIP" install -r requirements.txt
+"$VENV_PIP" install -r scripts/requirements.txt
 ok "core deps installed"
 
 # --- 4. mlx-lm (Apple Silicon arm64) ---------------------------------------
@@ -218,7 +218,7 @@ ok "core deps installed"
 step "4/9" "MLX server package (requirements-mlx.txt)"
 
 if [ $MLX_TOOLS -eq 1 ]; then
-    "$VENV_PIP" install -r requirements-mlx.txt
+    "$VENV_PIP" install -r scripts/requirements-mlx.txt
     ok "mlx-lm installed (mlx_lm.server CLI in this venv)"
 fi
 

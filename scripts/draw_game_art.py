@@ -21,6 +21,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "harness"))
 
 import assets  # noqa: E402
 
@@ -189,8 +190,8 @@ def main() -> int:
         return 0
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = REPO / "games" / "_draw" / f"{_slug(project)}_{stamp}_assets"
-    cache_dir = REPO / "games" / "_asset_cache"
+    out_dir = REPO / "games/regular" / "_draw" / f"{_slug(project)}_{stamp}_assets"
+    cache_dir = REPO / "games/regular" / "_asset_cache"
 
     _summarize_specs(specs)
     print()

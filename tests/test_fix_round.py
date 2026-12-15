@@ -162,7 +162,7 @@ def test_smoke_test_skips_control_recovery_when_game_over():
 
 def test_patch_first_prefill_on_user_feedback():
     """First feedback fix turn uses patch prefill, not only after format stuck."""
-    agent_src = (Path(__file__).parent.parent / "agent.py").read_text()
+    agent_src = (Path(__file__).parent.parent / "harness/agent.py").read_text()
     feedback_idx = agent_src.index("_has_feedback = bool")
     prefill_idx = agent_src.index("patch_first_prefill")
     chunk = agent_src[feedback_idx:prefill_idx + 400]

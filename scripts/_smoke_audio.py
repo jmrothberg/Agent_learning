@@ -16,12 +16,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent / "harness"))
 
 import sounds
 
 
 def main() -> int:
-    out_dir = Path(__file__).parent.parent / "games" / "_smoke"
+    out_dir = Path(__file__).parent.parent / "games/regular" / "_smoke"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("[1] Constructing StableAudioGenerator (no model load yet) …")
@@ -62,7 +63,7 @@ def main() -> int:
     paths = sounds.generate_sounds(
         specs,
         session_dir=out_dir / "audio",
-        cache_dir=Path(__file__).parent.parent / "games" / "_sound_cache",
+        cache_dir=Path(__file__).parent.parent / "games/regular" / "_sound_cache",
         audio_generator=gen,
     )
     elapsed = time.time() - t0

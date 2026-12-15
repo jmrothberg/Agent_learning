@@ -1,0 +1,72 @@
+# Python deps for the coding-box agent.
+#
+# QUICK PATH (recommended — GPU stack ON by default):
+#   ./scripts/setup.sh
+#   # core + Chromium + mlx-lm (arm64 Mac) + torch/diffusers + sprites/audio + pytest
+#
+# Rare escape hatch (no GPU hardware / CI disk crunch): ./scripts/setup.sh --no-gpu
+#
+# CHAT.PY (Python 3.10+, tested on 3.14):
+#   python3 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt
+#   # Chromium bundle (required for chat.py / coder.py verification):
+#   env -u PLAYWRIGHT_BROWSERS_PATH .venv/bin/python -m playwright install chromium
+#   # PLAYWRIGHT_BROWSERS_PATH: some IDEs point this at a sandbox; unset avoids a
+#   # broken "Executable doesn't exist" launch. setup.sh does this automatically.
+#
+#   # For an existing local vLLM server, set VLLM_SERVER_URL in .env
+#   # (e.g. http://127.0.0.1:8014 on the Ada workstation). The client uses
+#   # httpx, so the server and its GPU dependencies stay in their own env.
+#   .venv/bin/python chat.py
+#
+# Local MCP planning uses ~/local_MCP_tools/studio and its own .venv.
+# On Ubuntu, from ~/local_MCP_tools, set up the planning client with:
+#   mkdir -p -m 700 cache logs workspace
+#   touch cache/media.lock
+#   python3 -m venv .venv && .venv/bin/python -m pip install -r scripts/requirements.lock
+#   ./studio list
+# On macOS, use the Local MCP Tools setup.sh as described in README.md.
+#
+# RELATED FILES (not merged here on purpose):
+#   requirements-mlx.txt      — mlx_lm.server on Apple Silicon (optional elsewhere)
+#   requirements-diffuser.txt — sprites + Stable Audio + Linux Wan MP4 export
+#     (imageio/imageio-ffmpeg) after install_diffuser.sh
+#     macOS: also mflux + FLUX2-klein CLI when install_diffuser.sh runs on Darwin
+#
+# OUTSIDE PIP (handled by ./scripts/setup.sh):
+#   • Playwright Chromium — env -u PLAYWRIGHT_BROWSERS_PATH … install chromium
+#   • torch + diffusers git + requirements-diffuser.txt — install_diffuser.sh
+#   • Sprite weights — setup.sh prompts for local trees and writes
+#     DIFFUSION_MODELS_DIR into .env. macOS: prefers FLUX2-klein-9B-mlx-8bit
+#     (mflux CLI, fast). Fallback / Linux: Z-Image-Turbo (Enter downloads ~32 GB).
+#   • A model backend such as vLLM, Ollama with a model, or MLX
+#   • Display for chat.py visible Chromium (use coder.py --headless if none)
+
+ollama>=0.3.0
+httpx>=0.27.0
+playwright>=1.40.0
+# chat.py imports Option from Textual's private _option_list module.
+# Keep the tested release until that import is checked on upgrade.
+textual==8.2.8; sys_platform == "linux"
+textual>=0.50.0; sys_platform != "linux"
+pillow>=10.0.0
+esprima==4.0.1
+rich>=13.0.0
+# Test runner — used by scripts/setup.sh to verify the install and by
+# the pure-function suites under tests/. Lightweight; ~1 MB.
+pytest>=7.0.0
+# Optional cloud backends — surface in /list when OPENAI_API_KEY /
+# ANTHROPIC_API_KEY is set in the shell env. Never read keys from disk
+# (see backend.OpenAIBackend / AnthropicBackend). Both SDKs are
+# import-light (~MB), so we include them in the core requirements;
+# /list silently hides cloud entries until a key is exported.
+openai>=1.50
+anthropic>=0.40
+# Loads .env (gitignored, chmod 600) at chat.py / coder.py startup so
+# OPENAI_API_KEY + ANTHROPIC_API_KEY work without manual shell export.
+python-dotenv>=1.0
+# Local MCP workers read the shared toolkit configuration.
+PyYAML>=6.0
+
+# OPTIONAL — GPU stack (~5 GB): Z-Image sprites + Stable Audio sounds.
+# Run ./scripts/install_diffuser.sh — it installs torch/diffusers AND ends with
+# `pip install -r scripts/requirements-diffuser.txt` (soundfile, torchsde).

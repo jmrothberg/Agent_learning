@@ -1,5 +1,19 @@
 # Agent_learning
 
+Double-click **Start Agent.command** to make a game or **Play Games.command** to browse the local collection. Use the buttons to switch between Regular and P800. Search by title or sort by date.
+
+| What you want | Where to go |
+|---|---|
+| OpenCode or Codex CLI | **Start OpenCode.command** or **Local Codex.command** |
+| Browser projects | [games/regular](games/regular/) |
+| Board builds and previews | [games/p800](games/p800/) |
+| Model setup | [Mac Studios](scripts/GLM_CLUSTER.md) · [Setup tools](scripts/) |
+| Saved briefs and category advice | [memory](memory/) |
+| Agent code and checks | [harness](harness/) · [tests](tests/) · [evaluation](eval/) |
+| Maintenance and hardware notes | [docs](docs/) |
+
+Run the launchers from this folder. The tools live in the sibling local_MCP_tools checkout. Both Mac Studios store models in ~/MLX_Models.
+
 ## Install or reconnect Local Codex and MCP tools
 
 From either `~/Agent_learning` or `~/local_MCP_tools`, run one command on macOS or Ubuntu.
@@ -8,7 +22,7 @@ From either `~/Agent_learning` or `~/local_MCP_tools`, run one command on macOS 
 ./setup.sh
 ```
 
-**Open Local Codex** from the Mac Desktop or Ubuntu Applications menu and pick a local model. The shortcut opens Codex CLI in `~/Agent_learning`.
+**Open Local Codex** from the Mac Desktop or Ubuntu Applications menu and pick a local model. The shortcut opens Codex CLI in `~/Agent_learning/games`.
 
 Setup clones the missing repository and reuses an existing Agent_learning environment. On a fresh Apple Silicon Mac or Ubuntu x86-64 machine, the full install can download tens of GB. A fresh DGX Spark gets core tools and keeps its native GPU setup separate. Install coding models separately.
 
@@ -33,7 +47,7 @@ Browser and P800 builds share one gameplay brief. Each target adds its own rende
 
 Describe the experience and controls. Browser games can use libraries by default. A short title or a description selects a category. A 3D maze chase can use Three.js for the camera and a grid helper for navigation. A 2D platformer can use Phaser. Specify a framework or a dependency limit when it matters. In `/800png`, use only the resident Toolbox and supported JavaScript.
 
-Both clients use [the same planner](game_guidance.py). [Categories and renderer advice](memory/browser_tools.json) link [mechanics](memory/visual_playtests.jsonl) to [reusable helpers](memory/components.jsonl) and [implementation outlines](memory/implementation_outlines.jsonl). Keep technical guidance there and leave the player brief in the player's words. Helpers should work across games with different inputs.
+Both clients use [the same planner](harness/game_guidance.py). [Categories and renderer advice](memory/browser_tools.json) link [mechanics](memory/visual_playtests.jsonl) to [reusable helpers](memory/components.jsonl) and [implementation outlines](memory/implementation_outlines.jsonl). Keep technical guidance there and leave the player brief in the player's words. Helpers should work across games with different inputs.
 
 ### Build several games in one chat
 
@@ -41,11 +55,11 @@ For P800, use `/batch 4 9 21` for selected games, `/batch missing` for missing b
 
 ## Play and share
 
-Find builds under `games/`.
+The agent refreshes the picker when it finishes. Reopen Play Games.command to include new OpenCode or Codex projects.
 
 | Target | What to open or send |
 |---|---|
-| Browser | Open `*.best.html`. Keep its media folders beside it when sharing. |
+| Browser | Open the game through the picker. Keep its media folders beside it when sharing. |
 | P800 preview | Open `*.p800.html` in Chrome. |
 | KU5P board | Transfer the verified `.HTML`, its matching `.ARTX` if present and any referenced `.WAV` files together. |
 
@@ -80,11 +94,11 @@ cd ~/Agent_learning
 .venv/bin/python chat.py
 ```
 
-Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUSTER.md). The [four-GPU Ubuntu setup](DEV.md) runs Qwen through vLLM on GPUs 0–1 and queues media on GPUs 2–3.
+Use local MLX on a Mac or configure [two Macs over Thunderbolt](scripts/GLM_CLUSTER.md). The [four-GPU Ubuntu setup](docs/DEV.md) runs Qwen through vLLM on GPUs 0–1 and queues media on GPUs 2–3.
 
 ### Coding settings
 
-The model selected in `/models` sets sampling for planning, builds and fixes. OpenCode uses the same defaults through `~/local.py`. Explicit sampling choices take priority. The run trace records the settings in `stream_start`.
+The model selected in `/models` sets sampling for planning, builds and fixes. OpenCode uses the same defaults through `~/local_MCP_tools/opencode_launcher.py`. Explicit sampling choices take priority. The run trace records the settings in `stream_start`.
 
 | Model | Temperature | Top-p | Other settings |
 |---|---:|---:|---|
@@ -114,7 +128,7 @@ The coder can look up exact source lines and request evidence before a focused p
 
 Chrome can use all four. P800 uses the browser checks on its emulator preview and retains its native graphics pipeline. Image, video and audio requests go through the existing generators. Automatic reports stay in `~/.local/state/agent_learning/evidence`. Set `STUDIO_TOOLS=0` to skip automatic external tools while coding or `STUDIO_PLANNING=0` to skip shared briefs.
 
-Double-click **Start OpenCode.command** or run `~/local.py` in a trusted project. **The launcher automatically approves shell commands and file edits.**
+Double-click **Start OpenCode.command** or run `~/local_MCP_tools/opencode_launcher.py` in a trusted project. **The launcher automatically approves shell commands and file edits.**
 
 OpenCode’s `/games` picker uses the same catalog as Agent_learning. It loads browser briefs by default. Enter `/800png` to target the P800 desktop for any app, utility or game. This choice persists across launcher restarts and is independent of Agent_learning chat. Use `/800png status` to check it or `/800png off` to switch back.
 

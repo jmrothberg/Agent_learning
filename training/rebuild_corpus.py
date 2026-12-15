@@ -12,7 +12,7 @@ from pathlib import Path
 
 from rows import AGENT, JMR_STORAGE, ROOT, connect, training_rows
 
-GOODGAME = AGENT / "goodgame"
+GOODGAME = AGENT / "games/regular"
 RAW = ROOT / "raw"
 CORPUS = ROOT / "jsonl" / "html_corpus.jsonl"
 TRAIN = ROOT / "jsonl" / "train.jsonl"
@@ -87,7 +87,7 @@ def main() -> None:
     with tmp.open("w", encoding="utf-8") as out:
         for root, label in (
             (JMR_STORAGE, "jmr_storage"),
-            (GOODGAME, "goodgame"),
+            *((GOODGAME / name, "goodgame") for name in json.loads((GOODGAME / "published.json").read_text())),
             (RAW, "raw"),
         ):
             if not root.is_dir():

@@ -90,7 +90,7 @@ def _code_lines_without_docstrings(text: str) -> list[tuple[int, str]]:
 
 @pytest.mark.parametrize("rel", _SCAN_FILES)
 def test_no_game_title_string_literals(rel: str) -> None:
-    path = _REPO / rel
+    path = _REPO / "harness" / rel
     assert path.is_file(), f"missing scan target {rel}"
     text = path.read_text(encoding="utf-8")
     offenders: list[str] = []

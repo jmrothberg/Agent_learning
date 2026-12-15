@@ -91,7 +91,7 @@ def test_no_revert_when_prev_not_ok_or_current_ok() -> None:
 
 def test_agent_source_wires_auto_revert_skip() -> None:
     """Guard: loop must call the helper and trace auto_revert_skipped."""
-    src = (Path(__file__).resolve().parents[1] / "agent.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "harness/agent.py").read_text(
         encoding="utf-8"
     )
     assert "_auto_revert_should_fire" in src

@@ -10,11 +10,11 @@ import pytest
 _REPO = Path(__file__).parent.parent
 _DOC_FILES = [
     _REPO / "AGENTS.md",
-    _REPO / "DEV.md",
-    _REPO / "TEST.md",
+    _REPO / "docs/DEV.md",
+    _REPO / "docs/TEST.md",
     _REPO / "eval" / "OPERATIONS.md",
-    _REPO / "HARNESS_TUNING.md",
-    _REPO / "HARNESS_DEBUG.md",
+    _REPO / "docs/HARNESS_TUNING.md",
+    _REPO / "docs/HARNESS_DEBUG.md",
 ]
 
 # `eval/foo.py`, `scripts/bar.sh`, `memory/baz.jsonl`, `tests/test_x.py`

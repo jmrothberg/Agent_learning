@@ -1,0 +1,24 @@
+[
+  {
+    "file": "MATCHTHR-0.png",
+    "names": [
+      "gem_ruby",
+      "gem_sapphire",
+      "gem_emerald",
+      "gem_topaz",
+      "gem_amethyst",
+      "gem_peridot"
+    ],
+    "cell_w": 512,
+    "cell_h": 512
+  },
+  {
+    "file": "MATCHTHR-1.png",
+    "names": [
+      "bg_board",
+      "bg_hud"
+    ],
+    "cell_w": 512,
+    "cell_h": 512
+  }
+]

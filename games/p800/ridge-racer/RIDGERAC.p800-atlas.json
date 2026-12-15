@@ -1,0 +1,69 @@
+[
+  {
+    "file": "RIDGERAC-0.png",
+    "names": [
+      "player_car_pose01",
+      "player_car_pose02"
+    ],
+    "cell_w": 96,
+    "cell_h": 64
+  },
+  {
+    "file": "RIDGERAC-1.png",
+    "names": [
+      "rival_car_a_pose01",
+      "rival_car_b_pose01",
+      "rival_car_c_pose01"
+    ],
+    "cell_w": 96,
+    "cell_h": 64
+  },
+  {
+    "file": "RIDGERAC-2.png",
+    "names": [
+      "checkpoint_gate_sign"
+    ],
+    "cell_w": 128,
+    "cell_h": 96
+  },
+  {
+    "file": "RIDGERAC-3.png",
+    "names": [
+      "boost_pickup"
+    ],
+    "cell_w": 48,
+    "cell_h": 48
+  },
+  {
+    "file": "RIDGERAC-4.png",
+    "names": [
+      "direction_arrow"
+    ],
+    "cell_w": 64,
+    "cell_h": 64
+  },
+  {
+    "file": "RIDGERAC-5.png",
+    "names": [
+      "bg_mountain_sky"
+    ],
+    "cell_w": 512,
+    "cell_h": 256
+  },
+  {
+    "file": "RIDGERAC-6.png",
+    "names": [
+      "bg_road_tile"
+    ],
+    "cell_w": 256,
+    "cell_h": 512
+  },
+  {
+    "file": "RIDGERAC-7.png",
+    "names": [
+      "bg_road_edge"
+    ],
+    "cell_w": 64,
+    "cell_h": 512
+  }
+]

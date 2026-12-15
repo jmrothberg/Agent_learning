@@ -24,6 +24,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
+sys.path.insert(0, str(_REPO / "harness"))
 
 from eval.vlm_facing_sanity import FACING_Q, run_vlm_facing_sanity  # noqa: E402
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from playwright.async_api import TimeoutError as BrowserTimeout, async_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
 
 from prompt_library import get_prompt  # noqa: E402
 

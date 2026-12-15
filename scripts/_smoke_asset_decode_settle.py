@@ -2,7 +2,7 @@
 """Headless Chromium smoke for asset-decode settle + undrawn detection.
 
 Loads eval/fixtures/dojo_fighters_asset_smoke.html (real dojo sprites from
-goodgame/) through LiveBrowser — no GameAgent, no coder LLM.
+games/regular/) through LiveBrowser — no GameAgent, no coder LLM.
 
 Run from repo root (Playwright Chromium required):
 
@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
 
 _REPO = Path(__file__).resolve().parent.parent
 _FIXTURE = _REPO / "eval" / "fixtures" / "dojo_fighters_asset_smoke.html"

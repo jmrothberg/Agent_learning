@@ -75,6 +75,7 @@ def _run_ltx(args: argparse.Namespace, out: Path) -> int:
     """macOS LTX-2.5 backend: shell out to ltx-2-mlx (distilled, 24 fps)."""
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
+        sys.path.insert(0, str(REPO / "harness"))
     import videos as _videos  # noqa: E402
 
     exe = _videos.ltx_bin()
@@ -186,6 +187,7 @@ def _run_diffusers(args: argparse.Namespace, out: Path) -> int:
 def main() -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
+        sys.path.insert(0, str(REPO / "harness"))
     if sys.platform.startswith("linux"):
         from dotenv import load_dotenv
         load_dotenv(REPO / ".env")

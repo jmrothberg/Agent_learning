@@ -33,6 +33,7 @@ REPO = Path(__file__).resolve().parent.parent
 HTML_PATH = Path(__file__).resolve().parent / "asset_studio.html"
 
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "harness"))
 
 import assets  # noqa: E402
 

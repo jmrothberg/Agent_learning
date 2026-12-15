@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "harness"))
 
 # Load project .env (gitignored, chmod 600) so this entry point sees
 # the same OPENAI_API_KEY / ANTHROPIC_API_KEY that chat.py + coder.py do.

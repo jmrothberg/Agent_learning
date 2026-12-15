@@ -7,8 +7,8 @@ def test_republish_from_another_checkout_preserves_the_catalog(tmp_path, monkeyp
     repo = tmp_path / "repo"
     (repo / "memory").mkdir(parents=True)
     (repo / "memory/prompt_library.jsonl").write_text('{"n":1,"name":"runner","title":"Runner"}\n')
-    (repo / "goodgame/800png").mkdir(parents=True)
-    (repo / "goodgame/browser-reviews.json").write_text(json.dumps({"revision": {"status": "green", "note": "All controls passed."}}))
+    (repo / "games/p800").mkdir(parents=True)
+    (repo / "games/browser-reviews.json").write_text(json.dumps({"revision": {"status": "green", "note": "All controls passed."}}))
     monkeypatch.setattr(launcher, "ROOT", repo)
     games = tmp_path / "pages/games"
     games.mkdir(parents=True)

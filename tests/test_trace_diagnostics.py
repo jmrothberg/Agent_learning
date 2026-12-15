@@ -317,7 +317,7 @@ def test_undrawn_present_counts_soft_warnings_only():
     import re
     from pathlib import Path
 
-    src = Path(__file__).resolve().parents[1].joinpath("agent.py").read_text()
+    src = Path(__file__).resolve().parents[1].joinpath("harness/agent.py").read_text()
     m = re.search(
         r"_undrawn_present\s*=\s*any\(\s*"
         r"isinstance\(w,\s*str\)\s+and\s+\"ASSETS_LOADED_BUT_UNDRAWN\"\s+in\s+w\s+"

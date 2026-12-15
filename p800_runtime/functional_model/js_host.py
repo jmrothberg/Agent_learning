@@ -366,7 +366,7 @@ class HtmlJsHost:
         except ImportError as e:
             raise ImportError(
                 "dukpy required for .HTML games — "
-                "run: source .venv/bin/activate && pip install -r requirements.txt"
+                "run: source .venv/bin/activate && pip install -r scripts/requirements.txt"
             ) from e
         self.canvas = canvas
         self.input = input_engine

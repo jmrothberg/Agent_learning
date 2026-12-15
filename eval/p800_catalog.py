@@ -18,6 +18,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "harness"))
 
 from dotenv import load_dotenv
 from agent import GameAgent
@@ -385,8 +386,8 @@ async def run(args):
 if __name__ == "__main__":
     load_dotenv(ROOT / ".env")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Working files and run report (default: build-history)")
-    parser.add_argument("--games-dir", type=Path, default=ROOT / "games", help="One public board folder per title")
+    parser.add_argument("--output", type=Path, help="Working files and run report (default: games/p800/source)")
+    parser.add_argument("--games-dir", type=Path, default=ROOT / "games/p800", help="One public board folder per title")
     parser.add_argument("--auto-finish", action="store_true", help="Run with WAIT off, including automatic gameplay repair.")
     parser.add_argument("--storage-ready", action="store_true",
                         help="Place only passing board packages directly in --games-dir, one folder per title.")

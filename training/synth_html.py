@@ -641,7 +641,7 @@ class Gate:
 def chrome_smoke(path: str) -> dict:
     """Process-pool entry. Imports tools inside the child so tests stay light."""
     import sys
-    root = str(Path(__file__).resolve().parent.parent)
+    root = str(Path(__file__).resolve().parent.parent / "harness")
     if root not in sys.path:
         sys.path.insert(0, root)
     from tools import test_html_file

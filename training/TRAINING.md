@@ -225,7 +225,7 @@ Every LoRA project uses the same layout. The scripts create missing folders.
 | Source                    | Path                                                                | How it got there                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Canonical `/640png` games | `~/JMR-JS-CSS-FPGA-COMPUTER/storage/`                               | Hand-made 640×480 JMR games. These are the only **gold** rows.                                                                                                                                                                                                                                                                                   |
-| Curated agent wins        | `Agent_learning/goodgame/`                                          | Promoted with TUI `/goodgame`                                                                                                                                                                                                                                                                                                                    |
+| Curated agent wins        | `Agent_learning/games/regular/`                                          | Promoted with TUI `/goodgame`                                                                                                                                                                                                                                                                                                                    |
 | GitHub                    | `raw/github/<org>/<repo>/` (~5,200 repos)                           | `ingest.py`: shallow `git clone` of repos found by `gh search repos` (js13k, html5-game, canvas-game, three.js game, vanilla JS canvas game, one query per year 2013–2026), the `js13kGames` org, and a seed list (phaser examples, LittleJS, 2048, BrowserQuest, javascript-racer/breakout/pong, …). The repo list is in `logs/seen_repos.txt`. |
 | Hugging Face              | `raw/huggingface/html_game_gen/`, `raw/huggingface/the-stack-smol/` | Downloaded by hand before `ingest.py` existed. They are walked like any other folder.                                                                                                                                                                                                                                                            |
 
@@ -286,7 +286,7 @@ Only `messages` is required for training. `sha` deduplicates rows (last write wi
 ```bash
 cd ~/MLX_Models/html_game_sft
 ~/Agents/.venv/bin/python ~/Agent_learning/training/rebuild_corpus.py
-# walks storage/, goodgame/, raw/ → jsonl/html_corpus.jsonl (and resets games.sqlite)
+# walks storage/, games/regular/, raw/ → jsonl/html_corpus.jsonl (and resets games.sqlite)
 ```
 
 ---
