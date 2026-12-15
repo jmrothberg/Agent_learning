@@ -62,7 +62,7 @@
       "vfx-fluid": ["particle-pool"]
     },
     "advice": "Use PixiJS for dense animated sprites or Canvas 2D for a small scene. Keep world positions separate from drawing coordinates.",
-    "check": "Check movement at boundaries and overlaps. Confirm foreground art never hides an important target."
+    "check": "Check movement at boundaries and overlaps. Confirm foreground art never hides an important target. For contact between moving objects, verify both have positive hit areas matching their visible size. Test a direct hit and a near miss, then verify the score, lives or remaining targets actually change on contact."
   },
   {
     "category": "Boards, puzzles and interfaces",
@@ -88,9 +88,16 @@
     "check": "Try early, on-time and late input and verify the transition back to control."
   },
   {
+    "category": "Trading and inventory",
+    "patterns": ["space trading", "buy and sell", "buy/sell", "commodity exchange", "cargo hold"],
+    "outlines": {"space-trading": ["inventory-slot-grid"]},
+    "advice": "Keep prices, remaining capacity and balances readable while the market is open.",
+    "check": "Use a visible trade button. Compare price, balance and inventory before and after. Try an unaffordable trade and verify nothing was charged. If travel consumes fuel, compare the preview with the amount spent."
+  },
+  {
     "category": "Travel and perspective",
-    "patterns": ["racing", "driving", "space trading", "flight simulator"],
-    "outlines": {"racing-perspective": ["damped-smooth-follow"], "space-trading": ["inventory-slot-grid"]},
+    "patterns": ["racing", "driving", "flight simulator"],
+    "outlines": {"racing-perspective": ["damped-smooth-follow"]},
     "advice": "Use Three.js for a freely moving camera, or Canvas 2D for projected strips. Keep motion and visible distances on one scale.",
     "check": "Approach, pass and leave a landmark. Check visible distance against travel speed and boundaries."
   },

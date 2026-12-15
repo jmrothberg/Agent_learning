@@ -7,6 +7,50 @@ import game_links
 import game_portal as room
 
 
+def test_project_edit_replaces_the_same_entry_only_on_publish(tmp_path, monkeypatch):
+    import json
+    from eval.p800_project import render
+    from p800_library import new_game, publish
+
+    monkeypatch.setattr(room, "GAMES", tmp_path)
+    project = tmp_path / room.ERGO_ROOM
+    case = project / "source/01-demo"
+    case.mkdir(parents=True)
+    row = dict(n=1, name="demo", title="Example", batch=1, needs=None)
+    (project / "catalog.json").write_text(json.dumps([row]))
+    log = case / "events.jsonl"
+    log.write_text('{"kind":"await_user","text":""}\n')
+    draft = case / "DEMO.html"
+    draft.write_text("source")
+    index = project / "index.html"
+    render(project)
+    assert "agentlearning://edit/" not in index.read_text()
+    log.write_text('{"kind":"error","text":"No verified build"}\n')
+    render(project)
+    key = room._key(room.ERGO_ROOM, "demo")
+    assert "agentlearning://edit/" + key in index.read_text()
+    assert room.lookup(key, tmp_path)[1] == draft
+    for revision in ("first", "updated"):
+        item, seed = room.lookup(key, tmp_path)
+        source, folder = new_game(tmp_path / item["project"], "change", item["id"])
+        assert seed != source
+        source.write_text(revision)
+        source.with_suffix(".p800.html").write_text(revision)
+        export = source.parent / "for_storage"
+        export.mkdir()
+        (export / "DEMO.HTML").write_text(revision)
+        page = project / "demo.p800.html"
+        if revision == "updated":
+            assert page.read_text() == "first"
+        publish(export, folder, source)
+        room.after_save(page, folder=folder)
+        assert page.read_text() == revision
+        assert room.lookup(key, tmp_path)[1] == source
+        assert index.read_text().count('href="demo.p800.html"') == 1
+        assert index.read_text().count("agentlearning://edit/" + key) == 1
+    assert not list(room.entries(tmp_path))
+
+
 def test_edit_targets_are_local_and_keep_the_right_edition(tmp_path):
     normal = tmp_path / "regular" / "same name"
     board = tmp_path / "p800" / normal.name
@@ -84,4 +128,14 @@ def test_dist_only_and_unsafe_paths_stay_out(tmp_path):
     assert room.lookup(row["key"], tmp_path)[1] == page
     page.unlink()
     page.symlink_to(Path(__file__))
+    assert not list(room.entries(tmp_path))
+
+
+def test_separate_playtests_do_not_change_library_counts(tmp_path):
+    project = tmp_path / "ergo-800png"
+    project.mkdir()
+    (project / "index.html").write_text("Project")
+    assert "ergo-800png/index.html" not in room.refresh(tmp_path).read_text()
+    (project / "catalog.json").write_text("[]")
+    assert 'href="ergo-800png/index.html"' in room.refresh(tmp_path).read_text()
     assert not list(room.entries(tmp_path))

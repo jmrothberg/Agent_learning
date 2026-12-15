@@ -14,6 +14,20 @@ from chat import CodingBoxApp
 from p800 import machine_root, plan_probes, preview_path
 
 
+def test_versioned_logic_collections_crossing_into_drawing_script():
+    from p800 import logic_boundary_warning
+    source = '''<script data-ku5p-logic>"use ku5p 1";
+    function sizes(k) { if (k) return [1,2]; return [3,4]; }
+    function stats() { return {x: 7}; }
+    function width() { return sizes(1)[0]; }
+    </script>'''
+    assert not logic_boundary_warning(source + "<script>draw(width())</script>")
+    assert not logic_boundary_warning(source + "<script>/* sizes(1) */ draw(geometry.stats())</script>")
+    assert not logic_boundary_warning(source.replace("data-ku5p-logic", "") + "<script>sizes(1)</script>")
+    warning = logic_boundary_warning(source + "<script>function play(){draw(stats().x,sizes(1)[1])}</script>")
+    assert "sizes" in warning and "stats" in warning and "width" not in warning
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_runtime_follows_agent_learning(platform, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", platform)
@@ -384,6 +398,8 @@ def test_compiler_repair_with_native_game(tmp_path, monkeypatch):
     assert "<probes>" in calls[0][0]["content"]
     assert "<!DOCTYPE html>" not in calls[1][1]["content"]
     assert "<<<<<<< SEARCH, =======, and >>>>>>> REPLACE" in calls[2][1]["content"]
+    assert "<patch>, <<<<<<< SEARCH, =======, >>>>>>> REPLACE and </patch>" in calls[2][0]["content"]
+    assert "exact original text" not in calls[2][0]["content"]
     assert "For a focused change, return exact <patch> edits" in calls[2][1]["content"]
     assert "For a broader repair, return the complete corrected document in <html_file>" in calls[2][1]["content"]
     assert "\n<<<<<<< SEARCH\n" not in calls[2][1]["content"]
@@ -1910,6 +1926,8 @@ def test_capacity_feedback_distinguishes_resources():
     dynamic = capacity_feedback("string table overflow (2049 > 2048) at IP 10477. The next string was part of an RGB color.")
     assert "1 over" in dynamic and "fixed palette" in dynamic and "compiled names" not in dynamic
     assert "string bytes" in capacity_feedback("name bytes 61441 > NAME_BYTES 61440")
+    size = capacity_feedback("KU5P compile/model: executable 59047 words > CODE_WORDS 49152")
+    assert "9895 over the 49152 limit" in size and "compiled program words" in size
     assert "object fields" in capacity_feedback("object slots 33 > 32 writing key 'status'")
     heap = capacity_feedback("object heap overflow (961 > 960)")
     assert "full at 960" in heap and "961 was the first to fail" in heap
@@ -2909,6 +2927,29 @@ def test_repeated_scenery_panels_warn_without_changing_the_atlas(tmp_path):
     assert "pilot_idle, pilot_run" in warnings[0]
     layout[0]["names"] = ["bg_road", "bg_hills"]
     assert not list(backdrop_warnings(layout, tmp_path))
+
+
+def test_closed_patch_blocks_with_intervening_protocol_markers():
+    from p800 import extract_p800_edits
+    block = "<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+    reply = block + "\n=======\n" + block + "\n<ctrl2>" + block
+    edits = extract_p800_edits(reply)
+    assert [(p.search, p.replace) for p in edits] == [("old", "new")] * 3
+    assert not extract_p800_edits(reply.removesuffix(">>>>>>> REPLACE"))
+
+
+def test_pose_grid_review_excludes_stripes_and_backgrounds(tmp_path):
+    from p800_sprites import backdrop_warnings
+    atlas = Image.new("RGBA", (144, 48))
+    for y in range(2, 48, 12):
+        atlas.paste("red", (0, y, 48, y + 8))
+        for x in range(50, 144, 12):
+            atlas.paste("blue", (x, y, x + 8, y + 8))
+    atlas.save(tmp_path / "sheet.png")
+    layout = [dict(names=["striped", "flap", "bg_pattern"], file="sheet.png", cell_w=48, cell_h=48)]
+    warning, = backdrop_warnings(layout, tmp_path)
+    assert "flap" in warning and "grid" in warning
+    assert not list(backdrop_warnings(layout, tmp_path, opaque_surfaces={"flap"}))
 
 
 def test_p800_assets_keep_the_scene_out_of_repeating_materials_and_cutouts():
@@ -4230,3 +4271,106 @@ def test_compact_canvas_boxes_preserve_edges_winding_and_continuation():
     }
     """
     subprocess.run(["node", "-e", media + checks], check=True)
+
+
+def test_ergo_batch_keeps_cluster_alias_and_checks_checkpoint(monkeypatch):
+    import json
+    from io import StringIO
+    from eval import p800_catalog as catalog
+    endpoint = "http://127.0.0.1:8083"
+    model = "Amazon-Ergo-1.1T-MXFP4"
+    checkpoint = "/models/Ergo-mlx-mxfp4"
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_CHECKPOINT", checkpoint)
+    advertised = {"data": [{"id": checkpoint}]}
+    monkeypatch.setattr(catalog, "urlopen", lambda url: StringIO(json.dumps(advertised)))
+    info = catalog.live_backend(endpoint, model)
+    assert (info.name, info.model, info.endpoint) == ("mlx", model, endpoint)
+    advertised["data"][0]["id"] = "/models/other"
+    with pytest.raises(ValueError):
+        catalog.live_backend(endpoint, model)
+
+
+def test_probe_baseline_keeps_text_and_returns_requested_record():
+    from p800 import probe_baseline
+    value = '{"pos":{"x":4},"score":7}'
+    query = {"before": "JSON.stringify({pos: state.pos, score: state.score})",
+             "expr": "state.score > before.score", "wait_until": "state.pos.x !== before.pos.x"}
+    assert probe_baseline(value, query) == {"pos": {"x": 4}, "score": 7}
+    for expr in ("before !== state.text", "JSON.parse(before).pos.x === 4", "before.missing"):
+        assert probe_baseline(value, {**query, "expr": expr}) == value
+    assert probe_baseline(value, {**query, "before": "state.text"}) == value
+
+
+def test_p800_complete_roster_in_named_container():
+    from p800 import clean_asset_roster
+    from assets import parse_assets_block
+    import json
+    poses = [{"name": "idle", "prompt": "Standing", "size": [48, 48]},
+             {"name": "walk", "from_image": "idle", "prompt": "Moving", "size": [48, 48]}]
+    roster = json.dumps({"base": {}, "images": poses})
+    for suffix in ("", "\n}"):
+        cleaned = clean_asset_roster("<assets>" + roster + suffix + "</assets>")
+        parsed = parse_assets_block(cleaned, max_assets="all")
+        assert [spec["name"] for spec in parsed] == ["idle", "walk"]
+        assert parsed[1]["from_image"] == "idle"
+    ambiguous = "<assets>" + roster + '{"other":1}</assets>'
+    assert clean_asset_roster(ambiguous) == ambiguous
+
+
+def test_nested_timed_inputs_are_not_a_chord():
+    reply = ('<probes>[{"name":"start","input":{"keys":["Enter",1,null,10]},'
+             '"expr":"state.started === true"}]</probes>')
+    probe, = plan_probes(GameAgent, reply, fresh=True)
+    assert probe["controls"] == ["Enter", 1, None, 10]
+
+
+def test_single_nested_action_preserves_timing():
+    reply = ('<probes>[{"name":"open","inputs":[{"type":"click","at":[200,310],'
+             '"wait_until":"state.ready","wait_after_input":"state.open"}],'
+             '"expr":"state.open === true"}]</probes>')
+    probe, = plan_probes(GameAgent, reply, fresh=True)
+    assert probe["click"] == [200, 310]
+    assert probe["wait_until"] == "state.ready"
+    assert probe["wait_after_input"] == "state.open"
+
+
+def test_planned_input_and_wait_compare_the_preceding_sample():
+    move, grow, other = plan_probes(GameAgent, """<probes>[
+        {"controls":["ArrowUp",4],"before":"window.state.y","expr":"window.state.y < _before",
+         "wait_after_input":"window.state.y < _before"},
+        {"wait_frames":10,"expr":"state.items.length > 0 && state.items[0].r > _before"},
+        {"controls":["Space",1],"expr":"state.name === '_before' && state._before"}
+    ]</probes>""", fresh=True)
+    assert move["expr"] == move["wait_after_input"] == "window.state.y < before"
+    assert grow["before"] == "state.items[0].r" and grow["expr"].endswith(" > before")
+    assert other["expr"] == "state.name === '_before' && state._before"
+
+
+def test_action_wrapper_and_flat_drag():
+    plan = """<probes>[
+        {"action":{"click":[12,40]},"wait_after_input":15,"expr":"s.ready"},
+        {"action":{"drag":[10,50,60,70]},"before":"s.x","expr":"s.x!==before"},
+        {"action":{"controls":["KeyR",1]},"expr":"s.rows.every(s=>s.ready)"},
+        {"action":{"click":[10,10]},"key":"KeyR","expr":"s.ready"},
+        {"action":{"drag":[10,50,800,0]},"expr":"s.ready"}
+    ]</probes>"""
+    click, drag, reset, conflict, outside = plan_probes(GameAgent, plan, fresh=True)
+    assert click["click"] == [12, 40] and click["wait_frames"] == 15 and click["expr"] == "state.ready"
+    assert drag["drag"] == [[10, 50], [60, 70]] and drag["before"] == "state.x"
+    assert drag["expr"] == "state.x!==before"
+    assert reset["controls"] == ["KeyR", 1] and reset["expr"] == "s.rows.every(s=>s.ready)"
+    assert "input_error" in conflict and "input_error" in outside
+
+
+def test_probe_body_checks_are_wrapped_before_side_effect_checks():
+    from p800 import probe_expression, probe_writes_game
+    body = "var s=window.state||{}; return [s.total,s.ready];"
+    assert probe_expression(body) == "(() => {\n" + body + "\n})()"
+    assert probe_writes_game(probe_expression("let s=state;return ++s.total;"))
+    for unchanged in ("state.x", "const s=state;", "return", "return }"):
+        assert probe_expression(unchanged) == unchanged
+    # A statement loop must not become executable through this adapter.
+    loop = "var s=state; while(s.live){} return s.done"
+    assert probe_expression(loop) == loop

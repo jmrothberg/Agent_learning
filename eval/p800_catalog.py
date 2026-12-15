@@ -4,6 +4,9 @@ For a playable build, read its review.json. Write a player observation to reply.
 to request a change, or create an empty reply.txt to accept the build as reviewed.
 """
 import argparse
+import hashlib
+import os
+import time
 import asyncio
 import json
 import shutil
@@ -222,7 +225,8 @@ def held_revision(roots, folder_name, goal, stem):
 
 async def build(row, active, info, output, accept_passing, games_dir, auto_finish, storage_ready,
                 max_iters=None, resume_from=(), board_capabilities=None, *, prepared=None, seed_feedback="",
-                seed_feedback_image=None, player_review=None):
+                seed_feedback_image=None, player_review=None, review_all=False, seed_iteration=1,
+                suite_review=None):
     async with active:
         folder = output / f"{row['n']:02d}-{row['name']}"
         folder.mkdir(exist_ok=True, parents=True)
@@ -230,7 +234,8 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
         goal = effective_prompt(row, p800_mode=True)
         (folder / "request.txt").write_text(goal)
         resume = prepared or held_revision(resume_from, folder.name, goal, stem)
-        agent = GameAgent(backend=make_backend(info), out_path=folder / (stem + ".html"),
+        coder = make_backend(info)
+        agent = GameAgent(backend=coder, out_path=folder / (stem + ".html"),
                           max_iters=max_iters, seed_file=resume[0] if resume else None)
         if resume:
             _, agent._p800_seed_assets, agent._p800_resume_plan = resume
@@ -243,20 +248,53 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
             if not (resume and resume[0] and resume[2] and auto_finish and max_iters):
                 raise ValueError("Player review needs a saved game, controls, Auto and a finite round count.")
             agent._p800_review_title = row["title"]
+        agent._p800_seed_iteration = seed_iteration
+        agent._p800_batch = True
         agent._p800_mode = True
         agent._p800_board_capabilities = board_capabilities
         agent.set_step_mode(not auto_finish)
         with (folder / "events.jsonl").open("a", buffering=1) as events:
             def record(kind, text, data=None):
-                events.write(json.dumps(dict(kind=kind, text=text, data=data), default=str) + "\n")
-            # Report transitions only. Never log reasoning or individual tokens.
+                events.write(json.dumps(dict(kind=kind, text=text, data=data, time=time.time()), default=str) + "\n")
+
+            def audit(stage, body):
+                if stage not in ("p800_build", "p800_plan"):
+                    return
+                content = body["messages"][-1]["content"]
+                if isinstance(content, list):
+                    content = "".join(part.get("text", "") for part in content)
+                if goal not in content or row["prompt"] not in content:
+                    raise ValueError("Outgoing request is missing the exact catalog brief.")
+                record("brief_verified", stage, {
+                    "model": info.model, "endpoint": info.endpoint,
+                    "thinking": body.get("chat_template_kwargs", {}).get("enable_thinking"),
+                    "sha256": hashlib.sha256(row["prompt"].encode()).hexdigest(),
+                    "request_sha256": hashlib.sha256(goal.encode()).hexdigest(),
+                })
+            if not player_review and coder is not None:
+                coder.request_audit = audit
+            # Keep queue time separate from generation time. Only record
+            # transitions and periodic totals, never reasoning or token text.
             stream_state = None
-            def activity(state):
+            started = updated = 0
+            chars = 0
+            def queue(stage):
                 nonlocal stream_state
+                stream_state = None
+                record("batch_queue", stage)
+            agent._p800_queue = queue
+            def activity(state, chunk):
+                nonlocal stream_state, started, updated, chars
+                now = time.monotonic()
                 if state != stream_state:
                     stream_state = state
-                    record("batch_stream", state)
-            agent.set_token_callback(lambda _: activity("Writing"), lambda _: activity("Thinking"))
+                    chars = 0
+                    started, updated = now, 0
+                chars += len(chunk)
+                if now - updated >= 30 or updated == 0:
+                    record("batch_stream", state, {"chars": chars, "seconds": round(now - started)})
+                    updated = now
+            agent.set_token_callback(lambda text: activity("Writing", text), lambda text: activity("Thinking", text))
             accepted_report = None
             try:
                 if resume and resume[0]:
@@ -270,6 +308,11 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                         record(event.kind, event.text, event.data)
                     if event.kind == "test" and p800_package_ready(event.data):
                         accepted_report = event.data
+                    if suite_review and event.kind == "test":
+                        note = suite_review(folder, event.data)
+                        if note and event.data["iteration"] < max_iters:
+                            record("player_feedback", note, {"iteration": event.data["iteration"]})
+                            agent.add_user_feedback(note)
                     if player_review and event.kind == "test" and event.data["iteration"] < max_iters:
                         try:
                             note = await player_review(agent, row, event.data, folder, record)
@@ -280,7 +323,7 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                             record("player_feedback", note, {"iteration": event.data["iteration"]})
                             agent.add_user_feedback(note)
                     if (seed_feedback and resume and resume[0] and event.kind == "test"
-                            and event.data.get("iteration") == 1):
+                            and event.data.get("iteration") == seed_iteration):
                         record("player_feedback", seed_feedback, {"seed": str(resume[0])})
                         agent.add_user_feedback(seed_feedback)
                         if seed_feedback_image:
@@ -303,7 +346,12 @@ async def build(row, active, info, output, accept_passing, games_dir, auto_finis
                     report = agent._last_test_report
                     review = report.get("p800_review", {})
                     accepted = p800_package_ready(report)
-                    if auto_finish or not review.get("browser_ready") or (accept_passing and accepted):
+                    if (seed_feedback and resume and resume[0] and report.get("iteration") == seed_iteration):
+                        # A player already reviewed this exact seed. Rechecking
+                        # its execution is not another correction round.
+                        agent.signal_step_continue()
+                        continue
+                    if auto_finish or (not review_all and (not review.get("browser_ready") or (accept_passing and accepted))):
                         agent.signal_step_continue()
                         continue
                     review = folder / "review.json"
@@ -342,10 +390,20 @@ def live_backend(endpoint, model=None):
     """Use the served identifier for the selected model on the running endpoint."""
     with urlopen(endpoint.rstrip("/") + "/v1/models") as response:
         models = {item["id"]: item for item in json.load(response)["data"]}
+    # Distributed MLX may advertise a checkpoint path but accept default_model.
+    # Keep the configured alias so chat and batch use identical decoding settings.
+    from backend import endpoint_is_omlx, mlx_cluster_endpoint
+    for prefix in ("MLX_ERGO_CLUSTER", "MLX_CLUSTER"):
+        alias = os.getenv(f"{prefix}_MODEL")
+        expected = os.getenv(f"{prefix}_CHECKPOINT")
+        if (alias and expected in models and model in (None, alias, expected)
+                and mlx_cluster_endpoint(alias) == endpoint.rstrip("/")):
+            return BackendInfo("mlx", alias, "running MLX cluster", endpoint, models[expected].get("max_model_len"))
     selected = mlx_server_api_model_id(model, endpoint) if model else next(iter(models), None)
     if selected not in models:
         raise ValueError(f"The selected server did not advertise {selected or 'a model'}.")
-    return BackendInfo("vllm", selected, "running local model server", endpoint, models[selected].get("max_model_len"))
+    provider = "mlx" if endpoint_is_omlx(endpoint) else "vllm"
+    return BackendInfo(provider, selected, "running local model server", endpoint, models[selected].get("max_model_len"))
 
 
 async def run(args):
@@ -359,10 +417,15 @@ async def run(args):
     (args.output / "README.md").write_text(
         f"# Game batch\n\n{delivery}"
         "Each numbered folder here holds the request and log for one game. "
-        "The finished batch summary is harness-review.md.\n")
+        "Review the test events for startup, controls and artwork separately.\n")
     print(f"P800 catalog results: {args.output.resolve()}", flush=True)
     if args.storage_ready:
         args.games_dir.mkdir(exist_ok=True, parents=True)
+    await run_group(info, select_games(args.games, args.output), args)
+
+
+async def run_group(info, rows, args, suite_review=None):
+    from backend import batch_mode
     active = asyncio.Semaphore(args.parallel)
     # Diffusion shares one local pipeline. Only asset generation is serialized.
     lock = threading.Lock()
@@ -375,10 +438,12 @@ async def run(args):
 
     p800.generate_assets = generate_on_device
     try:
-        await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir,
+        with batch_mode(info.model, info.endpoint):
+            await asyncio.gather(*(build(row, active, info, args.output, args.accept_passing, args.games_dir,
                                     args.auto_finish, args.storage_ready, args.max_iters,
-                                    args.resume_from, args.board_capabilities)
-                               for row in select_games(args.games, args.output)))
+                                    args.resume_from, args.board_capabilities, review_all=args.review_all,
+                                    suite_review=suite_review)
+                               for row in rows))
     finally:
         p800.generate_assets = generate
 
@@ -399,6 +464,8 @@ if __name__ == "__main__":
                         help="Check the linked game against this installed KU5P release's capabilities.json.")
     parser.add_argument("--report", action="store_true", help="Summarize an existing run without starting the local model.")
     parser.add_argument("--batch-worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--review-all", action="store_true",
+                        help="Wait for player feedback after every build, including startup failures.")
     parser.add_argument("--accept-passing", action="store_true",
                         help="Finish clean builds automatically and pause for playable warnings.")
     parser.add_argument("--endpoint", default="http://127.0.0.1:8014")
@@ -451,6 +518,8 @@ if __name__ == "__main__":
             command.extend(("--model", args.model))
         if args.auto_finish:
             command.append("--auto-finish")
+        if args.review_all:
+            command.append("--review-all")
         if args.accept_passing:
             command.append("--accept-passing")
         if args.max_iters is not None:
@@ -460,8 +529,10 @@ if __name__ == "__main__":
         if args.board_manifest:
             command.extend(("--board-manifest", str(args.board_manifest.resolve())))
         try:
-            for start in range(0, len(requested), args.parallel):
-                subprocess.run(command + [str(n) for n in requested[start:start+args.parallel]], check=True)
+            from backend import batch_mode
+            with batch_mode(args.model, args.endpoint):
+                for start in range(0, len(requested), args.parallel):
+                    subprocess.run(command + [str(n) for n in requested[start:start+args.parallel]], check=True)
         finally:
             args.output.mkdir(parents=True, exist_ok=True)
             print(write_report(args.output, rows), flush=True)

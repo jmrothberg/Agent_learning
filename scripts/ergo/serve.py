@@ -3,7 +3,7 @@ import hashlib, importlib.util, json, os, sys
 from pathlib import Path
 from importlib.metadata import version
 
-# Keep both large weight sets resident across alternating pipeline stages.
+# Keep both large weight sets resident across distributed requests.
 os.environ.setdefault("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", "100")
 os.environ.setdefault("MLX_RESIDENCY_SET_MAX_PCT", "1")
 import mlx.core as mx
@@ -59,12 +59,11 @@ def validate():
     server.make_text_state_machine(tok)
     print('Rank',rank,'architecture, 64 layers, tokenizer, thinking and tool delimiters verified. No weights loaded.')
 
-def synchronize_pipeline():
+def synchronize_control():
     """Finish local GPU work before each cross-Mac operation.
 
-    A pipeline rank may be compiling kernels or paging in weights while the
-    other is ready. Keep that wait out of Metal command buffers. Only transfer
-    operations use the CPU stream. Both models still compute on the GPUs.
+    Keep control messages and startup waits out of GPU command buffers.
+    Tensor reductions in ergo_tp use the original GPU collective.
     """
     import functools
 
@@ -92,10 +91,10 @@ class Provider(server.ModelProvider):
             raise ValueError('This server only serves Ergo')
         super()._load(model_path)
         configure(self.tokenizer)
-        self.is_batchable=False
-        m=self.model.model
+        if not self.is_batchable:
+            raise RuntimeError("Ergo caches do not support native MLX-LM batching")
         mx.distributed.all_sum(1)
-        print(f'Rank {rank} ready, layers {m.start_idx} through {m.end_idx-1}',flush=True)
+        print(f'Rank {rank} ready, layers 0 through 63 (tensor parallel) · adaptive batching',flush=True)
 
 if __name__=='__main__':
     if '--metadata' in sys.argv:
@@ -106,9 +105,13 @@ if __name__=='__main__':
             raise RuntimeError('Ergo requires both Macs')
         mx.set_wired_limit(mx.device_info()['max_recommended_working_set_size'])
         print(f'Loading Ergo on rank {rank}',flush=True)
-        synchronize_pipeline()
+        import ergo_tp, ergo_decode, ergo_batch
+        ergo_tp.install(module)
+        synchronize_control()
+        ergo_decode.install(server)
+        ergo_batch.install(server, mx, rank)
         server.ModelProvider=Provider
-        sys.argv = ['ergo','--model',str(root),'--pipeline','--host','127.0.0.1','--port','8083',
-            '--temp','1.0','--top-p','0.99','--prompt-cache-size','2','--prefill-step-size','128',
-            '--decode-concurrency','1','--prompt-concurrency','1','--max-tokens','32768']
+        sys.argv = ['ergo','--model',str(root),'--host','127.0.0.1','--port','8083',
+            '--temp','1.0','--top-p','0.99','--prompt-cache-size','2','--prefill-step-size','1024',
+            '--decode-concurrency','7','--prompt-concurrency','1','--max-tokens','32768']
         server.main()

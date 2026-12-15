@@ -308,25 +308,26 @@ async def main_async(args) -> int:
             log_path=out_root / f"{label}.log",
         )
 
-    tasks = [asyncio.create_task(_one(label, goal)) for label, goal in jobs]
-    for coro in asyncio.as_completed(tasks):
-        result = await coro
-        results.append(result)
-        status = "PASS" if result.exit_code == 0 else "FAIL"
-        print(
-            f"[{status}] {result.label:<20} {result.duration_s:6.0f}s  "
-            f"exit={result.exit_code}"
-            + (f"  out={result.out_path}" if result.out_path else "")
-        )
-        _write_summary(
-            summary_path=summary_path,
-            server_url=server_url,
-            model=api_model,
-            jobs_total=len(jobs),
-            results=results,
-            wall_s=time.monotonic() - t0,
-            status="running" if len(results) < len(jobs) else "done",
-        )
+    with backend_mod.batch_mode(model, server_url):
+        tasks = [asyncio.create_task(_one(label, goal)) for label, goal in jobs]
+        for coro in asyncio.as_completed(tasks):
+            result = await coro
+            results.append(result)
+            status = "PASS" if result.exit_code == 0 else "FAIL"
+            print(
+                f"[{status}] {result.label:<20} {result.duration_s:6.0f}s  "
+                f"exit={result.exit_code}"
+                + (f"  out={result.out_path}" if result.out_path else "")
+            )
+            _write_summary(
+                summary_path=summary_path,
+                server_url=server_url,
+                model=api_model,
+                jobs_total=len(jobs),
+                results=results,
+                wall_s=time.monotonic() - t0,
+                status="running" if len(results) < len(jobs) else "done",
+            )
 
     total_s = time.monotonic() - t0
     passed = sum(1 for r in results if r.exit_code == 0)

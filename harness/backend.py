@@ -53,6 +53,7 @@ import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Literal
@@ -2382,12 +2383,25 @@ class MLXServerBackend(Backend):
                 and not opts.get("_p800_mode"))
         )
         direct_p800 = opts.get("_p800_mode") and not opts.get("_p800_retry") and (
-            (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
+            # Ergo supports a direct response in its native chat template. The
+            # first control plan and implementation have a structured contract.
+            (cluster_prefix == "MLX_ERGO_CLUSTER" and stage in {
+                "p800_plan", "p800_probe", "p800_plan_retry", "p800_continue", "p800_build",
+            })
+            or (deepseek and stage == "p800_plan" and opts.get("_controls_only"))
             or (cluster_prefix in _DEEPSEEK_PREFIXES and (
                 stage in ("p800_plan_retry", "p800_probe", "p800_continue", "p800_player_review")
                 or (stage == "p800_build" and opts.get("_p800_player_edit"))
             ))
         )
+        if cluster_prefix == "MLX_ERGO_CLUSTER" and opts.get("_p800_mode"):
+            # Reformatting a control sequence or addressing a specific player
+            # note does not need a second open-ended planning pass.
+            # In a shared queue, a single retry can occupy both Macs for
+            # tens of thousands of tokens without producing an edit.
+            direct_p800 |= stage == "p800_probe" or bool(opts.get("_p800_player_edit")) or (
+                bool(opts.get("_p800_batch")) and stage in {"p800_build", "p800_continue", "p800_plan_retry"}
+            )
         if (direct_output or direct_p800) and not any(key in os.environ for key in (
             "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
         )):
@@ -2399,6 +2413,9 @@ class MLXServerBackend(Backend):
             if "enable_thinking" in think_kw and cluster_prefix in _DEEPSEEK_PREFIXES:
                 body["enable_thinking"] = think_kw["enable_thinking"]
 
+        if cluster_prefix == "MLX_ERGO_CLUSTER" and _ergo_batch_client.get():
+            # Consumed by our scheduler before rendering the chat template.
+            body.setdefault("chat_template_kwargs", {})["_suite_request"] = True
         started = time.monotonic()
         parts: list[str] = []
         n_tokens = 0
@@ -2435,6 +2452,8 @@ class MLXServerBackend(Backend):
         # after a "not loaded" answer so a cold load is re-checked later).
         first_token_watchdog_next = started + first_token_watchdog_s
 
+        if audit := getattr(self, "request_audit", None):
+            audit(opts.get("_stage"), body)
         pending_read = None
         try:
             async with httpx.AsyncClient(
@@ -3310,14 +3329,15 @@ def managed_ada_batch(model: str | None, endpoint: str) -> bool:
 def p800_batch_parallelism(model: str | None, endpoint: str) -> int:
     if managed_ada_batch(model, endpoint):
         return 8
-    if model:
-        deepseek = _mlx_cluster_prefix(model, endpoint) in _DEEPSEEK_PREFIXES
-    else:
-        deepseek = bool(endpoint) and any(
-            os.environ.get(f"{prefix}_URL", "").strip().rstrip("/") == endpoint.rstrip("/")
-            for prefix in _DEEPSEEK_PREFIXES
-        )
-    return 6 if deepseek else 3
+    if endpoint_is_omlx(endpoint) or (model and _mlx_cluster_prefix(model, endpoint)):
+        return 6
+    if endpoint and any(
+        os.getenv(f"{prefix}_URL", "").rstrip("/") == endpoint.rstrip("/")
+        and (not model or model == os.getenv(f"{prefix}_CHECKPOINT"))
+        for prefix in _MLX_CLUSTER_PREFIXES
+    ):
+        return 6
+    return 3
 
 
 def prepare_ada_model() -> None:
@@ -4702,6 +4722,29 @@ class MLXClusterBusy(RuntimeError):
 
 class _MLXClusterSwitchPending(MLXClusterBusy):
     """A different cluster stays warm until the selected model receives a turn."""
+
+
+_ergo_batch_client = ContextVar("ergo_batch_client", default=False)
+
+
+@contextmanager
+def batch_mode(model, endpoint=None):
+    """Keep interactive clients on the shared decoder for the lifetime of a batch."""
+    ergo_endpoint = os.getenv("MLX_ERGO_CLUSTER_URL", "").rstrip("/")
+    if not ((model and model == os.getenv("MLX_ERGO_CLUSTER_MODEL"))
+            or (ergo_endpoint and (endpoint or "").rstrip("/") == ergo_endpoint)):
+        yield
+        return
+    import fcntl
+
+    path = _cluster_log_path("MLX_ERGO_CLUSTER").with_name("batch.lock")
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        token = _ergo_batch_client.set(True)
+        try:
+            yield
+        finally:
+            _ergo_batch_client.reset(token)
 
 
 @asynccontextmanager

@@ -14,6 +14,12 @@ from urllib.parse import quote, unquote
 
 GAMES = Path(__file__).resolve().parents[1] / "games"
 TEMPLATE = Path(__file__).with_name("game_portal.html")
+ERGO_ROOM = "ergo-800png"
+
+
+def is_project(folder):
+    return folder.name == ERGO_ROOM or (
+        folder.name.startswith("suite-") and (folder / "suite.json").is_file())
 
 
 def read_catalog(folder):
@@ -124,11 +130,53 @@ def edit_source(item, root=GAMES):
     return source
 
 
+def project_game(project, row, last):
+    """Resolve a completed batch entry to its current authoring file."""
+    slug = row["name"]
+    if (not is_project(project) or project.resolve() != project or row.get("needs")
+            or not re.fullmatch(r"[a-z0-9_-]+", slug) or last.get("kind") not in ("done", "error", "exception")):
+        return None
+    work = project / "source"
+    case = work / f"{row['n']:02d}-{slug}"
+    if row.get("mode") == "regular":
+        source = case / f"{slug}.best.html"
+        if not source.is_file():
+            source = case / f"{slug}.html"
+        if source.is_file() and source.resolve() == source:
+            return dict(kind="regular", project=project.name, id=slug, title=row["title"],
+                        key=_key(project.name, slug), edited=False), source
+        return None
+    record = work / ".sources" / slug
+    source = record.resolve()
+    if not record.is_file():
+        # A failed final build can still be opened for correction.
+        drafts = [p for p in case.glob("*.html") if "." not in p.stem]
+        if len(drafts) != 1:
+            return None
+        source = drafts[0]
+    if (not source.is_relative_to(work) or source.resolve() != source or not source.is_file()
+            or source.suffix != ".html" or "." in source.stem or (project / slug).is_symlink()):
+        return None
+    return dict(kind="p800", project=project.name, id=slug, title=row["title"],
+                key=_key(project.name, slug), edited=not source.is_relative_to(case)), source
+
+
 def lookup(key, root=GAMES):
     if re.fullmatch(r"[0-9a-f]{24}", key):
         for item in entries(root):
             if key == item["key"]:
                 return item, edit_source(item, root)
+        for project in Path(root).resolve().iterdir():
+            if not project.is_dir() or project.is_symlink() or not is_project(project):
+                continue
+            for row in _json(project / "catalog.json"):
+                if _key(project.name, row["name"]) != key or not re.fullmatch(r"[a-z0-9_-]+", row["name"]):
+                    continue
+                log = project / "source" / f"{row['n']:02d}-{row['name']}" / "events.jsonl"
+                if log.is_file() and log.resolve() == log:
+                    lines = log.read_text().splitlines()
+                    if lines and (game := project_game(project, row, json.loads(lines[-1]))):
+                        return game
     raise ValueError("This game is no longer in the game room. Refresh the page.")
 
 
@@ -136,6 +184,16 @@ def _render(root):
     data = sorted(entries(root), key=lambda row: row["time"], reverse=True)
     payload = json.dumps(data).replace("<", "\\u003c")
     text = TEMPLATE.read_text(encoding="utf-8").replace("/*GAMES*/", payload)
+    projects = []
+    for project in sorted(root.glob("*/index.html")):
+        if project.parent.name in ("regular", "p800") or not (project.parent / "catalog.json").is_file():
+            continue
+        from html import escape
+        from urllib.parse import quote
+        name = project.parent.name
+        title = _json(project.parent / "suite.json").get("title") or name.replace("-", " ").capitalize()
+        projects.append(f'<a href="{quote(name)}/index.html" style="color:#bdff57">{escape(title)} ↗</a>')
+    text = text.replace("<!--PROJECTS-->", "".join(projects))
     # Chrome restricts fetch() from file URLs. An adjacent, generated data
     # script allows an already-open picker to see a new release without a server.
     _replace(root / ".game-room.js", "updateGames(" + payload + ");\n")
@@ -199,6 +257,10 @@ def after_save(page, model=None, *, folder=None, tool="Agent_learning"):
     try:
         if folder is None:
             folder = GAMES.joinpath(*page.relative_to(GAMES).parts[:2])
+        if folder.parent.parent == GAMES and is_project(folder.parent):
+            from eval.p800_project import render
+            render(folder.parent)
+            return
         record_release(page, folder, model, tool)
     except Exception:
         logging.exception("Game saved. Could not refresh the game room.")

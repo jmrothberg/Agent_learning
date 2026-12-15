@@ -444,6 +444,16 @@ def test_lenient_whitespace_match():
     assert "return 99" in result.text
 
 
+def test_indented_search_block_at_left_margin():
+    src = "before\nstart\n  middle\nend\nafter"
+    patch = Patch(search="  start\n    middle\n  end", replace="  chosen")
+    result = apply_patches(src, [patch])
+    assert result.applied == 1 and result.text == "before\n  chosen\nafter"
+    for invalid in (src + "\n" + src, src.replace("start", "restart"), src.replace("end", "ending")):
+        result = apply_patches(invalid, [patch])
+        assert result.applied == 0 and result.text == invalid
+
+
 def test_trimmed_match():
     """Search with extra leading newline should still match."""
     src = "line\n"

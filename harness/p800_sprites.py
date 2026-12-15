@@ -300,6 +300,24 @@ def _possible_backdrop(cell):
     return max(edges.values(), default=0) >= .20 * h
 
 
+def _possible_pose_grid(cell):
+    """A regular grid of cutouts can make one animation frame flash a whole sheet."""
+    from itertools import groupby
+    mask = cell.getchannel("A").point(lambda a: 255 if a >= 55 else 0)
+    bounds = mask.getbbox()
+    if not bounds or min(mask.size) < 24:
+        return False
+    mask = mask.crop(bounds)
+    for axis in (mask, mask.transpose(Image.Transpose.TRANSPOSE)):
+        pixels = iter(axis.tobytes())
+        counts = [sum(row) for row in zip(*[pixels] * axis.width)]
+        threshold = max(counts) / 4
+        bands = [len(list(group)) for visible, group in groupby(counts, lambda n: n > threshold) if visible]
+        if not (3 <= len(bands) <= 8 and min(bands) >= 2 and max(bands) <= 2 * min(bands)):
+            return False
+    return True
+
+
 def backdrop_warnings(layout, directory, *, opaque_surfaces=()):
     """Flag repeated suspicious poses for visual review. Never rewrite art."""
     for sheet in layout:
@@ -309,8 +327,15 @@ def backdrop_warnings(layout, directory, *, opaque_surfaces=()):
         w, h = sheet["cell_w"], sheet["cell_h"]
         with Image.open(directory / sheet["file"]) as image:
             rgba = image.convert("RGBA")
-            suspect = [name for i, name in enumerate(names) if not name.startswith("bg_") and name not in opaque_surfaces
-                       and _possible_backdrop(rgba.crop((i*w, 0, (i+1)*w, h)))]
+            suspect = []
+            for i, name in enumerate(names):
+                if name.startswith("bg_") or name in opaque_surfaces:
+                    continue
+                cell = rgba.crop((i*w, 0, (i+1)*w, h))
+                if _possible_backdrop(cell):
+                    suspect.append(name)
+                if _possible_pose_grid(cell):
+                    yield f"Visual check: {name} may show a grid of small copies in one animation frame."
         if len(suspect) >= 2:
             yield ("Visual check: look for a rectangle of scenery moving with these sprites: "
                    + ", ".join(suspect) + ".")

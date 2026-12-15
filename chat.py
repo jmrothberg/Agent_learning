@@ -1008,6 +1008,29 @@ class CodingBoxApp(App):
             self._update_status()
         self.query_one(Input).focus()
 
+        if sys.argv[1:] == ["--suite"]:
+            self.call_after_refresh(self._open_suite)
+
+    async def _open_suite(self):
+        from eval.suite_picker import SuitePicker
+        listing = await asyncio.to_thread(self._refresh_listing)
+        if not listing:
+            self._log_error("No models available.")
+            return
+        live = await asyncio.to_thread(backend_mod.running_mlx_cluster_models)
+        screen = SuitePicker(listing, {m.model for m in live}, self._next_model or self._session_model)
+        await self.push_screen(screen, self._start_suite)
+
+    def _start_suite(self, choice):
+        if choice:
+            from eval.game_suite import launch
+            try:
+                path = launch(*choice)
+            except (OSError, ValueError) as exc:
+                self._log_error(_esc(str(exc)))
+                return
+            self._log_info(f"Test suite started · [b]{_esc(str(path))}[/b] · You can close this window.")
+
     # ----------------------------- helpers --------------------------------
 
     # Strip Rich/Textual markup from a string so the file mirror is plain text.
@@ -3160,7 +3183,10 @@ class CodingBoxApp(App):
             elif cmd == "new":
                 await self._cmd_new(arg)
             elif cmd == "batch":
-                self._cmd_batch(arg)
+                if arg:
+                    self._cmd_batch(arg)
+                else:
+                    await self._open_suite()
             elif cmd == "publish":
                 self._cmd_publish(arg)
             elif cmd in ("games", "game", "library", "prompts"):
@@ -4656,7 +4682,11 @@ class CodingBoxApp(App):
         info = self._session_backend_info
         selected = self._next_model or self._session_model
         cluster_endpoint = backend_mod.mlx_cluster_endpoint(selected) if selected else None
-        active_endpoint = info.endpoint if info and info.name == "vllm" and (not selected or info.model == selected) else None
+        active_endpoint = None
+        if info and (info.name == "vllm" or (info.name == "mlx" and info.endpoint.startswith("http"))):
+            if not selected or info.model == selected or info.model == backend_mod.omlx_api_model_id(selected):
+                active_endpoint = info.endpoint
+                selected = info.model
         endpoint = cluster_endpoint or active_endpoint or backend_mod.vllm_endpoint_url()
         try:
             message, folder = batch_command(arg, (Path(__file__).resolve().parent / P800_DIR).resolve(), endpoint,
@@ -6887,6 +6917,8 @@ class CodingBoxApp(App):
             room = getattr(self, "_room_game", None)
             if room and seed == room[1] and room[0]["kind"] == "p800":
                 title = room[0]["id"]
+                if project := room[0].get("project"):
+                    games_dir = games_dir.parent / project
                 # Imported packages can have an editable NAME.source.html and
                 # a separate NAME.p800-atlas.json. Both use the board stem.
                 seed_assets = seed
@@ -6905,7 +6937,7 @@ class CodingBoxApp(App):
         elif seed is not None:
             self._out_path = _resolve_seed_target(Path(seed))
             room = getattr(self, "_room_game", None)
-            if room and room[1] == seed and self._out_path == seed:
+            if room and room[1] == seed and self._out_path == seed and not room[0].get("project"):
                 # Original exports can be plain HTML. Draft alongside them
                 # so relative media URLs still work and a bad draft stays private.
                 self._out_path = seed.with_suffix(".edit.html")
@@ -8130,7 +8162,7 @@ def main() -> int:
     # sprites). SKIP_DIFFUSER_PRELOAD=1 opts out for users who never
     # want art/audio and don't want ~15-60s on launch.
     from gpu_status import managed_ada_media
-    if managed_ada_media() or os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False"):
+    if sys.argv[1:] == ["--suite"] or managed_ada_media() or os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False"):
         pass
     else:
         try:

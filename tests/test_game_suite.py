@@ -1,0 +1,112 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from textual.app import App
+from textual.widgets import Select, SelectionList
+
+import backend
+import game_portal
+from eval import game_suite as suite
+from eval.suite_picker import SuitePicker
+from prompt_library import effective_prompt, load_prompt_library
+
+
+def test_keyboard_and_mouse_picker():
+    class TestApp(App):
+        async def on_mount(self):
+            await self.push_screen(SuitePicker([("mlx", "A"), ("mlx", "B")], {"B"}), self.exit)
+
+    async def drive():
+        app = TestApp()
+        async with app.run_test(size=(100, 28)) as pilot:
+            await pilot.pause()
+            assert app.screen.query_one("#suite-model", Select).value == 1
+            assert len(app.screen.query_one(SelectionList).selected) == len(load_prompt_library())
+            await pilot.click("#suite-clear")
+            await pilot.press("space", "down", "space")
+            assert len(app.screen.query_one(SelectionList).selected) == 2
+            await pilot.click("#suite-mode")
+            await pilot.press("down", "enter")
+            await pilot.click("#suite-start")
+        provider, model, mode, selected = app.return_value
+        assert (provider, model, mode) == ("mlx", "B", "regular")
+        assert selected == load_prompt_library()[:2]
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize("mode", ["regular", "p800"])
+def test_new_suite_freezes_complete_catalog_by_sixes(tmp_path, mode):
+    rows = load_prompt_library()
+    project = suite.prepare(tmp_path, "mlx", "new model", mode, rows)
+    plan = json.loads((project / "catalog.json").read_text())
+    assert len(plan) == len(rows)
+    for i, (row, entry) in enumerate(zip(rows, plan)):
+        assert entry["batch"] == i // 6 + 1
+        case = project / "source" / f"{row['n']:02d}-{row['name']}"
+        assert (case / "request.txt").read_text() == effective_prompt(row, p800_mode=mode == "p800")
+        assert row["prompt"] == entry["prompt"]
+    assert not list(game_portal.entries(tmp_path))
+    assert project.name in game_portal.refresh(tmp_path).read_text()
+    assert project != suite.prepare(tmp_path, "mlx", "new model", mode, rows[:1])
+
+
+def test_batch_mode_shared_across_clients_and_released_on_exit(tmp_path, monkeypatch):
+    from scripts.ergo import ergo_batch
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_STARTUP_LOG", str(tmp_path / "cluster.log"))
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_MODEL", "Ergo")
+    monkeypatch.setattr(ergo_batch, "__file__", str(tmp_path / "ergo_batch.py"))
+    with backend.batch_mode("different"):
+        assert not ergo_batch.active()
+    with backend.batch_mode("Ergo"):
+        with backend.batch_mode("Ergo"):
+            assert ergo_batch.active()
+            assert backend._ergo_batch_client.get()
+        assert ergo_batch.active()
+        assert backend._ergo_batch_client.get()
+    assert not ergo_batch.active()
+    assert not backend._ergo_batch_client.get()
+
+
+def test_suite_uses_the_shared_server_for_standard_local_models(monkeypatch):
+    endpoint = "http://127.0.0.1:8000"
+    monkeypatch.setenv("OMLX_SERVER_URL", endpoint)
+    monkeypatch.setattr(backend, "ensure_omlx_server", lambda *, model: endpoint)
+    info = asyncio.run(suite.resolve("mlx", "/example/MLX_Models/Qwen4-35B-A3B-BF16-MLX"))
+    assert info.model == "Qwen4-35B-A3B-BF16-MLX"
+    assert info.endpoint == endpoint
+    assert backend.p800_batch_parallelism(info.model, info.endpoint) == 6
+
+
+def test_ergo_served_path_and_aborted_batch(tmp_path, monkeypatch):
+    from scripts.ergo import ergo_batch
+    endpoint = "http://127.0.0.1:8083"
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_URL", endpoint)
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_CHECKPOINT", "/weights/Ergo")
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_STARTUP_LOG", str(tmp_path / "cluster.log"))
+    monkeypatch.setattr(ergo_batch, "__file__", str(tmp_path / "ergo_batch.py"))
+    assert backend.p800_batch_parallelism("/weights/Ergo", endpoint) == 6
+    with pytest.raises(InterruptedError):
+        with backend.batch_mode("/weights/Ergo", endpoint + "/"):
+            assert ergo_batch.active()
+            raise InterruptedError()
+    assert not ergo_batch.active()
+    assert not backend._ergo_batch_client.get()
+
+
+@pytest.mark.parametrize("prefix", ["MLX_CLUSTER", "MLX_ERGO_CLUSTER"])
+def test_batch_and_editor_choose_the_same_distributed_model(monkeypatch, prefix):
+    from eval import p800_catalog as catalog
+    from io import StringIO
+    endpoint = "http://127.0.0.1:8701"
+    monkeypatch.setenv(prefix + "_URL", endpoint)
+    monkeypatch.setenv(prefix + "_MODEL", "Pair")
+    monkeypatch.setenv(prefix + "_CHECKPOINT", "/weights/Pair")
+    monkeypatch.setattr(catalog, "urlopen", lambda url: StringIO('{"data":[{"id":"/weights/Pair"}]}'))
+    for model in ("Pair", "/weights/Pair", None):
+        info = catalog.live_backend(endpoint, model)
+        assert (info.name, info.model) == ("mlx", "Pair")
+        assert backend.mlx_server_api_model_id(info.model, endpoint) == "default_model"
+        assert backend.p800_batch_parallelism(info.model, endpoint) == 6

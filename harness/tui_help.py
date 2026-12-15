@@ -2,7 +2,9 @@
 
 def batch_help_lines() -> list[str]:
     return [
-        "[bold cyan]Parallel games[/bold cyan] · select /800png first · /help batch",
+        "[bold cyan]Test suites[/bold cyan] · Game room → New test suite or [b]/batch[/b]",
+        "  Pick a model, regular HTML or 800png, and any games. Each suite has its own room.",
+        "[bold cyan]Parallel games by number[/bold cyan] · select /800png first · /help batch",
         "  [b]/mode wait[/b] review each game yourself · [b]/mode auto[/b] let the harness revise it",
         "  [b]/batch new Race on ice | Rescue lost divers[/b]",
         "  Separate original prompts with |. The first game is 1, the second is 2.",

@@ -308,6 +308,43 @@ def test_deepseek_cluster_p800_effort_follows_stage_and_user_override(monkeypatc
     assert backend._mlx_cluster_prefix(served, "http://127.0.0.1:9000") is None
 
 
+def test_ergo_shared_p800_repair_uses_direct_output(monkeypatch):
+    import asyncio
+    import httpx
+    import backend
+
+    class Response(_FakeKeepaliveResponse):
+        async def aiter_lines(self):
+            yield "data: [DONE]"
+
+    requests = []
+    class Client(_FakeAsyncClient):
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs["json"])
+            return _FakeStreamCtx(Response())
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    endpoint = "http://127.0.0.1:8083"
+    model = "Amazon-Ergo-1.1T-MXFP4"
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_MODEL", model)
+    monkeypatch.setenv("MLX_ERGO_CLUSTER_URL", endpoint)
+    for key in ("REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING"):
+        monkeypatch.delenv(key, raising=False)
+    be = backend.MLXServerBackend(backend.BackendInfo("mlx", model, "test", endpoint))
+    def direct(batch):
+        asyncio.run(be._stream_once(
+            [{"role": "user", "content": "The score is clipped."}], on_token=None,
+            options={"_stage": "p800_build", "_p800_mode": True, "_p800_retry": True,
+                     "_p800_batch": batch}, stall_seconds=2, overall_seconds=2,
+        ))
+        return requests[-1].get("chat_template_kwargs", {}).get("enable_thinking") is False
+
+    assert direct(True)
+    assert not direct(False)
+    monkeypatch.setenv("REASONING_EFFORT", "high")
+    assert not direct(True)
+
+
 def _run_server_stream(monkeypatch, *, loaded: bool, overall: float):
     import asyncio
     import httpx

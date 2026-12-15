@@ -96,7 +96,9 @@ async def run(args):
         catalog.write_report(args.output, rows, progress=True)
         print("Finished", name, flush=True)
 
-    await asyncio.gather(*(one(row) for row in rows))
+    from backend import batch_mode
+    with batch_mode(info.model, info.endpoint):
+        await asyncio.gather(*(one(row) for row in rows))
     catalog.write_report(args.output, rows)
 
 

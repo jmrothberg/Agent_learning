@@ -89,6 +89,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.agent._stream.call_args.kwargs["stage"], "studio_direct")
         self.assertEqual(self.agent._snapshot_n, 2)
 
+    def test_read_source_accepts_sole_argument_wrapper(self):
+        request = '<studio>{"tool":"read_source","argument":{"find":"second"}}</studio>'
+        self.agent._stream = AsyncMock(side_effect=[request, "finished"])
+        answer = asyncio.run(studio.coder_turn(self.agent, "<patch>", False, "fix"))
+        self.assertEqual(answer, "finished")
+        self.assertIn('"matches": [2]', self.agent._messages[-1]["content"])
+
+    def test_grouped_source_reads_only_follow_once(self):
+        requests = ['<studio>{"tool":"read_source","find":"' + word + '"}</studio>'
+                    for word in ("first", "third")]
+        reply = "I'll inspect those sections first.\n\n" + "\n".join(requests)
+        follow = AsyncMock(return_value="patch here")
+        result = asyncio.run(studio.resolve(self.agent, self.page, studio.choices(self.agent, self.page),
+                                            reply, follow, Mock()))
+        self.assertEqual(result, "patch here")
+        follow.assert_awaited_once()
+        for index in (1, 3):
+            self.assertIn(f'"matches": [{index}]', follow.await_args.args[1])
+        for mixed in (reply + "\n<patch>", "<html_file>" + reply, reply * 2,
+                      reply.replace("read_source", "render_ltx", 1)):
+            self.assertEqual(studio._source_queries(mixed), [])
+
     def test_model_tool_evidence(self):
         request = '<studio>{"tool":"playproof_frames","steps":"key Enter"}</studio>'
         self.agent._stream = AsyncMock(side_effect=[request, "reviewed"])

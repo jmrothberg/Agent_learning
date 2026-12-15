@@ -305,4 +305,5 @@ Every `tests/test_*.py` must appear below (enforced by `tests/test_docs_index.py
 | `test_synth_html.py` | `test_browser_syntax.py` | `test_ada_media.py` |
 | `test_browser_launcher.py` | `test_durable_session.py` | `test_studio_workflow.py` |
 | `test_browser_evidence.py` | `test_coding_sampling.py` | `test_game_guidance.py` |
+| `test_game_room.py` | `test_game_suite.py` | |
 <!-- END AUTO-TEST-INDEX -->

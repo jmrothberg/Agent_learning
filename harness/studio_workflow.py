@@ -75,7 +75,8 @@ def guidance(options):
     return ("\nComplete one playable change at a time. Preserve working features. Prefer small exact patches. "
             "Review the affected controls and visual result before polishing. "
             "If evidence is needed before your normal reply, you may instead return ONLY "
-            '<studio>{"tool":"TOOL","argument":"value"}</studio> with the named fields directly in the object. '
+            '<studio>{"tool":"TOOL","FIELD":"value"}</studio>. Replace TOOL and FIELD with listed names. '
+            'Put all fields next to tool, without an argument wrapper. '
             "Wait for the result. No shell. Only generate requested media with listed tools. Skip disallowed tests. "
             "Browser tools examine the last saved page only.\n" +
             "\n".join(f"{name} — {details}" for name, details in options.items()))
@@ -253,26 +254,69 @@ async def run_tool(agent, page, name, args):
         return result, image
 
 
+def _source_queries(reply):
+    """Allow a short preface and adjacent read-only requests. Never extract from a patch."""
+    prefix, tag, body = reply.strip().partition("<studio>")
+    if not tag or len(prefix) > 240 or any(c in prefix for c in "<>\x60"):
+        return []
+    requests = []
+    while tag and len(requests) < 6:
+        text, end, tail = body.partition("</studio>")
+        try:
+            item = json.loads(text)
+        except (ValueError, RecursionError):
+            return []
+        if not end or not isinstance(item, dict) or item.pop("tool", None) != "read_source":
+            return []
+        requests.append(item)
+        if not tail.strip():
+            return requests
+        prefix, tag, body = tail.strip().partition("<studio>")
+        if prefix:
+            return []
+    return []
+
+
 async def resolve(agent, page, options, reply, follow, notify):
     """Tool-only turns do not spend a build attempt. Stop repeated requests."""
     seen = set()
-    while match := REQUEST.fullmatch(reply):
+    while options:
+        reads = _source_queries(reply) if "read_source" in options else []
+        match = REQUEST.fullmatch(reply)
+        if not reads and not match:
+            break
         image = None
         name = "request"
         try:
-            request = json.loads(match[1])
-            name = request.pop("tool")
+            if reads:
+                name = "read_source"
+                request = reads[0]
+            else:
+                request = json.loads(match[1])
+                name = request.pop("tool")
+            # Older guidance used a literal "argument" placeholder. Flatten
+            # only a sole object and validate it like any other request.
+            if len(request) == 1:
+                for field in ("argument", "arguments"):
+                    if isinstance(request.get(field), dict):
+                        request = request[field]
+                        break
             if name not in options or (name != "read_source" and BLOCKED.search(
                     " ".join(getattr(agent, "_pending_feedback", [])))):
                 raise ValueError("Unavailable for this target or request")
-            key = (name, json.dumps(request, sort_keys=True))
+            key = (name, json.dumps(reads if len(reads) > 1 else request, sort_keys=True))
             if key in seen:
                 raise ValueError("Already requested. Use the existing evidence.")
             seen.add(key)
             notify(name, "started")
             t = time.monotonic()
-            data, image = await run_tool(agent, page, name, request)
-            result = json.dumps(data, ensure_ascii=False)[:4500]
+            if len(reads) > 1:
+                results = [read_source(agent._current_file, **query) for query in reads]
+                result = json.dumps(results, ensure_ascii=False)
+                options.clear()
+            else:
+                data, image = await run_tool(agent, page, name, request)
+                result = json.dumps(data, ensure_ascii=False)[:4500]
             notify(name, f"returned in {time.monotonic()-t:.1f}s")
         except Exception as exc:
             result = f"Unverified. {str(exc)[:500] or type(exc).__name__}"

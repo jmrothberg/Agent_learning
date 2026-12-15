@@ -151,6 +151,10 @@ _MODEL_JSON_DOCUMENT = re.compile(
 
 def extract_p800_edits(reply, *, stem=None):
     """Also accept complete tagged edits emitted by the local model."""
+    # Ergo sometimes emits an extra divider or a control token between
+    # two bare blocks. Require both boundaries and a complete final edit.
+    if reply.startswith("<<<<<<< SEARCH\n") and reply.rstrip().endswith(">>>>>>> REPLACE"):
+        reply = re.sub(r"(?m)(?<=^>>>>>>> REPLACE\n)(?:=======\n|<ctrl2>)(?=<<<<<<< SEARCH\n)", "", reply)
     # A stray closing separator is protocol text. Only remove it immediately
     # before the real end marker, never from arbitrary source lines.
     reply = re.sub(r"(?m)^[ \t]*</=======>?[ \t]*\r?\n(?=>>>>>>> REPLACE)", "", reply)
@@ -497,6 +501,16 @@ def plan_probes(agent, reply, *, fresh=False):
                     probe["expr"].strip(),
                 ))):
             probe["before"], probe["expr"] = (part.strip() for part in snapshot.groups())
+        if fresh and (player_action(probe) or probe.get("wait_frames")):
+            # Only a direct comparison with one unambiguous sampled field.
+            # Leave property names, strings and callback bindings untouched.
+            for field in ("expr", "wait_after_input"):
+                comparison = re.fullmatch(
+                    r"\s*(?:[a-zA-Z0-9_.$\[\] >]+&&\s*)?((?:window\.)?state(?:\.\w+|\[\d+\])+)"
+                    r"\s*(?:[<>]=?|[!=]==?)\s*(_before)\s*;?\s*", probe.get(field, ""))
+                if comparison and (field == "expr" or "before" in probe):
+                    probe.setdefault("before", comparison[1])
+                    probe[field] = probe[field][:comparison.start(2)] + probe[field][comparison.start(2)+1:]
         if "before" not in probe and player_action(probe) and (comparison := re.fullmatch(
             r"\s*((?:window\.)?state(?:\.\w+|\[\d+\])+)\s*(?:[<>]=?|[!=]==?)\s*before\s*;?\s*",
             probe["expr"],
@@ -511,6 +525,10 @@ def plan_probes(agent, reply, *, fresh=False):
             for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
                 if field in probe:
                     probe[field] = canonical_probe_state(probe[field])
+                    # A free s.field is shorthand for state in some plans.
+                    # canonical_probe_state leaves locally bound names alone.
+                    if re.search(r"\bs\s*\.", probe[field]):
+                        probe[field] = canonical_probe_state(probe[field], state_alias="s")
         if not probe.get("input_error") and needs_replay_step(probe):
             probe["input_error"] = _MISSING_REPLAY_STEP
         if probe["expr"].strip() == "!!p800.canvas" or re.fullmatch(
@@ -604,6 +622,25 @@ async def run_probe(page, game, expr, evidence=None):
     return await game.evaluate(expr)
 
 
+def probe_expression(text):
+    """Accept a planner's read-only sample written as a function body."""
+    if not re.match(r"\s*(?:var|let|const|return)\b", text) or "return" not in text:
+        return text
+    import esprima
+    wrapped = "(() => {\n" + text + "\n})()"
+    try:
+        script = esprima.parseScript(wrapped)
+        if len(script.body) != 1:
+            return text
+        statements = script.body[0].expression.callee.body.body
+    except (esprima.Error, RecursionError, AttributeError):
+        return text
+    if (statements and statements[-1].type == "ReturnStatement" and statements[-1].argument
+            and all(s.type == "VariableDeclaration" for s in statements[:-1])):
+        return wrapped
+    return text
+
+
 def probe_writes_game(expression):
     import esprima
 
@@ -630,6 +667,24 @@ def probe_writes_game(expression):
     return False
 
 
+def probe_baseline(value, expressions):
+    """Restore an explicitly serialized record only for direct field reads."""
+    if not isinstance(value, str) or not re.match(r"^JSON\.stringify\(\s*\{", expressions.get("before", "").strip()):
+        return value
+    checks = " ".join(expressions.get(k, "") for k in ("expr", "wait_until", "wait_after_input"))
+    # A string comparison or explicit parsing must keep the original string.
+    if re.search(r"\bbefore\b(?!\s*\.)", checks):
+        return value
+    fields = set(re.findall(r"\bbefore\s*\.\s*([\w$]+)", checks))
+    if not fields:
+        return value
+    try:
+        record = json.loads(value)
+    except ValueError:
+        return value
+    return record if isinstance(record, dict) and fields <= record.keys() else value
+
+
 async def check_probe(page, game, probe, evidence=None, *, published_fields=(), observe_hold=None, observe_before=None):
     from tools import _normalize_probe_expr, _probe_has_side_effects
 
@@ -640,7 +695,7 @@ async def check_probe(page, game, probe, evidence=None, *, published_fields=(), 
     expressions = {}
     for field in ("expr", "before", "wait_until", "wait_after_input", "type_from"):
         if field in probe:
-            expression = _normalize_probe_expr(unescape(probe[field]))
+            expression = probe_expression(_normalize_probe_expr(unescape(probe[field])))
             if field == "before" and re.fullmatch(r"state\s*=\s*snapshot\(\s*\)\s*;?", expression):
                 # Playwright returns the pre-input state by value. Never assign it to the game.
                 expression = "state"
@@ -686,6 +741,7 @@ async def check_probe(page, game, probe, evidence=None, *, published_fields=(), 
             await wait_frames(controls[1])
             controls = controls[2:]
     before = await game.evaluate(expressions["before"]) if "before" in expressions else None
+    before = probe_baseline(before, expressions)
     if "before" in probe and before is None:
         # Playwright maps both JS null and undefined to None. A null
         # selection is a valid initial state, an absent field is not.
@@ -1263,6 +1319,48 @@ async def playtest(preview, probes, stem, on_ready, warnings, observe=None, *, c
             await browser.close()
 
 
+def logic_boundary_warning(html):
+    """Flag literal collection returns used across the two script runtimes."""
+    if "data-ku5p-logic" not in html.lower():
+        return ""
+    import esprima
+
+    def nodes(tree, *, nested=False):
+        stack = [tree]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                yield item
+                if nested or item.get("type") not in ("FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"):
+                    stack.extend(item.values())
+
+    collections, calls = set(), set()
+    for script in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
+        try:
+            body = esprima.parseScript(script[2]).toDict()["body"]
+        except (esprima.Error, RecursionError, ValueError):
+            continue
+        if "data-ku5p-logic" in script[1].lower():
+            for fn in body:
+                if fn["type"] == "FunctionDeclaration" and any(
+                    node.get("type") == "ReturnStatement" and
+                    (node.get("argument") or {}).get("type") in ("ArrayExpression", "ObjectExpression")
+                    for node in nodes(fn["body"])
+                ):
+                    collections.add(fn["id"]["name"])
+        else:
+            # Include calls inside the game's main loop and closures.
+            calls.update(node["callee"]["name"] for node in nodes(body, nested=True)
+                         if node.get("type") == "CallExpression" and node["callee"]["type"] == "Identifier")
+    if affected := sorted(collections & calls):
+        return ("Check " + ", ".join(affected) + ". A collection returned by versioned logic "
+                "is opaque to the drawing script. Reading its items there can silently give undefined. "
+                "Exchange only numbers and booleans between these scripts.")
+    return ""
+
+
 def named_array_locations(html, length):
     """Locate original native array literals matching a hardware-model fault."""
     import esprima
@@ -1306,6 +1404,9 @@ def board_headroom(certification):
 def capacity_feedback(diagnostic):
     """Send precise resource failures back through the local agent's repair loop."""
     limits = (
+        (r"executable (\d+) words > CODE_WORDS (\d+)", "compiled program words",
+         "Consolidate repeated operations and data. Removing comments or shortening identifiers "
+         "will not reduce the instruction count. Preserve gameplay, animation and controls."),
         (r"n_vars (\d+) > MAX_VARS (\d+)", "variable slots",
          "The limit includes the resident Toolbox. Preserve the game and its original controls."),
         (r"name count (\d+) > NAME_CAP (\d+)", "compiled names", "Reuse names and constant labels."),
@@ -1593,25 +1694,27 @@ _OPENING_CONTROL = "If a start key is needed and the brief leaves it open, show 
 
 P800_PROBE_RULES = PLAYER_ROUTE + " " + _OPENING_CONTROL + """
 Return <probes> containing a short JSON array. Each check continues from the last. Start once if required, make progress with the original controls, then restart. Each check needs a name for the visible outcome and a boolean expr reading live window.state.
+Use single expressions with direct state.field reads in every check and sample. Choose one field per fact and keep its type consistent. Avoid declarations, loops, return statements, alternative field names and tests of the desktop's text. Check the effect of a control against the value just before the input, especially if the game also changes on its own.
 Include the actual input in each action check alongside name and expr. Checks without inputs only observe.
 • For keys supply controls, a flat list alternating actual key and positive frame count. A tap such as ["Space",1] lasts one frame. A null key waits after release. A chord uses keys and frames.
 • click or tap holds a pixel pair inside the 800 × 600 screen. drag holds two pairs.
-Optional fields are siblings of expr. before is a string expression reading the value to compare. wait_until and wait_after_input are conditions. wait_frames is a delay after release. Omit it to check while held."""
+Optional fields are siblings of expr. before is a string expression reading the value to compare. Its result is already a snapshot. Read a value or an object directly without converting it to text. wait_until waits before pressing a key. Use wait_after_input for the expected result of the action. Check only fields the game actually exposes. Do not predict random positions. wait_frames is a delay after release. Omit it to check while held."""
 
-P800_ASSET_RULES = """Return <assets> with name, size, view and prompt for each image. In view, state where the camera is and which surface the player sees. For a moving subject, say where its front points on screen. Repeat the view on every pose, scenery image and tile. Use prompt for the subject, action and art style.
+P800_ASSET_RULES = """Return <assets> containing a single JSON array of images. Each entry needs name, size, view and prompt. In view, describe the camera angle and the visible side of the subject. Keep the ground, playing surface and borders separate from moving sprites. Match the scale and alignment of related poses. For a moving subject, say where its front points on screen. Repeat the view on every pose, scenery image and tile. Use prompt for the subject, action and art style.
+The artist receives the view and prompt together for each single image. In both fields describe only what belongs in that image. For a playable backdrop describe only a distant surface, palette, light and texture. Anything the player can touch, land on, collect or collide with belongs in a separate layer. Even empty platforms and hazards must line up with real collisions. Omit titles and avoid lists of excluded objects. Give each sprite a single large silhouette filling the crop. One pose means one figure, never successive poses side by side.
 Request a separate image for every pose. The exporter packs the sheets. Give related poses the same size and name prefix. Use from_image for their shared reference pose and bg_ for scenery.
 Reuse scenery. The art bank holds 16 MiB."""
 
 P800_BUILD_RULES = """The game is one offline HTML file with inline scripts and one 800 × 600 canvas. Follow the brief's name, cast, stages, rules and art direction.
-Use the resident KU5P Toolbox for input and timing. Keep play, HUD and original controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
+Use the resident KU5P Toolbox for input and timing. The desktop covers rows 0–21. Fit every letter below the menu, including the part above its baseline. Leave a full line of clearance before the first score baseline. Keep all play and controls in rows 22–599. Use ASCII labels. Each bitmap character occupies one square at the font size rounded to 8 pixels. Give labels room and split long lines.
 Draw scenery, text, effects and packed art directly on the board’s single framebuffer with one named 2D context. Canvas-to-canvas copies are unavailable. Leave card registration, game role and viewport setup to the exporter. Keep the About title short.
-tbSessionListen takes an event name and handler. Track key press and release. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
+tbSessionListen takes an event name and handler. The keyboard handler receives an event object. Read its key property on keydown and keyup. A pointer press uses the position of that press, even before the next frame. tbSessionFrame runs its callback once. For continuous play, each frame must request the next one. Support restart.
 Use the game clock and a reusable palette. Ordinary scripts support native Math.sin, cos, tan, asin, acos, atan, atan2, sqrt, hypot, pow, exp, log, abs, min, max, floor, ceil, round, trunc, sign, random, imul and clz32. Use Math.pow for powers. Number.isFinite, isInteger, isNaN, isSafeInteger and try/catch/finally/throw work across calls.
-Keep drawing, input, sprites and live window.state in ordinary script. All eight native buffers are available here (Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array). Use fill, set and subarray. Allocate maps, depth buffers and queues once and reuse them.
+Keep drawing, input, sprites and live window.state in ordinary script. Initialize the state object before the first reset, publish the same object on window.state and update its plain data fields in place. Avoid object accessors and methods inside state records. All eight native buffers are available here (Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array). Use fill, set and subarray. Allocate maps, depth buffers and queues once and reuse them.
 Preserve the requested level size. HyperRAM supports more than 960 live objects and records wider than 64 fields. Preallocate new Array(n) for up to 65,535 mixed entries and avoid stretching a small list with .length. The compiler handles more than 16 locals. Ordinary games can use Object.keys, Object.entries, list.shift() and padStart.
-For destructuring, spread, Set or collection callbacks, optionally place <script data-ku5p-logic> before the drawing script and begin it with the directive "use ku5p 1". Exchange numbers and booleans between blocks. In versioned logic call Math functions directly. Use ordinary script for Int8Array, Float64Array, subarray and set.
+For destructuring, spread, Set or collection callbacks, optionally place <script data-ku5p-logic> before the drawing script and begin it with the directive "use ku5p 1". Within that versioned script declare named functions at top level only. Exchange numbers and booleans between blocks. In versioned logic call Math functions directly. Use ordinary script for Int8Array, Float64Array, subarray and set.
 Use data-ku5p-canvas for nested transform saves, rotations or clipping. Repaint moving scenes opaquely.
-Card sprites expose width, height, naturalWidth, naturalHeight and complete. For requested audio, use the board's native sound primitive for original tones or play supplied PCM WAV clips."""
+Card sprites expose width, height, naturalWidth, naturalHeight and complete. Web Audio and AudioContext are unavailable, even as fallbacks. For requested audio call the global native function sound directly or use supplied PCM WAV clips. The Toolbox has no sound method. The sound arguments in order are channel (0–2 square, 3 noise), frequency in Hz, volume (0–15), duration in frames and pitch change in Hz per frame."""
 
 
 def build_game_task(request, probes, layout, *, continuing):
@@ -1633,7 +1736,9 @@ def build_game_task(request, probes, layout, *, continuing):
             crops = {name: [frame * width, 0, width, height] for frame, name in enumerate(sheet["names"])}
             sheets.append({"src": f"jmr:spr:{index}", "crops": crops})
         lines.append("Packed sprites (crop x, y, width, height): " + json.dumps(sheets, separators=(",", ":")))
-        lines.append("Set each sheet image’s source to its listed card address. Draw each crop for its named pose or scene.")
+        lines.append("In the game script create one Image per sheet and assign its src the exact quoted card address. "
+                     "The board needs all addresses as complete string literals at compile time. "
+                     "HTML image tags alone are invisible to the board. Draw each crop for its named pose or scene.")
     return "\n".join(lines) + "\n"
 
 
@@ -1661,7 +1766,20 @@ def clean_asset_roster(reply):
                                 for record in records):
             body = json.dumps([record.attrib for record in records], ensure_ascii=False)
     if body.startswith("{") and body.endswith("}"):
-        body = "[" + body + "]"
+        # Distinguish a complete container from a sequence of individual poses.
+        # Only tolerate a redundant closer after a fully decoded roster.
+        try:
+            wrapper, end = json.JSONDecoder().raw_decode(body)
+        except ValueError:
+            wrapper, end = {}, 0
+        arrays = [wrapper[key] for key in ("images", "sprites", "assets", "items", "list")
+                  if isinstance(wrapper.get(key), list)]
+        if arrays:
+            if len(arrays) != 1 or not arrays[0] or body[end:].strip() not in ("", "}"):
+                return reply
+            body = json.dumps(arrays[0], ensure_ascii=False)
+        else:
+            body = "[" + body + "]"
     token = re.compile(
         r'"(?:[^"\\]|\\.)*"|(?P<key>\b(?:name|size|view|prompt|from_image)\b)(?=\s*:)'
         r'|(?P<extra>,)(?=\s*[}\]])|(?P<missing>})(?=\s*{)'
@@ -1800,9 +1918,23 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if (stage in ("p800_plan", "p800_plan_retry", "p800_probe")
                 and (limit := agent._plan_stage_max_tokens(use_default=False))):
             options["max_tokens"] = limit
+        if getattr(agent, "_p800_batch", False):
+            options["_p800_batch"] = True
+            if hasattr(agent, "_p800_queue"):
+                agent._p800_queue(stage)
+        if stop.is_set():
+            raise asyncio.CancelledError
+
+        def progress(label, current, total):
+            agent._stream_progress_stage = label
+            agent._stream_progress_current = current
+            agent._stream_progress_total = total
+
+        progress("", 0, 0)
         response = await backend.stream_chat(
             messages, options=options, cancel_event=stop,
             on_token=token_callback if stream else None,
+            **({"on_progress": progress} if info.name == "mlx" else {}),
         )
         agent._archive_reply(getattr(response, "text", ""))
         if stop.is_set():
@@ -1914,7 +2046,15 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         yield AgentEvent("activity", "streaming", {"role": "coder", "label": "P800 controls and art"})
         studio_brief = getattr(agent, "_studio_game_brief", None)
         if studio_brief:
-            plan_request = (await studio_brief(brief, "p800")) + plan_request
+            if notes := await studio_brief(brief, "p800"):
+                planning_rules += "\n" + notes.strip()
+                # The implementation is a separate model request. Carry the
+                # selected gameplay checks without importing browser libraries
+                # or putting Studio instructions into the player's request.
+                from game_guidance import select
+                for check in select(brief).checks:
+                    if check in notes:
+                        board_rules += "\n" + check
         plan = await ask(plan_request, planning_rules, stream=True, stage="p800_plan")
     needs_art = (art_method == "generated PNGs" or "Artwork method: generated PNGs." in brief) and not sheets
     if not plan.strip():
@@ -2097,7 +2237,6 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
     if layout or path.with_suffix(".p800-atlas.json").exists():
         path.with_suffix(".p800-atlas.json").write_text(json.dumps(layout, indent=2))
     sheet_names = [item["file"] for item in layout]
-    plan_warnings.extend(backdrop_warnings(layout, path.parent, opaque_surfaces=opaque_surfaces))
     review_title = getattr(agent, "_p800_review_title", None)
     if review_title and recheck_source:
         game_request = (
@@ -2132,14 +2271,15 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if previous.is_file():
             key = pending_repair_key(source, brief, plan, p800_art_digest(sheets.values()))
             pending = read_pending_repair(previous, key)
-    attempt = 0
+    seed_iteration = getattr(agent, "_p800_seed_iteration", 1) if recheck_source else 1
+    attempt = seed_iteration - 1
     attempts_available = agent.max_iters
     player_notes = []
     retained = None
     while attempt < attempts_available:
-        previous = agent._last_test_report if attempt else None
+        previous = agent._last_test_report if attempt >= seed_iteration else None
         attempt += 1
-        replay_seed = recheck_source and attempt == 1
+        replay_seed = recheck_source and attempt == seed_iteration
         phase = "Rechecking saved P800 build" if replay_seed else f"P800 build {attempt}/{attempts_available}"
         yield AgentEvent("phase", phase)
         if pending and not replay_seed:
@@ -2155,21 +2295,28 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
         if reply_diagnostic:
             prompt += "\nPrevious reply could not be used:\n" + reply_diagnostic
         checked = (previous or {}).get("p800_review", {})
+        if checked.get("logic_warning") and draft is None:
+            prompt += "\nScript compatibility check: " + checked["logic_warning"]
         if checked.get("headroom") and draft is None:
             prompt += "\n" + checked["headroom"]
         if player_notes:
             if issue := checked.get("board_diagnostic"):
                 if issue != source_diagnostic:
                     prompt += "\nKU5P rejected this build. " + issue
-            feedback = "\n".join(dict.fromkeys(player_notes))
-            prompt += "\nPlayer feedback, in order received:\n" + feedback
+            feedback = "\n".join(player_notes)
+            earlier = list(dict.fromkeys(note for note in player_notes[:-1] if note != player_notes[-1]))
+            if earlier:
+                prompt += "\nEarlier playtests for context. Some issues may already be fixed.\n" + "\n".join(earlier)
+            prompt += "\nLatest player feedback. Prioritize this correction and preserve what works.\n" + player_notes[-1]
             if layout and needs_guide(brief, player_notes[-1:]):
                 if padding := sprite_padding(path.parent, layout, player_notes[-1]):
                     prompt += "\n" + padding
             observations = dict.fromkeys(note for note in checked.get("player_observations", ()) if note not in feedback)
             if observations:
                 prompt += "\nChrome replay: " + " ".join(observations)
-            if layout and not review_title:
+            if checked.get("board") == "rejected":
+                prompt += "\nCorrect the board startup failure first. Reuse the packed artwork. A redraw alone cannot repair the rejected game script."
+            elif layout and not review_title:
                 prompt += ("\nTo redraw packed art, start with <redraw> containing a JSON list of existing names, "
                            "using the fields name, view and prompt, then </redraw>. Describe the camera in view. An art-only repair needs no HTML.")
         if source or draft is not None:
@@ -2177,16 +2324,22 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                 prompt += f"\nThe P800 frame counter stayed at {clock} throughout the inputs, with no next frame queued."
             edits = "exact <patch> edits with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
             if review_title:
-                prompt += ("\nKeep working features and original content. Return only edits in this format. "
-                           "Each SEARCH must match once in the original. Keep edits separate.\n"
-                           "<patch>\n<<<<<<< SEARCH\nexact original text\n=======\nreplacement text\n>>>>>>> REPLACE\n</patch>")
+                prompt += "\nKeep working features and original content. Return only " + edits
             elif previous and previous.get("ok") and checked.get("board") == "passed" and checked.get("browser_ready"):
-                prompt += "\nThis revision passed KU5P and opened in Chrome. Address the findings with " + edits
+                prompt += "\nThis revision passed KU5P and opened in Chrome. Keep all working features."
+                if layout and player_notes:
+                    prompt += " For an artwork-only request, return just the requested redraw."
+                prompt += " For source changes use " + edits
             else:
                 prompt += ("\nRepair the supplied source. For a focused change, return " + edits
-                           + " For a broader repair, return the complete corrected document in <html_file>.")
+                           + "\nFor a broader repair, return the complete corrected document in <html_file>.")
+            prompt += ("\nApply the correction in this reply. Return the actual changes without a preamble or progress report. "
+                       "Check that every replacement differs from its original and addresses the reported problem.")
         else:
-            prompt += "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>."
+            prompt += ("\nCheck layout before writing. The desktop covers the top 22 pixels. "
+                       "For a 16-pixel score row, use a baseline around y=48 and budget 16 pixels per letter. "
+                       "Leave the full playfield visible between the score and controls."
+                       "\nReturn the complete playable HTML. Begin with <html_file> and end with </html_file>.")
         if not replay_seed:
             yield AgentEvent("activity", "streaming", {"role": "coder", "label": f"P800 build {attempt}"})
         warnings = plan_warnings.copy()
@@ -2299,7 +2452,15 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                     options = choices(agent, page, board=True, extra=" ".join([goal, *player_notes]))
                     if draft or review_title or not source:
                         options.clear()
-                    reply = await ask(prompt + guidance(options), board_rules, stream=True, stage="p800_build",
+                    build_rules = board_rules
+                    if source or draft is not None:
+                        build_rules += ("\nFor edits copy each original section exactly, including indentation. "
+                                        "Use one separate block per change. Do not overlap sections. "
+                                        "Put <patch>, <<<<<<< SEARCH, =======, >>>>>>> REPLACE and </patch> on separate lines. "
+                                        "Use exactly one divider per block. Place the original lines before it and only the "
+                                        "replacement for those lines after it. Close the block before any unchanged "
+                                        "continuation of the file.")
+                    reply = await ask(prompt + guidance(options), build_rules, stream=True, stage="p800_build",
                                       retry=needs_reasoning, frames=frames, player_edit=player_edit)
                     if options:
                         observations = []
@@ -2312,7 +2473,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                                 shot.write_bytes(image)
                                 tool_frames = [{"path": str(shot), "label": "Preview motion review"}]
                             return await ask(prompt + "\n" + "\n".join(observations) + guidance(options),
-                                             board_rules, stream=True, stage="p800_build",
+                                             build_rules, stream=True, stage="p800_build",
                                              frames=tool_frames, player_edit=True)
 
                         reply = await resolve(agent, page, options, reply, follow,
@@ -2374,6 +2535,10 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             reply_diagnostic = ""
             source_diagnostic = ""
             agent._current_file = source
+            if warning := logic_boundary_warning(source):
+                review["logic_warning"] = warning
+                warnings.append(warning)
+            warnings.extend(backdrop_warnings(layout, path.parent, opaque_surfaces=opaque_surfaces))
             agent._save_snapshot(source)
             yield AgentEvent("code", str(path), {"size": len(source.encode())})
             yield AgentEvent("activity", "testing", {"role": "coder", "label": "Checking P800 build and controls"})
@@ -2383,7 +2548,10 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                                            board_capabilities=getattr(agent, "_p800_board_capabilities", None)))
             errors = []
         except (ValueError, TimeoutError, P800ModelStreamError) as exc:
-            if isinstance(exc, P800ModelStreamError):
+            # In a reviewed batch a looped repair is an unsuccessful turn.
+            # Keep the stored source and count the turn against the same budget.
+            repair_loop = (agent._step_mode and source and " looped" in str(exc))
+            if isinstance(exc, P800ModelStreamError) and not repair_loop:
                 if not retained:
                     raise
                 attempts_available = attempt
@@ -2414,6 +2582,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
             retest = seed_retest if replay_seed else ""
             if review_task is not None and review_task.done() and not review_task.cancelled() and review_task.exception() is None:
                 retest = review_task.result() or retest
+            review["control_findings"] = [repair_observation(check) for check in missed_checks
+                                          if check.get("input_sent") and not check.get("error")]
             notes = list(dict.fromkeys(warnings + [repair_observation(check) for check in missed_checks]))
             if separate_replays:
                 notes.append("Chrome also replayed these controls separately: " + ", ".join(dict.fromkeys(separate_replays)) + ".")

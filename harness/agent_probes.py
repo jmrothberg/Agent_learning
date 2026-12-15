@@ -681,6 +681,28 @@ class ProbeHandlingMixin:
                     })
                     if include_controls:
                         malformed = []
+                        if isinstance(item.get("action"), dict):
+                            if {"input", "inputs", "control", "controls", "key", "type_from",
+                                    *P800_POINTER_ACTIONS}.intersection(item):
+                                malformed.append("conflicting actions")
+                            else:
+                                item = {**item, "input": item["action"]}
+                        # One timed action can be nested under inputs. Preserve both
+                        # waits and reject ambiguous or multi-action wrappers.
+                        actions = item.get("inputs")
+                        if (isinstance(actions, list) and len(actions) == 1 and isinstance(actions[0], dict)
+                                and not {"input", "controls", "key", "wait_until", "wait_after_input",
+                                         *P800_POINTER_ACTIONS, "type_from"}.intersection(item)):
+                            act = actions[0]
+                            kind = act.get("type")
+                            field = "controls" if kind == "key" else "at"
+                            if (kind in ("click", "tap", "drag", "key") and field in act
+                                    and act.keys() <= {"type", field, "wait_until", "wait_after_input"}):
+                                item = {**item, ("controls" if field == "controls" else kind): act[field]}
+                                del item["inputs"]
+                                for wait in ("wait_until", "wait_after_input"):
+                                    if wait in act:
+                                        item[wait] = act[wait]
                         if "input" in item and not isinstance(item["input"], dict):
                             malformed.append("input")
                         if isinstance(action := item.get("input"), dict):
@@ -691,7 +713,15 @@ class ProbeHandlingMixin:
                                                            "type_from"} & action.keys():
                                 malformed.append("frames without an action")
                             if "keys" in action and not {"controls", "inputs", "key"} & (action.keys() | item.keys()):
-                                controls = {"keys": action["keys"], "frames": action.get("frames", 1)}
+                                keys = action["keys"]
+                                # A flat timed sequence includes frame counts. A chord
+                                # contains only key names and shares one duration.
+                                if (isinstance(keys, list) and keys and len(keys) % 2 == 0
+                                        and "frames" not in action
+                                        and all(type(n) is int and n > 0 for n in keys[1::2])):
+                                    controls = keys
+                                else:
+                                    controls = {"keys": keys, "frames": action.get("frames", 1)}
                                 action = {**action, "controls": controls}
                             item = {**{field: action[field] for field in fields if field in action}, **item}
                         if isinstance(action := item.get("control"), dict):
@@ -798,6 +828,8 @@ class ProbeHandlingMixin:
                             if screen_point(point := point_list(item.get(point_action))):
                                 out[-1][point_action] = point
                         drag = item.get("drag")
+                        if isinstance(drag, list) and len(drag) == 4:
+                            drag = [drag[:2], drag[2:]]
                         if isinstance(drag, list) and len(drag) == 2 and all(map(screen_point, drag)):
                             out[-1]["drag"] = drag
                         for field in ("wait_until", "wait_after_input"):

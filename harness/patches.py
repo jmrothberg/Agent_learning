@@ -46,6 +46,8 @@ Match cascade (most specific to most lenient):
      emits `'` where the file has `'`, or `—` where the file has `-`).
   3. Whitespace-collapse (runs of spaces/tabs treated as a single space).
   4. Trim (strip leading/trailing whitespace on both sides).
+  5. Remove a common leading indent from a multiline SEARCH block and
+     require an exact match on complete lines at the left margin.
 
 Cross-patch validation:
   * Per patch, count matches. >1 ⇒ ambiguous, reject with a prescriptive
@@ -965,6 +967,17 @@ def _locate(text: str, search: str) -> tuple[list[tuple[int, int]], str]:
     m = _find_all_trimmed(text, search)
     if m:
         return m, "trimmed"
+    if "\n" in search and search.startswith((" ", "\t")):
+        import textwrap
+        # Some replies indent the entire search block, closing line included.
+        # Keep internal whitespace, relative indentation and replacement intact.
+        block = textwrap.dedent(search)
+        if block != search and len(block.strip().splitlines()) >= 2:
+            m = [(a, b) for a, b in _find_all_exact(text, block)
+                 if (a == 0 or text[a - 1] == "\n") and
+                 (b == len(text) or text[b] == "\n" or block.endswith("\n"))]
+            if m:
+                return m, "dedent"
     return [], "none"
 
 

@@ -48,16 +48,19 @@ def install():
 def open_url(url):
     from game_portal import lookup
     match = re.fullmatch(SCHEME + r"://edit/([0-9a-f]{24})/?", url)
-    if not match:
+    if url.rstrip("/") == SCHEME + "://suite/new":
+        arguments = "--suite"
+    elif match:
+        lookup(match[1])
+        arguments = "--edit-game " + match[1]
+    else:
         raise ValueError("Invalid Game room link")
-    key = match[1]
-    lookup(key)
     # Terminal opens a private, single-use command. No Apple Events access,
     # file paths or user instructions are accepted from the browser.
     with NamedTemporaryFile("w", prefix="Edit-game-", suffix=".command", delete=False) as f:
         f.write('#!/bin/zsh\nset -eu\n/bin/rm -f -- "$0"\n')
         f.write(f"cd {shlex.quote(str(ROOT))}\n")
-        f.write(f"exec .venv/bin/python chat.py --edit-game {key}\n")
+        f.write(f"exec .venv/bin/python chat.py {arguments}\n")
     path = Path(f.name)
     path.chmod(0o700)
     try:

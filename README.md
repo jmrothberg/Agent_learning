@@ -49,6 +49,16 @@ Describe the experience and controls. Browser games can use libraries by default
 
 Both clients use [the same planner](harness/game_guidance.py). [Categories and renderer advice](memory/browser_tools.json) link [mechanics](memory/visual_playtests.jsonl) to [reusable helpers](memory/components.jsonl) and [implementation outlines](memory/implementation_outlines.jsonl). Keep technical guidance there and leave the player brief in the player's words. Helpers should work across games with different inputs.
 
+### Test a model on multiple games
+
+Open **Play Games.command → New test suite** or type `/batch` in Agent_learning. Pick a model and **Regular HTML** or **800png**. All games are selected initially. Use **Clear** and click individual games to run a smaller set. Choose **Start suite** to open its results.
+
+Each run saves the exact selected briefs, model, checks and logs in a dated room under `games/`. Games run in groups of six with up to three corrections each. The server determines how many can generate at once. Browser playtests are automated. A pass does not certify every level or the quality of the art.
+
+**Edit in Agent_learning** opens the current source for a finished entry. A passing edit replaces the game in that room. Its original test results stay with the batch.
+
+Suites run up to six games together. Open **Edit in Agent_learning** during a run to share the same server. Ergo allows a seventh request for editing and moves it ahead of waiting game prompts. The next standalone request after the last batch closes uses DSpark. DeepSeek and oMLX schedule concurrent requests automatically. A long prompt can still take time to process.
+
 ### Build several games in one chat
 
 For P800, use `/batch 4 9 21` for selected games, `/batch missing` for missing builds or `/batch all` for the catalog. Check `/batch status`. In wait mode, use `/batch feedback N <note>` or `/batch accept N`.
