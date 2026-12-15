@@ -816,6 +816,59 @@ def test_p800_native_art_mode_skips_unsolicited_pngs(tmp_path, monkeypatch):
     assert any(event.kind == "test" for event in events)
 
 
+def test_counted_sheet_bindings_check_the_actual_atlas(tmp_path):
+    import subprocess
+
+    Image.new("RGBA", (4, 4), "red").save(tmp_path / "DEMO-0.png")
+    program = r'''from pathlib import Path
+import sys
+from tools.p800_preview import prepare_preview, loop_sheet_indices
+root = Path(sys.argv[1])
+loop = 'for (var i=0; i<2; i+=1) { var a=new Image(); a.src="jmr:spr:"+i; }'
+assert loop_sheet_indices(loop) == {0, 1}
+assert loop_sheet_indices(loop.replace('i+=1','i++')) == {0, 1}
+assert not loop_sheet_indices(loop.replace('i<2','i<n'))
+assert not loop_sheet_indices(loop.replace('a.src=', 'i++;a.src='))
+assert not loop_sheet_indices(loop.replace('+i;', '+j;'))
+source = root / 'input.html'
+source.write_text('<canvas width="800" height="600"></canvas><script>'+loop+'</script>')
+try:
+    prepare_preview(source, root / 'DEMO.HTML', ['DEMO-0.png'])
+except ValueError as exc:
+    assert "Sheet handle 1" in str(exc), str(exc)
+else:
+    raise AssertionError("Accepted an out-of-range sheet")
+source.write_text(source.read_text().replace('i<2','i<1'))
+assert prepare_preview(source, root / 'DEMO.HTML', ['DEMO-0.png'])[1]
+'''
+    subprocess.run([sys.executable, "-B", "-c", program, str(tmp_path)], cwd=machine_root(), check=True)
+
+
+def test_compact_logic_preserves_evaluation_order_and_exceptions():
+    import subprocess
+    import shutil
+
+    if not shutil.which("node"):
+        pytest.skip("Node is required to compare JavaScript behavior")
+    program = '''"use ku5p 1";
+var count=0, x=4;
+function inc(){count++;return count;}
+function pair(a,b){return a*10+b;}
+function stop(){throw 12;}
+function calc(){var local;local=pair(x,++x);return pair(local,inc());}
+var result=calc();
+try{pair(stop(),inc());}catch(e){result+=e;}finally{result+=1;}
+var a=[1,2];a.push(inc());var answer=pair(a[2],count);
+'''
+    lowered = subprocess.check_output(
+        [sys.executable, "-B", "-c", "import sys; from functional_model.modern_source import lower_source; "
+         "print(lower_source(sys.stdin.read()))"], input=program, cwd=machine_root(), text=True)
+    # The lowered array helpers check the desktop capability bits on startup.
+    for code in (program, "function toolbox(){return 28672;}\n" + lowered):
+        output = subprocess.check_output(["node", "-"], text=True, input=code + "\nconsole.log(result,answer,x);")
+        assert output.strip() == "464 22 5"
+
+
 def test_generated_png_filenames_bind_only_known_card_sheets(tmp_path):
     import subprocess
 

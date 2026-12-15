@@ -1,0 +1,54 @@
+--- a/functional_model/modern_source.py
++++ b/functional_model/modern_source.py
+@@ -178,8 +178,17 @@
+         if node.type == "Literal":
+             return self.expr(node, lines)
+         value = self.expr(node, lines)
++        # A compiler temporary already holds the expression's value until
++        # the current statement ends. User bindings cannot use this prefix.
++        if re.fullmatch(r"_ku_v[0-9]+", value):
++            return value
+         result = self.temp()
+-        lines.append(f"if(!_ku_pending){{{result}={value};}}")
++        # Snapshotting a plain, declared variable into a private temporary
++        # has no effects on the application or its pending exception.
++        if node.type == "Identifier" and self.binding(node.name)[1] == "var" and value == node.name:
++            lines.append(f"{result}={value};")
++        else:
++            lines.append(f"if(!_ku_pending){{{result}={value};}}")
+         return result
+
+     def expr(self, n, out):
+@@ -572,12 +581,20 @@
+             self.capture(n.property, out) if n.computed else json.dumps(n.property.name)
+         )
+         return obj, key
++
++    @staticmethod
++    def guard_statement(body):
++        # The outer test already checks the exception flag. Reads into
++        # compiler temporaries cannot change it. Stop at the first other
++        # operation, since a call or property lookup can raise.
++        body = re.sub(r"^((?:_ku_v[0-9]+=[\w$]+;)*)if\(!_ku_pending\)", r"\1", body, count=1)
++        return "if(!_ku_pending && !_ku_flow){" + body + "}"
+
+     def statements(self, nodes):
+         return self.prepare(nodes) + "".join(
+-            "if(!_ku_pending && !_ku_flow){" + self.statement(n) + "}"
++            self.guard_statement(body)
+             for n in nodes
+-            if n.type != "FunctionDeclaration"
++            if n.type != "FunctionDeclaration" and (body := self.statement(n))
+         )
+
+     def block(self, n):
+@@ -604,7 +621,8 @@
+             return ""
+         if t == "ExpressionStatement":
+             value = self.expr(n.expression, out)
+-            out.append(f"if(!_ku_pending){{{value};}}")
++            if not re.fullmatch(r"_ku_v[0-9]+", value):
++                out.append(f"if(!_ku_pending){{{value};}}")
+         elif t == "VariableDeclaration":
+             for d in n.declarations:
+                 if n.kind == "var":

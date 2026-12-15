@@ -263,6 +263,53 @@ def check_browser_services(code, *, expected_card=None, artwork_errors=()):
         raise ValueError("\n".join(diagnostics))
 
 
+def loop_sheet_indices(code):
+    """Recognize direct sprite assignments in a counted loop over the atlas."""
+    import esprima
+    from functional_model.game_layout import walk
+
+    try:
+        tree = esprima.parseScript(code)
+    except (esprima.Error, RecursionError):
+        return set()
+    indices = set()
+    for loop, _, _ in walk(tree):
+        if loop.type != "ForStatement" or not (loop.init and loop.test and loop.update):
+            continue
+        init, test, step = loop.init, loop.test, loop.update
+        if init.type == "VariableDeclaration" and len(init.declarations) == 1:
+            var, start = init.declarations[0].id, init.declarations[0].init
+        elif init.type == "AssignmentExpression" and init.operator == "=":
+            var, start = init.left, init.right
+        else:
+            continue
+        if (var.type != "Identifier" or not start or start.type != "Literal" or start.value != 0
+                or test.type != "BinaryExpression" or test.operator != "<" or test.left.name != var.name
+                or test.right.type != "Literal" or type(test.right.value) is not int):
+            continue
+        if not ((step.type == "UpdateExpression" and step.operator == "++" and step.argument.name == var.name)
+                or (step.type == "AssignmentExpression" and step.operator == "+="
+                    and step.left.name == var.name and step.right.type == "Literal" and step.right.value == 1)):
+            continue
+        if any((n.type == "AssignmentExpression" and n.left.name == var.name)
+               or (n.type == "UpdateExpression" and n.argument.name == var.name)
+               or (n.type == "VariableDeclarator" and n.id.name == var.name)
+               for n, _, _ in walk(loop.body)):
+            continue
+        for statement in loop.body.body if loop.body.type == "BlockStatement" else [loop.body]:
+            expr = statement.expression
+            if not (expr and expr.type == "AssignmentExpression" and expr.operator == "="
+                    and expr.left.type == "MemberExpression" and not expr.left.computed
+                    and expr.left.property.name == "src"):
+                continue
+            rhs = expr.right
+            if (rhs.type == "BinaryExpression" and rhs.operator == "+" and rhs.left.value == "jmr:spr:"
+                    and rhs.right.type == "Identifier" and rhs.right.name == var.name):
+                # At most 16 sheets. Keep one excess index for the range diagnostic.
+                indices.update(range(min(test.right.value, 17)))
+    return indices
+
+
 def prepare_preview(path, stage, expected_sheets=None, *, chrome_only=False):
     original = path.read_bytes()
     html = original.decode("utf-8")
@@ -311,6 +358,8 @@ def prepare_preview(path, stage, expected_sheets=None, *, chrome_only=False):
     tokens = _tokenize(code) if not chrome_only and (expected_sheets or "jmr:spr:" in code) else []
     strings = {value[1:-1] for kind, value, *_ in tokens if kind in ("STR", "STR2")}
     literal_handles = {m[1] for text in strings if (m := re.fullmatch(r"jmr:spr:(\d+)", text))}
+    if "jmr:spr:" in strings:
+        literal_handles.update(map(str, loop_sheet_indices(code)))
     artwork_errors = []
     if any("jmr:spr:" in text for text in strings) and not literal_handles:
         artwork_errors.append('Bind each sprite using a quoted literal such as "jmr:spr:0".')
@@ -348,7 +397,7 @@ def prepare_preview(path, stage, expected_sheets=None, *, chrome_only=False):
         _, sprites, _ = read_artx(art)
         available = len(sprites)
         stage.with_suffix(".ARTX").write_bytes(art)
-    for n in literal_handles:
+    for n in sorted(literal_handles, key=int):
         if int(n) >= available:
             raise ValueError(f"Sheet handle {n} has no entry in window.JMR_SPR.")
     if names and art is None:
