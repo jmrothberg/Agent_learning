@@ -1,0 +1,72 @@
+[
+  {
+    "file": "CHESS-0.png",
+    "names": [
+      "light_pawn",
+      "light_pawn_walk",
+      "light_pawn_lift",
+      "light_pawn_slam",
+      "light_knight",
+      "light_knight_hop",
+      "light_knight_lift",
+      "light_knight_slam",
+      "light_bishop",
+      "light_bishop_walk",
+      "light_bishop_lift",
+      "light_bishop_slam",
+      "light_rook",
+      "light_rook_walk",
+      "light_rook_lift",
+      "light_rook_slam",
+      "light_queen",
+      "light_queen_walk",
+      "light_queen_lift",
+      "light_queen_slam",
+      "light_king",
+      "light_king_walk",
+      "light_king_lift",
+      "light_king_slam"
+    ],
+    "cell_w": 192,
+    "cell_h": 192
+  },
+  {
+    "file": "CHESS-1.png",
+    "names": [
+      "dark_pawn",
+      "dark_pawn_walk",
+      "dark_pawn_lift",
+      "dark_pawn_slam",
+      "dark_knight",
+      "dark_knight_hop",
+      "dark_knight_lift",
+      "dark_knight_slam",
+      "dark_bishop",
+      "dark_bishop_walk",
+      "dark_bishop_lift",
+      "dark_bishop_slam",
+      "dark_rook",
+      "dark_rook_walk",
+      "dark_rook_lift",
+      "dark_rook_slam",
+      "dark_queen",
+      "dark_queen_walk",
+      "dark_queen_lift",
+      "dark_queen_slam",
+      "dark_king",
+      "dark_king_walk",
+      "dark_king_lift",
+      "dark_king_slam"
+    ],
+    "cell_w": 192,
+    "cell_h": 192
+  },
+  {
+    "file": "CHESS-2.png",
+    "names": [
+      "bg_board"
+    ],
+    "cell_w": 800,
+    "cell_h": 600
+  }
+]
