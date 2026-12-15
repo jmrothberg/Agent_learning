@@ -19,8 +19,10 @@ button[aria-pressed=true]{color:#14210a;background:#bdff57;border-color:#bdff57;
 button:hover,select:hover{border-color:#bdff57}
 :focus-visible{outline:3px solid #bdff57;outline-offset:4px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,252px),1fr));gap:20px}
-a{text-decoration:none;color:inherit;display:block;background:#1c2024;border:1px solid #343a40;border-radius:12px;overflow:hidden}
-a:hover{border-color:#bdff57;transform:translateY(-2px)}
+a{text-decoration:none;color:inherit;display:block}
+article{display:flex;flex-direction:column;background:#1c2024;border:1px solid #343a40;border-radius:12px;overflow:hidden}
+article:hover{border-color:#bdff57;transform:translateY(-2px)}
+.launch{flex:1}.launch:focus-visible,.edit:focus-visible{outline-offset:-4px}
 .art{background:#090b0e;aspect-ratio:16/10;position:relative;display:grid;place-items:center;overflow:hidden}
 img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
 .initial{font:900 56px monospace;letter-spacing:-4px}
@@ -28,44 +30,86 @@ img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
 .title{font-size:17px;font-weight:650;line-height:1.25;letter-spacing:-.02em;overflow-wrap:anywhere}
 small{font:12px ui-monospace,monospace;display:block;text-transform:uppercase;margin-top:8px;color:#b6bec7}
 .play{color:#bdff57;font-size:19px}
+.meta{font-size:13px;color:#b6bec7;letter-spacing:0;overflow-wrap:anywhere;margin:0 16px 12px;line-height:1.5}
+.edit{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #343a40;color:#cbd3db;padding:13px 16px;font-size:14px;font-weight:550}
+.edit:after{content:"↗";font-size:16px}
+.edit:hover{color:#bdff57;background:#242a2e}
+small{font-weight:450;letter-spacing:.035em}
+small.board{color:#fabc63}
+.count{color:#b6bec7;font-size:14px;margin:12px 0 0}
+@media(prefers-reduced-motion:reduce){article:hover{transform:none}}
 #empty{padding:40px 0;color:#ccc}
 @media(max-width:560px){.controls{gap:5px}button,select{padding:10px;font-size:14px}input{width:100%}}
 </style>
 <main>
-<header><h1>Game room</h1><input id="search" type="search" autocomplete="off" aria-label="Search games" placeholder="Search games"></header>
+<header><div><h1>Game room</h1><div class="count" id="summary"></div></div><input id="search" type="search" autocomplete="off" aria-label="Search games" placeholder="Search games, models or #prompt"></header>
 <nav aria-label="Collections"><div class="controls"><button data-kind="all">All</button><button data-kind="regular">Regular</button><button data-kind="p800">P800</button></div>
-<select aria-label="Sort games" id="order"><option value="recent">Newest first</option><option value="name">A to Z</option></select></nav>
+<select aria-label="Sort games" id="order"><option value="recent">Newest first</option><option value="name">A to Z</option><option value="number">Prompt number</option></select></nav>
 <div id="grid"></div><p id="empty" hidden>No matching games. Try another title or collection.</p>
 </main>
 <script>
-const games=/*GAMES*/;
+let games=/*GAMES*/;
 const grid=document.querySelector('#grid'),search=document.querySelector('#search'),order=document.querySelector('#order');
 let kind='all';
 const buttons=document.querySelectorAll('button');
 function node(tag,cls,value){const el=document.createElement(tag);el.className=cls;el.textContent=value;return el}
 function draw(){
+ document.querySelector('#summary').textContent=games.length+(games.length===1?' build · ':' builds · ')+games.filter(g=>g.kind==='regular').length+' regular · '+games.filter(g=>g.kind==='p800').length+' P800';
  const q=search.value.trim().toLowerCase();
- const results=games.filter(g=>(g.title+' '+g.id).toLowerCase().includes(q));
+ const results=games.filter(g=>/^#\d+$/.test(q) ? g.number===Number(q.slice(1)) :
+  [g.title,g.id,g.model,g.creator,g.tool].join(' ').toLowerCase().includes(q));
  for(const b of buttons){
   const k=b.dataset.kind;
   b.setAttribute('aria-pressed',String(k===kind));
   b.textContent=(k==='all'?'All':k==='regular'?'Regular':'P800')+'  '+results.filter(g=>k==='all'||g.kind===k).length;
  }
  if(order.value==='name')results.sort((a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true}));
+ if(order.value==='number')results.sort((a,b)=>(a.number??Infinity)-(b.number??Infinity)||a.title.localeCompare(b.title));
  grid.replaceChildren();
  for(const g of results){
   if(kind!=='all'&&g.kind!==kind)continue;
-  const link=node('a','','');link.href=g.file;link.title=g.title+' · '+g.id;
+  const card=node('article','','');
+  const link=node('a','launch','');link.href=g.file;link.title='Play '+g.title+' · '+g.id;
+  link.setAttribute('aria-label','Play '+g.title+' · '+g.kind+' · '+g.id);
   const art=node('div','art','');
   if(g.cover){const img=new Image();img.alt='';img.loading='lazy';img.src=g.cover;art.append(img)}
   else{const mark=node('span','initial',g.title.slice(0,2).toUpperCase());mark.style.color=g.kind==='p800'?'#fabc63':'#9ac8ff';art.append(mark)}
   const info=node('div','info',''),title=node('div','title',g.title);
-  title.append(node('small','',g.kind+(g.saved?' · Saved, unverified':'')));
-  info.append(title,node('span','play','▶'));link.append(art,info);grid.append(link);
+  const format=g.kind==='regular'?'Regular':'P800';
+  const prompt=g.number?' · Prompt #'+g.number:'';
+  title.append(node('small',g.kind==='p800'?'board':'',format+prompt+(g.saved?' · Saved, unverified':'')));
+  info.append(title,node('span','play','▶'));link.append(art,info);card.append(link);
+  if(g.model || g.tool){
+   const credit=[g.tool,g.model].filter(Boolean).join(' · ');
+   const meta=node('div','meta',credit);
+   if(g.creator && g.creator!==g.model)meta.prepend(node('div','','Original · '+g.creator));
+   card.append(meta);
+  }
+  const edit=node('a','edit','Edit in Agent_learning');
+  edit.href='agentlearning://edit/'+g.key;
+  edit.setAttribute('aria-label','Edit '+g.title+' · '+format+' · '+g.id+' in Agent_learning');
+  card.append(edit);grid.append(card);
  }
  document.querySelector('#empty').hidden=!!grid.children.length;
 }
 for(const b of buttons)b.onclick=()=>{kind=b.dataset.kind;draw()};
 search.oninput=order.onchange=draw;draw();
+function updateGames(rows){
+ if(JSON.stringify(rows)===JSON.stringify(games))return;
+ games=rows;draw();
+}
+let loading=false;
+function reloadGames(){
+ if(loading || document.hidden)return;
+ loading=true;
+ const script=document.createElement('script');
+ script.src='.game-room.js?'+Date.now();
+ script.onload=script.onerror=()=>{script.remove();loading=false};
+ document.head.append(script);
+}
+window.addEventListener('focus',reloadGames);
+window.addEventListener('pageshow',reloadGames);
+document.addEventListener('visibilitychange',reloadGames);
+setInterval(reloadGames,12000);
 </script>
 </html>

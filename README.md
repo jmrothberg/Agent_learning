@@ -1,6 +1,6 @@
 # Agent_learning
 
-Double-click **Start Agent.command** to make a game or **Play Games.command** to browse the local collection. Use the buttons to switch between Regular and P800. Search by title or sort by date.
+Double-click **Start Agent.command** to make a game or **Play Games.command** to browse the local collection. Use the buttons to switch between Regular and P800. Search by title, model or prompt number such as `#12`.
 
 | What you want | Where to go |
 |---|---|
@@ -55,7 +55,9 @@ For P800, use `/batch 4 9 21` for selected games, `/batch missing` for missing b
 
 ## Play and share
 
-The agent refreshes the picker when it finishes. Reopen Play Games.command to include new OpenCode or Codex projects.
+**Play Games.command** opens [Game room](games/index.html). Counts are separate playable builds. The same prompt can have a regular and a P800 build. Click the picture to play. **Edit in Agent_learning** opens the selected source in Terminal on macOS. Type what to finish or change. P800 edits use the board source and sprite sheets. A draft stays out of the picker until the agent accepts a new build.
+
+The picker updates after an accepted save or board export. The local OpenCode and Codex launchers also detect web exports. Cards show the authoring tool and model when known. Search by model name to find its work. Open **Play Games.command** once on a new Mac to register editing links.
 
 | Target | What to open or send |
 |---|---|

@@ -365,8 +365,6 @@ async def _run(
     if rc == 0 and not shipped:
         rc = 1
     if shipped:
-        from game_portal import after_save
-        after_save(out_path)
         _stdout_print(f"\nAccepted game saved to: {best_path}", flush=True)
     elif out_path.is_file():
         _stdout_print(f"\nCandidate saved to: {out_path}. Checks have not passed.", flush=True)

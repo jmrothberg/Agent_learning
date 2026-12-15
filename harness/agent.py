@@ -3454,9 +3454,12 @@ class GameAgent(
         try:
             self.best_path.parent.mkdir(parents=True, exist_ok=True)
             save_text(self.best_path, html)
-            return self.best_path
         except Exception:
             return None
+        if not getattr(self, "_p800_mode", False):
+            from game_portal import after_save
+            after_save(self.best_path, getattr(self, "model", None))
+        return self.best_path
 
     def _read_best_or_empty(self) -> str:
         try:

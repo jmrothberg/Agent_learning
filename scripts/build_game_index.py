@@ -1,34 +1,14 @@
 """Build the local launcher from harness-accepted builds and curated samples."""
-from hashlib import sha256
-from html import escape, unescape
+from html import escape
 import json
+import re
 from pathlib import Path
 import os
-import re
 from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / "games"
 OUTPUT = GAMES / "browser-builds.html"
-RECENT = "player-review-24"
-OLDER_BATCHES = {"deepseek-3d-arcade", "deepseek-art-pass", "deepseek-tuning"}
-IGNORED = {"p800", "eval_seed_edits", "traces", "goals", "game-memory"}
-GENERIC_TITLES = {"game", "html game", "untitled", "game prototype"}
-
-
-def game_title(path: Path, catalog_titles: dict[Path, str] | None = None) -> str:
-    if catalog_titles and path.parent in catalog_titles:
-        return catalog_titles[path.parent]
-    if path.parent.name == "3d-corridor":
-        return "Quake — Target Practice"
-    source = path.read_text(encoding="utf-8", errors="replace")
-    match = re.search(r"<title[^>]*>(.*?)</title>", source, re.IGNORECASE | re.DOTALL)
-    if match:
-        title = " ".join(unescape(match[1]).split())
-        if title and title.lower() not in GENERIC_TITLES:
-            return title
-    folder = path.parent.name
-    return folder.replace("-", " ").replace("_", " ").title()
 
 
 def catalog_build_verified(path: Path) -> bool:
@@ -72,81 +52,6 @@ def catalog_build_verified(path: Path) -> bool:
     return False
 
 
-def catalog_titles_by_folder() -> dict[Path, str]:
-    rows = (ROOT / "memory" / "prompt_library.jsonl").read_text(encoding="utf-8").splitlines()
-    titles = {row["n"]: row["title"] for row in map(json.loads, rows) if "n" in row}
-    by_folder = {}
-    for manifest in GAMES.glob("catalog-overnight-*/jobs.json"):
-        for job in json.loads(manifest.read_text(encoding="utf-8")):
-            source = re.fullmatch(r"prompt catalog #(\d+)", job.get("source", ""))
-            if source and (title := titles.get(int(source[1]))):
-                by_folder[manifest.parent / job["name"]] = title
-    return by_folder
-
-
-def accepted_games() -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
-    catalog_titles = catalog_titles_by_folder()
-    newest: dict[tuple[str, ...], Path] = {}
-    for path in GAMES.rglob("*.best.html"):
-        relative = path.relative_to(GAMES)
-        batch = relative.parts[0]
-        if len(relative.parts) < 2 or batch.startswith(".") or batch.startswith("_") or batch in IGNORED:
-            continue
-        if path.stat().st_size <= 500 or any(part in {"traces", "snapshots", "candidates"} for part in relative.parts):
-            continue
-        if not catalog_build_verified(path):
-            continue
-        key = relative.parts[:-1]
-        if batch in OLDER_BATCHES and len(key) == 3 and key[-1] == "polished":
-            key = key[:2]
-        current = newest.get(key)
-        if current is None or (path.stat().st_mtime_ns, path.name) > (current.stat().st_mtime_ns, current.name):
-            newest[key] = path
-
-    latest_catalog: dict[str, Path] = {}
-    for key, path in newest.items():
-        if len(key) < 2 or not (key[0] == RECENT or key[0].startswith("catalog-overnight-")):
-            continue
-        slug = "quake-65" if key[1] == "3d-corridor" else key[1]
-        older = latest_catalog.get(slug)
-        if older is None or path.stat().st_mtime_ns > older.stat().st_mtime_ns:
-            latest_catalog[slug] = path
-
-    recent = [(game_title(path, catalog_titles), path) for path in latest_catalog.values()]
-    earlier = []
-    for key, path in newest.items():
-        if key[0] == RECENT or key[0].startswith("catalog-overnight-"):
-            continue
-        if key[0] in OLDER_BATCHES and len(key) > 1:
-            slug = "quake-65" if key[1] == "3d-corridor" else key[1]
-            if slug in latest_catalog:
-                continue
-        earlier.append((game_title(path, catalog_titles), path))
-    return recent, earlier
-
-
-def saved_collection(folder: Path) -> list[tuple[str, Path]]:
-    """A compact collection keeps the exact bytes accepted at export."""
-    manifest = folder / "catalog.json"
-    if not manifest.is_file():
-        return []
-    items = []
-    for name, row in json.loads(manifest.read_text()).items():
-        if row.get("saved") or row.get("curated") or name.isupper():
-            continue
-        game = folder / name / row["file"]
-        if (game.resolve().is_relative_to(folder.resolve()) and game.is_file()
-                and sha256(game.read_bytes()).hexdigest() == row["sha256"]):
-            items.append((row.get("title") or name.replace("-", " ").title(), game))
-    return items
-
-
-def curated_games() -> list[tuple[str, Path]]:
-    folder = GAMES / "regular"
-    rows = json.loads((folder / "published.json").read_text())
-    return [(row["title"], folder / name / row["file"]) for name, row in rows.items()]
-
-
 def section(label: str, games: list[tuple[str, Path]]) -> str:
     if not games:
         return ""
@@ -157,33 +62,12 @@ def section(label: str, games: list[tuple[str, Path]]) -> str:
     return f'<section><h2>{label} <small>{len(rows)}</small></h2><ul>{"".join(rows)}</ul></section>'
 
 
-def main() -> None:
-    recent, earlier = accepted_games()
-    curated = curated_games()
-    GAMES.mkdir(exist_ok=True)
-    manifest = max(GAMES.glob("catalog-overnight-*/jobs.json"), default=None)
-    current = []
-    status = ""
-    if manifest is not None:
-        try:
-            names = {job["name"] for job in json.loads(manifest.read_text())}
-        except (OSError, ValueError, KeyError, TypeError):
-            names = set()
-        if names:
-            current = [
-                game for game in recent
-                if game[1].parent.parent == manifest.parent and game[1].parent.name in names
-            ]
-            recent = [game for game in recent if game not in current]
-            status = f"<p>Current catalog has {len(current)} of {len(names)} builds that passed.</p>"
-    sections = "\n".join((
-        section("Browser games", saved_collection(GAMES / "regular")),
-        section("800png previews", saved_collection(GAMES / "p800")),
-        section("Current catalog", current),
-        section("Recent builds", recent),
-        section("Saved projects", earlier),
-        section("Curated examples", curated),
-    ))
+def render(entries):
+    """The compact link list must use exactly the same releases as Game room."""
+    sections = "\n".join(
+        section(label, [(g["title"], GAMES / unquote(g["file"])) for g in entries if g["kind"] == kind])
+        for kind, label in (("regular", "Browser games"), ("p800", "800png previews"))
+    )
     page = """<!doctype html>
 <html lang="en">
 <head>
@@ -211,7 +95,7 @@ def main() -> None:
 <body>
 <h1>Play Coding Box games</h1>
 <p>Open a game below to play.</p>
-""" + status + """
+<p><a href="index.html">Game room and editing</a></p>
 <label for="search">Find a game</label>
 <input type="search" id="search" autocomplete="off">
 <p id="empty" role="status" hidden>No matching games.</p>
@@ -238,9 +122,15 @@ search.addEventListener("input", () => {
 </body>
 </html>
 """
-    OUTPUT.write_text(page, encoding="utf-8")
-    print(f"{OUTPUT} — {len(current)} current, {len(recent)} recent, {len(earlier)} earlier, {len(curated)} curated")
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile("w", dir=OUTPUT.parent, encoding="utf-8", delete=False) as out:
+        out.write(page)
+    Path(out.name).replace(OUTPUT)
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from harness.game_portal import refresh
+    refresh()
+    print(OUTPUT)

@@ -820,6 +820,7 @@ class CodingBoxApp(App):
         # /seed stages an existing HTML file as the baseline for the next
         # /new session. Cleared once consumed.
         self._next_seed: Path | None = None
+        self._room_game = None
         # Seed file latched into the CURRENT session at /new time. This is
         # separate from _next_seed so status can still show "seed in use"
         # even if the staged seed gets changed/cleared mid-session.
@@ -996,6 +997,15 @@ class CodingBoxApp(App):
         self._log_info("[b]/chrome[/b] regular browser · [b]/800png[/b] P800 desktop and KU5P")
         self._log_info("[b]/mode wait[/b] review each build · [b]/mode auto[/b] continue automatically")
         self._log_info("Type an idea or choose [b]/games[/b] · [b]/help[/b] for controls")
+        if self._room_game:
+            item, source = self._room_game
+            self._next_seed = source
+            self._p800_mode = item["kind"] == "p800"
+            self._simulator_mode = self._jmr_png_mode = False
+            self._log_info(f"Editing [b]{_esc(item['title'])}[/b] · {item['kind'].upper()}")
+            self._log_info("Describe what to finish or change. The current game stays available until a new build passes.")
+            self.query_one(Input).placeholder = "What should change in this game?"
+            self._update_status()
         self.query_one(Input).focus()
 
     # ----------------------------- helpers --------------------------------
@@ -6638,6 +6648,15 @@ class CodingBoxApp(App):
 
     async def _start_session(self, goal: str) -> None:
         """Boot the LiveBrowser + GameAgent and start consuming events."""
+        room = getattr(self, "_room_game", None)
+        if room and self._next_seed == room[1]:
+            from game_portal import lookup
+            try:
+                self._room_game = lookup(room[0]["key"])
+            except (OSError, ValueError) as exc:
+                self._log_error(str(exc))
+                return
+            self._next_seed = self._room_game[1]
         self._phase_label = "starting browser"
         self._session_done = False
         self._session_seed = (
@@ -6865,18 +6884,31 @@ class CodingBoxApp(App):
             choice = getattr(self, "_p800_catalog_choice", None)
             self._p800_catalog_choice = None
             title = choice[0] if choice and goal.startswith(choice[1].split(".")[0]) else None
-            if seed is not None:
+            room = getattr(self, "_room_game", None)
+            if room and seed == room[1] and room[0]["kind"] == "p800":
+                title = room[0]["id"]
+                # Imported packages can have an editable NAME.source.html and
+                # a separate NAME.p800-atlas.json. Both use the board stem.
+                seed_assets = seed
+                if seed.name.endswith(".source.html"):
+                    seed_assets = seed.with_name(seed.name.removesuffix(".source.html") + ".HTML")
+            elif seed is not None:
                 seed_folder = Path(seed).resolve().parent
                 if seed_folder.parent == games_dir and source_record(seed_folder).is_file():
                     title = seed_folder.name
                     seed_assets = source_record(seed_folder).resolve()
             self._out_path, public_folder = new_game(games_dir, goal, title)
             if seed is not None:
-                self._out_path = self._out_path.with_name(Path(seed).stem + ".html")
+                self._out_path = self._out_path.with_name(Path(seed_assets or seed).stem + ".html")
             self._best_path = self._out_path.with_suffix(".best.html")
             self._log_info(f"FPGA files will go in [b]{_esc(str(public_folder))}[/b]")
         elif seed is not None:
             self._out_path = _resolve_seed_target(Path(seed))
+            room = getattr(self, "_room_game", None)
+            if room and room[1] == seed and self._out_path == seed:
+                # Original exports can be plain HTML. Draft alongside them
+                # so relative media URLs still work and a bad draft stays private.
+                self._out_path = seed.with_suffix(".edit.html")
             self._best_path = self._out_path.with_suffix(".best.html")
             if self._out_path.resolve() != Path(seed).resolve():
                 self._log_info(
@@ -7335,9 +7367,6 @@ class CodingBoxApp(App):
             self._flush_stream()
             self._phase_label = "failed" if terminal_error else "finished"
             self._save_progress(self._phase_label, active=False)
-            if not terminal_error:
-                from game_portal import after_save
-                after_save(self._out_path)
             if terminal_error:
                 self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
                 self._activity_label = "failed · " + terminal_error.splitlines()[0]
@@ -8074,6 +8103,14 @@ class CodingBoxApp(App):
 
 
 def main() -> int:
+    room = None
+    if sys.argv[1:2] == ["--edit-game"]:
+        from game_portal import lookup
+        try:
+            room = lookup(sys.argv[2] if len(sys.argv) == 3 else "")
+        except (ValueError, OSError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
     # Filter closed FDs out of multiprocessing spawn BEFORE Playwright
     # or mlx_vlm.load. After GLM left Chromium running, Qwen3.8 died
     # with fds_to_keep (BATTLEZ8/9 20260904). Install once for the
@@ -8123,7 +8160,9 @@ def main() -> int:
         except Exception:
             pass
     try:
-        CodingBoxApp().run()
+        app = CodingBoxApp()
+        app._room_game = room
+        app.run()
     finally:
         _restore_terminal_state()
     return 0

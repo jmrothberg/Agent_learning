@@ -2514,6 +2514,8 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
 
                 publish_game(working_export, directory, selected, sheets=sheet_names)
                 preview = directory.with_suffix(".p800.html")
+                from game_portal import after_save
+                after_save(preview, getattr(agent, "model", None), folder=directory)
             agent._p800_published_preview = preview
             agent._p800_retained_source = selected if delivery else None
             message = f"{label}: {preview}"

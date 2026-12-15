@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from hashlib import sha256
 from html import unescape
+import fcntl
 import json
 import logging
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 GAMES = Path(__file__).resolve().parents[1] / "games"
 TEMPLATE = Path(__file__).with_name("game_portal.html")
@@ -25,28 +27,58 @@ def read_catalog(folder):
     return rows
 
 
+def _json(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def _replace(path, text):
+    with NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as f:
+        f.write(text)
+    Path(f.name).replace(path)
+
+
+def _key(kind, name):
+    # URLs carry only a library ID, never an arbitrary path or shell command.
+    return sha256(f"{kind}/{name}".encode()).hexdigest()[:24]
+
+
 def entries(root):
     root = Path(root).resolve()
+    releases = _json(root / ".releases.json")
+    prompts = root.parent / "memory/prompt_library.jsonl"
+    numbers = {}
+    if prompts.is_file():
+        numbers = {row["name"]: row["n"] for row in map(json.loads, prompts.read_text().splitlines())}
     for kind in ("regular", "p800"):
         folder = root / kind
-        if not folder.is_dir():
+        if not folder.is_dir() or folder.is_symlink():
             continue
         records = read_catalog(folder)
         for game in folder.iterdir():
             if not game.is_dir() or game.is_symlink() or game.name.startswith((".", "_")) or game.name == "source":
                 continue
             info = records.get(game.name, {})
+            key = _key(kind, game.name)
+            record = releases.get(key, {})
             if kind == "p800":
                 candidates = [game.with_suffix(".p800.html"), *sorted(game.glob("*.p800.html")), game / "index.html"]
             else:
                 candidates = [game / (game.name + ".best.html"), game / "dist/index.html", game / "index.html"]
-            page = next((f for f in candidates if f.is_file() and not f.is_symlink()), None)
+            if record.get("page") and record["page"].lower().endswith(".html"):
+                recorded = root / record["page"]
+                if recorded.parent in (game, game / "dist") or (kind == "p800" and recorded == game.with_suffix(".p800.html")):
+                    candidates.insert(0, recorded)
+            page = next((f for f in candidates if f.is_file() and f.resolve() == f and f.stat().st_size
+                         and not (f == game / "index.html" and b"<!--BUNDLE-->" in f.read_bytes())), None)
             if not page:
                 page = game / info.get("file", "")
                 if page.parent != game or page.is_symlink() or not page.is_file():
                     continue
                 if sha256(page.read_bytes()).hexdigest() != info.get("sha256"):
                     continue
+            if record and (page.relative_to(root).as_posix() != record["page"]
+                           or sha256(page.read_bytes()).hexdigest() != record["sha256"]):
+                record = {}
             if not page.stat().st_size:
                 continue
             title = info.get("title")
@@ -58,34 +90,127 @@ def entries(root):
             image = game / "cover.jpg"
             if not image.is_file():
                 image = max(game.glob("snapshots/*/iter_??.png"), key=lambda f: f.stat().st_mtime, default=None)
-            yield dict(kind=kind, title=title or game.name.replace("-", " ").title(),
+            yield dict(key=key, model=record.get("model", ""), tool=record.get("tool", ""),
+                       creator=record.get("creator", ""), number=info.get("n") or numbers.get(game.name),
+                       kind=kind, title=title or game.name.replace("-", " ").title(),
                        file=quote(page.relative_to(root).as_posix()), time=page.stat().st_mtime,
                        cover=quote(image.relative_to(root).as_posix()) if image and not image.is_symlink() else "",
                        id=game.name, saved=info.get("saved", False))
 
 
-def refresh(root=GAMES):
-    """Replace the page atomically, keeping any current page intact on failure."""
-    root = Path(root)
+def edit_source(item, root=GAMES):
+    """Return the exact regular page or board authoring source, never the emulator."""
+    root = Path(root).resolve()
+    folder = root / item["kind"] / item["id"]
+    page = root / unquote(item["file"])
+    if item["kind"] == "regular":
+        source = page
+    else:
+        work = root / "p800/source"
+        record = work / ".sources" / folder.name
+        if record.is_file() and record.resolve().is_relative_to(work):
+            source = record.resolve()
+        else:
+            # Older packages use a separate source HTML or just the board HTML.
+            stem = page.name.removesuffix(".p800.html")
+            source = folder / (stem + ".source.html")
+            if not source.is_file():
+                source = folder / (stem + ".HTML")
+            if not source.is_file() and page.name == "index.html":
+                source = page
+    if (not source.is_file() or source.resolve() != source or not source.is_relative_to(root)
+            or source.suffix.lower() != ".html" or source.name.endswith(".p800.html")):
+        raise ValueError(f"No editable source found for {folder.name}")
+    return source
+
+
+def lookup(key, root=GAMES):
+    if re.fullmatch(r"[0-9a-f]{24}", key):
+        for item in entries(root):
+            if key == item["key"]:
+                return item, edit_source(item, root)
+    raise ValueError("This game is no longer in the game room. Refresh the page.")
+
+
+def _render(root):
     data = sorted(entries(root), key=lambda row: row["time"], reverse=True)
-    page = TEMPLATE.read_text(encoding="utf-8").replace("/*GAMES*/", json.dumps(data).replace("<", "\\u003c"))
-    root.mkdir(exist_ok=True, parents=True)
-    with NamedTemporaryFile("w", dir=root, encoding="utf-8", delete=False) as f:
-        f.write(page)
+    payload = json.dumps(data).replace("<", "\\u003c")
+    text = TEMPLATE.read_text(encoding="utf-8").replace("/*GAMES*/", payload)
+    # Chrome restricts fetch() from file URLs. An adjacent, generated data
+    # script allows an already-open picker to see a new release without a server.
+    _replace(root / ".game-room.js", "updateGames(" + payload + ");\n")
     destination = root / "index.html"
-    Path(f.name).replace(destination)
+    _replace(destination, text)
+    if root == GAMES:
+        if str(GAMES.parent) not in sys.path:
+            sys.path.insert(0, str(GAMES.parent))
+        from scripts.build_game_index import render
+        render(data)
     return destination
 
 
-def after_save(path):
-    if not path or not Path(path).resolve().is_relative_to(GAMES):
+def refresh(root=GAMES):
+    """Both pages reflect the same collection, even during simultaneous saves."""
+    root = Path(root).resolve()
+    root.mkdir(exist_ok=True, parents=True)
+    with (root / ".portal.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _render(root)
+
+
+def record_release(page, folder, model, tool, *, root=GAMES):
+    """Bind credit to accepted bytes. Reopening an unchanged game never reassigns it."""
+    root = Path(root).resolve()
+    page, folder = Path(page).absolute(), Path(folder).absolute()
+    if (folder.parent not in (root / "regular", root / "p800") or folder.resolve() != folder
+            or folder.name.startswith((".", "_")) or folder.name == "source"
+            or page.suffix.lower() != ".html" or not page.is_file() or page.resolve() != page or not page.stat().st_size):
+        return
+    if page.parent not in (folder, folder / "dist") and not (
+            folder.parent.name == "p800" and page == folder.with_suffix(".p800.html")):
+        return
+    key = _key(folder.parent.name, folder.name)
+    with (root / ".portal.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        metadata = root / ".releases.json"
+        records = _json(metadata)
+        old = records.get(key, {})
+        source = page.read_bytes()
+        digest = sha256(source).hexdigest()
+        name = page.relative_to(root).as_posix()
+        if (old.get("sha256"), old.get("page")) == (digest, name):
+            return
+        label = str(model or "").strip()
+        if label.startswith("/"):
+            label = Path(label).name
+        records[key] = dict(page=name, sha256=digest, model=label, tool=tool,
+                            creator=old.get("creator", label))
+        _replace(metadata, json.dumps(records, indent=2, ensure_ascii=False) + "\n")
+        _render(root)
+
+
+def after_save(page, model=None, *, folder=None, tool="Agent_learning"):
+    """An index failure must never invalidate a successful export."""
+    if not page:
+        return
+    page = Path(page).absolute()
+    if not page.is_relative_to(GAMES):
         return
     try:
-        refresh()
-    except (OSError, ValueError) as exc:
-        logging.warning("Game saved. Could not refresh the game picker: %s", exc)
+        if folder is None:
+            folder = GAMES.joinpath(*page.relative_to(GAMES).parts[:2])
+        record_release(page, folder, model, tool)
+    except Exception:
+        logging.exception("Game saved. Could not refresh the game room.")
 
 
 if __name__ == "__main__":
     import webbrowser
+    if sys.platform == "darwin":
+        import subprocess
+        from game_links import install
+        try:
+            install()
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            logging.warning("Could not register editing links. Games still open normally. %s", exc)
     webbrowser.open(refresh().as_uri())
