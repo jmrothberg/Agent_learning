@@ -60,6 +60,26 @@ def jmr_target_forbids_webgl(goal: str) -> bool:
     return "target=/640" in gl or "jmr native" in gl
 
 
+def flat_view(goal: str) -> bool:
+    """An explicit flat view takes priority over inferred genre or title."""
+    text = re.sub(r"\b(?:no|not|without|avoid)\s+2d\b", "", goal or "", flags=re.I)
+    return bool(re.search(r"\b(?:2d|two[- ]dimensional|no 3d|canvas 2d only)\b", text, re.I)
+                and not re.search(r"\b(?:true 3d|3d (?:world|camera|scene|environment))\b", text, re.I))
+
+
+def library_restricted(goal: str) -> bool:
+    return bool(re.search(
+        r"\b(?:(?:no|without|avoid|don['’]t use|do not use) (?:external |third.party |any |js |javascript )*"
+        r"(?:libraries|libs|frameworks?|dependencies)|(?:pure|plain|vanilla) (?:js|javascript|canvas)|"
+        r"canvas(?: 2d)? only|dependency[- ]free)\b", goal or "", re.I))
+
+
+def allow_three(goal: str) -> bool:
+    return not (flat_view(goal) or library_restricted(goal) or jmr_target_forbids_webgl(goal)
+                or re.search(r"\b(?:(?:no|not|without|avoid|don['’]t use|do not use) (?:three[ .]?js|webgl)"
+                             r"|phaser|pixi(?:\.?js)?|babylon[ .]?js|raw webgl)\b", goal or "", re.I))
+
+
 def camera_brief(goal: str) -> str:
     """Visible depth cues for moving viewpoints. This never chooses a renderer."""
     text = strip_negated_webgl_threejs(goal or "").lower()
@@ -92,7 +112,7 @@ def detect_3d_intent(goal: str) -> list[str]:
     Tokenizer keeps digits so "3D" is matched as "3d" (not stripped to
     "d"). Lowercased so the keyword set can stay all-lowercase.
     """
-    if not goal:
+    if not goal or flat_view(goal):
         return []
     goal = strip_negated_webgl_threejs(goal)
     words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", goal)]

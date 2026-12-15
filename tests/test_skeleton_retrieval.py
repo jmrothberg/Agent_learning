@@ -141,10 +141,10 @@ def test_asteroids_falls_to_v2(tmp_path: Path) -> None:
     assert hit.name == "canvas_basic_v2.html"
 
 
-def test_snake_falls_to_v2(tmp_path: Path) -> None:
-    """Snake goal has no modality match; falls to v2."""
+def test_short_snake_request_picks_grid_scaffold(tmp_path: Path) -> None:
+    """The short name resolves to the grid category before generic fallback."""
     hit = _gm(tmp_path).retrieve_skeleton("build me a snake game")
-    assert hit.name == "canvas_basic_v2.html"
+    assert hit.name == "canvas_grid_basic.html"
 
 
 def test_empty_goal_falls_to_v2(tmp_path: Path) -> None:

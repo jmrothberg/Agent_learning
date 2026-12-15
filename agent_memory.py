@@ -40,7 +40,7 @@ from memory import (
     render_vlm_checklist_section,
     VLM_CHECKLIST_SKIP_IDS,
 )
-from modality import jmr_target_forbids_webgl
+from modality import allow_three, jmr_target_forbids_webgl
 
 _THREE_RUNTIME = Path(__file__).resolve().parent / "game-helpers" / "three" / "three-game-r160.min.js"
 
@@ -641,7 +641,7 @@ class MemoryRetrievalMixin:
                 getattr(self, "_p800_mode", False)
                 or getattr(self, "_simulator_mode", False)
                 or getattr(self, "_jmr_png_mode", False)
-                or jmr_target_forbids_webgl(goal)
+                or not allow_three(goal)
             )
             runtime_path = ""
             if (
@@ -826,6 +826,9 @@ class MemoryRetrievalMixin:
                 getattr(self, "_simulator_mode", False)
                 or getattr(self, "_jmr_png_mode", False)
             )
+            if stage == "plan" and not jmr_target and not getattr(self, "_p800_mode", False) and not ensure_ids:
+                from game_guidance import select
+                ensure_ids = list(select(query).helpers)
             fetch_k = max(k * 8, k) if jmr_target else k
             suppressed = goal_suppressed_nudges(query)
             hits = self._memory.retrieve_components(

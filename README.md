@@ -29,6 +29,12 @@ On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, r
 
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.
 
+### How the agent picks tools
+
+Describe the experience and controls. Browser games can use libraries by default. A short title or a description selects a category. A 3D maze chase can use Three.js for the camera and a grid helper for navigation. A 2D platformer can use Phaser. Specify a framework or a dependency limit when it matters. In `/800png`, use only the resident Toolbox and supported JavaScript.
+
+Both clients use [the same planner](game_guidance.py). [Categories and renderer advice](memory/browser_tools.json) link [mechanics](memory/visual_playtests.jsonl) to [reusable helpers](memory/components.jsonl) and [implementation outlines](memory/implementation_outlines.jsonl). Keep technical guidance there and leave the player brief in the player's words. Helpers should work across games with different inputs.
+
 ### Build several games in one chat
 
 For P800, use `/batch 4 9 21` for selected games, `/batch missing` for missing builds or `/batch all` for the catalog. Check `/batch status`. In wait mode, use `/batch feedback N <note>` or `/batch accept N`.
@@ -47,7 +53,7 @@ A P800 release must run in the KU5P software model and start in the Chrome deskt
 
 ## What a browser check proves
 
-The score ranks tested builds using runtime errors, rendering, input response and acceptance checks. A passing browser report alone never earns 100. Skipped tests earn no points.
+The score ranks tested builds using runtime errors, rendering, input response and acceptance checks. A passing browser report alone never earns 100. Skipped checks and stale revisions earn no points. A frozen display or lost controls count as failures. Unattributed motion leaves input unverified. Review playability and artwork separately.
 
 When a brief explicitly asks to verify entry to the next level, the model supplies a `<playthrough>` route. Chromium replays keys, taps and waits in a clean window and checks for sustained play on the next level. Missing or unsuccessful routes leave progression unverified and block automatic acceptance. The trace records the route and last observed level. Later levels still need their own checks.
 

@@ -1,22 +1,104 @@
 [
   {
-    "category": "Line art and wireframe",
-    "patterns": ["wireframe", "vector outlines?", "vector (?:art|lines?|strokes?)"],
-    "advice": "For a line-only game, prefer native Canvas 2D paths. Keep outlines crisp without a sprite engine."
+    "category": "Vector and wireframe",
+    "patterns": ["wireframe", "vector outlines?", "vector (?:art|lines?|strokes?|graphics)"],
+    "outlines": {"vector-wireframe": ["fixed-timestep-game-loop"]},
+    "advice": "Prefer Canvas 2D paths for crisp line art. Clip projected edges at the near plane before scaling.",
+    "check": "Turn through a near object. Lines should stay continuous without giant streaks."
   },
   {
     "category": "Spatial 3D",
-    "patterns": ["3d", "first[- ]person", "third[- ]person", "voxel", "mouse look"],
-    "advice": "For a true 3D scene, consider Three.js for cameras, lighting and textured geometry. Prefer a supplied local runtime when available."
+    "patterns": ["3d", "three[ .]?js", "webgl", "first[- ]person", "third[- ]person", "voxel[s]?", "mouse look", "walk around (?:a |the )?world"],
+    "outlines": {
+      "voxel-sandbox": ["pointer-lock-fps-look", "raycast-grid-dda"],
+      "3d-first-person": ["pointer-lock-fps-look", "simple-spatial-hash"],
+      "third-person-platformer": ["damped-smooth-follow", "fixed-timestep-game-loop"]
+    },
+    "advice": "Use Three.js for the camera, lighting, depth and geometry. Prefer the supplied local runtime. Batch repeated objects and reuse materials.",
+    "check": "Move and turn past a landmark. Verify parallax, occlusion and collision from both sides."
   },
   {
-    "category": "2D platform, action and physics",
-    "patterns": ["platformers?", "platforms?", "girders?", "ladders?", "jumping over", "beat[- ]em[- ]up", "fighters?", "side[- ]scroll(?:ing|er)", "pinball", "flippers?", "tower defense", "gravity", "bounce[sd]?"],
-    "advice": "Consider Phaser when the game needs coordinated 2D movement, collisions, animation and input. Check that contacts match what the player sees. Use simpler drawing and collision logic when that is enough."
+    "category": "2D contact physics",
+    "patterns": ["pinball", "flippers?", "rigid bodies", "stacking", "slingshot", "bounc(?:e|ing)", "physics"],
+    "outlines": {
+      "pinball": ["circle-bounce-resolve", "fixed-timestep-game-loop"],
+      "physics-projectile": ["drag-drop-pointer", "fixed-timestep-game-loop"],
+      "stacking-physics": ["fixed-timestep-game-loop"],
+      "paddle-ball": ["circle-bounce-resolve"]
+    },
+    "advice": "Use Matter.js for interacting rigid bodies and constraints. For simple ball contacts use swept collision tests. Step physics at a fixed interval.",
+    "check": "Test fast impacts, shallow angles and resting contacts. Confirm a single impact scores once."
   },
   {
-    "category": "Sprite-based 2D",
-    "patterns": ["maze chase", "grid of", "fixed shooter", "bullet hell", "match[- ]three", "sprite[s]?", "formation", "pellets?", "animated enemies"],
-    "advice": "Consider PixiJS for many moving 2D sprites and textures. Use ordinary Canvas 2D when the scene is small or dependency-free delivery matters."
+    "category": "2D character action",
+    "patterns": ["platformers?", "platforms?", "girders?", "ladders?", "jumping over", "beat[- ]em[- ]up", "fighters?", "side[- ]scroll(?:ing|er)", "gravity"],
+    "outlines": {
+      "side-scroll-platformer": ["aabb-collision-resolve", "camera-follow-scroll"],
+      "vertical-platformer": ["aabb-collision-resolve", "input-manager-buffered"],
+      "side-scroll-beat-em-up": ["entity-state-machine", "sprite-atlas-animator"],
+      "single-fighter": ["sprite-atlas-animator"],
+      "two-actors-facing": ["entity-state-machine", "hit-pause"]
+    },
+    "advice": "Use Phaser for coordinated 2D movement, sprite animation, input and collision. Drive pose and hit regions from the same action state.",
+    "check": "Check the first movement, edge contacts and recovery. Compare the visible pose with collision timing."
+  },
+  {
+    "category": "2D world and sprites",
+    "patterns": ["maze chase", "fixed shooter", "bullet hell", "sprite[s]?", "formation", "pellets?", "animated enemies", "tower defense"],
+    "outlines": {
+      "grid-navigation": ["bfs-grid-pathfinding", "input-manager-buffered"],
+      "fixed-shooter": ["projectile-pool", "wave-spawner"],
+      "bullet-hell": ["projectile-pool", "simple-spatial-hash"],
+      "tower-defense": ["waypoint-path-follow", "wave-spawner"],
+      "lane-crossing": ["aabb-collision-resolve"],
+      "top-down-action": ["simple-spatial-hash", "entity-state-machine"],
+      "lit-dungeon": ["bfs-grid-pathfinding", "seeded-rng-grid-generator"],
+      "isometric-tile": ["drag-drop-pointer"],
+      "stealth": ["bfs-grid-pathfinding"],
+      "roguelike": ["seeded-rng-grid-generator", "turn-manager"],
+      "overworld-rpg": ["inventory-slot-grid", "dialog-choice-branch"],
+      "city-builder": ["drag-drop-pointer"],
+      "pyramid-hopper": ["input-manager-buffered"],
+      "vfx-fluid": ["particle-pool"]
+    },
+    "advice": "Use PixiJS for dense animated sprites or Canvas 2D for a small scene. Keep world positions separate from drawing coordinates.",
+    "check": "Check movement at boundaries and overlaps. Confirm foreground art never hides an important target."
+  },
+  {
+    "category": "Boards, puzzles and interfaces",
+    "patterns": ["grid of", "match[- ]three", "puzzles?", "board game", "card game", "turn[- ]based", "tiles?"],
+    "outlines": {
+      "turn-based-board": ["turn-manager", "board-negamax-alpha-beta"],
+      "card-tabletop": ["deck-shuffle-draw", "drag-drop-pointer"],
+      "match3": ["grid-match-detect"],
+      "puzzle-grid": ["input-manager-buffered"],
+      "point-and-click": ["dialog-choice-branch", "inventory-slot-grid"],
+      "word-typing": ["keyboard-input-ecode"],
+      "idle-clicker": ["localstorage-save-load"],
+      "mobile-touch": ["mobile-touch-dpad", "dpr-canvas-scaling"]
+    },
+    "advice": "Prefer Canvas 2D for a custom board or native HTML controls for a text interface. Keep legal actions independent of rendering.",
+    "check": "Try valid and invalid actions, then restart. An invalid action should preserve progress."
+  },
+  {
+    "category": "Timing and sequences",
+    "patterns": ["rhythm", "quick[- ]time", "music game"],
+    "outlines": {"rhythm": ["rhythm-lane-judge"], "cutscene-qte": ["timed-window-qte-manager", "skippable-video-overlay"]},
+    "advice": "Use a monotonic clock for timing windows and Web Audio for beat synchronization. Unlock audio on a player gesture.",
+    "check": "Try early, on-time and late input and verify the transition back to control."
+  },
+  {
+    "category": "Travel and perspective",
+    "patterns": ["racing", "driving", "space trading", "flight simulator"],
+    "outlines": {"racing-perspective": ["damped-smooth-follow"], "space-trading": ["inventory-slot-grid"]},
+    "advice": "Use Three.js for a freely moving camera, or Canvas 2D for projected strips. Keep motion and visible distances on one scale.",
+    "check": "Approach, pass and leave a landmark. Check visible distance against travel speed and boundaries."
+  },
+  {
+    "category": "Interactive canvas",
+    "patterns": ["2d", "arcade", "game"],
+    "outlines": {"controllable-canvas-game": ["fixed-timestep-game-loop", "input-manager-buffered"]},
+    "advice": "Canvas 2D is a simple default. Separate input, simulation and drawing.",
+    "check": "Verify a deliberate input changes play, then verify restart restores the opening state."
   }
 ]

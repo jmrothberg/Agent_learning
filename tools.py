@@ -17,6 +17,7 @@ doesn't need a 3+ second browser load to confirm.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -4211,9 +4212,54 @@ def test_html_file(
     return report
 
 
+def _browser_revision(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def browser_evidence(report: dict[str, Any]) -> dict[str, Any]:
+    """Describe measured checks without extrapolating to a whole-game pass."""
+    control = report.get("input_test") or {}
+    responsive = bool(control.get("ran") and control.get("any_change") is True and (
+        control.get("first_responsive_key") or control.get("responsive_evidence")
+        or not (control.get("ambient_canvas_motion") or control.get("ambient_gs_motion"))))
+    canvas = report.get("canvas") or {}
+    probes = report.get("probes") or []
+    failures, missing = [], []
+    stale = report.get("html_changed_during_check") or report.get("test_skipped")
+    if stale:
+        missing.append("Revision changed or check skipped")
+    if report.get("errors") or report.get("console_errors"):
+        failures.append("Runtime or console errors")
+    if report.get("frozen_canvas") or (canvas.get("blank") is True and
+            not str(canvas.get("ctx_kind", "")).startswith("webgl")):
+        failures.append("Frozen or blank display")
+    if control.get("input_registered_without_move") or control.get("control_not_recovered"):
+        failures.append("Movement blocked or control lost")
+        responsive = False
+    if (report.get("strict_file_runtime") or {}).get("status") == "fail":
+        failures.append("Failed outside the harness")
+    if any(not p.get("ok") and not p.get("downgraded") for p in probes):
+        failures.append("Failed acceptance check")
+    if report.get("progression") is not None and not report["progression"].get("verified"):
+        missing.append("Progression unverified")
+    if report.get("ok") is not True or report.get("soft_warnings"):
+        missing.append("Unresolved browser report")
+    if not responsive:
+        missing.append("No response attributable to input")
+    if not probes or any(p.get("downgraded") for p in probes):
+        missing.append("Gameplay checks missing or downgraded")
+    if any(not c.get("observed") for c in report.get("studio_checks", [])):
+        missing.append("Studio evidence incomplete")
+    return {"status": "failed" if failures and not stale else "unverified" if missing else "checks_observed",
+            "input_response": responsive and not stale, "reasons": failures + missing}
+
+
 def score_test_report(report: dict[str, Any]) -> float:
     """Rank measured checks. A browser smoke test cannot certify a whole game."""
-    if not report or report.get("test_skipped") or not any(
+    if not report or report.get("test_skipped") or report.get("html_changed_during_check") or not any(
         report.get(k) for k in ("canvas", "input_test", "probes", "input_listeners")
     ):
         return 0.0
@@ -4257,17 +4303,13 @@ def score_test_report(report: dict[str, Any]) -> float:
         s += 3                                  # input_test caused real motion
     # A green summary cannot override failed or missing observations.
     progression = report.get("progression")
-    failed = (report.get("ok") is not True or n_err or n_iss or report.get("console_errors")
-              or report.get("frozen_canvas") or blank
-              or any(not p.get("ok") for p in probes)
-              or (report.get("strict_file_runtime") or {}).get("status") == "fail"
-              or (progression is not None and not progression.get("verified")))
-    if failed:
+    evidence = browser_evidence(report)
+    if (evidence["status"] == "failed" or report.get("ok") is not True or n_iss
+            or (progression is not None and not progression.get("verified"))):
         s *= 0.6
-    elif not (it.get("ran") and it.get("any_change") is True):
+    elif not evidence["input_response"]:
         s = min(69, s)
-    elif (progression is not None or not probes or any(p.get("downgraded") for p in probes)
-          or any(not check.get("observed") for check in report.get("studio_checks", []))):
+    elif progression is not None or evidence["status"] != "checks_observed":
         s = min(79, s)
     return max(0.0, s)
 
@@ -4466,6 +4508,9 @@ def format_report_for_model(report: dict[str, Any]) -> str:
     """
     lines = []
     lines.append(f"OK: {report['ok']}")
+    evidence = browser_evidence(report)
+    if evidence["reasons"]:
+        lines.append("Browser evidence " + evidence["status"] + ". " + ". ".join(evidence["reasons"]))
     if progress := report.get("progression"):
         if progress["verified"]:
             lines.append("Player replay reached the next level. Later levels remain unverified.")
@@ -5016,6 +5061,7 @@ class LiveBrowser:
             await self.start()
 
         path = Path(path).resolve()
+        revision = _browser_revision(path)
         file_url = f"file://{path}"
         try:
             # Stop the previous build before clearing the buffers. Its game
@@ -6596,6 +6642,10 @@ class LiveBrowser:
             report["progression"] = progress
             if not progress["verified"]:
                 report["soft_warnings"].append("PLAYER PROGRESSION UNVERIFIED. " + GUIDE)
+        report["html_sha256"] = revision
+        report["html_changed_during_check"] = not revision or _browser_revision(path) != revision
+        if report["html_changed_during_check"]:
+            report["soft_warnings"].append("The saved page changed or disappeared during review. Check the current revision again.")
         # ok must reflect the fresh soft_warnings count after we appended.
         report["ok"] = len(report["errors"]) == 0 and len(report["soft_warnings"]) == 0
         return report

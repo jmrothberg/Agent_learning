@@ -2551,7 +2551,7 @@ _CANVAS_HINT_KEYWORDS: frozenset[str] = frozenset({
 # disagree on whether a goal is 3D — the old "keep in sync by hand" comment
 # was the drift hazard this removes. Aliased to the old private name so the
 # rest of this module is unchanged.
-from modality import THREE_D_KEYWORDS as _3D_MODALITY_KEYWORDS
+from modality import THREE_D_KEYWORDS as _3D_MODALITY_KEYWORDS, allow_three, flat_view
 
 # When ≥ this many modality tokens hit, the modality skeleton wins.
 # Threshold of 2 balances "needs more than coincidence" against the trace
@@ -3337,9 +3337,22 @@ def find_best_visual_playtest(
     if not recipes or not ctx_toks:
         return None, diag
 
+    # Only resolve a name in isolation. Descriptions with mechanics still
+    # take the normal path. This never reads a saved prompt or expected result.
+    short = re.sub(r"^(?:please )?(?:make|build|create|write|code) (?:me )?(?:a |an |the )?",
+                   "", goal_context.strip()).rstrip(" .!?")
+    short = short.removesuffix(" game")
+    flat = flat_view(goal_context)
     scored: list[tuple[float, int, VisualPlaytestRecipe, str]] = []
     for r in recipes:
         rec_dict = r.recipe if isinstance(r.recipe, dict) else {}
+        if flat and rec_dict.get("outline_id") in {
+            "outline-voxel-sandbox", "outline-3d-first-person", "outline-third-person-platformer"
+        }:
+            continue
+        if short and any(short == name.casefold().rstrip(" .!?") for name in rec_dict.get("short_names", [])):
+            diag["top_candidates"] = [{"id": r.id, "score": 2000, "via": "short_name"}]
+            return r, diag
         required = rec_dict.get("interaction_requires_any") or []
         if required and not _goal_contains_any(
             interaction_context, interaction_context.replace("_", "-"), required,
@@ -3366,6 +3379,8 @@ def find_best_visual_playtest(
         score = len(overlap)
         if score >= min_matches:
             scored.append((float(score), min_matches, r, "overlap"))
+        elif set(rec_dict.get("fallback_terms", ())) & ctx_toks:
+            scored.append((0.5, min_matches, r, "fallback_term"))
 
     if not scored:
         winner = _fps_playtest_override_from_code(recipes, code=code)
@@ -4171,11 +4186,12 @@ def render_opening_book_block(
     outline_has_recipe = False
     if outline:
         item = outline.item
+        portable = item.recipe.get("portable") if not browser_tools else None
         outline_text = (
             f"OUTLINE [{item.id}] tier={item.source_tier} score={outline.score:.3f}\n"
-            f"{item.content}"
+            f"{portable or item.content}"
         )
-        if deep:
+        if deep and not portable:
             tools = item.recipe.get("browser_tools") if browser_tools else None
             if tools:
                 if browser_runtime_path:
@@ -4629,7 +4645,9 @@ class GameMemory:
                 rec_dict.get("outline_id") or _RECIPE_TO_OUTLINE.get(recipe.id)
             )
             if outline_id == "outline-vector-wireframe":
-                if "wireframe" not in (goal or "").lower():
+                if "wireframe" not in (goal or "").lower() and not any(
+                    c.get("via") == "short_name" for c in (_diag or {}).get("top_candidates", [])
+                ):
                     outline_id = _RECIPE_TO_OUTLINE.get("canvas-top-down-action")
             if outline_id:
                 hit = self._outline_item_by_id(outline_id)
@@ -4647,6 +4665,10 @@ class GameMemory:
         # outline-vector-wireframe only for explicit wireframe goals — top-down
         # vector games like Asteroids share "vector line art" phrasing but must
         # keep outline-top-down-action.
+        if flat_view(goal):
+            hits = [h for h in hits if not h.item.recipe.get("browser_tools")]
+            if not hits:
+                return None
         needs_wireframe = "wireframe" in (goal or "").lower()
         winner: OpeningBookHit | None = None
         for hit in hits:
@@ -4740,6 +4762,8 @@ class GameMemory:
                 paths[p.name] = p
 
         for name, path in sorted(paths.items()):
+            if name in {CANVAS_3D_SKELETON_NAME, CANVAS_VOXEL_MINECRAFT_SKELETON_NAME} and not allow_three(goal):
+                continue
             # v1 (canvas_basic.html) is bootstrapped to disk only so
             # skeleton_mode="default" tune baseline has a file to read.
             # It is NOT a retrieval candidate — v2 is the new fallback.
@@ -4853,9 +4877,8 @@ class GameMemory:
         # JMR /640 / /640png has no WebGL — never seed canvas_3d_basic
         # (DIGDUGD2: "no three.js" in the TARGET footer). Recipe routing
         # still picks grid/platformer/etc. below.
-        from modality import jmr_target_forbids_webgl
         threed_hits = _detect_3d_intent(goal)
-        if jmr_target_forbids_webgl(goal):
+        if not allow_three(goal):
             threed_hits = []
         # Voxel/Minecraft goals share the 3D modality bucket but have a dedicated
         # scaffold with raycast break/place (voxel trace 20260622_133931).
@@ -4917,7 +4940,7 @@ class GameMemory:
         if recipe is None:
             return None
         skel_stem = _RECIPE_TO_SKELETON.get(recipe.id)
-        if not skel_stem:
+        if not skel_stem or (skel_stem in {"canvas_3d_basic", "canvas_voxel_minecraft_basic"} and not allow_three(goal)):
             return None
         name = skel_stem + ".html"
         path = self.live_skeletons_dir / name

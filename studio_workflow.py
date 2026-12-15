@@ -56,8 +56,11 @@ def choices(agent, page, board=False, extra=""):
         if page and page.is_file():
             for tool in ("playproof_frames", "gamelab_profile"):
                 options[tool] = TOOLS[tool]
-        if not board and not getattr(agent, "_simulator_mode", False):
-            if re.search(r"\b(three[. ]?js|3d|webgl|three.live|procedural geometry)\b", request, re.I):
+        if not board and not any(getattr(agent, mode, False) for mode in ("_simulator_mode", "_p800_mode", "_jmr_png_mode")):
+            from game_guidance import select
+            from modality import allow_three
+            if allow_three(request) and (select(request).spatial or re.search(
+                    r"\b(three[. ]?js|3d|webgl|three.live|procedural geometry)\b", request, re.I)):
                 options["three_live_scene"] = TOOLS["three_live_scene"]
             if MEDIA_REQUEST.search(request):
                 options.update(media_choices(agent))
@@ -298,7 +301,8 @@ _PERFORMANCE = re.compile(r"\b(?:stutter\w*|lag(?:gy|ging)?|frame (?:rate|time|d
 def _checks(request, report):
     start = report.get("start_steps", "")
     issues = " ".join(map(str, report.get("soft_warnings", [])))
-    if _MOTION.search(request + " " + issues) or report.get("frozen_canvas"):
+    from game_guidance import select
+    if _MOTION.search(request + " " + issues) or report.get("frozen_canvas") or select(request).motion:
         steps = [start, "wait 200ms"]
         if re.search(r"\b(?:up (?:arrow|to move)|arrowup)\b", request, re.I):
             steps.append("key ArrowUp 400ms")

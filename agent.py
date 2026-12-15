@@ -4492,8 +4492,18 @@ class GameAgent(
     async def _studio_game_brief(self, goal: str, target: str) -> str:
         """Optional local MCP guidance. Keep the native planner usable without Studio."""
         root = Path.home() / "local_MCP_tools"
-        if not (root / "studio").is_file() or os.environ.get("STUDIO_PLANNING") == "0":
+        if os.environ.get("STUDIO_PLANNING") == "0":
             return ""
+
+        def local_notes():
+            if target != "chrome":
+                return ""
+            from game_guidance import select
+            notes = select(goal).notes()
+            return "\n".join(notes) + "\n\n" if notes else ""
+
+        if not (root / "studio").is_file():
+            return local_notes()
         try:
             proc = await asyncio.create_subprocess_exec(
                 str(root / "studio"), "game_brief", "target=" + target, "--goal-stdin",
@@ -4501,7 +4511,7 @@ class GameAgent(
                 stderr=asyncio.subprocess.DEVNULL)
             try:
                 output, _ = await asyncio.wait_for(
-                    proc.communicate(goal[:4096].encode()), timeout=12)
+                    proc.communicate(goal.encode()), timeout=12)
             finally:
                 if proc.returncode is None:
                     try:
@@ -4518,7 +4528,7 @@ class GameAgent(
             return "Optional player review guidance. Keep the native output format.\n" + "\n".join(notes)[:2200] + "\n\n"
         except (ValueError, OSError, asyncio.TimeoutError) as exc:
             self._trace({"kind": "studio_brief_unavailable", "reason": type(exc).__name__})
-            return ""
+            return local_notes()
 
     async def run(
         self,
