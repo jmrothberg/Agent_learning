@@ -11,11 +11,6 @@
     "status": "yellow",
     "note": "Selection and swap attempt observed. Cascades unconfirmed."
   },
-  "2ab9777bbd5490aa1df47879351d6664ba0f021c8e6bbb41a06efe92d47fd2f2": {
-    "status": "yellow",
-    "note": "Turning changes the target and HUD, but the corridor walls stay fixed. The linked Doom / Wolfenstein build has a moving first-person view.",
-    "alternative": 21
-  },
   "2408af9fa83109a571d30770a868089d4bebc559f67de68a0e12596042e301e2": {
     "status": "yellow",
     "note": "Verified in Chrome: walking approaches textured walls and turning brings a different wall into view. Full campaign unconfirmed."

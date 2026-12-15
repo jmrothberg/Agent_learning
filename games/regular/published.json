@@ -17,12 +17,6 @@
     "sha256": "5346ce420336de26618f7aa4adbad5b4a8c58df97a8776fe7f767790607c2a03",
     "curated": true
   },
-  "centipede-shooter": {
-    "title": "Centipede Shooter",
-    "file": "build-a-centipede-style-fixed_20260615_154952.html",
-    "sha256": "98520bbfd1fd14fb16ce2ddabd370a751336bfb508b0d12c303df7b3651a8f2f",
-    "curated": true
-  },
   "girder-climb": {
     "title": "Girder Climb",
     "file": "build-a-single-screen-arcade-p_20260620_225138.best.html",
@@ -33,12 +27,6 @@
     "title": "Dragon's Lair Deluxe",
     "file": "dragons-lair-deluxe.html",
     "sha256": "1e8c425c106a76dd1f0645e03f835e31ac2f7eb600481ac2c4c661e092dbd99d",
-    "curated": true
-  },
-  "street-fighter": {
-    "title": "Street Fighter",
-    "file": "a-game-of-street-figher-a-two_20260525_151525.html",
-    "sha256": "56adb536e82c3b8a0fc01439d2376b896364c434873491a520aead6f6547c303",
     "curated": true
   },
   "mortal-kombat": {
