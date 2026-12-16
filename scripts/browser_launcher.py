@@ -208,7 +208,6 @@ def cell(info, platform, title):
 
 
 def stage_launcher(folder):
-    template = TEMPLATE.read_text(encoding="utf-8")
     source = folder / "index.html"
     archive = folder / "browser-builds.html"
     if '<h1>Play Coding Box games</h1>' in source.read_text() and '<li><a href=' in source.read_text():
@@ -226,6 +225,14 @@ def stage_launcher(folder):
     collect_p800(folder, catalog, previous)
     rows = [*catalog.values(), *extras]
     apply_player_reviews(rows, read(ROOT / "games/browser-reviews.json"))
+    return render_launcher(folder, rows)
+
+
+def render_launcher(folder, rows):
+    """Render an existing catalog without rebuilding unrelated review records."""
+    template = TEMPLATE.read_text(encoding="utf-8")
+    source = folder / "index.html"
+    snapshot = folder / "launcher.json"
     rendered = []
     for row in rows:
         title = row["title"]

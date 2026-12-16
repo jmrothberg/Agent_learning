@@ -1,0 +1,1107 @@
+<!-- jmr-clean-ui: session-v3-explicit -->
+<!-- jmr-toolbox: resident-v2 -->
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>BOMBER</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #05070c; overflow: hidden; }
+  canvas { display: block; background: #05070c; }
+</style>
+</head>
+<body>
+<canvas id="game" width="800" height="600" data-ku5p-canvas></canvas>
+<script>
+"use strict";
+
+/* ============================================================
+   BOMBER - grid maze bomber
+   ============================================================ */
+
+const W = 800;
+const H = 600;
+const COLS = 16;
+const ROWS = 12;
+const CELL = 40;
+const BX = 80;
+const BY = 80;
+
+const T_FLOOR = 0;
+const T_PILLAR = 1;
+const T_CRATE = 2;
+const T_EXIT = 3;
+
+const EXIT_X = 14;
+const EXIT_Y = 10;
+
+const MAX_BOMBS = 16;
+const MAX_FLAMES = 256;
+const MAX_PICKUPS = 64;
+const MAX_ENEMIES = 8;
+
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+const ENEMY_STARTS = [
+  [13, 1],
+  [1, 10],
+  [7, 9],
+  [9, 1],
+  [3, 7],
+  [12, 5]
+];
+
+const PAL = {
+  bg: "#05070c",
+  board: "#0b1018",
+  hud: "#f2f6ff",
+  dim: "#8f9cb5",
+  gold: "#ffd35a",
+  accent: "#ffd35a",
+  good: "#7dff9a",
+  danger: "#ff5a5a",
+  panel: "rgba(8, 12, 22, 0.92)",
+  panelEdge: "#d8b25a",
+  shadow: "rgba(0, 0, 0, 0.75)"
+};
+
+const state = {
+  blastRange: 1,
+  blocksDestroyed: 0,
+  bombCount: 1,
+  enemies: 0,
+  exitOpen: false,
+  level: 1,
+  lives: 3,
+  phase: "title",
+  pickups: 0,
+  playerX: 1,
+  playerY: 1,
+  score: 0,
+  gameOver: false,
+  invuln: 0
+};
+window.state = state;
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+/* Packed sprite sheets. One Image object per sheet. */
+const images = [
+  new Image(),
+  new Image(),
+  new Image(),
+  new Image(),
+  new Image(),
+  new Image(),
+  new Image()
+];
+images[0].src = "jmr:spr:0";
+images[1].src = "jmr:spr:1";
+images[2].src = "jmr:spr:2";
+images[3].src = "jmr:spr:3";
+images[4].src = "jmr:spr:4";
+images[5].src = "jmr:spr:5";
+images[6].src = "jmr:spr:6";
+
+/* Reusable tile maps. */
+const tiles = new Uint8Array(COLS * ROWS);
+const cratePickup = new Uint8Array(COLS * ROWS);
+
+/* Preallocated object pools. */
+const bombs = [];
+for (let i = 0; i < MAX_BOMBS; i++) {
+  bombs.push({ active: false, x: 0, y: 0, fuse: 0, range: 1, anim: 0 });
+}
+
+const flames = [];
+for (let i = 0; i < MAX_FLAMES; i++) {
+  flames.push({ active: false, x: 0, y: 0, type: 0, ttl: 0, maxTtl: 1 });
+}
+
+const pickups = [];
+for (let i = 0; i < MAX_PICKUPS; i++) {
+  pickups.push({ active: false, x: 0, y: 0, type: 1, anim: 0 });
+}
+
+const enemies = [];
+for (let i = 0; i < MAX_ENEMIES; i++) {
+  enemies.push({
+    active: false,
+    cx: 0, cy: 0,
+    fromX: 0, fromY: 0,
+    toX: 0, toY: 0,
+    x: 0, y: 0,
+    moving: false,
+    moveT: 0,
+    dirX: 0, dirY: 0,
+    animT: 0
+  });
+}
+
+const player = {
+  cx: 1, cy: 1,
+  fromX: 1, fromY: 1,
+  toX: 1, toY: 1,
+  x: 1, y: 1,
+  moving: false,
+  moveT: 0,
+  dir: "down"
+};
+
+const keys = {};
+let bombRequested = false;
+let frame = 0;
+let flameCursor = 0;
+
+/* ============================================================
+   Helpers
+   ============================================================ */
+
+function idx(x, y) {
+  return y * COLS + x;
+}
+
+function drawPacked(sheet, sx, sy, sw, sh, dx, dy, dw, dh, fallback) {
+  const img = images[sheet];
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    return true;
+  }
+  if (fallback) {
+    ctx.fillStyle = fallback;
+    ctx.fillRect(dx, dy, dw, dh);
+  }
+  return false;
+}
+
+function drawText(str, x, y, color, size, align) {
+  ctx.font = "bold " + size + "px 'Courier New', monospace";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = PAL.shadow;
+  ctx.fillText(str, x + 2, y + 2);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+  ctx.textAlign = "left";
+}
+
+function getEnemyCount(n) {
+  return Math.min(5, 3 + Math.max(0, n - 1));
+}
+
+function isProtected(x, y, n) {
+  if (x === 1 && y === 1) return true;
+  if (x === 2 && y === 1) return true;
+  if (x === 1 && y === 2) return true;
+  if (x === EXIT_X && y === EXIT_Y) return true;
+  if (x === EXIT_X - 1 && y === EXIT_Y) return true;
+  if (x === EXIT_X && y === EXIT_Y - 1) return true;
+
+  const count = getEnemyCount(n);
+  for (let i = 0; i < count; i++) {
+    const p = ENEMY_STARTS[i];
+    if (Math.abs(x - p[0]) + Math.abs(y - p[1]) <= 1) return true;
+  }
+  return false;
+}
+
+function bombAt(x, y) {
+  for (let i = 0; i < MAX_BOMBS; i++) {
+    const b = bombs[i];
+    if (b.active && b.x === x && b.y === y) return b;
+  }
+  return null;
+}
+
+function activeBombCount() {
+  let n = 0;
+  for (let i = 0; i < MAX_BOMBS; i++) {
+    if (bombs[i].active) n++;
+  }
+  return n;
+}
+
+/* ============================================================
+   Level building / reset
+   ============================================================ */
+
+function buildLevel(n) {
+  tiles.fill(T_FLOOR);
+  cratePickup.fill(0);
+
+  for (let x = 0; x < COLS; x++) {
+    tiles[idx(x, 0)] = T_PILLAR;
+    tiles[idx(x, ROWS - 1)] = T_PILLAR;
+  }
+  for (let y = 0; y < ROWS; y++) {
+    tiles[idx(0, y)] = T_PILLAR;
+    tiles[idx(COLS - 1, y)] = T_PILLAR;
+  }
+
+  for (let y = 2; y <= 10; y += 2) {
+    for (let x = 2; x <= 14; x += 2) {
+      tiles[idx(x, y)] = T_PILLAR;
+    }
+  }
+
+  tiles[idx(EXIT_X, EXIT_Y)] = T_EXIT;
+
+  for (let y = 1; y <= 10; y++) {
+    for (let x = 1; x <= 14; x++) {
+      if (tiles[idx(x, y)] !== T_FLOOR) continue;
+      if (isProtected(x, y, n)) continue;
+
+      const h = (x * 17 + y * 31 + x * y * 7 + n * 13) % 100;
+      if (h < 48) {
+        const id = idx(x, y);
+        tiles[id] = T_CRATE;
+        const pk = (x * 11 + y * 7 + n * 5) % 9;
+        if (pk === 1) cratePickup[id] = 1;
+        else if (pk === 4) cratePickup[id] = 2;
+      }
+    }
+  }
+
+  /* Keep the start, enemy starts and exit approaches clear. */
+  const clearCells = [
+    [1, 1], [2, 1], [1, 2],
+    [EXIT_X, EXIT_Y], [EXIT_X - 1, EXIT_Y], [EXIT_X, EXIT_Y - 1]
+  ];
+  for (let i = 0; i < clearCells.length; i++) {
+    const cx = clearCells[i][0];
+    const cy = clearCells[i][1];
+    const id = idx(cx, cy);
+    if (tiles[id] === T_CRATE) {
+      tiles[id] = T_FLOOR;
+      cratePickup[id] = 0;
+    }
+  }
+
+  const count = getEnemyCount(n);
+  for (let i = 0; i < count; i++) {
+    const p = ENEMY_STARTS[i];
+    const id = idx(p[0], p[1]);
+    if (tiles[id] === T_CRATE) {
+      tiles[id] = T_FLOOR;
+      cratePickup[id] = 0;
+    }
+  }
+}
+
+function resetPlayer() {
+  player.cx = 1;
+  player.cy = 1;
+  player.fromX = 1;
+  player.fromY = 1;
+  player.toX = 1;
+  player.toY = 1;
+  player.x = 1;
+  player.y = 1;
+  player.moving = false;
+  player.moveT = 0;
+  player.dir = "down";
+  state.playerX = 1;
+  state.playerY = 1;
+}
+
+function clearHazards() {
+  for (let i = 0; i < MAX_BOMBS; i++) bombs[i].active = false;
+  for (let i = 0; i < MAX_FLAMES; i++) flames[i].active = false;
+  flameCursor = 0;
+}
+
+function loadLevel(n) {
+  buildLevel(n);
+
+  for (let i = 0; i < MAX_BOMBS; i++) bombs[i].active = false;
+  for (let i = 0; i < MAX_FLAMES; i++) flames[i].active = false;
+  for (let i = 0; i < MAX_PICKUPS; i++) pickups[i].active = false;
+  for (let i = 0; i < MAX_ENEMIES; i++) enemies[i].active = false;
+  flameCursor = 0;
+
+  const count = getEnemyCount(n);
+  for (let i = 0; i < count; i++) {
+    const p = ENEMY_STARTS[i];
+    const e = enemies[i];
+    e.active = true;
+    e.cx = p[0];
+    e.cy = p[1];
+    e.fromX = p[0];
+    e.fromY = p[1];
+    e.toX = p[0];
+    e.toY = p[1];
+    e.x = p[0];
+    e.y = p[1];
+    e.moving = false;
+    e.moveT = 0;
+    e.dirX = 0;
+    e.dirY = 0;
+    e.animT = i * 0.37;
+  }
+
+  state.enemies = count;
+  state.exitOpen = false;
+  state.pickups = 0;
+  state.level = n;
+  resetPlayer();
+}
+
+function initTitle() {
+  state.phase = "title";
+  state.level = 1;
+  state.lives = 3;
+  state.score = 0;
+  state.bombCount = 1;
+  state.blastRange = 1;
+  state.blocksDestroyed = 0;
+  state.exitOpen = false;
+  state.pickups = 0;
+  state.gameOver = false;
+  state.invuln = 0;
+  bombRequested = false;
+  loadLevel(1);
+  state.phase = "title";
+}
+
+function startGame() {
+  state.phase = "playing";
+  state.level = 1;
+  state.lives = 3;
+  state.score = 0;
+  state.bombCount = 1;
+  state.blastRange = 1;
+  state.blocksDestroyed = 0;
+  state.exitOpen = false;
+  state.pickups = 0;
+  state.gameOver = false;
+  state.invuln = 1.0;
+  bombRequested = false;
+  loadLevel(1);
+  state.phase = "playing";
+}
+
+function nextLevel() {
+  state.score += 500;
+  const n = state.level + 1;
+  loadLevel(n);
+  state.invuln = 1.2;
+}
+
+/* ============================================================
+   Input
+   ============================================================ */
+
+function onKeyDown(e) {
+  const k = e.key;
+
+  if (
+    k === "ArrowUp" || k === "ArrowDown" ||
+    k === "ArrowLeft" || k === "ArrowRight" ||
+    k === " " || k === "Spacebar"
+  ) {
+    if (e.preventDefault) e.preventDefault();
+  }
+
+  const first = !keys[k];
+  keys[k] = true;
+  if (!first) return;
+
+  if (k === " " || k === "Spacebar") {
+    bombRequested = true;
+  } else if (k === "Enter") {
+    if (state.phase === "title" || state.gameOver) {
+      startGame();
+    }
+  } else if (k === "r" || k === "R") {
+    startGame();
+  }
+
+  /* Turn and step on the press itself, then repaint at once so the move is
+     visible on the same frame as the key event. */
+  if (state.phase === "playing" && !state.gameOver) {
+    let mdx = 0;
+    let mdy = 0;
+    let mdir = "";
+    if (k === "ArrowUp") {
+      mdx = 0; mdy = -1; mdir = "up";
+    } else if (k === "ArrowDown") {
+      mdx = 0; mdy = 1; mdir = "down";
+    } else if (k === "ArrowLeft") {
+      mdx = -1; mdy = 0; mdir = "left";
+    } else if (k === "ArrowRight") {
+      mdx = 1; mdy = 0; mdir = "right";
+    }
+
+    if (mdir !== "") {
+      player.dir = mdir;
+      if (tryStartMove(mdx, mdy)) {
+        player.moveT = 0.16;
+        player.x = player.fromX + (player.toX - player.fromX) * player.moveT;
+        player.y = player.fromY + (player.toY - player.fromY) * player.moveT;
+        state.playerX = player.toX;
+        state.playerY = player.toY;
+      }
+      draw();
+    }
+  }
+}
+
+function onKeyUp(e) {
+  const k = e.key;
+  keys[k] = false;
+  if (k === "Spacebar") keys[" "] = false;
+  if (k === " ") keys["Spacebar"] = false;
+}
+
+/* ============================================================
+   Gameplay
+   ============================================================ */
+
+function canPlayerWalk(x, y) {
+  if (x < 1 || x > 14 || y < 1 || y > 10) return false;
+  const t = tiles[idx(x, y)];
+  if (t === T_PILLAR || t === T_CRATE) return false;
+  if (t === T_EXIT && !state.exitOpen) return false;
+  if (bombAt(x, y)) return false;
+  return true;
+}
+
+function tryStartMove(dx, dy) {
+  if (player.moving) return false;
+  const nx = player.cx + dx;
+  const ny = player.cy + dy;
+  if (!canPlayerWalk(nx, ny)) return false;
+  player.fromX = player.cx;
+  player.fromY = player.cy;
+  player.toX = nx;
+  player.toY = ny;
+  player.moving = true;
+  player.moveT = 0;
+  return true;
+}
+
+function enemyCanWalk(x, y) {
+  if (x < 1 || x > 14 || y < 1 || y > 10) return false;
+  const t = tiles[idx(x, y)];
+  if (t !== T_FLOOR) return false;
+  if (bombAt(x, y)) return false;
+  return true;
+}
+
+function placeBomb() {
+  if (state.gameOver || state.phase !== "playing") return;
+  if (activeBombCount() >= state.bombCount) return;
+
+  const bx = Math.round(player.x);
+  const by = Math.round(player.y);
+  if (bx < 1 || bx > 14 || by < 1 || by > 10) return;
+  if (bombAt(bx, by)) return;
+
+  for (let i = 0; i < MAX_BOMBS; i++) {
+    const b = bombs[i];
+    if (!b.active) {
+      b.active = true;
+      b.x = bx;
+      b.y = by;
+      b.fuse = 2.1;
+      b.range = state.blastRange;
+      b.anim = 0;
+      return;
+    }
+  }
+}
+
+function addFlame(x, y, type, ttl) {
+  for (let n = 0; n < MAX_FLAMES; n++) {
+    const i = (flameCursor + n) % MAX_FLAMES;
+    const f = flames[i];
+    if (!f.active) {
+      f.active = true;
+      f.x = x;
+      f.y = y;
+      f.type = type;
+      f.ttl = ttl;
+      f.maxTtl = ttl;
+      flameCursor = (i + 1) % MAX_FLAMES;
+      return;
+    }
+  }
+}
+
+function spawnPickup(x, y, type) {
+  for (let i = 0; i < MAX_PICKUPS; i++) {
+    const p = pickups[i];
+    if (!p.active) {
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.type = type;
+      p.anim = 0;
+      state.pickups++;
+      return;
+    }
+  }
+}
+
+function destroyCrate(x, y) {
+  const id = idx(x, y);
+  if (tiles[id] !== T_CRATE) return;
+  tiles[id] = T_FLOOR;
+  state.blocksDestroyed++;
+  state.score += 50;
+
+  const pk = cratePickup[id];
+  cratePickup[id] = 0;
+  if (pk === 1) spawnPickup(x, y, 1);
+  else if (pk === 2) spawnPickup(x, y, 2);
+}
+
+function explodeBomb(b) {
+  if (!b.active) return;
+  b.active = false;
+
+  const bx = b.x;
+  const by = b.y;
+  addFlame(bx, by, 0, 0.48);
+
+  for (let d = 0; d < 4; d++) {
+    const dx = DIRS[d][0];
+    const dy = DIRS[d][1];
+
+    for (let i = 1; i <= b.range; i++) {
+      const nx = bx + dx * i;
+      const ny = by + dy * i;
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) break;
+
+      const id = idx(nx, ny);
+      const t = tiles[id];
+
+      if (t === T_PILLAR) break;
+
+      addFlame(nx, ny, dx !== 0 ? 1 : 2, 0.48);
+
+      if (t === T_CRATE) {
+        destroyCrate(nx, ny);
+        break;
+      }
+
+      for (let j = 0; j < MAX_BOMBS; j++) {
+        const o = bombs[j];
+        if (o.active && o !== b && o.x === nx && o.y === ny) {
+          if (o.fuse > 0.03) o.fuse = 0.03;
+        }
+      }
+    }
+  }
+}
+
+function collectPickupAt(x, y) {
+  for (let i = 0; i < MAX_PICKUPS; i++) {
+    const p = pickups[i];
+    if (!p.active) continue;
+    if (p.x !== x || p.y !== y) continue;
+
+    p.active = false;
+    state.pickups = Math.max(0, state.pickups - 1);
+    state.score += 100;
+
+    if (p.type === 1) {
+      state.bombCount = Math.min(5, state.bombCount + 1);
+    } else if (p.type === 2) {
+      state.blastRange = Math.min(5, state.blastRange + 1);
+    }
+  }
+}
+
+function hurtPlayer() {
+  if (state.gameOver || state.invuln > 0) return;
+
+  state.lives--;
+  if (state.lives <= 0) {
+    state.lives = 0;
+    state.gameOver = true;
+    state.phase = "playing";
+    return;
+  }
+
+  clearHazards();
+  resetPlayer();
+  state.invuln = 1.5;
+}
+
+function updatePlayer(dt) {
+  if (player.moving) {
+    player.moveT += dt / 0.13;
+
+    if (player.moveT >= 1) {
+      player.cx = player.toX;
+      player.cy = player.toY;
+      player.x = player.cx;
+      player.y = player.cy;
+      player.fromX = player.cx;
+      player.fromY = player.cy;
+      player.toX = player.cx;
+      player.toY = player.cy;
+      player.moving = false;
+      player.moveT = 0;
+    } else {
+      player.x = player.fromX + (player.toX - player.fromX) * player.moveT;
+      player.y = player.fromY + (player.toY - player.fromY) * player.moveT;
+    }
+  } else {
+    let dx = 0;
+    let dy = 0;
+    let nd = "down";
+
+    if (keys["ArrowUp"]) {
+      dx = 0; dy = -1; nd = "up";
+    } else if (keys["ArrowDown"]) {
+      dx = 0; dy = 1; nd = "down";
+    } else if (keys["ArrowLeft"]) {
+      dx = -1; dy = 0; nd = "left";
+    } else if (keys["ArrowRight"]) {
+      dx = 1; dy = 0; nd = "right";
+    }
+
+    if (dx !== 0 || dy !== 0) {
+      player.dir = nd;
+      tryStartMove(dx, dy);
+    }
+  }
+
+  state.playerX = player.moving ? player.toX : player.cx;
+  state.playerY = player.moving ? player.toY : player.cy;
+
+  if (!player.moving) {
+    collectPickupAt(player.cx, player.cy);
+  }
+}
+
+function updateBombs(dt) {
+  for (let i = 0; i < MAX_BOMBS; i++) {
+    const b = bombs[i];
+    if (!b.active) continue;
+    b.fuse -= dt;
+    if (b.fuse <= 0) {
+      explodeBomb(b);
+    }
+  }
+}
+
+function updateFlames(dt) {
+  for (let i = 0; i < MAX_FLAMES; i++) {
+    const f = flames[i];
+    if (!f.active) continue;
+    f.ttl -= dt;
+    if (f.ttl <= 0) f.active = false;
+  }
+}
+
+function startEnemyMove(e, dx, dy) {
+  e.fromX = e.cx;
+  e.fromY = e.cy;
+  e.toX = e.cx + dx;
+  e.toY = e.cy + dy;
+  e.moving = true;
+  e.moveT = 0;
+  e.dirX = dx;
+  e.dirY = dy;
+}
+
+function updateEnemies(dt) {
+  for (let i = 0; i < MAX_ENEMIES; i++) {
+    const e = enemies[i];
+    if (!e.active) continue;
+
+    e.animT += dt;
+
+    if (e.moving) {
+      e.moveT += dt / 0.24;
+      if (e.moveT >= 1) {
+        e.cx = e.toX;
+        e.cy = e.toY;
+        e.x = e.cx;
+        e.y = e.cy;
+        e.fromX = e.cx;
+        e.fromY = e.cy;
+        e.toX = e.cx;
+        e.toY = e.cy;
+        e.moving = false;
+        e.moveT = 0;
+      } else {
+        e.x = e.fromX + (e.toX - e.fromX) * e.moveT;
+        e.y = e.fromY + (e.toY - e.fromY) * e.moveT;
+      }
+    } else {
+      let chosen = false;
+
+      if ((e.dirX !== 0 || e.dirY !== 0) && Math.random() < 0.55) {
+        if (enemyCanWalk(e.cx + e.dirX, e.cy + e.dirY)) {
+          startEnemyMove(e, e.dirX, e.dirY);
+          chosen = true;
+        }
+      }
+
+      if (!chosen) {
+        const start = Math.floor(Math.random() * 4);
+        for (let k = 0; k < 4; k++) {
+          const d = DIRS[(start + k) % 4];
+          if (enemyCanWalk(e.cx + d[0], e.cy + d[1])) {
+            startEnemyMove(e, d[0], d[1]);
+            chosen = true;
+            break;
+          }
+        }
+      }
+
+      if (!chosen) {
+        e.dirX = 0;
+        e.dirY = 0;
+      }
+    }
+  }
+}
+
+function checkCollisions() {
+  if (state.gameOver) return;
+
+  /* Flames kill enemies. */
+  for (let fi = 0; fi < MAX_FLAMES; fi++) {
+    const f = flames[fi];
+    if (!f.active) continue;
+
+    for (let ei = 0; ei < MAX_ENEMIES; ei++) {
+      const e = enemies[ei];
+      if (!e.active) continue;
+
+      if (Math.abs(e.x - f.x) < 0.55 && Math.abs(e.y - f.y) < 0.55) {
+        e.active = false;
+        state.enemies = Math.max(0, state.enemies - 1);
+        state.score += 200;
+        if (state.enemies === 0) state.exitOpen = true;
+      }
+    }
+  }
+
+  if (state.invuln > 0) return;
+
+  /* Flames kill the player. */
+  for (let fi = 0; fi < MAX_FLAMES; fi++) {
+    const f = flames[fi];
+    if (!f.active) continue;
+
+    if (Math.abs(player.x - f.x) < 0.52 && Math.abs(player.y - f.y) < 0.52) {
+      hurtPlayer();
+      return;
+    }
+  }
+
+  /* Enemies kill the player on contact. */
+  for (let ei = 0; ei < MAX_ENEMIES; ei++) {
+    const e = enemies[ei];
+    if (!e.active) continue;
+
+    const dx = player.x - e.x;
+    const dy = player.y - e.y;
+    if (dx * dx + dy * dy < 0.62 * 0.62) {
+      hurtPlayer();
+      return;
+    }
+  }
+}
+
+function updateGame(dt) {
+  state.invuln = Math.max(0, state.invuln - dt);
+
+  if (bombRequested) {
+    if (!state.gameOver) placeBomb();
+    bombRequested = false;
+  }
+
+  if (!state.gameOver) updatePlayer(dt);
+
+  updateBombs(dt);
+  updateFlames(dt);
+
+  if (!state.gameOver) updateEnemies(dt);
+
+  if (
+    !state.gameOver &&
+    state.exitOpen &&
+    !player.moving &&
+    player.cx === EXIT_X &&
+    player.cy === EXIT_Y
+  ) {
+    nextLevel();
+    return;
+  }
+
+  if (!state.gameOver) checkCollisions();
+
+  state.playerX = player.moving ? player.toX : player.cx;
+  state.playerY = player.moving ? player.toY : player.cy;
+}
+
+/* ============================================================
+   Drawing
+   ============================================================ */
+
+function drawFloorBackground() {
+  ctx.fillStyle = PAL.board;
+  ctx.fillRect(BX, BY, COLS * CELL, ROWS * CELL);
+
+  const ok = drawPacked(
+    0, 0, 0, 768, 576,
+    BX, BY, COLS * CELL, ROWS * CELL,
+    "#18202c"
+  );
+
+  if (!ok) {
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if ((x + y) % 2 === 0) {
+          ctx.fillStyle = "#1c2635";
+          ctx.fillRect(BX + x * CELL, BY + y * CELL, CELL, CELL);
+        }
+      }
+    }
+  }
+}
+
+function drawWorld() {
+  drawFloorBackground();
+
+  /* Tiles. */
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const t = tiles[idx(x, y)];
+      const px = BX + x * CELL;
+      const py = BY + y * CELL;
+
+      if (t === T_PILLAR) {
+        drawPacked(5, 0, 0, 48, 48, px, py, CELL, CELL, "#5a6473");
+      } else if (t === T_CRATE) {
+        drawPacked(5, 48, 0, 48, 48, px, py, CELL, CELL, "#8a5a35");
+      } else if (t === T_EXIT) {
+        if (state.exitOpen) {
+          const pulse = 0.5 + 0.5 * Math.sin(frame * 0.16);
+          ctx.fillStyle = "rgba(120,255,160," + (0.12 + 0.22 * pulse) + ")";
+          ctx.fillRect(px, py, CELL, CELL);
+
+          drawPacked(5, 96, 0, 48, 48, px, py, CELL, CELL, "#2f9e6b");
+
+          ctx.strokeStyle = PAL.good;
+          ctx.lineWidth = 2 + pulse * 2;
+          ctx.globalAlpha = 0.55 + 0.45 * pulse;
+          ctx.strokeRect(px + 2, py + 2, CELL - 4, CELL - 4);
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 1;
+        } else {
+          ctx.globalAlpha = 0.5;
+          drawPacked(5, 96, 0, 48, 48, px, py, CELL, CELL, "#315348");
+          ctx.globalAlpha = 1;
+
+          ctx.fillStyle = "rgba(0,0,0,0.38)";
+          ctx.fillRect(px, py, CELL, CELL);
+        }
+      }
+    }
+  }
+
+  /* Pickups. */
+  for (let i = 0; i < MAX_PICKUPS; i++) {
+    const p = pickups[i];
+    if (!p.active) continue;
+
+    const bob = Math.sin(frame * 0.12 + p.x * 1.7 + p.y * 1.3) * 2;
+    const px = BX + p.x * CELL;
+    const py = BY + p.y * CELL + bob;
+
+    if (p.type === 1) {
+      drawPacked(6, 0, 0, 48, 48, px, py, CELL, CELL, "#ffd35a");
+    } else {
+      drawPacked(6, 48, 0, 48, 48, px, py, CELL, CELL, "#ff8a3c");
+    }
+  }
+
+  /* Bombs. */
+  for (let i = 0; i < MAX_BOMBS; i++) {
+    const b = bombs[i];
+    if (!b.active) continue;
+
+    const f = Math.floor(frame / 8) % 2;
+    const px = BX + b.x * CELL;
+    const py = BY + b.y * CELL;
+
+    drawPacked(3, f * 48, 0, 48, 48, px, py, CELL, CELL, "#111111");
+
+    const spark = 0.5 + 0.5 * Math.sin(frame * 0.5 + i);
+    ctx.fillStyle = "rgba(255,220,80," + (0.45 + 0.55 * spark) + ")";
+    ctx.beginPath();
+    ctx.arc(px + CELL * 0.72, py + CELL * 0.25, 3 + 2 * spark, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* Enemies. */
+  for (let i = 0; i < MAX_ENEMIES; i++) {
+    const e = enemies[i];
+    if (!e.active) continue;
+
+    const f = Math.floor(e.animT * 8) % 2;
+    const px = BX + e.x * CELL;
+    const py = BY + e.y * CELL;
+
+    drawPacked(2, f * 64, 0, 64, 64, px, py, CELL, CELL, "#8a2be2");
+  }
+
+  /* Player. */
+  let baseX = 0;
+  if (player.dir === "down") baseX = 0;
+  else if (player.dir === "up") baseX = 288;
+  else if (player.dir === "left") baseX = 576;
+  else if (player.dir === "right") baseX = 864;
+
+  let heroSX = baseX;
+  if (player.moving) {
+    const wf = Math.floor(frame / 5) % 2;
+    heroSX = baseX + (wf === 0 ? 96 : 192);
+  }
+
+  if (state.invuln > 0 && Math.floor(frame / 4) % 2 === 0) {
+    ctx.globalAlpha = 0.55;
+  }
+  drawPacked(
+    1, heroSX, 0, 96, 96,
+    BX + player.x * CELL,
+    BY + player.y * CELL,
+    CELL, CELL,
+    "#3aa0ff"
+  );
+  ctx.globalAlpha = 1;
+
+  /* Flames. */
+  for (let i = 0; i < MAX_FLAMES; i++) {
+    const f = flames[i];
+    if (!f.active) continue;
+
+    const px = BX + f.x * CELL;
+    const py = BY + f.y * CELL;
+    let sx = 0;
+    if (f.type === 1) sx = 48;
+    else if (f.type === 2) sx = 96;
+
+    const alpha = Math.min(1, 0.4 + (f.ttl / f.maxTtl) * 0.6);
+    ctx.globalAlpha = alpha;
+    drawPacked(4, sx, 0, 48, 48, px, py, CELL, CELL, "#ff7a1a");
+    ctx.globalAlpha = 1;
+  }
+
+  /* Board edge. */
+  ctx.strokeStyle = PAL.panelEdge;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(BX - 1.5, BY - 1.5, COLS * CELL + 3, ROWS * CELL + 3);
+  ctx.lineWidth = 1;
+}
+
+function drawHud() {
+  drawText("SCORE " + String(state.score).padStart(6, "0"), 80, 48, PAL.hud, 16, "left");
+  drawText("LIVES " + state.lives, 560, 48, state.lives > 0 ? PAL.hud : PAL.danger, 16, "left");
+
+  drawText("LEVEL " + state.level, 80, 64, PAL.hud, 16, "left");
+  drawText("ENEMIES " + state.enemies, 240, 64, PAL.hud, 16, "left");
+  drawText("BOMBS " + state.bombCount, 420, 64, PAL.accent, 16, "left");
+  drawText("RANGE " + state.blastRange, 560, 64, PAL.accent, 16, "left");
+  drawText(
+    state.exitOpen ? "EXIT OPEN" : "EXIT LOCK",
+    704, 64,
+    state.exitOpen ? PAL.good : PAL.dim,
+    8,
+    "left"
+  );
+}
+
+function drawControls() {
+  drawText(
+    "ARROWS MOVE  SPACE BOMB  R RESTART",
+    400, 584,
+    PAL.dim,
+    16,
+    "center"
+  );
+}
+
+function drawTitleOverlay() {
+  ctx.fillStyle = "rgba(4, 6, 12, 0.72)";
+  ctx.fillRect(BX, BY, COLS * CELL, ROWS * CELL);
+
+  ctx.fillStyle = PAL.panel;
+  ctx.fillRect(170, 150, 460, 270);
+
+  ctx.strokeStyle = PAL.panelEdge;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(170, 150, 460, 270);
+  ctx.lineWidth = 1;
+
+  drawText("BOMBER", 400, 220, PAL.accent, 32, "center");
+  drawText("ENTER START", 400, 270, PAL.hud, 24, "center");
+  drawText("ARROWS MOVE  SPACE DROP BOMB", 400, 315, PAL.dim, 16, "center");
+  drawText("CLEAR ALL ENEMIES", 400, 345, PAL.hud, 16, "center");
+  drawText("THEN REACH THE EXIT", 400, 370, PAL.hud, 16, "center");
+  drawText("R RESTART", 400, 400, PAL.dim, 16, "center");
+}
+
+function drawGameOverOverlay() {
+  ctx.fillStyle = "rgba(4, 6, 12, 0.68)";
+  ctx.fillRect(BX, BY, COLS * CELL, ROWS * CELL);
+
+  drawText("GAME OVER", 400, 270, PAL.danger, 32, "center");
+  drawText("PRESS R TO RESTART", 400, 315, PAL.hud, 16, "center");
+  drawText("OR ENTER", 400, 340, PAL.dim, 16, "center");
+}
+
+function draw() {
+  ctx.fillStyle = PAL.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  drawWorld();
+
+  if (state.phase === "title") {
+    drawTitleOverlay();
+  } else if (state.gameOver) {
+    drawGameOverOverlay();
+  }
+
+  drawHud();
+  drawControls();
+}
+
+/* ============================================================
+   Main loop and boot
+   ============================================================ */
+
+function frameLoop() {
+  frame++;
+  const dt = 1 / 60;
+
+  if (state.phase === "playing") {
+    updateGame(dt);
+  } else {
+    bombRequested = false;
+    state.playerX = player.cx;
+    state.playerY = player.cy;
+  }
+
+  draw();
+  tbSessionFrame(frameLoop);
+}
+
+tbSessionListen("keydown", onKeyDown);
+tbSessionListen("keyup", onKeyUp);
+
+initTitle();
+draw();
+tbSessionFrame(frameLoop);
+</script>
+</body>
+</html>

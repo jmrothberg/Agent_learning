@@ -8,7 +8,7 @@ h2{margin:42px 0 10px;font-size:21px}p,span{color:#b4bebe}strong,a{color:#bdff57
 article{display:grid;align-items:center;grid-template-columns:46px 2fr 1.25fr 55px 228px;gap:12px;padding:14px 0;border-top:1px solid #393e41}
 article div{display:flex;justify-content:end;gap:12px;align-items:center}article a{color:#ced9db;font-size:14px}a.play{color:#14210a;background:#bdff57;border-radius:6px;text-decoration:none;padding:5px 10px}
 .edit{border:1px solid #727e83;border-radius:6px;padding:5px 8px;text-decoration:none;white-space:nowrap}.edit:hover{color:#bdff57;border-color:currentColor}.files{margin:-8px 0 10px 58px;font-size:14px}.files a{color:#bdc8d1;margin-right:12px}
-article{grid-template-columns:46px 2fr 1.25fr 55px 303px}
+article{grid-template-columns:46px 2fr 1.25fr 55px 335px}
 article div{flex-wrap:wrap;gap:8px}.trial{color:#ffd18c;white-space:nowrap}
 @media(max-width:860px){article{grid-template-columns:45px 1fr}article div{grid-column:2;justify-content:start;flex-wrap:wrap}article span:nth-child(3){grid-area:2/2}article span:nth-child(4){grid-area:2/1}.files{margin-top:0}}
 details{padding:0 0 16px 58px}summary{cursor:pointer;color:#bdff57}section{max-width:75ch;white-space:pre-wrap;margin-top:12px}img{max-width:min(100%,340px);margin:0 8px 8px 0}
@@ -18,5 +18,16 @@ details{padding:0 0 16px 58px}summary{cursor:pointer;color:#bdff57}section{max-w
 <div><!--STATUS--></div>
 <p>One initial build and up to three corrections per game. An edit replaces the game here when it passes <!--CHECKS-->. <!--DRAFTS--> <!--REVIEW--> describe the batch builds.</p>
 <!--ROWS-->
-<script>setInterval(()=>{if (!window.getSelection().toString() && !document.querySelector('details[open]')) location.reload()},60000)</script>
+<script>
+for (const row of document.querySelectorAll("article")) {
+  const edit = row.querySelector("a.edit");
+  if (!edit || !row.querySelector("a.play")) continue;
+  const submit = document.createElement("a");
+  submit.className = "edit submit";
+  submit.href = edit.href.replace("://edit/", "://submit/");
+  submit.textContent = "Submit";
+  submit.title = "Publish the Play version on GitHub. P800 games also go into FPGA Finder.";
+  edit.after(submit);
+}
+setInterval(()=>{if (!window.getSelection().toString() && !document.querySelector('details[open]')) location.reload()},60000)</script>
 </html>

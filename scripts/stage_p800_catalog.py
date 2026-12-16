@@ -62,27 +62,46 @@ def stage(destination):
         game = destination / slug
         game.mkdir(exist_ok=True)
         art = source.with_suffix(".ARTX")
-        html = lower_game_logic(source.read_text(encoding="utf-8"))
-        preview = make_preview(source, html, art.read_bytes())
-        preview = preview.replace("<header>", '<header>\n    <a href="../" style="color:#9cd7ff">Library</a>', 1)
-        (game / "index.html").write_text(preview, encoding="utf-8")
-        with ZipFile(game / "storage.zip", "w", ZIP_DEFLATED) as store:
-            for path in (source, art, *sorted(source.parent.glob("*.WAV"))):
-                store.write(path, path.name)
-                add_card_file(card, path)
+        package = source.parent / "storage.zip"
+        files = (source, art, *sorted(source.parent.glob("*.WAV")))
+        for path in files:
+            add_card_file(card, path)
+        simulator = ""
+        if package.is_file():
+            # The submitted preview and compiled program belong to the same release.
+            with ZipFile(package) as archive:
+                if not all(archive.read(card_name_83(f.name)) == f.read_bytes() for f in files):
+                    raise ValueError(f"{slug} changed since Submit. Submit it again before publishing.")
+                if not archive.read(source.stem + ".JSH"):
+                    raise ValueError(f"{slug} has an empty card program")
+            shutil.copyfile(source.with_suffix(".p800.html"), game / "index.html")
+            shutil.copyfile(package, game / "storage.zip")
+            simulator = (f'<a href="https://jmrothberg.github.io/JMR-JS-CSS-FPGA-COMPUTER/'
+                         f'web/native.html?game={source.stem}">FPGA simulator</a>')
+        else:
+            html = lower_game_logic(source.read_text(encoding="utf-8"))
+            preview = make_preview(source, html, art.read_bytes())
+            preview = preview.replace("<header>", '<header>\n    <a href="../" style="color:#9cd7ff">Library</a>', 1)
+            (game / "index.html").write_text(preview, encoding="utf-8")
+            with ZipFile(game / "storage.zip", "w", ZIP_DEFLATED) as store:
+                for path in files:
+                    store.write(path, path.name)
         title = escape(title)
         cards.append(f'''<li>
           <h2>{title}</h2>
           <div class="actions">
             <a class="play" href="{slug}/" aria-label="Play {title}">Play</a>
-            <a href="{slug}/storage.zip" download aria-label="Download {title} storage files">Storage files</a>
+            <a href="{slug}/storage.zip" download aria-label="Download {title} storage files">Storage files</a> {simulator}
           </div>
         </li>''')
-    card.update(compile_sidecars(list(card.items()), strict=True))
-    with TemporaryDirectory() as tmp:
-        image = create_image(Path(tmp) / "800png.img", files=list(card.items()), include_storage=False)
-        with ZipFile(destination / "800png-disk.zip", "w", ZIP_DEFLATED) as disk:
-            disk.write(image, image.name)
+    # A Pages refresh must not replace the audited Finder disk with the local subset.
+    if not ((destination / "800png-disk.zip").is_file() and
+            any((src.parent / "storage.zip").exists() for _, (_, src) in games)):
+        card.update(compile_sidecars(list(card.items()), strict=True))
+        with TemporaryDirectory() as tmp:
+            image = create_image(Path(tmp) / "800png.img", files=list(card.items()), include_storage=False)
+            with ZipFile(destination / "800png-disk.zip", "w", ZIP_DEFLATED) as disk:
+                disk.write(image, image.name)
     (destination / "index.html").write_text(INDEX.replace("{{games}}", "\n".join(cards)), encoding="utf-8")
     return len(games)
 

@@ -6,6 +6,12 @@ Use `setup.sh` for installation and `update.sh` to pull the latest `main` into t
 
 ### Publish games
 
+Use **Submit** beside **Play** in a batch room. The Mac link opens `submit_game.py`. It needs Git push access to Agent_learning. For P800, keep `JMR-JS-CSS-FPGA-COMPUTER` next to this checkout with push access too. Its release tools compile and check the full simulator card before publishing. No hardware is written. A conflicting card filename stops publication.
+
+The publisher stages only the selected release and catalog changes in temporary Git indexes. The two repositories and Pages branch push separately. If interrupted, check the links and resubmit the same release to finish. A clean checkout at the previous revision advances automatically.
+
+### Manual library maintenance
+
 - `games/p800/<game>/` holds the verified uppercase `.HTML`, matching `.ARTX`, and any `.WAV` files.
 - `games/regular/<game>/` holds the verified browser `index.html` and any relative assets.
 

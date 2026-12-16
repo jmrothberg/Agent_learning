@@ -48,11 +48,19 @@ def install():
 def open_url(url):
     from game_portal import lookup
     match = re.fullmatch(SCHEME + r"://edit/([0-9a-f]{24})/?", url)
-    if url.rstrip("/") == SCHEME + "://suite/new":
-        arguments = "--suite"
+    submit = re.fullmatch(SCHEME + r"://submit/([0-9a-f]{24})/?", url)
+    if submit:
+        # An external web page can also invoke this scheme. The publisher
+        # confirms the precise local build before it makes a public change.
+        item, _ = lookup(submit[1])
+        if "project" not in item:
+            raise ValueError("Only batch games can be submitted")
+        arguments = "scripts/submit_game.py " + submit[1]
+    elif url.rstrip("/") == SCHEME + "://suite/new":
+        arguments = "chat.py --suite"
     elif match:
         lookup(match[1])
-        arguments = "--edit-game " + match[1]
+        arguments = "chat.py --edit-game " + match[1]
     else:
         raise ValueError("Invalid Game room link")
     # Terminal opens a private, single-use command. No Apple Events access,
@@ -60,7 +68,7 @@ def open_url(url):
     with NamedTemporaryFile("w", prefix="Edit-game-", suffix=".command", delete=False) as f:
         f.write('#!/bin/zsh\nset -eu\n/bin/rm -f -- "$0"\n')
         f.write(f"cd {shlex.quote(str(ROOT))}\n")
-        f.write(f"exec .venv/bin/python chat.py {arguments}\n")
+        f.write(f"exec .venv/bin/python {arguments}\n")
     path = Path(f.name)
     path.chmod(0o700)
     try:

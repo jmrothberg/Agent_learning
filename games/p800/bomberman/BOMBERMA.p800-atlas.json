@@ -1,0 +1,76 @@
+[
+  {
+    "file": "BOMBERMA-0.png",
+    "names": [
+      "bg_maze_floor"
+    ],
+    "cell_w": 768,
+    "cell_h": 576
+  },
+  {
+    "file": "BOMBERMA-1.png",
+    "names": [
+      "hero_idle_down",
+      "hero_walk_down_1",
+      "hero_walk_down_2",
+      "hero_idle_up",
+      "hero_walk_up_1",
+      "hero_walk_up_2",
+      "hero_idle_left",
+      "hero_walk_left_1",
+      "hero_walk_left_2",
+      "hero_idle_right",
+      "hero_walk_right_1",
+      "hero_walk_right_2"
+    ],
+    "cell_w": 96,
+    "cell_h": 96
+  },
+  {
+    "file": "BOMBERMA-2.png",
+    "names": [
+      "enemy_walk_1",
+      "enemy_walk_2"
+    ],
+    "cell_w": 64,
+    "cell_h": 64
+  },
+  {
+    "file": "BOMBERMA-3.png",
+    "names": [
+      "bomb_0",
+      "bomb_1"
+    ],
+    "cell_w": 48,
+    "cell_h": 48
+  },
+  {
+    "file": "BOMBERMA-4.png",
+    "names": [
+      "flame_center",
+      "flame_h",
+      "flame_v"
+    ],
+    "cell_w": 48,
+    "cell_h": 48
+  },
+  {
+    "file": "BOMBERMA-5.png",
+    "names": [
+      "tile_pillar",
+      "tile_crate",
+      "tile_exit"
+    ],
+    "cell_w": 48,
+    "cell_h": 48
+  },
+  {
+    "file": "BOMBERMA-6.png",
+    "names": [
+      "pickup_bomb",
+      "pickup_range"
+    ],
+    "cell_w": 48,
+    "cell_h": 48
+  }
+]
