@@ -282,9 +282,9 @@
   },
   "p800": {
    "status": "yellow",
-   "note": "2 of 7 input checks confirmed.",
-   "href": "p800-saved/bomberman/0817a4edb63da734.html",
-   "revision": "0817a4edb63da734873d85d68c594626824962ec63b5f7ff33ba01bafe13b80d"
+   "note": "Startup passed. Gameplay review pending.",
+   "href": "../800png/bomberman/",
+   "revision": "e5fc4789c4f6185d85a34a23433b89208917410013b7dbff907b3eb7c9246c4f"
   }
  },
  {
