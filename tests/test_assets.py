@@ -428,9 +428,9 @@ def test_cache_filenames_are_human_readable(tmp_path: Path):
     fname = files[0]
     assert fname.startswith("player_ship__"), fname
     assert fname.endswith(".png"), fname
-    # exactly 6 hex chars between the `__` separator and `.png`
+    # exactly 64 hex chars between the `__` separator and `.png`
     stem = fname[len("player_ship__"):-len(".png")]
-    assert len(stem) == 6 and all(c in "0123456789abcdef" for c in stem)
+    assert len(stem) == 64 and all(c in "0123456789abcdef" for c in stem)
 
 
 def test_cache_same_name_different_prompts_coexist(tmp_path: Path):
@@ -1336,3 +1336,17 @@ def test_camera_views_reach_the_renderer_and_have_distinct_cache_entries(tmp_pat
     generate_assets(specs, tmp_path / "poses")
     assert len(generator.calls) == 2
     library.retrieve.assert_not_called()
+
+
+def test_game_cache_isolated_from_edits_and_other_games(tmp_path):
+    specs = [dict(name="icon", prompt="blue circle", size=(32, 32))]
+    gen = StubGenerator()
+    def create(game):
+        return generate_assets(specs, tmp_path / game, image_generator=gen)["icon"]
+    path = create("one")
+    original = path.read_bytes()
+    path.write_bytes(b"edited")
+    assert create("one").read_bytes() == original
+    assert len(gen.calls) == 1
+    create("two")
+    assert len(gen.calls) == 2

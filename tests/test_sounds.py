@@ -208,7 +208,7 @@ def test_cache_filenames_are_human_readable(tmp_path):
     assert fname.startswith("shoot__"), fname
     assert fname.endswith(".ogg"), fname
     stem = fname[len("shoot__"):-len(".ogg")]
-    assert len(stem) == 6 and all(c in "0123456789abcdef" for c in stem)
+    assert len(stem) == 32 and all(c in "0123456789abcdef" for c in stem)
 
 
 def test_cache_same_name_different_prompts_coexist_sounds(tmp_path):

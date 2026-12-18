@@ -1533,6 +1533,13 @@ class AssetGenerationMixin:
                     pre_sound_hashes[nm] = self._file_hash16(self._session_sounds.get(nm))
 
         if asset_specs:
+            # Reclaim the allocator's unused pages on its owning thread. Never
+            # evict live weights, other sessions or a managed cluster server.
+            if self._local_mlx_media_pressure():
+                from backend import MLXBackend
+                await asyncio.get_running_loop().run_in_executor(
+                    MLXBackend._get_mlx_executor(), MLXBackend._clear_metal_cache)
+                self._trace({"kind": "mlx_allocator_trim_before_art"})
             _diffuser_lbl = diffuser_display_label(self._asset_generator)
             yield self._record(AgentEvent(
                 "info",

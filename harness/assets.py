@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 import re
 import sys
 from pathlib import Path
@@ -987,7 +988,7 @@ class Flux2KleinMfluxGenerator:
     """FLUX2 klein sprite generator via mflux CLI (local, no diffusers).
 
     The user's `FLUX2-klein-9B-mlx-8bit` weights are in mflux format and do not
-    include a diffusers `model_index.json`, so we generate by invoking the CLI.
+    include a diffusers index. Use the mflux API for batches and CLI as fallback.
     """
 
     def __init__(self, *, model_path: str | None = None) -> None:
@@ -1282,6 +1283,18 @@ class ZImageTurboGenerator:
             self._cuda_device_index = None
             return False
 
+    def can_batch_pair(self):
+        if _os.getenv("AGENT_BATCH_SPRITES", "1") == "0" or not self._lazy_init():
+            return False
+        try:
+            import torch
+            if not str(self._device).startswith("cuda"):
+                return False
+            free, _ = torch.cuda.mem_get_info(self._device)
+            return free >= 8 * 1024**3
+        except (ImportError, RuntimeError, ValueError):
+            return False
+
     def generate_batch(self, prompts: list[str]) -> list[str | None]:
         """Phase 2C — batched txt2img. Same pipeline, one forward pass
         for N prompts. Returns one path per prompt (None on failure).
@@ -1296,14 +1309,6 @@ class ZImageTurboGenerator:
         batched forward). Larger batches risk OOM; the caller should
         chunk.
 
-        Wire-in status (2026-05-22): this method is **available** for
-        callers but `generate_assets` is NOT yet refactored to use it
-        — that refactor touches the per-spec cache/chroma-key/library
-        code path with several side effects per asset, and the win
-        (~10s on a 12-asset batch) doesn't justify destabilising the
-        existing per-call flow until we have live coverage. Use this
-        method directly from new code paths; the existing
-        generate_assets continues to call .generate() per spec.
         """
         self._last_error = None
         if not prompts:
@@ -1315,7 +1320,7 @@ class ZImageTurboGenerator:
         try:
             import tempfile
             import torch
-            gen = torch.Generator(self._device or "cpu").manual_seed(42)
+            gen = [torch.Generator(self._device or "cpu").manual_seed(42) for _ in prompts]
             result = self._pipeline(
                 prompt=list(prompts),
                 height=768,
@@ -2055,7 +2060,7 @@ def generate_assets(
     Returns a dict mapping name → absolute path of the saved PNG.
 
     Cache strategy: each (model_id, prompt, size) hashes to a key under
-    `cache_dir`; cache hits hard-link (or copy as fallback) to a stable
+    `cache_dir`; cache hits copy to a stable
     per-session path inside `session_dir` so the HTML file's <img src>
     references stay relative and predictable.
 
@@ -2073,7 +2078,7 @@ def generate_assets(
     if cache_dir is None:
         # One asset cache per project — sibling of session_dir, shared
         # across sessions so re-asking for the same sprite is free.
-        cache_root = Path(session_dir).parent / "_asset_cache"
+        cache_root = session_dir.parent / "_asset_cache" / session_dir.name
     else:
         cache_root = Path(cache_dir)
     cache_root.mkdir(parents=True, exist_ok=True)
@@ -2117,20 +2122,8 @@ def generate_assets(
         prompt_by_name[s["name"]] = s["prompt"]
         prompt_by_name[_safe_filename(s["name"])] = s["prompt"]
 
-    out: dict[str, Path] = {}
-    # 2.2: per-asset stats accumulated as a side channel. Caller can
-    # check `image_generator.last_stats` (a list of per-asset dicts)
-    # after the call. Using an attribute on the generator instance so
-    # the function signature stays backward-compatible.
-    asset_stats: list[dict[str, Any]] = []
-    # Cross-session asset library: lazily-instantiated, lets sessions
-    # reuse semantically-similar sprites from prior wins without paying
-    # the GPU cost again. Library lookups are skipped for img2img
-    # children (they depend on a session-local parent that doesn't
-    # exist in the library yet). We only enable the library when the
-    # caller did NOT pass an explicit `cache_dir` — that's the test
-    # opt-out signal: tests want hermetic state, production uses the
-    # default cache_dir and gets the shared library too.
+    # Library admission remains available for manual search. Automatic reuse
+    # requires an exact render in this game's cache.
     library: Any = None
     if cache_dir is None and not _caller_provided_generator:
         try:
@@ -2138,9 +2131,15 @@ def generate_assets(
             library = AssetLibrary()
         except Exception:
             library = None
+    from sprite_batch import flux_renderer, render_side
+    flux = isinstance(image_generator, Flux2KleinMfluxGenerator)
+    warm = (flux and sys.platform == "darwin"
+            and not _os.getenv("AGENT_SPRITE_SHEET_LORA")
+            and not _os.getenv("MFLUX_GENERATE_FLUX2")
+            and _os.getenv("AGENT_WARM_FLUX", "1") != "0")
+    jobs = []
+    identities = {}
     for spec in specs:
-        import time
-        t0 = time.time()
         name = _safe_filename(spec["name"])
         prompt = spec["prompt"]
         if view := spec.get("view"):
@@ -2177,32 +2176,43 @@ def generate_assets(
         # convention now lives in the playbook (directional-art-faces-right),
         # which teaches the model to author one right-facing pose set and flip
         # in code. The pipeline stays genre/art-policy free.
-        # B2: include parent file's mtime in the cache key for img2img so
-        # regenerating a parent invalidates downstream frames.
-        # A legacy semantic hit could have cached the wrong pose or color under
-        # an exact key. Explicit art briefs use a separate, exact-render cache.
-        exact_art = bool(spec.get("art_reference") or view)
-        cache_model = model_id + "|exact-art-v1" if exact_art else model_id
-        if p800_art:
-            # Cache the actual renderer input, including the pose, matte and backend.
-            key = _cache_key(f"{model_id}|{type(image_generator).__name__}|p800-{p800_art}-v2", gen_prompt, size)
-        elif from_image and from_image in out:
-            parent_path = out[from_image]
-            try:
-                parent_sig = f"{parent_path.stat().st_size}:{int(parent_path.stat().st_mtime)}"
-            except OSError:
-                parent_sig = "missing"
-            cache_basis = f"{cache_model}|img2img|{from_image}|{parent_sig}|{strength}|{parent_identity}|{prompt}|{size}"
-            key = hashlib.sha256(cache_basis.encode("utf-8")).hexdigest()[:32]
-        else:
-            key = _cache_key(cache_model, gen_prompt if repeating_surface else prompt, size)
-        # Cache filename: human-readable `<name>__<hash6>.png`. The
-        # 6-char hash slice keeps the cache deterministic (same prompt
-        # + size = same file = cache hit) while letting you scan
-        # _asset_cache/ visually. Old SHA32 filenames in existing
-        # caches become orphans and naturally regenerate under the
-        # new name on next request.
-        cache_path = cache_root / f"{name}__{key[:6]}.png"
+        merged = gen_prompt
+        if from_image and not p800_art:
+            merged = f"{prompt}, {parent_identity}" if parent_identity and prompt else parent_identity or prompt
+            if not _is_full_bleed_asset_name(name):
+                merged = _ensure_sprite_bg_prompt(merged, image_generator)
+        side = render_side(size, detailed=_default_size_for_prompt(merged) == 768,
+                           scene=_is_full_bleed_asset_name(name), texture=repeating_surface,
+                           board=bool(p800_art))
+        if not warm:
+            side = 768
+        identity = json.dumps([model_id, type(image_generator).__name__,
+            str(getattr(image_generator, "model_path", "")), p800_art, spec.get("art_reference"),
+            from_image, identities.get(from_image), strength, merged, size, side,
+            image_generator._steps() if flux else None, _os.getenv("AGENT_SPRITE_SHEET_LORA")],
+            default=str)
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        identities[name] = key
+        cache_path = cache_root / f"{name}__{key}.png"
+        jobs.append((name, prompt, size, from_image, strength, p800_art, repeating_surface,
+                     gen_prompt, merged, side, cache_path))
+
+    with flux_renderer(image_generator) if warm else nullcontext(None) as renderer:
+        return _render_jobs(jobs, session_dir, image_generator, img2img_generator,
+                            errors, library, prompt_by_name, renderer)
+
+
+def _render_jobs(jobs, session_dir, image_generator, img2img_generator,
+                 errors, library, prompt_by_name, renderer):
+    from media_cache import copy_cached_media
+    import time
+    out = {}
+    asset_stats = []
+    pending = {}
+    for index, job in enumerate(jobs):
+        t0 = time.time()
+        (name, prompt, size, from_image, strength, p800_art, repeating_surface,
+         gen_prompt, merged, side, cache_path) = job
         target_path = session_dir / f"{name}.png"
         stat: dict[str, Any] = {
             "name": name,
@@ -2216,26 +2226,7 @@ def generate_assets(
             "strength": strength,
         }
         if cache_path.exists():
-            # Re-chroma cached sprites so older white/checkerboard caches
-            # become RGBA transparent (pipeline upgrade must not require
-            # manual cache wipes).
-            if not p800_art and not repeating_surface and not _is_full_bleed_asset_name(name):
-                try:
-                    from PIL import Image
-                    with Image.open(cache_path) as src_img:
-                        src_img.load()
-                        keyed, ck_stats = _resize_and_chroma_sprite(src_img, size)
-                        stat["bg_color"] = (
-                            list(ck_stats["bg_color"])
-                            if ck_stats["bg_color"] is not None else None
-                        )
-                        stat["alpha_pixel_ratio"] = ck_stats["alpha_pixel_ratio"]
-                        if ck_stats.get("checkerboard_bg"):
-                            stat["checkerboard_bg"] = ck_stats["checkerboard_bg"]
-                        keyed.save(cache_path, format="PNG")
-                except Exception:
-                    pass
-            _link_or_copy(cache_path, target_path)
+            copy_cached_media(cache_path, target_path)
             out[name] = target_path.resolve()
             stat["cache_hit"] = True
             stat["gen_seconds"] = round(time.time() - t0, 3)
@@ -2251,69 +2242,35 @@ def generate_assets(
             except Exception:
                 pass
             continue
-        # Cross-session library lookup — only for root assets (img2img
-        # children depend on session-local parents). Returns the path
-        # of a semantically-similar prior-session asset, or None.
-        if library is not None and not p800_art and not from_image and not repeating_surface and not exact_art:
-            try:
-                hit = library.retrieve(
-                    prompt=prompt,
-                    modality="sprite",
-                    size_or_duration=size,
-                )
-            except Exception:
-                hit = None
-            if hit is not None:
-                try:
-                    _link_or_copy(hit.absolute_path, target_path)
-                    # Also seed the per-project _asset_cache so the
-                    # in-session exact cache benefits too.
-                    _link_or_copy(hit.absolute_path, cache_path)
-                    library.touch(hit.entry.id)
-                    out[name] = target_path.resolve()
-                    stat["library_hit"] = True
-                    stat["library_score"] = round(hit.score, 3)
-                    stat["library_source_prompt"] = hit.entry.prompt[:80]
-                    stat["gen_seconds"] = round(time.time() - t0, 3)
-                    _attach_diffuser_stat(stat, image_generator)
-                    asset_stats.append(stat)
-                    continue
-                except Exception:
-                    # Fall through to generation on copy failures.
-                    pass
-        # Cache miss — generate. img2img path when from_image resolves;
-        # txt2img otherwise.
-        gen_path: str | None = None
         if from_image:
-            # POSE / ANIMATION FRAME → TXT2IMG, not img2img. img2img (any model,
-            # any strength) stays locked to the idle init at guidance_scale=0
-            # (proven 2026-05-30, animation_ab/). We regenerate the pose from
-            # the SHARED character description (the parent/idle prompt) + this
-            # frame's pose clause, on the FIXED seed — same character, real
-            # pose. parent prompt carries the character + style so the frame
-            # matches; this frame's prompt carries the pose.
-            # Pose clause FIRST. Prepending parent then pose (old order) left
-            # idle orientation locks like "facing straight up" dominating the
-            # prompt — 1942 run_13 bank/roll frames came back ~97% identical
-            # to idle (deltas 0.02–0.04) despite strength 0.55–0.6. Lead with
-            # the NEW pose, keep parent as character/style trailing context.
-            # Also strip idle orientation phrases from the parent so they
-            # cannot cancel bank/tilt/roll wording in the pose clause.
-            if p800_art:
-                merged = gen_prompt
-            elif parent_identity:
-                merged = f"{prompt}, {parent_identity}" if prompt else parent_identity
-            else:
-                merged = prompt
             if from_image not in out and from_image not in prompt_by_name:
                 stat["parent_missing"] = from_image
             stat["pose_txt2img"] = True
             stat["merged_prompt"] = merged[:240]
-            if not p800_art and not _is_full_bleed_asset_name(name):
-                merged = _ensure_sprite_bg_prompt(merged, image_generator)
-            gen_path = _safe_generate(image_generator, merged)
-        else:
-            gen_path = _safe_generate(image_generator, gen_prompt)
+
+        def render(text, resolution):
+            if renderer is not None:
+                result = renderer(text, resolution)
+                if result:
+                    return result
+            return _safe_generate(image_generator, text)
+
+        if (isinstance(image_generator, ZImageTurboGenerator) and not image_generator._use_mflux
+                and index not in pending and sys.platform.startswith("linux")):
+            # Group only cache misses. Keep the same seed per prompt as serial rendering.
+            candidates = [(n, item[8]) for n, item in enumerate(jobs[index:index+2], index)
+                          if not item[-1].exists()]
+            if len(candidates) == 2 and image_generator.can_batch_pair():
+                paths = image_generator.generate_batch([text for _, text in candidates])
+                pending.update((n, path) for (n, _), path in zip(candidates, paths))
+        gen_path = pending.pop(index, None) or render(merged, side)
+        if gen_path and side < 768:
+            from PIL import Image
+            with Image.open(gen_path) as sample:
+                _, metrics = _resize_and_chroma_sprite(sample, size)
+            if metrics.get("checkerboard_bg") or metrics["alpha_pixel_ratio"] in (0, 1):
+                stat["native_resolution_retry"] = True
+                gen_path = render(merged, 768) or gen_path
         if gen_path is None:
             # Pull the real error from the most recently-used generator
             # so the user sees the actual cause — import error, model
@@ -2370,7 +2327,7 @@ def generate_assets(
                         elif ck_stats["alpha_pixel_ratio"] <= 0.85:
                             stat["partial_alpha_character_candidate"] = True
                     keyed.save(cache_path, format="PNG")
-            _link_or_copy(cache_path, target_path)
+            copy_cached_media(cache_path, target_path)
             out[name] = target_path.resolve()
             # Derived-frame sanity: if this asset was chained from a parent
             # (from_image) and looks near-identical to it, the requested pose
@@ -2399,9 +2356,7 @@ def generate_assets(
                             amplified = _ensure_sprite_bg_prompt(
                                 amplified, image_generator
                             )
-                        retry_gen = _safe_generate(
-                            image_generator, amplified
-                        )
+                        retry_gen = render(amplified, side)
                         if retry_gen is not None:
                             try:
                                 with Image.open(retry_gen) as retry_img:
@@ -2430,7 +2385,7 @@ def generate_assets(
                                     # Prefer the on-disk retry PNG (safer than
                                     # re-saving a PIL image after the with-block).
                                     _link_or_copy(retry_tmp, cache_path)
-                                    _link_or_copy(cache_path, target_path)
+                                    copy_cached_media(cache_path, target_path)
                                     out[name] = target_path.resolve()
                                     stat["parent_delta"] = round(
                                         retry_delta, 4

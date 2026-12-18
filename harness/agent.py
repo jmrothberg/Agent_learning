@@ -2937,6 +2937,21 @@ class GameAgent(
             "0", "false", "no", "off",
         )
 
+    def _local_mlx_media_pressure(self) -> bool:
+        import sys
+        info = getattr(getattr(self, "_backend", None), "info", None)
+        if (sys.platform != "darwin" or getattr(info, "endpoint", None) != "in-process"
+                or getattr(info, "name", None) != "mlx" or self._memory_relief_opt_out()):
+            return False
+        # Even a smaller coder can compete with FLUX and audio for unified RAM.
+        available, _ = self._available_system_memory_gb()
+        if available is None:
+            return False
+        try:
+            return available < float(os.getenv("AGENT_MEMORY_RELIEF_MIN_AVAILABLE_GB", "64"))
+        except ValueError:
+            return False
+
     def _mlx_coder_memory_pressure(self) -> tuple[bool, float | None, float | None]:
         """True when diffusers should unload before stacking more GPU work.
 
@@ -5763,20 +5778,28 @@ class GameAgent(
                                     events.append(ev)
                             return events, _time.monotonic() - _t0
 
-                        self._pending_media_task = asyncio.create_task(
-                            _deferred_av(),
-                        )
-                        self._trace({
-                            "kind": "media_overlap_started",
-                            "sounds": len(_snd_specs),
-                            "videos": len(_vid_specs),
-                        })
-                        yield self._record(AgentEvent(
-                            "info",
-                            f"overlapping {len(_snd_specs)} sound(s) + "
-                            f"{len(_vid_specs)} video(s) with first-build "
-                            "stream…",
-                        ))
+                        if self._local_mlx_media_pressure():
+                            self._trace({"kind": "media_serialized_for_memory"})
+                            self._media_paths_pending = False
+                            async for ev in self._maybe_generate_assets_and_sounds(
+                                plan_reply, trigger="phase_a_deferred", media_kinds={"sounds", "videos"},
+                            ):
+                                yield ev
+                        else:
+                            self._pending_media_task = asyncio.create_task(
+                                _deferred_av(),
+                            )
+                            self._trace({
+                                "kind": "media_overlap_started",
+                                "sounds": len(_snd_specs),
+                                "videos": len(_vid_specs),
+                            })
+                            yield self._record(AgentEvent(
+                                "info",
+                                f"overlapping {len(_snd_specs)} sound(s) + "
+                                f"{len(_vid_specs)} video(s) with first-build "
+                                "stream…",
+                            ))
 
             # ---- seed file OR memory skeleton for the first build ----------
             if self.seed_file is not None:
@@ -7575,7 +7598,11 @@ class GameAgent(
                         "bonus iter so the edit isn't lost.[/dim]",
                     ))
                 trunc = self._truncation_diagnosis(reply)
-                if trunc:
+                if trunc and "</html_file>" in reply.lower():
+                    yield self._record(AgentEvent("error", f"INCOMPLETE DOCUMENT — {trunc}"))
+                    materialize_msg = f"{materialize_msg} {trunc}"
+                    self._trace({"kind": "document_format_error", "detail": trunc})
+                elif trunc:
                     yield self._record(AgentEvent("error", f"TRUNCATED REPLY — {trunc}"))
                 else:
                     yield self._record(AgentEvent("info", f"no usable code: {materialize_msg}"))
@@ -7872,6 +7899,12 @@ class GameAgent(
                     # Post-clean shrink rollback: castle path never hits
                     # regressed=True (no browser write). Prepend here so the
                     # model learns the working file was kept.
+                    if trunc and "</html_file>" in reply.lower() and not self._current_file:
+                        fallback = (
+                            f"{trunc} Return the full document again. Check that every open "
+                            "element is closed before ending the response wrapper. "
+                            "Keep all requested behavior and existing assets.\n\n" + fallback
+                        )
                     if self._post_clean_shrink_detected:
                         fallback = (
                             "POST-CLEAN SHRINK REJECTED: materialize would have "

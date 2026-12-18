@@ -694,7 +694,7 @@ def generate_sounds(
     absolute path of the saved OGG.
 
     Cache strategy: each (model_id, prompt, duration) hashes to a key
-    under `cache_dir`; cache hits hardlink (or copy as fallback) to a
+    under `cache_dir`; cache hits copy to a
     stable per-session path inside `session_dir` so the HTML file's
     `<audio src>` references stay relative and predictable.
 
@@ -710,9 +710,11 @@ def generate_sounds(
     session_dir = Path(session_dir)
     session_dir.mkdir(parents=True, exist_ok=True)
     if cache_dir is None:
-        cache_root = Path(session_dir).parent / "_sound_cache"
+        cache_root = Path(session_dir).parent / "_sound_cache" / Path(session_dir).name
     else:
         cache_root = Path(cache_dir)
+    import shutil
+    from media_cache import copy_cached_media
     cache_root.mkdir(parents=True, exist_ok=True)
 
     _caller_provided_generator = audio_generator is not None
@@ -740,11 +742,11 @@ def generate_sounds(
         prompt = spec["prompt"]
         duration = float(spec.get("duration", _DEFAULT_DURATION_S))
         loop = bool(spec.get("loop", False))
-        key = _cache_key(model_id, prompt, duration)
+        key = _cache_key(f"{model_id}|{loop}|{type(audio_generator).__name__}|{getattr(audio_generator, 'model_path', '')}", prompt, duration)
         # Human-readable cache filename — same pattern as assets.py.
-        # `<name>__<hash6>.ogg` keeps cache hits deterministic while
+        # `<name>__<hash>.ogg` keeps cache hits deterministic while
         # making the cache dir scannable.
-        cache_path = cache_root / f"{name}__{key[:6]}.ogg"
+        cache_path = cache_root / f"{name}__{key}.ogg"
         target_path = session_dir / f"{name}.ogg"
         stat: dict[str, Any] = {
             "name": name,
@@ -755,7 +757,7 @@ def generate_sounds(
             "gen_seconds": 0.0,
         }
         if cache_path.exists():
-            _link_or_copy(cache_path, target_path)
+            copy_cached_media(cache_path, target_path)
             out[name] = target_path.resolve()
             stat["cache_hit"] = True
             stat["gen_seconds"] = round(time.time() - t0, 3)
@@ -767,29 +769,6 @@ def generate_sounds(
             except Exception:
                 pass
             continue
-        # Cross-session library lookup before paying the GPU.
-        if library is not None:
-            try:
-                hit = library.retrieve(
-                    prompt=prompt,
-                    modality="sound",
-                    size_or_duration=duration,
-                )
-            except Exception:
-                hit = None
-            if hit is not None:
-                try:
-                    _link_or_copy(hit.absolute_path, target_path)
-                    _link_or_copy(hit.absolute_path, cache_path)
-                    library.touch(hit.entry.id)
-                    out[name] = target_path.resolve()
-                    stat["library_hit"] = True
-                    stat["library_score"] = round(hit.score, 3)
-                    stat["gen_seconds"] = round(time.time() - t0, 3)
-                    sound_stats.append(stat)
-                    continue
-                except Exception:
-                    pass
         gen_path = _safe_generate(audio_generator, prompt, duration)
         if gen_path is None:
             real_err = getattr(audio_generator, "_last_error", None)
@@ -809,9 +788,8 @@ def generate_sounds(
             continue
         try:
             # Move temp OGG into cache, then link/copy into session dir.
-            import shutil
             shutil.copy2(gen_path, cache_path)
-            _link_or_copy(cache_path, target_path)
+            copy_cached_media(cache_path, target_path)
             out[name] = target_path.resolve()
             stat["bytes"] = target_path.stat().st_size
             if library is not None:
@@ -864,25 +842,6 @@ def _safe_generate(gen: Any, prompt: str, duration_s: float) -> str | None:
         except Exception:
             pass
         return None
-
-
-def _link_or_copy(src: Path, dst: Path) -> None:
-    """Hardlink first (free); fall back to copy. Same as assets.py."""
-    try:
-        if dst.exists():
-            try:
-                dst.unlink()
-            except Exception:
-                return
-        try:
-            dst.hardlink_to(src)
-            return
-        except (OSError, AttributeError):
-            pass
-        import shutil
-        shutil.copy2(src, dst)
-    except Exception:
-        pass
 
 
 def _filter_existing_sounds(

@@ -5,7 +5,7 @@
 #
 # Optional GPU stack for sprite generation + Stable Audio Open (sounds.py)
 # + Linux Wan cutscene MP4 export (scripts/generate_video.py).
-#   macOS (Apple Silicon): FLUX2-klein-9B-mlx-8bit via mflux CLI ONLY (never Z-Image).
+#   macOS (Apple Silicon): FLUX2-klein-9B-mlx-8bit via mflux (never Z-Image).
 #   Linux: Z-Image-Turbo (diffusers) + SD-Turbo img2img chain.
 #
 # IMPORTANT: this file does NOT pin torch / diffusers because the
@@ -56,7 +56,5 @@ ftfy>=6.3.1; sys_platform == "linux"
 # install_diffuser.sh pip-installs this on Darwin only; Linux/CUDA hosts keep
 # Z-Image-Turbo + SD-Turbo img2img. Put FLUX2-klein-9B-mlx-8bit under
 # DIFFUSION_MODELS_DIR (setup.sh writes .env when it finds local weights).
-# Pillow 13 imports numbers._IntegralLike at runtime on Python 3.12,
-# preventing the mflux FLUX2 CLI from importing PIL._typing.
-pillow>=12.3,<13; sys_platform == 'darwin' and python_version == '3.12'
-mflux>=0.20.0; sys_platform == 'darwin'
+# FLUX2 batch API tested on Apple Silicon with MLX 0.32.5 and Pillow 13.
+mflux==0.25.0; sys_platform == 'darwin'

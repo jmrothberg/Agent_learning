@@ -438,7 +438,7 @@ def chat_template_thinking_kwargs(
     )
     if (
         not explicit_env
-        and stage in _QWEN38_STAGE_EFFORT_LOW
+        and (stage in _QWEN38_STAGE_EFFORT_LOW or (family == "qwen4" and stage == "plan"))
         and not thinking_closed_prefill
     ):
         level = "low"
@@ -1318,7 +1318,9 @@ class MLXBackend(Backend):
         try:
             import mlx.core as mx  # type: ignore
             metal = getattr(mx, "metal", None)
-            if metal is not None and hasattr(metal, "clear_cache"):
+            if hasattr(mx, "clear_cache"):
+                mx.clear_cache()
+            elif metal is not None and hasattr(metal, "clear_cache"):
                 metal.clear_cache()
         except Exception:
             pass

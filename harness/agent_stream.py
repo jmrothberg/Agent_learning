@@ -1290,7 +1290,7 @@ class StreamMaterializeMixin:
             if stage == "plan":
                 # Distributed MLX sizes the response against the actual prompt.
                 # Retain explicit PLAN_MAX_TOKENS and other providers' policies.
-                _plan_cap = self._plan_stage_max_tokens(use_default=not cluster)
+                _plan_cap = self._plan_stage_max_tokens(use_default=not cluster and "qwen4-35b-a3b" not in (model or "").lower())
                 if _plan_cap > 0:
                     opts.setdefault("max_tokens", _plan_cap)
                     self._trace({"kind": "plan_stage_token_cap", "max_tokens": _plan_cap})
@@ -2295,6 +2295,8 @@ class StreamMaterializeMixin:
         missing = [tag for tag, present in ends.items() if not present]
         if not missing:
             return None
+        if wrapped:
+            return f"The response wrapper closed before the document. Missing closing tags: {missing}."
         return (
             f"reply began an HTML document ({len(reply):,} bytes streamed) "
             f"but was cut off — missing closing tags: {missing}. "
