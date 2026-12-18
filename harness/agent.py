@@ -2940,7 +2940,8 @@ class GameAgent(
     def _local_mlx_media_pressure(self) -> bool:
         import sys
         info = getattr(getattr(self, "_backend", None), "info", None)
-        if (sys.platform != "darwin" or getattr(info, "endpoint", None) != "in-process"
+        if (os.getenv("AGENT_PORTABLE_MLX") != "1" or sys.platform != "darwin"
+                or getattr(info, "endpoint", None) != "in-process"
                 or getattr(info, "name", None) != "mlx" or self._memory_relief_opt_out()):
             return False
         # Even a smaller coder can compete with FLUX and audio for unified RAM.

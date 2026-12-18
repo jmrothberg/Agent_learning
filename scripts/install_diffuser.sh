@@ -103,7 +103,11 @@ $PIP install --upgrade transformers accelerate safetensors pillow
 
 echo
 echo "[4/4] Layering requirements-diffuser.txt (soundfile, torchsde, mflux on macOS) …"
-$PIP install -r scripts/requirements-diffuser.txt
+if [[ "$(uname -s)" == Darwin ]] && grep -qsx 'AGENT_PORTABLE_MLX=1' .env; then
+    "$PIP" install -r scripts/requirements-diffuser-common.txt 'mflux==0.25.0' 'mlx==0.32.5'
+else
+    "$PIP" install -r scripts/requirements-diffuser.txt
+fi
 
 echo
 echo "Verifying GPU + diffusers + sprites + audio Python deps …"

@@ -438,7 +438,8 @@ def chat_template_thinking_kwargs(
     )
     if (
         not explicit_env
-        and (stage in _QWEN38_STAGE_EFFORT_LOW or (family == "qwen4" and stage == "plan"))
+        and (stage in _QWEN38_STAGE_EFFORT_LOW or (family == "qwen4" and stage == "plan"
+                and sys.platform == "darwin" and os.getenv("AGENT_PORTABLE_MLX") == "1"))
         and not thinking_closed_prefill
     ):
         level = "low"

@@ -1290,7 +1290,9 @@ class StreamMaterializeMixin:
             if stage == "plan":
                 # Distributed MLX sizes the response against the actual prompt.
                 # Retain explicit PLAN_MAX_TOKENS and other providers' policies.
-                _plan_cap = self._plan_stage_max_tokens(use_default=not cluster and "qwen4-35b-a3b" not in (model or "").lower())
+                portable_qwen = (os.getenv("AGENT_PORTABLE_MLX") == "1"
+                                 and "qwen4-35b-a3b" in (model or "").lower())
+                _plan_cap = self._plan_stage_max_tokens(use_default=not cluster and not portable_qwen)
                 if _plan_cap > 0:
                     opts.setdefault("max_tokens", _plan_cap)
                     self._trace({"kind": "plan_stage_token_cap", "max_tokens": _plan_cap})

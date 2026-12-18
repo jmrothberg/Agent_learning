@@ -1284,7 +1284,7 @@ class ZImageTurboGenerator:
             return False
 
     def can_batch_pair(self):
-        if _os.getenv("AGENT_BATCH_SPRITES", "1") == "0" or not self._lazy_init():
+        if _os.getenv("AGENT_BATCH_SPRITES") != "1" or not self._lazy_init():
             return False
         try:
             import torch
@@ -2136,7 +2136,7 @@ def generate_assets(
     warm = (flux and sys.platform == "darwin"
             and not _os.getenv("AGENT_SPRITE_SHEET_LORA")
             and not _os.getenv("MFLUX_GENERATE_FLUX2")
-            and _os.getenv("AGENT_WARM_FLUX", "1") != "0")
+            and _os.getenv("AGENT_WARM_FLUX", _os.getenv("AGENT_PORTABLE_MLX")) == "1")
     jobs = []
     identities = {}
     for spec in specs:

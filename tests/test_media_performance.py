@@ -15,7 +15,12 @@ def test_small_sprite_only():
 def test_plan_effort_respects_override(monkeypatch):
     for key in ('QWEN_REASONING_EFFORT', 'REASONING_EFFORT', 'QWEN_ENABLE_THINKING'):
         monkeypatch.delenv(key, raising=False)
+    import sys
+    monkeypatch.setattr(sys, "platform", "darwin")
     model = 'Qwen4-35B-A3B'
+    monkeypatch.delenv("AGENT_PORTABLE_MLX", raising=False)
+    assert chat_template_thinking_kwargs(model, 'plan') == chat_template_thinking_kwargs(model, 'first_build')
+    monkeypatch.setenv("AGENT_PORTABLE_MLX", "1")
     assert chat_template_thinking_kwargs(model, 'plan')['reasoning_effort'] == 'low'
     monkeypatch.setenv('REASONING_EFFORT', 'high')
     assert chat_template_thinking_kwargs(model, 'plan')['reasoning_effort'] == 'high'
@@ -36,6 +41,9 @@ def test_pressure_gates_only_local_mlx(monkeypatch):
     info = SimpleNamespace(endpoint="in-process", name="mlx")
     agent = SimpleNamespace(_backend=SimpleNamespace(info=info), _memory_relief_opt_out=lambda: False,
                             _available_system_memory_gb=lambda: (20, 96))
+    monkeypatch.delenv("AGENT_PORTABLE_MLX", raising=False)
+    assert not GameAgent._local_mlx_media_pressure(agent)
+    monkeypatch.setenv("AGENT_PORTABLE_MLX", "1")
     assert GameAgent._local_mlx_media_pressure(agent)
     info.endpoint = "remote"
     assert not GameAgent._local_mlx_media_pressure(agent)
