@@ -4467,7 +4467,7 @@ class GameAgent(
             if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
                 raise ValueError("Invalid Studio result")
             self._trace({"kind": "studio_game_brief", "target": target, "notes": len(notes)})
-            return "Optional player review guidance. Keep the native output format.\n" + "\n".join(notes)[:2200] + "\n\n"
+            return "Optional player review guidance. Keep the native output format.\n" + "\n".join(notes) + "\n\n"
         except (ValueError, OSError, asyncio.TimeoutError) as exc:
             self._trace({"kind": "studio_brief_unavailable", "reason": type(exc).__name__})
             return local_notes()

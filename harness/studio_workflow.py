@@ -21,6 +21,23 @@ TOOLS = {
 }
 
 
+RESEARCH = {
+    "web_search": 'search public sources, query="keywords"',
+    "docs_search": 'official documentation, query="API", domain="docs.python.org"',
+    "github_search": 'public repositories, query="topic"',
+    "web_fetch": 'read public HTTPS page, url="https://…", optional offset',
+    "web_browser": 'read JavaScript page, url="https://…", optional offset',
+}
+ONLINE = re.compile(r"\b(?:look up|search (?:the )?(?:web|internet|online)|web search|online|research|current (?:version|release|api)|latest|github|docs?|documentation|verify (?:the )?api)\b|https://", re.I)
+OFFLINE = re.compile(r"\boffline\b|\blocal[- ]only\b|\b(?:no|never|skip|avoid|without|do not|don['’]t)\s+(?:(?:use|any|the|external|access|search|live|public|online)\s+)*(?:web|internet|network|search|brows|research|tools?|online)", re.I)
+
+
+def research_allowed(request):
+    return (os.getenv("STUDIO_OFFLINE") != "1" and not OFFLINE.search(request)
+            and not (STUDIO.parent / "offline").exists()
+            and (STUDIO.parent / "tools/research.py").is_file())
+
+
 MEDIA_TOOLS = {
     "render_sensenova": 'SenseNova U1.5 full-frame art. Use prompt and output="scene.png", optional width/height multiples of 32 and seed.',
     "render_ltx": 'LTX 2.5 cinematic video with audio. Use prompt and output="clip.mp4", optional image="scene.png" from this session, seconds (1–10), width/height multiples of 64 and seed.',
@@ -37,6 +54,8 @@ def media_choices(agent):
         options["render_sensenova"] = MEDIA_TOOLS["render_sensenova"]
     if (root / "bin/ltx-2-mlx").is_file() and (root / "models/LTX-2.5-MLX/transformer-distilled.safetensors").is_file():
         options["render_ltx"] = MEDIA_TOOLS["render_ltx"]
+    if (STUDIO.parent / "tools/audio.py").is_file() and any(shutil.which(program) for program in ("say", "espeak-ng", "espeak")):
+        options["render_voice"] = "Local narration. Use text and output ending in .wav."
     return options
 
 
@@ -62,17 +81,28 @@ def choices(agent, page, board=False, extra=""):
             if allow_three(request) and (select(request).spatial or re.search(
                     r"\b(three[. ]?js|3d|webgl|three.live|procedural geometry)\b", request, re.I)):
                 options["three_live_scene"] = TOOLS["three_live_scene"]
-            if MEDIA_REQUEST.search(request):
-                options.update(media_choices(agent))
+            if MEDIA_REQUEST.search(request) or re.search(r"\b(voice|spoken|narrat\w*|speech)\b", request, re.I):
+                available = media_choices(agent)
+                if not re.search(r"\b(voice|spoken|narrat\w*|speech)\b", request, re.I):
+                    available.pop("render_voice", None)
+                options.update(available)
             if getattr(agent, "_session_assets", {}):
                 options["openbone_rig"] = TOOLS["openbone_rig"]
+    if (not board and not getattr(agent, "_p800_mode", False) and STUDIO.is_file() and os.getenv("STUDIO_TOOLS") != "0"
+            and ONLINE.search(request) and research_allowed(request) and not BLOCKED.search(request)):
+        options.update(RESEARCH)
     return options
 
 
 def guidance(options):
     if not options:
         return ""
-    return ("\nComplete one playable change at a time. Preserve working features. Prefer small exact patches. "
+    research = ""
+    if RESEARCH.keys() & options.keys():
+        guide = STUDIO.parent / "instructions.md"
+        if guide.is_file():
+            research = guide.read_text().partition("## Automatic research")[2].partition("## Before writing")[0]
+    return (research + "\nComplete one playable change at a time. Preserve working features. Prefer small exact patches. "
             "Review the affected controls and visual result before polishing. "
             "If evidence is needed before your normal reply, you may instead return ONLY "
             '<studio>{"tool":"TOOL","FIELD":"value"}</studio>. Replace TOOL and FIELD with listed names. '
@@ -147,22 +177,34 @@ def _result_path(work, name):
     return path
 
 
+def _scratch(agent):
+    # Studio confines writes to games/regular or games/p800. Use a temporary
+    # sibling of the project on those roots, never a sibling of harness code.
+    games = Path.home() / "Agent_learning/games"
+    for target in ("regular", "p800"):
+        base = (games / target).resolve()
+        if agent.out_path.resolve().is_relative_to(base):
+            return tempfile.TemporaryDirectory(dir=base, prefix=".studio-")
+    return tempfile.TemporaryDirectory()
+
+
 async def render_media(agent, name, args):
-    from tools import companion_assets_dir_for_html, companion_videos_dir_for_html
+    from tools import companion_assets_dir_for_html, companion_videos_dir_for_html, companion_sounds_dir_for_html
+    voice = name == "render_voice"
     video = name == "render_ltx"
-    suffix = ".mp4" if video else ".png"
+    suffix = ".wav" if voice else ".mp4" if video else ".png"
     output = args.get("output", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}" + re.escape(suffix), output):
         raise ValueError("Use a new plain filename ending in " + suffix)
     page = agent.out_path.resolve()
-    folder = (companion_videos_dir_for_html if video else companion_assets_dir_for_html)(page)
+    folder = (companion_sounds_dir_for_html if voice else companion_videos_dir_for_html if video else companion_assets_dir_for_html)(page)
     if folder.is_symlink() or not folder.resolve().is_relative_to(page.parent):
         raise ValueError("Unsafe media folder")
     target = folder / output
-    registry = agent._session_videos if video else agent._session_assets
+    registry = agent._session_sounds if voice else agent._session_videos if video else agent._session_assets
     if target.exists() or target.stem in registry:
         raise ValueError("Choose a new media name")
-    with tempfile.TemporaryDirectory() as tmp:
+    with _scratch(agent) as tmp:
         work = Path(tmp).resolve()
         if image := args.get("image"):
             src = agent._session_assets.get(Path(image).stem)
@@ -181,6 +223,15 @@ async def render_media(agent, name, args):
 
 
 async def run_tool(agent, page, name, args):
+    if name in RESEARCH:
+        if not research_allowed(_request(agent)):
+            raise ValueError("Online research disabled")
+        fields = {"url", "offset"} if name in ("web_fetch", "web_browser") else {"query", "limit"}
+        if name == "docs_search":
+            fields.add("domain")
+        if args.keys() - fields:
+            raise ValueError("Unexpected research arguments")
+        return await invoke(STUDIO.parent, name, args), None
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},
@@ -190,11 +241,13 @@ async def run_tool(agent, page, name, args):
         allowed[name] = {"prompt", "output", "width", "height", "seed"}
         if name == "render_ltx":
             allowed[name].update({"image", "seconds"})
+    if name == "render_voice":
+        allowed[name] = {"text", "output"}
     if args.keys() - allowed[name]:
         raise ValueError("Allowed arguments: " + ", ".join(sorted(allowed[name])))
-    if name in MEDIA_TOOLS:
+    if name in MEDIA_TOOLS or name == "render_voice":
         return await render_media(agent, name, args)
-    with tempfile.TemporaryDirectory() as folder:
+    with _scratch(agent) as folder:
         work = Path(folder).resolve()
         if name == "three_live_scene":
             (work / "scene.js").write_text(args["scene"])
@@ -316,7 +369,7 @@ async def resolve(agent, page, options, reply, follow, notify):
                 options.clear()
             else:
                 data, image = await run_tool(agent, page, name, request)
-                result = json.dumps(data, ensure_ascii=False)[:4500]
+                result = json.dumps(data, ensure_ascii=False)
             notify(name, f"returned in {time.monotonic()-t:.1f}s")
         except Exception as exc:
             result = f"Unverified. {str(exc)[:500] or type(exc).__name__}"
@@ -442,7 +495,8 @@ async def coder_turn(agent, prefill, force, stage):
             hint = "\nFor uncertain spatial layout, inspect a standalone geometry study with three_live_scene before building. Keep game scripts out."
         extra = guidance(options) + hint
         turn["content"] += extra
-        if (inspect or rig or scene or MEDIA_TOOLS.keys() & options.keys()) and not getattr(agent, "_format_stuck_streak", 0):
+        preparation = (RESEARCH.keys() | MEDIA_TOOLS.keys() | {"render_voice"}) & options.keys()
+        if (inspect or rig or scene or preparation) and not getattr(agent, "_format_stuck_streak", 0):
             prefill, force = "", False
         agent._trace({"kind": "studio_options", "stage": stage, "tools": list(options),
                       "prefill_requested": bool(prefill)})

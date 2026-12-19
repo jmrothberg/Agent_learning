@@ -219,7 +219,7 @@ def parse_sounds_block(reply: str) -> list[dict]:
     # Dedupe by (normalized prompt, duration, loop). Mirrors the same
     # fix in assets.parse_assets_block — protects against the model
     # spamming numbered variants of the same audio template.
-    seen_keys: set[tuple[str, float, bool]] = set()
+    seen_keys: set[tuple[str, float, bool, str]] = set()
     for i, item in enumerate(obj):
         if not isinstance(item, dict):
             continue
@@ -230,13 +230,16 @@ def parse_sounds_block(reply: str) -> list[dict]:
         duration = _parse_duration(item.get("duration", _DEFAULT_DURATION_S))
         loop = bool(item.get("loop", False))
         norm_prompt = " ".join(prompt.lower().split())
-        key = (norm_prompt, round(duration, 2), loop)
+        kind = item.get("kind")
+        kind = kind if kind in ("music", "sfx") else "auto"
+        key = (norm_prompt, round(duration, 2), loop, kind)
         if key in seen_keys:
             continue
         seen_keys.add(key)
         out.append({
             "name": name, "prompt": prompt,
             "duration": duration, "loop": loop,
+            **({"kind": kind} if kind != "auto" else {}),
         })
         if len(out) >= _MAX_SOUNDS_PER_TURN:
             break
@@ -658,7 +661,9 @@ def _construct_generator() -> Any:
     ):
         return None
     if _resolve_stable_audio_path() is None:
-        return None
+        from portable_media import audio_path
+        if not (audio_path("effect") or audio_path("music")):
+            return None
     try:
         return StableAudioGenerator()
     except Exception:
@@ -735,7 +740,17 @@ def generate_sounds(
             library = AssetLibrary()
         except Exception:
             library = None
+    from portable_media import LocalAudio, audio_path
+    default_audio = audio_generator
+    native = {}
     for spec in specs:
+        audio_generator = default_audio
+        if type(default_audio) is StableAudioGenerator:
+            selected = audio_path(spec["prompt"], spec.get("kind", "auto"))
+            if selected:
+                if selected not in native:
+                    native[selected] = LocalAudio(selected)
+                audio_generator = native[selected]
         import time
         t0 = time.time()
         name = _safe_filename(spec["name"])
@@ -770,6 +785,10 @@ def generate_sounds(
                 pass
             continue
         gen_path = _safe_generate(audio_generator, prompt, duration)
+        if gen_path is None and audio_generator is not default_audio:
+            stat["mlx_error"] = audio_generator._last_error
+            gen_path = _safe_generate(default_audio, prompt, duration)
+            cache_path = cache_root / (name + "__fallback__" + key + ".ogg")
         if gen_path is None:
             real_err = getattr(audio_generator, "_last_error", None)
             stat["error"] = (
@@ -822,6 +841,8 @@ def generate_sounds(
         audio_generator.last_stats = sound_stats  # type: ignore[attr-defined]
     except Exception:
         pass
+    if native:
+        default_audio.last_stats = sound_stats
     return out
 
 

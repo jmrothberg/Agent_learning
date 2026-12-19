@@ -32,6 +32,32 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
 
+## How the three harnesses choose tools
+
+Open **Start Agent.command**, **Start OpenCode.command** or **Local Codex.command** on the Mac. On Ubuntu use the corresponding launcher. Run `./setup.sh` in either checkout after updating both from main. The launchers discover Studio on this computer. The Codex column covers the Local Codex CLI launcher.
+
+| Task | Agent_learning | OpenCode | Local Codex CLI |
+|---|---|---|---|
+| Plan a game | Automatic game brief and native planner | Studio game brief | Studio game brief |
+| Check this machine | Native model discovery and `/tools local_status` | `local_status` | `local_status` |
+| Draw sprites and scenes | Native asset declarations | `render_sprites` or `render_image` | Same as OpenCode |
+| Sound effects and music | Native sound declarations | `render_audio` with sfx or music | Same as OpenCode |
+| Spoken narration | `render_voice` when available | `render_voice` | `render_voice` |
+| Look up current information | Research tools offered on relevant coding turns | `web_search` | `web_search` |
+| Find official docs or repositories | `docs_search` and `github_search` | Same | Same |
+| Read public sources | `web_fetch` or `web_browser` | Same | Same |
+| Retrieve previous lessons | Native project memory | `search_memory` | `search_memory` |
+| Check play and performance | Native checks plus Studio evidence | `check_game`, `playproof_frames`, `gamelab_profile` | Same as OpenCode |
+| Inspect scenes or rig parts | `three_live_scene` or `openbone_rig` when applicable | Same | Same |
+| Package and preview | Native build and board workflows | `build_web_game` or `p800_preview` | Same as OpenCode |
+
+**One toolkit per computer.** Studio runs from `~/local_MCP_tools` and writes projects under `~/Agent_learning/games`. The model decides which optional calls to make. The shared guide lives in `local_MCP_tools/instructions.md`. Agent_learning retains its own output formats and automatic media pipeline. Native board workflows retain their existing limits.
+
+**Hardware.** Existing GPU environments and two-Mac model routing stay in place. Studio uses the launching computer's tools, even when a second Mac handles inference. The portable Mac selects verified FLUX.3 and Stable Audio 3 weights as they become available. Existing Mac and Ubuntu installations keep their configured renderers. Missing weights are never fetched by a tool call. Check `~/local_MCP_tools/studio local_status` for local paths. For matching art, keep each title and its continuations together.
+
+**Web access.** Ask naturally, for example “Check the latest official Three.js documentation and cite the source.” Studio runs SearXNG on demand without a listening port. Search terms reach external providers. Bing RSS is the fallback, GitHub uses its public API, and fetching a page contacts its host. Only public HTTPS documents are supported. The isolated browser restricts page resources to the same origin. Create an empty file named `offline` in `~/local_MCP_tools` to disable Studio's five research tools. Separate client network features and shell commands are outside that switch.
+
+
 ## Make a game
 
 On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, run `cd ~/Agent_learning && .venv/bin/python chat.py`.

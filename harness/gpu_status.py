@@ -950,6 +950,8 @@ def diffuser_kind(generator: Any) -> str:
     cls = type(generator).__name__
     if cls == "QwenImage21MfluxGenerator":
         return "Qwen-Image-2.1 (mflux)"
+    if cls == "Flux3Generator":
+        return "FLUX.3 Klein (mflux)"
     if cls == "Flux2KleinMfluxGenerator":
         return "FLUX2-klein (mflux)"
     if cls == "ZImageTurboGenerator":

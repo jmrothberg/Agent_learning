@@ -1142,6 +1142,16 @@ class Flux2KleinMfluxGenerator:
             return None
 
 
+class Flux3Generator(Flux2KleinMfluxGenerator):
+    def _steps(self):
+        return "16"
+
+    def _base_cmd(self, prompt, out_path):
+        return [self._mflux_bin, "--model", str(self.model_path), "--base-model",
+                "flux3-image-klein", "--prompt", prompt, "--seed", "42",
+                "--width", "768", "--height", "768", "--steps", "16", "--output", out_path]
+
+
 class ZImageTurboGenerator:
     """In-process Z-Image-Turbo wrapper. No server, no subprocess.
 
@@ -1807,6 +1817,13 @@ def _construct_generator() -> Any:
             qbin = _resolve_mflux_generate_qwen21()
             if qpath and qbin:
                 return QwenImage21MfluxGenerator(model_path=qpath)
+        from portable_media import verified
+        if not backbone and (path := verified("flux-3-image-klein")):
+            cli = _resolve_mflux_cli("mflux-generate-flux3", "MFLUX_GENERATE_FLUX3")
+            if cli:
+                gen = Flux3Generator(str(path))
+                gen._mflux_bin = cli
+                return gen
         if want_flux2 or sys.platform == "darwin":
             m = _resolve_flux2_path()
             b = _resolve_mflux_generate_flux2()
@@ -2500,6 +2517,9 @@ def diffuser_display_label(generator: Any | None = None) -> str:
     # loaded yet so Phase A status logs don't say "loading Z-Image-Turbo" when
     # FLUX2-klein (mflux) is what actually loads (DONKEYK2 20261128).
     if sys.platform == "darwin":
+        from portable_media import verified
+        if not backbone and verified("flux-3-image-klein") and _resolve_mflux_cli("mflux-generate-flux3", "MFLUX_GENERATE_FLUX3"):
+            return "FLUX.3 Klein (mflux)"
         if _resolve_flux2_path() and _resolve_mflux_generate_flux2():
             return "FLUX2-klein (mflux)"
         if _resolve_qwen21_path() and _resolve_mflux_generate_qwen21():
@@ -2565,7 +2585,7 @@ def _is_flux2_mflux_generator(generator: Any) -> bool:
 def _needs_keyed_white_bg(generator: Any) -> bool:
     """mflux sprite models draw a checkerboard if asked for transparency."""
     return type(generator).__name__ in (
-        "Flux2KleinMfluxGenerator",
+        "Flux2KleinMfluxGenerator", "Flux3Generator",
         "QwenImage21MfluxGenerator",
     )
 

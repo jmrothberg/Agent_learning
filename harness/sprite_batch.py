@@ -21,8 +21,12 @@ def worker():
     with os.fdopen(os.dup(1), "w", buffering=1) as replies:
         os.dup2(2, 1)
         from mflux.models.common.config.model_config import ModelConfig
-        from mflux.models.flux2.variants import Flux2Klein
-        model = Flux2Klein(model_config=ModelConfig.flux2_klein_9b(), model_path=sys.argv[1])
+        if Path(sys.argv[1]).name == "flux-3-image-klein":
+            from mflux.models.flux3.variants import Flux3Klein
+            model = Flux3Klein(model_config=ModelConfig.flux3_image_klein(), model_path=sys.argv[1])
+        else:
+            from mflux.models.flux2.variants import Flux2Klein
+            model = Flux2Klein(model_config=ModelConfig.flux2_klein_9b(), model_path=sys.argv[1])
         for line in sys.stdin:
             request = json.loads(line)
             path = request.pop("path")
