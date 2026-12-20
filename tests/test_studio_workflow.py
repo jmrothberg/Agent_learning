@@ -107,7 +107,9 @@ class WorkflowTests(unittest.TestCase):
         follow.assert_awaited_once()
         for index in (1, 3):
             self.assertIn(f'"matches": [{index}]', follow.await_args.args[1])
-        for mixed in (reply + "\n<patch>", "<html_file>" + reply, reply * 2,
+        diagnosed = "<diagnose>Check `draw()`.</diagnose>" + reply
+        self.assertEqual(studio._source_queries(diagnosed), studio._source_queries(reply))
+        for mixed in (diagnosed + "<patch>", reply + "\n<patch>", "<html_file>" + reply, reply * 2,
                       reply.replace("read_source", "render_ltx", 1)):
             self.assertEqual(studio._source_queries(mixed), [])
 

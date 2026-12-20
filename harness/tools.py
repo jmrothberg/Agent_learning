@@ -3184,14 +3184,15 @@ def browser_script_error(html: str) -> str | None:
     # scripts are never truncated or passed through the shell.
     check = r"""
 const vm = require('node:vm');
-for (const [line, kind, source] of JSON.parse(require('node:fs').readFileSync(0, 'utf8'))) {
+const blocks = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+for (const [index, [line, kind, source]] of blocks.entries()) {
   try {
     if (kind === 'module') new vm.SourceTextModule(source);
     else new vm.Script(source, {filename:'game.html', lineOffset:line-1});
   } catch (e) {
     if (e instanceof SyntaxError) {
       const where = e.stack.match(/^game[.]html:(\d+)/);
-      console.log(JSON.stringify([where ? Number(where[1]) : null, line, e.message]));
+      console.log(JSON.stringify([where ? Number(where[1]) : null, index, e.message]));
       break;
     }
   }
@@ -3203,7 +3204,19 @@ for (const [line, kind, source] of JSON.parse(require('node:fs').readFileSync(0,
                                 input=json.dumps(blocks), text=True, capture_output=True, timeout=5)
         if result.returncode or not result.stdout.strip():
             return None
-        line, start, message = json.loads(result.stdout)
+        line, index, message = json.loads(result.stdout)
+        start, kind, source = blocks[index]
+        if line is None and kind == "module":
+            # SourceTextModule omits coordinates. Reparse only the failing
+            # block in syntax-only mode, without resolving any imports.
+            try:
+                detail = subprocess.run([node, "--check", "--input-type=module"],
+                                        input=source, text=True, capture_output=True, timeout=5)
+                match = re.match(r"\[stdin\]:(\d+)", detail.stderr)
+                if match:
+                    line = start + int(match[1]) - 1
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     where = f"HTML line {line}" if line else f"module starting at HTML line {start}"

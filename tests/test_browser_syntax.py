@@ -35,3 +35,12 @@ def test_wait_retries_before_browser(tmp_path):
     asyncio.run(go())
     assert "JavaScript syntax error" in calls[1]
     a.browser.load_and_test.assert_not_called()
+
+
+def test_module_error_reports_actual_html_line():
+    html = """<script type="module">import './missing.js'</script><script type="module">
+import './another.js';
+
+const value = (1 + );
+</script>"""
+    assert "HTML line 4:" in browser_script_error(html)

@@ -2246,6 +2246,8 @@ class StreamMaterializeMixin:
                 )
             return self._maybe_inject_jmr_png_shim(html), "full <html_file> rewrite"
 
+        if "<patch>" in reply and "</patch>" in reply and ">>>>>>> REPLACE" not in reply:
+            return None, "Malformed <patch>. End the replacement with >>>>>>> REPLACE on its own line before </patch>."
         return None, "no <patch> or <html_file> in reply"
 
     @staticmethod

@@ -331,6 +331,7 @@ async def run_tool(agent, page, name, args):
 
 def _source_queries(reply):
     """Allow a short preface and adjacent read-only requests. Never extract from a patch."""
+    reply = re.sub(r"^\s*<diagnose>.*?</diagnose>\s*", "", reply, count=1, flags=re.S)
     prefix, tag, body = reply.strip().partition("<studio>")
     if not tag or len(prefix) > 240 or any(c in prefix for c in "<>\x60"):
         return []
