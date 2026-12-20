@@ -301,4 +301,16 @@ if __name__ == "__main__":
             install()
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             logging.warning("Could not register editing links. Games still open normally. %s", exc)
-    webbrowser.open(refresh().as_uri())
+    page = refresh()
+    if any(GAMES.glob("regular/*/browser_ai/game_ai.mjs")):
+        from browser_game_host import game_url
+        import threading
+        url = game_url(page, gallery=True)
+        print(f"Game room at {url}. Keep this window open while playing. Press Control-C to stop.")
+        webbrowser.open(url)
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+    else:
+        webbrowser.open(page.as_uri())

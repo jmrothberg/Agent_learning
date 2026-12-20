@@ -76,6 +76,13 @@ def choices(agent, page, board=False, extra=""):
             for tool in ("playproof_frames", "gamelab_profile"):
                 options[tool] = TOOLS[tool]
         if not board and not any(getattr(agent, mode, False) for mode in ("_simulator_mode", "_p800_mode", "_jmr_png_mode")):
+            if (page and (page.parent / "browser_ai/game_ai.mjs").is_file()
+                    and (STUDIO.parent / "tools/browser_games.py").is_file()):
+                options.update({
+                    "browser_ai_models": "list GPU requirements and available mirrors",
+                    "configure_browser_ai": "set optional setting, characters (name to personality), memory_turns",
+                    "test_browser_ai": "verify runtime in isolation. real=true requires WebGPU and a local mirror. Default is simulated",
+                })
             from game_guidance import select
             from modality import allow_three
             if allow_three(request) and (select(request).spatial or re.search(
@@ -149,6 +156,12 @@ def _media(agent, work):
         dest = work / src.relative_to(page.parent)
         dest.parent.mkdir(exist_ok=True)
         shutil.copyfile(src, dest)
+    runtime = page.parent / "browser_ai"
+    if runtime.is_dir() and not runtime.is_symlink():
+        for src in runtime.iterdir():
+            if src.is_file() and not src.is_symlink() and src.suffix in {".mjs", ".wasm", ".js"}:
+                (work / "browser_ai").mkdir(exist_ok=True)
+                shutil.copyfile(src, work / "browser_ai" / src.name)
     return assets
 
 
@@ -157,7 +170,7 @@ async def invoke(work, name, args):
         str(STUDIO), name, *(f"{k}={v}" for k, v in args.items()), cwd=work,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=1860 if name in MEDIA_TOOLS else 155)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=1860 if name in MEDIA_TOOLS or name == "test_browser_ai" else 155)
     finally:
         if proc.returncode is None:
             try:
@@ -232,6 +245,15 @@ async def run_tool(agent, page, name, args):
         if args.keys() - fields:
             raise ValueError("Unexpected research arguments")
         return await invoke(STUDIO.parent, name, args), None
+    if name in {"browser_ai_models", "configure_browser_ai", "test_browser_ai"}:
+        fields = {"browser_ai_models": set(), "configure_browser_ai": {"setting", "characters", "memory_turns"},
+                  "test_browser_ai": {"real"}}[name]
+        if args.keys() - fields or not page:
+            raise ValueError("Invalid browser AI request")
+        params = {k: json.dumps(v) if not isinstance(v, str) else v for k, v in args.items()}
+        if name != "browser_ai_models":
+            params["project"] = "."
+        return await invoke(page.resolve().parent, name, params), None
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},

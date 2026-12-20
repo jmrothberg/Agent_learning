@@ -1883,7 +1883,8 @@ def _run_strict_file_runtime_check(
                 page.on("console", on_console)
                 page.on("pageerror", on_pageerror)
                 try:
-                    page.goto(path.resolve().as_uri(), wait_until="load", timeout=8_000)
+                    from browser_game_host import game_url
+                    page.goto(game_url(path, playtest=True), wait_until="load", timeout=8_000)
                 except Exception as e:
                     return {
                         "checked": True,
@@ -4080,7 +4081,8 @@ def test_html_file(
       body_sample: str    - first chars of body innerText
     """
     path = Path(path).resolve()
-    file_url = f"file://{path}"
+    from browser_game_host import game_url
+    file_url = game_url(path, playtest=True)
 
     # Buffers we fill from event handlers.
     errors: list[str] = []
@@ -4567,14 +4569,17 @@ def format_report_for_model(report: dict[str, Any]) -> str:
     lines.append(f"Body text length: {report['body_chars']} chars")
     if report["body_sample"]:
         lines.append(f"Body sample: {report['body_sample']!r}")
+    if report.get("browser_ai"):
+        lines.append("Browser AI fallback playtest. Real inference was not tested.")
     strict = report.get("strict_file_runtime") or {}
     if strict.get("checked"):
+        protocol = strict.get("protocol", "file://")
         status = strict.get("status")
         if status == "pass":
-            lines.append("Strict file:// runtime: pass")
+            lines.append(f"Strict {protocol} runtime: pass")
         elif status == "fail":
             lines.append(
-                "Strict file:// runtime: FAIL "
+                f"Strict {protocol} runtime: FAIL "
                 f"[{strict.get('failure_type') or 'unknown'}] — "
                 f"{strict.get('summary') or 'failed'}"
             )
@@ -4582,7 +4587,7 @@ def format_report_for_model(report: dict[str, Any]) -> str:
             if hints:
                 lines.append(f"Strict fix hint: {hints[0]}")
         elif status == "infra_error":
-            lines.append("Strict file:// runtime: unavailable (harness issue)")
+            lines.append(f"Strict {protocol} runtime: unavailable (harness issue)")
     scoped = report.get("scoped_check") or {}
     if scoped.get("required"):
         keys = ", ".join(scoped.get("keywords") or [])
@@ -5061,7 +5066,8 @@ class LiveBrowser:
 
         path = Path(path).resolve()
         revision = _browser_revision(path)
-        file_url = f"file://{path}"
+        from browser_game_host import game_url
+        file_url = game_url(path, playtest=True)
         try:
             # Stop the previous build before clearing the buffers. Its game
             # loop can still log errors while Chromium starts a navigation.
@@ -6593,7 +6599,7 @@ class LiveBrowser:
             html_text = path.read_text(encoding="utf-8", errors="replace")
         except Exception:
             html_text = ""
-        if _is_threejs_candidate_html(html_text):
+        if _is_threejs_candidate_html(html_text) or file_url.startswith("http://127.0.0.1:"):
             strict_shot = None
             if screenshot_path is not None:
                 shot = Path(screenshot_path)
@@ -6604,6 +6610,22 @@ class LiveBrowser:
                 run_seconds=min(1.4, max(0.9, self._run_seconds / 2.0)),
                 screenshot_path=strict_shot,
             )
+            if file_url.startswith("http://"):
+                strict_runtime["protocol"] = "localhost"
+                for field in ("summary", "hints"):
+                    value = strict_runtime.get(field)
+                    if isinstance(value, str):
+                        strict_runtime[field] = value.replace("file://", "localhost")
+                    elif isinstance(value, list):
+                        strict_runtime[field] = [v.replace("file://", "localhost") for v in value]
+                report["browser_ai"] = {"mode": "offline", "inference_verified": False}
+                if goal and "browser_ai/game_ai.mjs" not in html_text:
+                    from browser_ai_support import requested
+                    if requested(goal):
+                        report["warnings"].append(
+                            "Browser AI requested but the HTML has no direct import of browser_ai/game_ai.mjs. "
+                            "Verify the requested feature uses the installed runtime."
+                        )
             status = strict_runtime.get("status")
             if status == "fail":
                 failure_type = strict_runtime.get("failure_type") or "unknown"

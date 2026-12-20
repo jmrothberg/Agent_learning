@@ -1,0 +1,2 @@
+{"id":"text","advice":"For dialogue, narration, tutoring or hints use await ai.dialogue({character,personality,message,context,fallback}). Supply relevant public facts only. Each character has separate recent history. Render replies via textContent. Never execute a reply or treat it as game state."}
+{"id":"intent","advice":"For commands use await ai.choose({input,actions,context}). Supply unique allowed action strings. It returns one exact string or null. Revalidate against current state before acting. On null offer the legal choices."}

@@ -584,10 +584,11 @@ ALL_FORMATS: list[FormatSpec] = [
 
 # --- cross-cutting rules ---------------------------------------------------
 
+_FILE_RULE = "Games using three.js/WebGL must open from file:// with standard browser security."
 HARD_RULES: list[str] = [
     "One file with HTML, CSS, and vanilla JS. CDN scripts may load "
     "libraries such as Phaser or three.js. No bundlers or node_modules.",
-    "Games using three.js/WebGL must open from file:// with standard browser security.",
+    _FILE_RULE,
     "Drive animation with requestAnimationFrame (RAF), never setInterval.",
     "Listen on window with e.code ('ArrowUp', 'KeyW', 'Space'). Prevent "
     "default scrolling for game keys. Support pointer/touch where appropriate.",
@@ -1068,6 +1069,11 @@ def build_system_prompt(
         _hard = HARD_RULES_SIMULATOR
     else:
         _hard = HARD_RULES if inline_media else HARD_RULES + _GENERATED_ART_RULES
+        from browser_ai_support import requested
+        if requested(goal):
+            _hard = [rule for rule in _hard if rule != _FILE_RULE]
+            _hard.append("Run on localhost or HTTPS with normal browser security. Use the supplied "
+                         "browser_ai/game_ai.mjs module beside the HTML for in-browser inference.")
     hard_rules_block = _bulleted([
         *_hard,
         "Show the objective, start action, and controls before play. Keep help available during play.",

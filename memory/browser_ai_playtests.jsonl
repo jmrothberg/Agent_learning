@@ -1,0 +1,3 @@
+{"id":"offline","check":"Play through the first meaningful decision with inference unavailable. Confirm a visible alternative remains usable and restart works."}
+{"id":"state","check":"Try an impossible request and a scene change during generation. Confirm neither bypasses rules nor applies stale output."}
+{"id":"live","check":"Test real inference separately on WebGPU. Offline playtests and simulated replies cannot verify model quality."}

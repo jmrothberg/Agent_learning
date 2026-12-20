@@ -6,6 +6,7 @@ Double-click **Start Agent.command** to make a game or **Play Games.command** to
 |---|---|
 | OpenCode or Codex CLI | **Start OpenCode.command** or **Local Codex.command** |
 | DeepSeek Harness on Apple Silicon | Double-click [DeepSeek.command](DeepSeek.command) to open Agent_learning with local Qwen4 35B OpenUncensored. |
+| Games with a browser LLM | Add **“Use a local in-browser LLM”** to your [game request](#browser-llm-games). |
 | Browser projects | [games/regular](games/regular/) |
 | Board builds and previews | [games/p800](games/p800/) |
 | Model setup | [Mac Studios](scripts/GLM_CLUSTER.md) · [Setup tools](scripts/) |
@@ -33,6 +34,14 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
 
+## Browser LLM games
+
+Ask for a feature such as “Let players talk naturally with the crew using an in-browser LLM. Keep button controls available.” The planner selects [browser AI guidance](memory/browser_ai.json) for regular browser games. The native harness installs a portable `browser_ai/` folder beside the HTML and gives the coding model the API. Ordinary opponents, fixed dialogue, board and simulator targets do not require it.
+
+Run `./setup.sh` as usual. The ~1.73 GiB LFM3 1.7B WebGPU mirror lives in `~/Browser_Models`, separate from MLX. Use `/open` or **Play Games.command** and keep Terminal open. Choose a browser with WebGPU and shader-f16 support. The model runs on the player's machine. Players without that support need the game's regular controls and scripted responses.
+
+Automated gameplay checks use offline fallback mode. For a real runtime check, run `~/local_MCP_tools/studio test_browser_ai project=. real=true` from a prepared game directory. Verify game-specific interactions separately. Publish the whole game folder over HTTPS, including `browser_ai/` and its licenses. On a public site players download the model on first use. [Browser runtime and MCP tools](https://github.com/jmrothberg/local_MCP_tools/blob/main/browser_ai/README.md).
+
 **Kokoro narration on Apple Silicon.** Plain `./setup.sh` installs the English voice dependencies in `~/Agent_learning/.venv`, verifies the local model and tests speech through Studio. It downloads only missing Kokoro files into `Diffusion_Models/audio/Kokoro-82M-bf16` under your home or configured model root. Look for **Kokoro MLX** in `local_status`. No portable mode setting is required. Ubuntu keeps its existing speech tools.
 
 ## How the three harnesses choose tools
@@ -52,6 +61,7 @@ Open **Start Agent.command**, **Start OpenCode.command** or **Local Codex.comman
 | Find official docs or repositories | `docs_search` and `github_search` | Same | Same |
 | Read public sources | `web_fetch` or `web_browser` | Same | Same |
 | Retrieve previous lessons | Native project memory | `search_memory` | `search_memory` |
+| In-browser language model | Automatic staging and offline checks | Studio browser AI tools | Same as OpenCode |
 | Check play and performance | Native checks plus Studio evidence | `check_game`, `playproof_frames`, `gamelab_profile` | Same as OpenCode |
 | Inspect scenes or rig parts | `three_live_scene` or `openbone_rig` when applicable | Same | Same |
 | Package and preview | Native build and board workflows | `build_web_game` or `p800_preview` | Same as OpenCode |

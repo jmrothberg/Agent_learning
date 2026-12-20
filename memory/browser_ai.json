@@ -1,0 +1,10 @@
+{
+  "intent": [
+    "\\b(?:web[ -]?llm|lfm[ -]?3|llms?|language models?|browser[ -]based ai|in[ -]browser ai|generative ai|ai[ -]powered (?:conversations?|dialogue|chat)|natural[ -]language (?:input|commands?|dialogue|conversation|interaction))\\b",
+    "\\b(?:talk|chat|interrogat|convers|negotia|bargain|ask|question|command|type|speak)\\w*\\b.{0,110}\\b(?:naturally|natural language|free[ -]form|anything|own words|plain english)\\b",
+    "\\b(?:free[ -]form|natural language|unscripted|dynamic ai)\\b.{0,80}\\b(?:chat|talk|conversation|dialogue|commands?|negotiation|interrogation|npc)s?\\b"
+  ],
+  "exclude": "\\b(?:no|without|avoid|disable|remove|do not use|don't use|not using) (?:an? |any |the |local |small |in-browser |browser )*(?:ai|llms?|webllm|language models?|lfm3)\\b|\\b(?:server[ -]side|remote|cloud|hosted) (?:ai|llm|language model)\\b",
+  "planning": "Run the requested language feature on the player's device. Start play immediately with a visible scripted or button alternative. Keep rules, scores and state in game code. Show optional AI loading progress and failure state.",
+  "integration": "The browser_ai folder is installed beside the HTML. Serve by localhost or HTTPS. Keep the game in one HTML file. Import the bundled module with const {GameAI}=await import('./browser_ai/game_ai.mjs') in an async initializer. Create one const ai=new GameAI(). Call ai.load(({progress,text})=>{ /* display progress */ }) in the background. It resolves true or false. Do not block play. Display ai.error on failure. Provide a visible opt-in before large downloads. Cancel pending replies with ai.cancel() when scenes change, handle AbortError and call ai.reset() on restart. Do not use cloud APIs or generate your own inference engine."
+}

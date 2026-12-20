@@ -4643,7 +4643,8 @@ class CodingBoxApp(App):
                 self._log_info(_esc(f"Unverified copy of the latest full HTML · {path}"))
                 if data["target"] == "chrome":
                     import webbrowser
-                    webbrowser.open(path.resolve().as_uri())
+                    from browser_game_host import game_url
+                    webbrowser.open(game_url(path))
                 return
             if cmd == "progress":
                 key = arg or getattr(self.agent, "_checkpoint_key", "")
@@ -4850,7 +4851,8 @@ class CodingBoxApp(App):
             if not target.is_file():
                 self._log_error("This build has no P800 Chrome preview yet.")
                 return
-        url = target.resolve().as_uri()
+        from browser_game_host import game_url
+        url = game_url(target)
         try:
             webbrowser.open(url)
             self._log_info(f"opened {url}")

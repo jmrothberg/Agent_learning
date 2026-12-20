@@ -4531,6 +4531,13 @@ class GameAgent(
                     yield AgentEvent("activity", "idle")
                     yield AgentEvent("error", f"P800 model request failed: {error}")
                 return
+            import browser_ai_support
+            self._browser_ai_requested = (
+                not (self._simulator_mode or self._jmr_png_mode)
+                and browser_ai_support.requested(
+                    self._goal if continuation and getattr(self, "_resume_first_build", False) else goal
+                )
+            )
             if continuation and getattr(self, "_resume_first_build", False):
                 self._resume_first_build = False
                 continuation = False
@@ -4546,6 +4553,18 @@ class GameAgent(
                     yield ev
             if self._run_session_complete:
                 return
+            if self._browser_ai_requested and not plan_only:
+                try:
+                    ai_notes = await asyncio.to_thread(browser_ai_support.prepare, self.out_path.parent)
+                except (RuntimeError, OSError, ValueError) as error:
+                    yield self._record(AgentEvent("error", str(error)))
+                    return
+                last = self._messages[-1] if self._messages else {}
+                if last.get("role") == "user" and isinstance(last.get("content"), str):
+                    last["content"] += "\n\n" + ai_notes
+                else:
+                    self._messages.append({"role": "user", "content": ai_notes})
+                yield self._record(AgentEvent("info", "Installed browser AI. Automated playtests exercise fallback mode."))
             async for ev in self._run_build_iterate_loop(
                 continuation=continuation,
             ):

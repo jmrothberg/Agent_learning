@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import browser_ai_support
 from memory import GameMemory, VisualPlaytestRecipe, find_best_visual_playtest
 from modality import allow_three, flat_view, library_restricted
 
@@ -27,10 +28,14 @@ class Guidance:
     helpers: tuple[str, ...] = ()
     spatial: bool = False
     motion: bool = False
+    browser_ai: bool = False
 
     def notes(self, *, web=False):
+        extra = browser_ai_support.planning() if self.browser_ai else []
+        if self.browser_ai and web:
+            extra.append("Use browser_ai_models, install_browser_ai and configure_browser_ai for this game folder. Run test_browser_ai and distinguish simulated from real checks.")
         if not self.category:
-            return []
+            return extra
         label = self.category
         if self.mechanic:
             label += " / " + self.mechanic.replace("-", " ")
@@ -40,11 +45,12 @@ class Guidance:
         result.extend(self.checks)
         if web and self.helpers:
             result.append("Optional reusable examples via studio_search_memory by exact ID: " + ", ".join(self.helpers))
-        return result
+        return result + extra
 
 
 def select(goal: str, root: Path = ROOT) -> Guidance:
     """No model, title-to-solution table, expected results or generated files."""
+    ai = browser_ai_support.requested(goal)
     try:
         groups = json.loads((root / "browser_tools.json").read_text(encoding="utf-8"))
         # Loading live memory bootstraps writable directories. Planning reads
@@ -65,7 +71,7 @@ def select(goal: str, root: Path = ROOT) -> Guidance:
         if primary is None or key == "controllable-canvas-game":
             primary = next(iter(hits), primary)
         if primary is None:
-            return Guidance()
+            return Guidance(browser_ai=ai)
         render = primary
         if vector in hits or key == "vector-wireframe":
             render = vector
@@ -91,7 +97,7 @@ def select(goal: str, root: Path = ROOT) -> Guidance:
             "fixed-timestep-game-loop", "aabb-collision-resolve", "projectile-pool",
             "sprite-atlas-animator", "damped-smooth-follow", "circle-bounce-resolve"))
         return Guidance(render["category"], key, advice, tuple(checks),
-                        tuple(dict.fromkeys(helpers))[:3], spatial, motion)
+                        tuple(dict.fromkeys(helpers))[:3], spatial, motion, ai)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, re.error):
         # Optional data may be absent during installation or updates.
-        return Guidance()
+        return Guidance(browser_ai=ai)
