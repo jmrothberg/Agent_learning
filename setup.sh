@@ -10,7 +10,7 @@ tools="$HOME/local_MCP_tools"
 if [[ ! -e "$tools" ]]; then
   git clone https://github.com/jmrothberg/local_MCP_tools.git "$tools"
 fi
-if [[ ! -f "$tools/tools/research.py" && -d "$tools/.git" ]] && [[ "$(git -C "$tools" branch --show-current)" == main ]]; then
+if [[ ! -f "$tools/setup_kokoro.sh" && -d "$tools/.git" ]] && [[ "$(git -C "$tools" branch --show-current)" == main ]]; then
   git -C "$tools" pull --ff-only origin main
 fi
 if ! grep -q 'select_setup_mode' "$tools/setup.sh"; then

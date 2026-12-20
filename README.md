@@ -32,6 +32,8 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
 
+**Kokoro narration on Apple Silicon.** Plain `./setup.sh` installs the English voice dependencies in `~/Agent_learning/.venv`, verifies the local model and tests speech through Studio. It downloads only missing Kokoro files into `Diffusion_Models/audio/Kokoro-82M-bf16` under your home or configured model root. Look for **Kokoro MLX** in `local_status`. No portable mode setting is required. Ubuntu keeps its existing speech tools.
+
 ## How the three harnesses choose tools
 
 Open **Start Agent.command**, **Start OpenCode.command** or **Local Codex.command** on the Mac. On Ubuntu use the corresponding launcher. Run `./setup.sh` in either checkout after updating both from main. The launchers discover Studio on this computer. The Codex column covers the Local Codex CLI launcher.
