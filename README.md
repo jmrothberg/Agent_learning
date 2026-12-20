@@ -5,6 +5,7 @@ Double-click **Start Agent.command** to make a game or **Play Games.command** to
 | What you want | Where to go |
 |---|---|
 | OpenCode or Codex CLI | **Start OpenCode.command** or **Local Codex.command** |
+| DeepSeek Harness on Apple Silicon | Double-click [DeepSeek.command](DeepSeek.command) to open Agent_learning with local Qwen4 35B OpenUncensored. |
 | Browser projects | [games/regular](games/regular/) |
 | Board builds and previews | [games/p800](games/p800/) |
 | Model setup | [Mac Studios](scripts/GLM_CLUSTER.md) · [Setup tools](scripts/) |
@@ -37,6 +38,8 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 ## How the three harnesses choose tools
 
 Open **Start Agent.command**, **Start OpenCode.command** or **Local Codex.command** on the Mac. On Ubuntu use the corresponding launcher. Run `./setup.sh` in either checkout after updating both from main. The launchers discover Studio on this computer. The Codex column covers the Local Codex CLI launcher.
+
+**DeepSeek.command** uses `~/MLX_Models/Qwen4-35B-A3B-OpenUncensored-oQ8e-mtp` and the single-Mac MLX server from `~/local_MCP_tools`. It installs the DeepSeek harness with npm if missing. Keep the Terminal window open while using the browser. If it does not open, use the private local URL printed in Terminal. Press Control-C in Terminal to stop the session and release the model. Studio MCP saves game assets under `Agent_learning/games`.
 
 | Task | Agent_learning | OpenCode | Local Codex CLI |
 |---|---|---|---|
