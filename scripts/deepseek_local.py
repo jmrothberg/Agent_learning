@@ -1,4 +1,4 @@
-"""Start the DeepSeek web harness with a private, local Qwen4 provider."""
+"""Start the DeepSeek web harness with the host Studio coding provider."""
 import os
 from pathlib import Path
 import signal
@@ -11,38 +11,44 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = Path(os.environ["LOCAL_MCP_ROOT"]).expanduser().resolve()
 sys.path.insert(0, str(TOOLS))
-from codex_local import model_window
-from single_mac import serve
+from deepseek_provider import provider
+from game_exports import track
 
-MODEL = Path(os.getenv("MLX_MODELS_DIR") or "~/MLX_Models").expanduser().resolve() / "Qwen4-35B-A3B-OpenUncensored-oQ8e-mtp"
+# Keep existing workspaces and sessions across model changes.
 HOME = Path.home() / ".dsh-qwen4-openuncensored"
 
 
-def profile(base, window):
-    provider = dict(displayName="Local MLX", apiKeyEnv="DSH_QWEN_LOCAL_TOKEN",
-                    api="openai-completions", baseURL=base + "/v1",
-                    models=[dict(id=str(MODEL), name="Qwen4 35B OpenUncensored · This Mac",
-                                 contextWindow=window, maxTokens=window)])
-    studio = dict(transport="stdio", command=sys.executable,
-                  args=[str(TOOLS / "server.py")], env=dict(STUDIO_PROJECT=str(ROOT)))
+def game_instructions():
+    guide = (TOOLS / "instructions.md").read_text()
+    workflow = next(line for line in guide.splitlines() if "studio_install_browser_ai" in line)
+    return ("Write requested code yourself. Do not delegate to another coding agent. "
+            "Your workspace is Agent_learning. Write browser projects under games/regular/<title>/ "
+            "and board projects under games/p800/<title>/. Studio paths are relative to games/. "
+            "Call mcp__studio__game_brief with the exact game request and target web or p800.\n"
+            + workflow.replace("studio_", "mcp__studio__"))
+
+
+def profile(base, model, label, window):
+    entry = dict(id=model, name=label)
+    if window:
+        entry.update(contextWindow=window, maxTokens=window)
+    local = dict(displayName="Local Studio", apiKeyEnv="DSH_QWEN_LOCAL_TOKEN",
+                 api="openai-completions", baseURL=base, models=[entry])
+    studio = dict(transport="stdio", command=str(TOOLS / ".venv/bin/python"),
+                  args=[str(TOOLS / "server.py")], env=dict(STUDIO_PROJECT=str(ROOT / "games")))
     return [
         dict(id="working-directory", config=dict(defaultDirectory=str(ROOT))),
         dict(id="workspace-controller", config=dict(documentsDirectory=str(HOME))),
-        dict(id="agent-default-model", config=dict(provider="localmlx", model=str(MODEL))),
-        dict(id="llm-pi-ai", config=dict(providers=dict(localmlx=provider))),
+        dict(id="agent-default-model", config=dict(provider="localmlx", model=model)),
+        dict(id="llm-pi-ai", config=dict(providers=dict(localmlx=local))),
         dict(id="mcp-manager", config=dict(servers=dict(studio=studio))),
-        dict(id="system-prompt", config=dict(personaPrefix=(
-            "Write requested code yourself. Use Studio MCP tools when useful. "
-            "Do not delegate to other coding agents. Work in Agent_learning. "
-            "Save browser games under games/regular/title/ and board projects under games/p800/title/."
-        ))),
+        dict(id="system-prompt", config=dict(personaPrefix=game_instructions())),
     ]
 
 
 def launch():
     os.umask(0o077)
-    if not (MODEL / "config.json").is_file():
-        raise RuntimeError(f"Missing local Qwen4 OpenUncensored checkpoint: {MODEL}")
+    child_env = os.environ.copy()
     # The web profile appends this fixed suffix during first-use workspace creation.
     workspace = HOME / "deepseek-harness" / "default-workspace"
     workspace.parent.mkdir(parents=True, exist_ok=True)
@@ -50,17 +56,17 @@ def launch():
         workspace.symlink_to(ROOT, target_is_directory=True)
     if workspace.resolve() != ROOT:
         raise RuntimeError(f"{workspace} already points elsewhere. Expected {ROOT}.")
-    window = model_window(MODEL)
-    with serve(MODEL, max_tokens=window) as (base, token), tempfile.TemporaryDirectory(dir=HOME) as tmp:
+    with provider(ROOT) as (base, token, model, label, window), tempfile.TemporaryDirectory(dir=HOME) as tmp:
         patch = Path(tmp) / "local.yml"
-        patch.write_text(yaml.safe_dump(profile(base, window)), encoding="utf-8")
-        env = dict(os.environ, DSH_HOME=str(HOME), DSH_TELEMETRY_MODE="DISABLED",
+        patch.write_text(yaml.safe_dump(profile(base, model, label, window)), encoding="utf-8")
+        env = dict(child_env, DSH_HOME=str(HOME), DSH_TELEMETRY_MODE="DISABLED",
                    DSH_QWEN_LOCAL_TOKEN=token)
         cmd = ["dsh", "web", "--patch", str(patch), "--host", "127.0.0.1", "--port", "3080"]
         if "--no-open" in sys.argv:
             cmd.append("--no-open")
-        print(f"DeepSeek · {MODEL.name} · {ROOT}", flush=True)
-        with subprocess.Popen(cmd, cwd=ROOT, env=env, start_new_session=True) as app:
+        print(f"DeepSeek · {label} · {ROOT}", flush=True)
+        with track(ROOT / "games", "DeepSeek", lambda: label, agent=ROOT), \
+                subprocess.Popen(cmd, cwd=ROOT, env=env, start_new_session=True) as app:
             try:
                 return app.wait()
             finally:

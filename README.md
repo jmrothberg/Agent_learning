@@ -5,7 +5,7 @@ Double-click **Start Agent.command** to make a game or **Play Games.command** to
 | What you want | Where to go |
 |---|---|
 | OpenCode or Codex CLI | **Start OpenCode.command** or **Local Codex.command** |
-| DeepSeek Harness on Apple Silicon | Double-click [DeepSeek.command](DeepSeek.command) to open Agent_learning with local Qwen4 35B OpenUncensored. |
+| DeepSeek Harness | Open [DeepSeek.command](DeepSeek.command) with this machine’s Studio coding model. |
 | Games with a browser LLM | Add **“Use a local in-browser LLM”** to your [game request](#browser-llm-games). |
 | Browser projects | [games/regular](games/regular/) |
 | Board builds and previews | [games/p800](games/p800/) |
@@ -24,7 +24,7 @@ From either `~/Agent_learning` or `~/local_MCP_tools`, run one command on macOS 
 ./setup.sh
 ```
 
-**Open Local Codex** from the Mac Desktop or Ubuntu Applications menu and pick a local model. The shortcut opens Codex CLI in `~/Agent_learning/games`.
+**Open Local Codex** to start with the matching configured model or the only available model. For a different one, open **Choose Codex Model.command** in Agent_learning. The shortcut opens Codex CLI in `~/Agent_learning/games`.
 
 Setup clones the missing repository and reuses an existing Agent_learning environment. On a fresh Apple Silicon Mac or Ubuntu x86-64 machine, the full install can download tens of GB. A fresh DGX Spark gets core tools and keeps its native GPU setup separate. Install coding models separately.
 
@@ -44,27 +44,32 @@ Automated gameplay checks use offline fallback mode. For a real runtime check, r
 
 **Kokoro narration on Apple Silicon.** Plain `./setup.sh` installs the English voice dependencies in `~/Agent_learning/.venv`, verifies the local model and tests speech through Studio. It downloads only missing Kokoro files into `Diffusion_Models/audio/Kokoro-82M-bf16` under your home or configured model root. Look for **Kokoro MLX** in `local_status`. No portable mode setting is required. Ubuntu keeps its existing speech tools.
 
-## How the three harnesses choose tools
+## How the four harnesses choose tools
 
-Open **Start Agent.command**, **Start OpenCode.command** or **Local Codex.command** on the Mac. On Ubuntu use the corresponding launcher. Run `./setup.sh` in either checkout after updating both from main. The launchers discover Studio on this computer. The Codex column covers the Local Codex CLI launcher.
+Open **Start Agent.command**, **Start OpenCode.command**, **Local Codex.command** or **DeepSeek.command** from Agent_learning. Update both checkouts and run `./setup.sh` once per machine. Ask any of these clients to **“Use a local in-browser LLM”**. Studio supplies the same browser tools regardless of which coding model is selected. The player uses LFM3 by default. The Codex column covers Local Codex CLI.
 
-**DeepSeek.command** uses `~/MLX_Models/Qwen4-35B-A3B-OpenUncensored-oQ8e-mtp` and the single-Mac MLX server from `~/local_MCP_tools`. It installs the DeepSeek harness with npm if missing. Keep the Terminal window open while using the browser. If it does not open, use the private local URL printed in Terminal. Press Control-C in Terminal to stop the session and release the model. Studio MCP saves game assets under `Agent_learning/games`.
 
-| Task | Agent_learning | OpenCode | Local Codex CLI |
-|---|---|---|---|
-| Plan a game | Automatic game brief and native planner | Studio game brief | Studio game brief |
-| Check this machine | Native model discovery and `/tools local_status` | `local_status` | `local_status` |
-| Draw sprites and scenes | Native asset declarations | `render_sprites` or `render_image` | Same as OpenCode |
-| Sound effects and music | Native sound declarations | `render_audio` with sfx or music | Same as OpenCode |
-| Spoken narration | `render_voice` when available | `render_voice` | `render_voice` |
-| Look up current information | Research tools offered on relevant coding turns | `web_search` | `web_search` |
-| Find official docs or repositories | `docs_search` and `github_search` | Same | Same |
-| Read public sources | `web_fetch` or `web_browser` | Same | Same |
-| Retrieve previous lessons | Native project memory | `search_memory` | `search_memory` |
-| In-browser language model | Automatic staging and offline checks | Studio browser AI tools | Same as OpenCode |
-| Check play and performance | Native checks plus Studio evidence | `check_game`, `playproof_frames`, `gamelab_profile` | Same as OpenCode |
-| Inspect scenes or rig parts | `three_live_scene` or `openbone_rig` when applicable | Same | Same |
-| Package and preview | Native build and board workflows | `build_web_game` or `p800_preview` | Same as OpenCode |
+
+| Task | Agent_learning | OpenCode | Local Codex CLI | DeepSeek Harness |
+|---|---|---|---|---|
+| Plan a game | Automatic game brief and native planner | Studio game brief | Studio game brief | Same as OpenCode |
+| Check this machine | Native model discovery and `/tools local_status` | `local_status` | `local_status` | Same as OpenCode |
+| Draw sprites and scenes | Native asset declarations | `render_sprites` or `render_image` | Same as OpenCode | Same as OpenCode |
+| Sound effects and music | Native sound declarations | `render_audio` with sfx or music | Same as OpenCode | Same as OpenCode |
+| Spoken narration | `render_voice` when available | `render_voice` | `render_voice` | Same as OpenCode |
+| Look up current information | Research tools offered on relevant coding turns | `web_search` | `web_search` | Same as OpenCode |
+| Find official docs or repositories | `docs_search` and `github_search` | Same | Same | Same as OpenCode |
+| Read public sources | `web_fetch` or `web_browser` | Same | Same | Same as OpenCode |
+| Retrieve previous lessons | Native project memory | `search_memory` | `search_memory` | Same as OpenCode |
+| In-browser language model | Automatic staging and offline checks | Studio browser AI tools | Same as OpenCode | Studio browser AI tools |
+| Check play and performance | Native checks plus Studio evidence | `check_game`, `playproof_frames`, `gamelab_profile` | Same as OpenCode | Same as OpenCode |
+| Inspect scenes or rig parts | `three_live_scene` or `openbone_rig` when applicable | Same | Same | Same as OpenCode |
+| Package and preview | Native build and board workflows | `build_web_game` or `p800_preview` | Same as OpenCode | Same as OpenCode |
+
+
+**DeepSeek.command** installs the client with npm if needed. It follows this machine’s Studio MLX checkpoint, configured Mac cluster or loopback chat server. On Ubuntu it can discover local servers on ports 8000, 8080, 1234 and 11434. Keep Terminal open during use. The web app works in Agent_learning and Studio tools work relative to its games directory. Use the private URL printed in Terminal if the browser does not open. Close with Control-C.
+
+Tool use depends on the coding model. OpenCode and DeepSeek require a tool-capable chat model. Local Codex CLI needs a compatible Responses endpoint for external servers. None of these launchers changes your Codex desktop provider.
 
 **One toolkit per computer.** Studio runs from `~/local_MCP_tools` and writes projects under `~/Agent_learning/games`. The model decides which optional calls to make. The shared guide lives in `local_MCP_tools/instructions.md`. Agent_learning retains its own output formats and automatic media pipeline. Native board workflows retain their existing limits.
 
