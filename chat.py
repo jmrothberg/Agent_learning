@@ -135,6 +135,24 @@ _RIGHT_CLICK_BUTTONS = frozenset({2, 3})
 _CONTEXT_LOG_TAIL_LINES = 200
 
 
+class ContextMenuList(OptionList):
+    """Handle terminal mouse presses on menu options."""
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        # Some terminals deliver the press without a matching Click.
+        event.stop()
+        event.prevent_default()
+        index = event.style.meta.get("option")
+        if event.button == 1 and index is not None and not self.get_option_at_index(index).disabled:
+            self.highlighted = index
+            self.action_select()
+
+    def on_click(self, event: events.Click) -> None:
+        # Already handled on press. Ignore the opening right-click too.
+        event.prevent_default()
+        event.stop()
+
+
 class ContextMenuOverlay(Vertical):
     """Small floating menu (Cut/Copy/Paste or log/status copy actions)."""
 
@@ -181,7 +199,7 @@ class ContextMenuOverlay(Vertical):
             Option(label, id=action_id, disabled=disabled)
             for label, action_id, disabled in self._menu_items
         ]
-        yield OptionList(*options, id="context-menu-list", compact=True)
+        yield ContextMenuList(*options, id="context-menu-list", compact=True)
 
     def on_mount(self) -> None:
         self.styles.offset = (self._screen_x, self._screen_y)
@@ -278,6 +296,7 @@ class MultilinePasteInput(Input):
         """Forward input right-clicks even if Input consumes mouse down."""
         if event.button not in _RIGHT_CLICK_BUTTONS:
             return
+        event.prevent_default()  # Keep Input from moving the caret and capturing the mouse.
         sx = getattr(event, "screen_x", event.x)
         sy = getattr(event, "screen_y", event.y)
         self.post_message(self.RightClickRequest(
@@ -2832,8 +2851,11 @@ class CodingBoxApp(App):
                         raise SkipAction()
                     self.copy_to_clipboard(snapped)
                 elif action_id == "paste":
-                    if not self._paste_into_input(inp):
-                        raise SkipAction()
+                    if snapped_sel is not None:
+                        inp.selection = type(inp.selection)(*snapped_sel)
+                    inp.focus()
+                    self.action_paste_input()
+                    return
                 elif action_id == "select_all":
                     inp.action_select_all()
                 else:
