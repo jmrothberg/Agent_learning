@@ -596,3 +596,10 @@ def test_closed_wrapper_allows_optional_html_end_tag():
                    reply.replace("</body>", ""), reply.replace("</body>", "<script></body>")):
         assert stream._truncation_diagnosis(broken)
         assert not (stream._extract_html(broken) or "").endswith("</html>")
+
+
+def test_valid_regex_braces_do_not_block_browser():
+    html = _wrap("const pattern = /[}}]/;")
+    result = run_micro_probes(html)
+    assert result["ok"], result["errors"]
+    assert "unbalanced" not in format_micro_probes_for_model(result)

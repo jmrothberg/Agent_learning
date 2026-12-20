@@ -3142,6 +3142,11 @@ def _is_benign_script_repeat_identifier(tok: str) -> bool:
 
 def browser_script_error(html: str) -> str | None:
     """Parse executable inline scripts without running or importing game code."""
+    return _check_inline_scripts(html) or None
+
+
+def _check_inline_scripts(html: str) -> str | None:
+    """Return empty string for success, None if unavailable, or a syntax error."""
     import json
     import subprocess
     from html.parser import HTMLParser
@@ -3194,7 +3199,7 @@ for (const [index, [line, kind, source]] of blocks.entries()) {
       const where = e.stack.match(/^game[.]html:(\d+)/);
       console.log(JSON.stringify([where ? Number(where[1]) : null, index, e.message]));
       break;
-    }
+    } else throw e;
   }
 }
 """
@@ -3202,8 +3207,10 @@ for (const [index, [line, kind, source]] of blocks.entries()) {
         node, _ = compute_driver_executable()
         result = subprocess.run([node, "--experimental-vm-modules", "-e", check],
                                 input=json.dumps(blocks), text=True, capture_output=True, timeout=5)
-        if result.returncode or not result.stdout.strip():
+        if result.returncode:
             return None
+        if not result.stdout.strip():
+            return ""
         line, index, message = json.loads(result.stdout)
         start, kind, source = blocks[index]
         if line is None and kind == "module":
@@ -3371,15 +3378,16 @@ def run_micro_probes(
         imb = _bracket_imbalance(body)
         for k, v in imb.items():
             total_imbalance[k] += v
-    stats["bracket_imbalance"] = total_imbalance
 
+    # Regex literals and templates can fool the counter by any amount.
+    # Suppress misleading counts when all executable scripts parse.
+    syntax = _check_inline_scripts(html) if any(total_imbalance.values()) else None
+    if syntax:
+        errors.append(syntax)
+    if syntax == "":
+        total_imbalance = dict.fromkeys(total_imbalance, 0)
+    stats["bracket_imbalance"] = total_imbalance
     for kind, delta in total_imbalance.items():
-        # Heuristic strips can over-count by ~1 in pathological corner
-        # cases (regex literals look like division, etc). Allow ±1 as
-        # WARNING unless node confirms a real SyntaxError (1942 run_16:
-        # extra `)` on bullets.push was delta=-1, WARNING-only, then
-        # Chromium failed and flooded the local model with cascading
-        # soft_warnings). ±2 stays a hard ERROR.
         if abs(delta) >= 2:
             sign = "extra opening" if delta > 0 else "extra closing"
             errors.append(
@@ -3395,10 +3403,6 @@ def run_micro_probes(
                 "(could be a regex-literal false-positive — Chromium "
                 "will confirm)."
             )
-
-    if any(total_imbalance.values()):
-        if syntax := browser_script_error(html):
-            errors.append(syntax)
 
     # --- duplicate top-level declarations -----------------------------
     # Catches the "concatenated two drafts" failure mode where the model
