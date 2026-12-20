@@ -3900,6 +3900,10 @@ class CodingBoxApp(App):
             return True
         if getattr(self, "_mlx_force_inprocess", False):
             return False
+        if not getattr(self, "_mlx_via_server", False) and model:
+            local = os.environ.get("AGENT_DIRECT_MLX_MODELS", "").split(os.pathsep)
+            if Path(model).name in local:
+                return False
         return True
 
     def _cmd_set_mlx_server(self, arg: str) -> None:
@@ -3920,6 +3924,10 @@ class CodingBoxApp(App):
                 state, hint = "off", "in-process until /server on"
             elif on:
                 state, hint = "ON", "oMLX available"
+            elif os.getenv("AGENT_DIRECT_MLX_MODELS") and not self._mlx_uses_omlx(
+                self._next_model or self._session_model or os.getenv("MLX_MODEL", "")
+            ):
+                state, hint = "off", "selected model uses direct MLX"
             else:
                 state, hint = "ON", "MLX picks start oMLX if it is down"
             self._log_info(

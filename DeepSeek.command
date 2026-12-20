@@ -1,0 +1,1 @@
+../Desktop/DeepSeek Harness Qwen4.command
