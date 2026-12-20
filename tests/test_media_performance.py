@@ -61,3 +61,20 @@ def test_replacing_legacy_hardlink_preserves_old_cache(tmp_path):
     copy_cached_media(new, output)
     assert old.read_bytes() == b"original"
     assert output.read_bytes() == b"new"
+
+
+def test_flux3_verified_model_can_construct(monkeypatch, tmp_path):
+    import sys
+    import assets
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setenv('AGENT_PORTABLE_MLX', '1')
+    monkeypatch.setenv('DIFFUSION_MODELS_DIR', str(tmp_path))
+    monkeypatch.delenv('DIFFUSER_TXT2IMG_BACKBONE', raising=False)
+    monkeypatch.setattr(assets, '_resolve_mflux_cli', lambda *_: '/bin/mflux-generate-flux3')
+    model = tmp_path / 'flux-3-image-klein'
+    model.mkdir()
+    (model / '.verified-mlx').touch()
+    generator = assets._construct_generator()
+    assert isinstance(generator, assets.Flux3Generator)
+    assert generator.model_path == str(model)
+    assert generator._steps() == '16'

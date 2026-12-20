@@ -1821,7 +1821,7 @@ def _construct_generator() -> Any:
         if not backbone and (path := verified("flux-3-image-klein")):
             cli = _resolve_mflux_cli("mflux-generate-flux3", "MFLUX_GENERATE_FLUX3")
             if cli:
-                gen = Flux3Generator(str(path))
+                gen = Flux3Generator(model_path=str(path))
                 gen._mflux_bin = cli
                 return gen
         if want_flux2 or sys.platform == "darwin":
