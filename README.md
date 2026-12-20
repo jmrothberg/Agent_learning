@@ -84,7 +84,7 @@ On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, r
 
 1. **Use the running model or switch.** On the two Macs, chat shows the running model at startup. If both are idle, your last managed model loads on the first request. For Flash 1214, pick **M5-only** for the host or **Two Macs** for both Thunderbolt links. Type `/models`, then click a model or use ↑ ↓ and Enter. Esc closes the picker. `/list` and `/model N` also work.
 2. **Choose a target.** Use `/chrome` for a browser game or `/800png` for the P800 desktop and KU5P board.
-3. **Choose how to review.** Use `/mode wait` to play each build with `/open` and give feedback, or `/mode auto` to let checks and repairs continue automatically.
+3. **Choose how to review.** Use `/mode wait` to play each build with `/open` and give feedback, or `/mode auto` to run checks and repairs automatically. In interactive browser sessions, Auto stops after a verified clean build with a complete checklist. If input responds but the same gameplay or asset checks keep failing after a repair, **Review needed** keeps the build available without marking it passed. Use `/open` to play it and send feedback to request another change.
 4. **Choose a game.** Type `/games` and pick a title with the same controls as `/models`. The first Enter loads the editable brief. Press Enter again to start. Use `/games 67` to load the Star Wars trench run directly. For your own idea, use `/new` followed by the goal and controls.
 
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.

@@ -986,6 +986,7 @@ class GameAgent(
         # verifier between iters. Toggled via /wait (chat.py) or --step
         # (coder.py). Off by default; existing autonomous behavior is
         # preserved when the flag stays False.
+        self.interactive_build_review = False
         self._step_mode: bool = False
         # Wikipedia research lookup REMOVED (2026-06-24): empirical 0/10 hit
         # rate on common game goals; the curated opening library in memory/
@@ -6265,6 +6266,52 @@ class GameAgent(
             "done", message, {"best_exists": best_exists, "untested_draft": untested},
         ))
 
+    def _interactive_build_stop(self, report, previous):
+        """End an interactive Auto turn before another speculative edit."""
+        if (not self.interactive_build_review or self._step_mode
+                or getattr(self, "_p800_mode", False)
+                or self.has_pending_user_input() or self._user_force_done
+                or report.get("test_skipped") or report.get("page_errors")):
+            return None
+        probes = report.get("probes") or []
+        if report.get("ok"):
+            if (not report.get("criteria_uncovered") and not report.get("errors")
+                    and not report.get("soft_warnings") and all(p.get("ok") for p in probes)
+                    and all(done for done, _ in self._todos_items)
+                    and (probes or (report.get("input_test") or {}).get("any_change"))):
+                return "clean"
+            return None
+
+        def remaining_checks(result):
+            # Never turn a crash, skipped test or dead input into a review stop.
+            interaction = result.get("input_test") or {}
+            strict = result.get("strict_file_runtime") or {}
+            if (result.get("ok") or result.get("test_skipped") or result.get("page_errors")
+                    or not interaction.get("ran") or not interaction.get("any_change")
+                    or result.get("frozen_canvas")):
+                return None
+            issues = set()
+            if strict.get("status") == "fail":
+                if strict.get("failure_type") != "asset_path_missing":
+                    return None
+                issues.add("missing asset")
+            for error in result.get("errors") or []:
+                if "404" not in str(error) or "failed to load resource" not in str(error).lower():
+                    return None
+                issues.add("missing asset")
+            checks = result.get("probes") or []
+            failed = [p for p in checks if not p.get("ok")]
+            if checks and len(failed) * 2 >= len(checks):
+                return None
+            issues.update("check " + str(p["name"]) for p in failed if p.get("name"))
+            return issues
+
+        issues = remaining_checks(report)
+        prior = remaining_checks(previous or {})
+        if issues and prior and issues <= prior:
+            return ", ".join(sorted(issues))
+        return None
+
     async def _run_build_iterate_loop(
         self,
         *,
@@ -9625,6 +9672,24 @@ class GameAgent(
                 ))
                 return
 
+            stop = self._interactive_build_stop(
+                report, self._previous_report if iteration > start_iter else None
+            )
+            if stop:
+                clean = stop == "clean"
+                self._previous_report = report
+                self._previous_report_ok = clean
+                self._run_session_complete = True
+                self._record_session_outcome(ok=clean)
+                yield self._record(AgentEvent(
+                    "done" if clean else "review",
+                    "Browser checks and checklist passed. Saved without further edits."
+                    if clean else f"Input responds, but checks still fail ({stop}). "
+                    "Kept this build. Use /open to play or send feedback to continue.",
+                    {"preserve_build": True, "report_ok": clean},
+                ))
+                return
+
             # ---- self-critique on first clean+done ---------------------
             if report["ok"] and said_done and not self._awaiting_confirm:
                 yield self._record(AgentEvent("phase", "self-critique"))
@@ -10269,6 +10334,8 @@ class GameAgent(
                 if ev.kind == "error" and (ev.data or {}).get("connection_failed"):
                     connection_failed = True
                 yield ev
+                if ev.kind in ("done", "review") and (ev.data or {}).get("preserve_build"):
+                    return
             if connection_failed and not canonical_best.exists() and not self.out_path.exists():
                 self._trace({"kind": "restart_skipped", "reason": "model_unavailable"})
                 break

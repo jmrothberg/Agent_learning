@@ -7088,6 +7088,7 @@ class CodingBoxApp(App):
         if seed_assets is not None:
             self.agent._p800_seed_assets = seed_assets
         # The wait preference survives backend changes and fresh game staging.
+        self.agent.interactive_build_review = True
         self.agent.set_step_mode(self._wait_mode_requested)
         self.agent.set_auto_step_on_failure(self._wait_mode_requested)
         self.agent.set_token_callback(
@@ -7406,12 +7407,14 @@ class CodingBoxApp(App):
         """Drain the AgentEvent stream and update widgets accordingly."""
         assert self.agent is not None
         terminal_error = ""
+        review = False
         try:
             async for ev in self.agent.run_with_restarts(goal, continuation=continuation):
                 self._handle_event(ev)
-                if ev.kind in ("phase", "plan", "code", "test", "await_user", "error", "done"):
+                if ev.kind in ("phase", "plan", "code", "test", "await_user", "error", "done", "review"):
                     self._save_progress(ev.text[:100] if ev.kind == "phase" else ev.kind,
                                         report=ev.text if ev.kind == "test" else None)
+                review = ev.kind == "review"
                 terminal_error = ev.text if ev.kind == "error" else ""
         except Exception as e:
             terminal_error = str(e) or type(e).__name__
@@ -7431,7 +7434,7 @@ class CodingBoxApp(App):
             self._log(f"[dim red]{_esc(tb)}[/dim red]")
         finally:
             self._flush_stream()
-            self._phase_label = "failed" if terminal_error else "finished"
+            self._phase_label = "failed" if terminal_error else "review" if review else "finished"
             self._save_progress(self._phase_label, active=False)
             if terminal_error:
                 self._is_streaming = self._model2_is_streaming = self._model3_is_streaming = False
@@ -7452,6 +7455,8 @@ class CodingBoxApp(App):
             # user can paste them to an AI for debugging.
             await self.action_show_log_paths()
             outcome = "[bold red]Failed.[/bold red]" if terminal_error else "[bold yellow]Done.[/bold yellow]"
+            if review:
+                outcome = "[bold yellow]Review needed.[/bold yellow]"
             self._log(
                 f"{outcome} Type more feedback to "
                 "[b]extend this game[/b] (auto-continuation), [b]/new <goal>[/b] "
@@ -7741,6 +7746,9 @@ class CodingBoxApp(App):
             inp.placeholder = "type your answer and press Enter"
             inp.focus()
             self._update_mode_bar()
+
+        elif ev.kind == "review":
+            self._log(f"\n[bold yellow]REVIEW[/bold yellow] - {text_safe}")
 
         elif ev.kind == "done":
             self._log(f"\n[bold green]DONE[/bold green] - {text_safe}")
