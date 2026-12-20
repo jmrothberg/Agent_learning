@@ -20,6 +20,7 @@ env/
 memory/*
 !memory/README.md
 !memory/playbook.jsonl
+!memory/repair_strategies.jsonl
 !memory/visual_playtests.jsonl
 !memory/prompt_library.jsonl
 !memory/browser_tools.json

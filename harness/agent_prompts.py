@@ -26,6 +26,7 @@ from agent_helpers import (
     _truncation_reason,
 )
 
+from repair_strategies import repair_guidance
 from patches import extract_patches
 from memory import signature_for_report
 from tools import format_report_for_model
@@ -1295,7 +1296,8 @@ class PromptBuildingMixin:
         # We still record that issues existed (1 short line of
         # context) so the model knows the session isn't shippable yet —
         # just not actively pushed to fix them this turn.
-        if self._scoped_change_active and not report["ok"]:
+        scoped_change = self._scoped_change_active and not report["ok"]
+        if scoped_change:
             n_errs = len(report.get("errors") or [])
             n_warn = len(report.get("soft_warnings") or [])
             probes = report.get("probes") or []
@@ -1495,6 +1497,8 @@ class PromptBuildingMixin:
 
         if regressed:
             best = self._read_best_or_empty()
+            if not scoped_change:
+                report_text += "\n\n" + repair_guidance(report_text, regression=True)
             base = self._p.regression_instruction(report_text, best)
             if getattr(self, "_post_clean_shrink_detected", False):
                 base = (
@@ -1599,15 +1603,31 @@ class PromptBuildingMixin:
         failing_probes = [
             p for p in (report.get("probes") or []) if not p.get("ok")
         ]
-        if failing_probes:
+        # Exclude routine browser telemetry (e.g. zero counters) from routing.
+        evidence = [str(value) for key in ("errors", "page_errors", "console_errors", "soft_warnings")
+                    for value in (report.get(key) or [])]
+        evidence.extend(str(p.get("name", "")) for p in failing_probes)
+        fix_kwargs["repair_evidence"] = "\n".join(evidence)
+        if scoped_change:
+            fix_kwargs["scoped_change"] = True
+        elif failing_probes:
+            # Surface partial regressions even if the previous build was also red.
+            previous = (self._previous_report or {}).get("probes") or []
+            passed = {str(p["name"]) for p in previous if p.get("ok") and p.get("name")}
             lines = []
-            for p in failing_probes[:4]:
+            for index, p in enumerate(failing_probes):
+                # Keep the short summary, but always include newly failing checks.
+                if index >= 4 and str(p.get("name")) not in passed:
+                    continue
                 name = str(p.get("name") or "probe")
                 reason = (
                     "the check raised an error; inspect the reported exception"
                     if p.get("kind") == "eval_error"
                     else "the assertion failed; compare its expected behavior with the browser observations"
                 )
+                if name in passed:
+                    fix_kwargs["probe_regression"] = True
+                    reason = "previously passed, now failing. " + reason
                 lines.append(f"- {name}: {reason}.")
             fix_kwargs["probe_failure_block"] = "\n".join(lines)
         # Build a focused slice when the file is large; falls back to

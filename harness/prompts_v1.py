@@ -40,6 +40,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from repair_strategies import repair_guidance
+
 
 # ===========================================================================
 # SYSTEM PROMPT — built from per-format specs (pi-mono pattern)
@@ -2969,6 +2971,9 @@ def fix_instruction(
     focused_slice: str = "",
     context_pressure: bool = False,
     probe_failure_block: str = "",
+    scoped_change: bool = False,
+    repair_evidence: str | None = None,
+    probe_regression: bool = False,
 ) -> str:
     """Combined diagnose + fix turn.
 
@@ -3025,6 +3030,13 @@ def fix_instruction(
             f"{current_file}\n"
             "```\n\n"
         )
+    guidance = ""
+    if not (context_pressure or scoped_change):
+        guidance = repair_guidance(
+            repair_evidence if repair_evidence is not None else report_text + "\n" + probe_failure_block,
+            repeated=stuck_streak >= 2,
+            regression=probe_regression,
+        )
     return (
         f"{probe_fail}"
         f"{report_text}\n\n"
@@ -3032,6 +3044,7 @@ def fix_instruction(
         f"{pb}"
         f"{crit}"
         f"{stuck}"
+        f"{guidance}"
         f"{file_block}"
         f"{PATCH_REMINDER}"
     )

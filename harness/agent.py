@@ -91,6 +91,7 @@ from memory import (
     signature_for_report,
 )
 from ollama_io import Candidate, StreamResult
+from repair_strategies import repair_guidance
 from patches import FormatRejection, apply_patches, classify_format_failure, extract_patches
 
 # Prompt-module routing: v1 is the production prompt module (`prompts_v1.py`).
@@ -8168,6 +8169,7 @@ class GameAgent(
                 request = (
                     f"{syntax}\nThe browser has not run. Return a minimal <patch> against "
                     "the current HTML to fix the syntax. Preserve gameplay, assets and checks.\n"
+                    f"{repair_guidance(syntax, syntax=True)}"
                     f"<current_file>\n{new_html}\n</current_file>"
                 )
                 self._messages.append({"role": "user", "content": self._flush_user_injections(request)})

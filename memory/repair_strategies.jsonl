@@ -1,0 +1,8 @@
+{"id":"contract","signals":["behavior"],"advice":"Reproduce the failing input mentally against the source. Derive the full contract from the requirements and callers, including outputs and side effects."}
+{"id":"boundaries","signals":["boundary"],"advice":"Trace boundary values, empty inputs, zero and adjacent cases where valid. Check ordering, ties and off-by-one transitions."}
+{"id":"state","signals":["state"],"advice":"Trace initialization, repeated use and reset. Check stale state, shared references and unintended mutation across calls."}
+{"id":"dependencies","signals":["runtime"],"advice":"Follow the first failing expression back through callers, bindings and initialization order. Correct the invalid assumption at its source."}
+{"id":"completion","signals":["syntax"],"advice":"Inspect the first parse failure and preceding scope. Finish incomplete expressions and bodies, remove placeholder code and preserve valid spread or rest syntax."}
+{"id":"reconsider","signals":["repeat"],"advice":"Identify which assumption the last failed attempt disproved. Trace a different cause against the observations before editing."}
+{"id":"regression","signals":["regression"],"advice":"Compare the failing path with the last passing behavior. Isolate the change that broke it while preserving the original fix."}
+{"id":"verify","signals":["always"],"advice":"Make the smallest complete source repair. Check the failing case and previously passing behavior. Keep tests and expectations intact. Leave verification to the harness."}
