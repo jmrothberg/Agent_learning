@@ -599,7 +599,9 @@ async def coder_turn(agent, prefill, force, stage):
             hint = "\nUse openbone_rig before animating separate PNG parts with joints. Skip it for complete sprites."
         elif scene:
             hint = "\nFor uncertain spatial layout, inspect a standalone geometry study with three_live_scene before building. Keep game scripts out."
-        extra = guidance(options) + hint + await asyncio.to_thread(document_refs.preview, agent)
+        extra = guidance(options) + hint
+        if not getattr(agent, "_document_review", ""):
+            extra += await asyncio.to_thread(document_refs.preview, agent)
         turn["content"] += extra
         preparation = (RESEARCH.keys() | MEDIA_TOOLS.keys() | {"render_voice"}) & options.keys()
         if (inspect or rig or scene or preparation or "read_reference" in options) and not getattr(agent, "_format_stuck_streak", 0):

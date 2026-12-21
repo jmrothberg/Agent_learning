@@ -4521,6 +4521,17 @@ class GameAgent(
         self._crash_traced_this_session = False
         self._stopped_early_reason = None
         try:
+            self._document_review = ""
+            if getattr(self, "_document_paths", None):
+                import document_review
+                request = f"{getattr(self, '_goal', '')}\n{goal}" if continuation else goal
+                try:
+                    async for progress in document_review.prepare(self, request):
+                        yield self._record(AgentEvent("info", progress))
+                except Exception as error:
+                    self._trace({"kind": "document_review_failed", "error": str(error)})
+                    yield self._record(AgentEvent("error", f"Stopped before planning or coding. Document review failed: {error}"))
+                    return
             if getattr(self, "_p800_mode", False):
                 from p800 import P800ModelStreamError, run_game
                 try:

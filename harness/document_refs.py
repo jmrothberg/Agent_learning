@@ -170,6 +170,8 @@ def preview(agent):
     docs = getattr(agent, "_document_paths", {})
     if not docs:
         return ""
+    if getattr(agent, "_document_review", ""):
+        return agent._document_review
     names = sorted(docs, key=lambda k: (not Path(k).name.lower().startswith(("readme", "brief", "rules", "design")), k.count("/")))
     examples = {}
     for name in names[:3]:

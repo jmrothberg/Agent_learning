@@ -1335,6 +1335,9 @@ class StreamMaterializeMixin:
                 turn = wire_messages[index]
                 caption = "Browser captures in order: " + " → ".join(labels) + "."
                 wire_messages[index] = {**turn, "images": images, "content": caption + "\n" + turn["content"]}
+            if getattr(self, "_document_paths", None):
+                from document_review import with_review
+                wire_messages = with_review(self, wire_messages)
             result = await active_backend.stream_chat(
                 wire_messages,
                 on_token=_heartbeat_on_token,
