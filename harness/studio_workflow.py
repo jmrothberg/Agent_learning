@@ -1,5 +1,6 @@
 """Optional tool turns for the native coder. Keep writes in the normal build path."""
 import asyncio
+import document_refs
 import hashlib
 import json
 import os
@@ -68,9 +69,8 @@ def _request(agent, extra=""):
 
 def choices(agent, page, board=False, extra=""):
     options = {}
-    if getattr(agent, "_reference_files", None):
-        options["read_reference"] = ("read supplied source by file and optional line or find. Files: "
-                                     + ", ".join(sorted(agent._reference_files)))
+    if document_refs.files(agent):
+        options["read_reference"] = document_refs.index(agent)
     if getattr(agent, "_current_file", None):
         options["read_source"] = 'inspect an exact slice before patching, line=1 or find="literal"'
     request = _request(agent, extra)
@@ -264,10 +264,7 @@ async def run_tool(agent, page, name, args):
             params["project"] = "."
         return await invoke(page.resolve().parent, name, params), None
     if name == "read_reference":
-        source = getattr(agent, "_reference_files", {}).get(args.get("file"))
-        if not source or source.is_symlink() or args.keys() - {"file", "line", "find"}:
-            raise ValueError("Choose a listed reference file")
-        return read_source(source.read_text(), int(args.get("line", 1)), args.get("find", "")), None
+        return await asyncio.to_thread(document_refs.read, agent, **args), None
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},
@@ -602,7 +599,7 @@ async def coder_turn(agent, prefill, force, stage):
             hint = "\nUse openbone_rig before animating separate PNG parts with joints. Skip it for complete sprites."
         elif scene:
             hint = "\nFor uncertain spatial layout, inspect a standalone geometry study with three_live_scene before building. Keep game scripts out."
-        extra = guidance(options) + hint
+        extra = guidance(options) + hint + await asyncio.to_thread(document_refs.preview, agent)
         turn["content"] += extra
         preparation = (RESEARCH.keys() | MEDIA_TOOLS.keys() | {"render_voice"}) & options.keys()
         if (inspect or rig or scene or preparation or "read_reference" in options) and not getattr(agent, "_format_stuck_streak", 0):

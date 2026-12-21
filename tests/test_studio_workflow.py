@@ -271,7 +271,28 @@ Check `draw()` first.
                                        request, follow, Mock()))
             run.assert_called_once()
 
+    def test_coder_reads_document_beyond_preview(self):
+        rules = self.root / "rules.md"
+        rules.write_text("Initial heading\n" + "instructions\n" * 700 + "Finish with a trumpet.")
+        self.agent._document_paths = {"rules.md": str(rules)}
+        calls = []
+        async def stream(*args, **kwargs):
+            calls.append(self.agent._messages[-1]["content"])
+            if len(calls) == 1:
+                return '<studio>{"tool":"read_reference","file":"attached/rules.md","find":"trumpet"}</studio>'
+            return "ready"
+        self.agent._stream = stream
+        answer = asyncio.run(studio.coder_turn(self.agent, "", False, "first_build"))
+        self.assertEqual(answer, "ready")
+        self.assertIn("Initial heading", calls[0])
+        self.assertNotIn("trumpet", calls[0])
+        self.assertIn("Finish with a trumpet.", calls[1])
+        self.assertNotIn(str(self.root), calls[0])
+        with self.assertRaises(ValueError):
+            asyncio.run(studio.run_tool(self.agent, self.page, "read_reference", {"file":"../rules.md"}))
+
     def test_checkpoint(self):
+        self.agent._document_paths = {"fixture.html": str(self.page)}
         self.agent._required_browser_runtime = "./browser-libs/three-game-r160.min.js"
         feedback = [{"status": "queued", "text": "remaining request"}]
         key = progress.save(self.agent, "testing", feedback, report="observation")
@@ -283,6 +304,7 @@ Check `draw()` first.
         self.assertNotIn("images", data["messages"][0])
         other = SimpleNamespace(out_path=self.page)
         self.assertIn("remaining request", progress.restore(other, data))
+        self.assertEqual(other._document_paths, self.agent._document_paths)
         self.assertEqual(other._required_browser_runtime, self.agent._required_browser_runtime)
         self.assertEqual(other._probes, self.agent._probes)
         self.assertEqual(other._current_file, self.agent._current_file)

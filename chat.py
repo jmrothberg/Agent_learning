@@ -264,6 +264,9 @@ class MultilinePasteInput(Input):
     def paste_flattened_text(self, text: str) -> bool:
         """Insert pasted text using the same newline->space policy as _on_paste."""
         flat = " ".join((text or "").split())
+        if "/" in (text or ""):
+            # Preserve spaces inside filenames, including macOS screenshot names.
+            flat = " ".join(text.splitlines()).strip()
         if not flat:
             return False
         selection = self.selection
@@ -788,6 +791,7 @@ class CodingBoxApp(App):
         # instead of being silently queued forever.
         self._session_done: bool = True
         self._finishing_session = False
+        self._pending_documents: dict[str, str] = {}
         self._queued_new: str | None = None  # empty string means bare /new
         # /model stages an Ollama tag for the NEXT session; the running
         # session keeps whatever it was constructed with. None = let
@@ -3028,6 +3032,55 @@ class CodingBoxApp(App):
 
     # ----------------------------- input handler --------------------------
 
+    def _use_documents(self):
+        """Consume staged paths only when a session actually accepts the request."""
+        if self.agent is None or not self._pending_documents:
+            return
+        from document_refs import merge
+        self.agent._document_paths = merge(getattr(self.agent, "_document_paths", {}),
+                                           self._pending_documents)
+        self._pending_documents = {}
+
+    async def _document_input(self, text):
+        import document_refs as docs
+        command = text.split(maxsplit=1)[0].lower() if text else ""
+        if command == "/docs":
+            active = getattr(self.agent, "_document_paths", {})
+            arg = text[len(command):].strip()
+            if arg.lower() == "clear":
+                self._pending_documents.clear()
+                docs._extract.cache_clear()
+                if self.agent is not None:
+                    self.agent._document_paths = {}
+                    if getattr(self.agent, "_checkpoint_key", None):
+                        self._save_progress("documents cleared", active=not self._session_done)
+                self._log_info("Document access cleared. Prior conversation text remains.")
+                return None
+            if not arg:
+                for label, group in (("Staged", self._pending_documents), ("Current", active)):
+                    self._log_info(f"{label} documents ({len(group)}) " + _esc(", ".join(group)))
+                return None
+            text = arg
+        elif re.fullmatch(r"/[a-zA-Z0-9_-]+", command) and command not in ("/new", "/resume"):
+            # Preserve existing commands with path arguments, e.g. /seed and /ref.
+            return text
+        if not text or "/" not in text:
+            return text
+        try:
+            cleaned, paths = docs.split_paths(text)
+            if not paths:
+                if command == "/docs":
+                    raise ValueError("Paste a full path or drag in a file or folder.")
+                return text
+            staged = await asyncio.to_thread(docs.collect, paths, self._pending_documents)
+        except (ValueError, OSError) as exc:
+            self._log_error(_esc(str(exc)))
+            return None
+        self._pending_documents = staged
+        self._log_info(f"Staged {len(staged)} document(s) for the next request. "
+                       "Type what to build, /docs to list, or /docs clear.")
+        return cleaned or None
+
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         """Single dispatch point for the user's bottom input box.
 
@@ -3042,6 +3095,13 @@ class CodingBoxApp(App):
         """
         text = (message.value or "").strip()
         message.input.value = ""
+
+        text = await self._document_input(text)
+        if text is None:
+            return
+        if text and not text.startswith("/") and self._awaiting_kind != "goal" and not (
+                self._next_seed is not None and self._session_done):
+            self._use_documents()
 
         # Help, status and other commands leave the current pause intact.
         if self._awaiting_kind == "step" and not text.startswith("/"):
@@ -7161,6 +7221,7 @@ class CodingBoxApp(App):
                 self._log_info("Restored the plan and available media. Retrying the first build.")
             else:
                 self._log_info("Restored saved revision. Continuing with the current model.")
+        self._use_documents()
         self.run_worker(self._consume_events(goal, continuation=bool(checkpoint)), exclusive=True)
 
     def _reset_status_state(self) -> None:

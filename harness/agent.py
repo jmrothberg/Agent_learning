@@ -5136,6 +5136,9 @@ class GameAgent(
             except Exception as e:
                 self._trace({"kind": "pose_recipes_error", "err": str(e)})
 
+            if getattr(self, "_document_paths", None):
+                from document_refs import preview
+                plan_msg += await asyncio.to_thread(preview, self)
             self._messages = [
                 {"role": "system", "content": sys_prompt},
             ] + (

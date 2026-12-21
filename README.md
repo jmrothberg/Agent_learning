@@ -1,5 +1,21 @@
 # Agent_learning
 
+## Use your own documents on Mac or Ubuntu
+
+Drag a document or folder into the Agent_learning input box, or paste its full path. Press **Enter**. When you see the attachment count, type what you want the agent to build. You can also include the path in your request or feedback.
+
+- `Use "/Users/me/Game Notes" to build a puzzle adventure.`
+- `Follow /home/me/design.pdf for the rules and keep the existing artwork.`
+- Stage documents before `/games` to keep the saved prompt unchanged. Use `/docs` to see filenames and `/docs clear` to remove access. No library edit is needed.
+
+The model sees excerpts and can request more by filename, line, search text or offset. Folders include nested text, source, Markdown, CSV, JSON, YAML, text PDFs, Word DOCX, RTF and LibreOffice ODT files. Scanned pages need OCR. Hidden files, symbolic links, common build directories and common secret filenames are skipped. Use a dedicated folder containing only material you intend to share with the selected model. Document text can enter local traces, chat history and model requests, including requests to remote backends.
+
+Files stay in place. Resuming restores local paths on that machine. New sessions start without previous attachments. Clearing access cannot erase prior messages. Existing installations can run `./setup.sh` once to install the document readers.
+
+In Chrome mode, select `/games 68` and submit the saved brief unchanged. Your local coding agent writes the game. It can inspect the supplied Open Adventure 1.12 source through `read_reference`. The harness converts the original YAML data to `reference.json` alongside the new build and includes the BSD license. The data file supplies the map and tables. The agent still has to implement the rules, interactions and presentation.
+
+## Launchers
+
 Double-click **Start Agent.command** to make a game or **Play Games.command** to browse the local collection. Use the buttons to switch between Regular and P800. Search by title, model or prompt number such as `#12`.
 
 | What you want | Where to go |
@@ -33,12 +49,6 @@ Setup clones the missing repository and reuses an existing Agent_learning enviro
 Build HTML and JavaScript games with a local model. The model plans, writes and repairs each game. Agent_learning runs it, captures what happened and feeds the results back to the model.
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
-
-## Game briefs with reference documents
-
-In Chrome mode, select `/games 68` and submit the saved brief unchanged. Your local coding agent writes the game. It can inspect the supplied Open Adventure 1.12 source through `read_reference`. The harness converts the original YAML data to `reference.json` alongside the new build and includes the BSD license. The data file supplies the map and tables. The agent still has to implement the rules, interactions and presentation.
-
-To attach documents to another catalog entry, put its UTF-8 text files in a dedicated folder such as `references/my-design/` and add `"reference":{"directory":"my-design"}` to that entry in `memory/prompt_library.jsonl`. The agent can read top-level files by name, line or search text. Text-only attachments stay out of the generated game. No scripts are run from the reference folder. Editing the saved brief before starting breaks the exact match, so send additional details as feedback after starting.
 
 ## Browser LLM games
 

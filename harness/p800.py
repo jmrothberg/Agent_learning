@@ -1986,6 +1986,9 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                         if evidence:
                             message["content"] += "\n" + evidence
                 agent._trace({"kind": "p800_repair_frames", "labels": labels})
+        if getattr(agent, "_document_paths", None):
+            from document_refs import preview
+            message["content"] += await asyncio.to_thread(preview, agent)
         messages = [dict(role="system", content=instructions), message]
         if ada_qwen and stream:
             stream_stage = "p800_plan"
@@ -2548,7 +2551,7 @@ async def _run_game(agent, goal, continuation, plan_only, patch_only, review_tas
                         page = current_preview
                     options = choices(agent, page, board=True, extra=" ".join([goal, *player_notes]))
                     if draft or review_title or not source:
-                        options.clear()
+                        options = {k:v for k,v in options.items() if k == "read_reference"}
                     build_rules = board_rules
                     if source or draft is not None:
                         build_rules += ("\nFor edits copy each original section exactly, including indentation. "

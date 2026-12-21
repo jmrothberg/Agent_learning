@@ -70,3 +70,8 @@ PyYAML>=6.0
 # OPTIONAL — GPU stack (~5 GB): Z-Image sprites + Stable Audio sounds.
 # Run ./scripts/install_diffuser.sh — it installs torch/diffusers AND ends with
 # `pip install -r scripts/requirements-diffuser.txt` (soundfile, torchsde).
+
+# Local document attachments in Agent_learning chat
+pypdf>=5
+python-docx>=1.1
+striprtf>=0.0.26
