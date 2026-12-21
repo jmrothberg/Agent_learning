@@ -100,6 +100,12 @@ def test_native_agent_stages_only_for_requested_build(agent, monkeypatch):
     calls = []
     monkeypatch.setattr(support, "prepare", lambda path: calls.append(path) or "module API")
 
+    verified = []
+    def verify(path):
+        verified.append(path)
+        return {"ok": False, "error": "WebGPU missing features: shader-f16"}
+    monkeypatch.setattr(support, "verify_local", verify)
+
     async def plan(goal, **kwargs):
         agent._messages = [{"role": "user", "content": goal}]
         if kwargs["plan_only"]:
@@ -121,10 +127,17 @@ def test_native_agent_stages_only_for_requested_build(agent, monkeypatch):
             pass
         async for _ in agent.run("Play against a computer opponent"):
             pass
-        assert not calls
-        async for _ in agent.run("Use a local in-browser LLM"):
-            pass
+        assert not calls and not verified
+        events = [ev async for ev in agent.run("Use a local in-browser LLM")]
+        assert any("WebGPU missing features: shader-f16" in ev.text for ev in events)
+        assert verified == [agent.out_path.parent]
         assert calls == [agent.out_path.parent]
         assert "module API" in agent._messages[-1]["content"]
+        folder = agent.out_path.parent / "browser_ai"
+        folder.mkdir(exist_ok=True)
+        (folder / "game_ai.mjs").touch()
+        async for _ in agent.run("Resume the previous revision", continuation=True):
+            pass
+        assert verified == [agent.out_path.parent] * 2
 
     asyncio.run(check())

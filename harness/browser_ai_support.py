@@ -43,3 +43,30 @@ def prepare(game):
         raise RuntimeError(result.stderr.strip() or "Browser AI installation failed")
     return "\n".join([rules()["integration"], *rows("browser_ai_patterns.jsonl", "advice"),
                       *rows("browser_ai_playtests.jsonl", "check")])
+
+
+def verify_local(game):
+    """Test a trusted copy in a fresh browser. Never execute the game HTML."""
+    tools = Path(os.getenv("LOCAL_MCP_ROOT") or "~/local_MCP_tools").expanduser().resolve()
+    script = """
+import json, sys
+from pathlib import Path
+sys.path.insert(1, sys.argv[2])
+from browser_ai.probe import check
+try:
+    result = check(Path(sys.argv[1]), real=True)
+    if not result['ok']:
+        raise RuntimeError(f"Local inference checks failed: {result}")
+    print(json.dumps(dict(ok=True, **result['info'])))
+except Exception as exc:
+    print(json.dumps(dict(ok=False, error=str(exc) or type(exc).__name__)))
+"""
+    try:
+        proc = subprocess.run([sys.executable, "-c", script, str(game.resolve()),
+                               str(Path(__file__).resolve().parent)],
+                              cwd=tools, capture_output=True, text=True)
+        if proc.returncode:
+            raise RuntimeError(proc.stderr.strip() or f"Probe exited {proc.returncode}")
+        return json.loads(proc.stdout)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}

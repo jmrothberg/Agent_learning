@@ -4587,7 +4587,14 @@ def format_report_for_model(report: dict[str, Any]) -> str:
     if report["body_sample"]:
         lines.append(f"Body sample: {report['body_sample']!r}")
     if report.get("browser_ai"):
-        lines.append("Browser AI fallback playtest. Real inference was not tested.")
+        local = report["browser_ai"].get("local_check")
+        if not local:
+            lines.append("Browser AI fallback playtest. Real inference was not tested.")
+        elif local["ok"]:
+            lines.append(f"Fallback gameplay tested separately. Local inference passed with {local['model']}.")
+        else:
+            lines.append("Local inference failed outside game code. Preserve the fallback and runtime. "
+                         "Do not rewrite the game to repair the model environment.")
     strict = report.get("strict_file_runtime") or {}
     if strict.get("checked"):
         protocol = strict.get("protocol", "file://")

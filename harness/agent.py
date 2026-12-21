@@ -4533,6 +4533,7 @@ class GameAgent(
                     yield AgentEvent("error", f"P800 model request failed: {error}")
                 return
             import browser_ai_support
+            self._local_inference = None
             self._browser_ai_requested = (
                 not (self._simulator_mode or self._jmr_png_mode)
                 and browser_ai_support.requested(
@@ -4554,7 +4555,9 @@ class GameAgent(
                     yield ev
             if self._run_session_complete:
                 return
-            if self._browser_ai_requested and not plan_only:
+            existing_ai = (continuation and not (self._simulator_mode or self._jmr_png_mode)
+                           and (self.out_path.parent / "browser_ai/game_ai.mjs").is_file())
+            if (self._browser_ai_requested or existing_ai) and not plan_only:
                 try:
                     ai_notes = await asyncio.to_thread(browser_ai_support.prepare, self.out_path.parent)
                 except (RuntimeError, OSError, ValueError) as error:
@@ -4565,7 +4568,13 @@ class GameAgent(
                     last["content"] += "\n\n" + ai_notes
                 else:
                     self._messages.append({"role": "user", "content": ai_notes})
-                yield self._record(AgentEvent("info", "Installed browser AI. Automated playtests exercise fallback mode."))
+                yield self._record(AgentEvent("info", "Checking local WebGPU inference with external requests blocked."))
+                result = await asyncio.to_thread(browser_ai_support.verify_local, self.out_path.parent)
+                self._local_inference = result
+                self._trace({"kind": "local_inference", **result})
+                message = (f"Local inference passed with {result['model']} from {result['source']}"
+                           if result["ok"] else f"Local inference failed: {result['error']}")
+                yield self._record(AgentEvent("info", message))
             async for ev in self._run_build_iterate_loop(
                 continuation=continuation,
             ):
@@ -6279,6 +6288,9 @@ class GameAgent(
                     and not report.get("soft_warnings") and all(p.get("ok") for p in probes)
                     and all(done for done, _ in self._todos_items)
                     and (probes or (report.get("input_test") or {}).get("any_change"))):
+                local = getattr(self, "_local_inference", None)
+                if local and not local["ok"]:
+                    return "local inference failed: " + local["error"]
                 return "clean"
             return None
 
@@ -8616,6 +8628,9 @@ class GameAgent(
             # is then applied uniformly to the test event text and to
             # the next user turn's report block.
             self._advance_warning_persistence(report.get("warnings") or [])
+            if getattr(self, "_local_inference", None):
+                report["browser_ai"] = {"mode": "offline", "local_check": self._local_inference,
+                                        "inference_verified": self._local_inference["ok"]}
             report_text = self._format_report_for_model(report)
             self._last_report_summary = report_text
             self._last_test_report = report
@@ -9684,7 +9699,7 @@ class GameAgent(
                 yield self._record(AgentEvent(
                     "done" if clean else "review",
                     "Browser checks and checklist passed. Saved without further edits."
-                    if clean else f"Input responds, but checks still fail ({stop}). "
+                    if clean else f"Checks still fail ({stop}). "
                     "Kept this build. Use /open to play or send feedback to continue.",
                     {"preserve_build": True, "report_ok": clean},
                 ))
