@@ -34,6 +34,12 @@ Build HTML and JavaScript games with a local model. The model plans, writes and 
 
 [Play games](https://jmrothberg.github.io/Agent_learning/games/) · [Browse the 67 briefs](memory/prompt_library.jsonl) · [Local MCP Tools](https://github.com/jmrothberg/local_MCP_tools)
 
+## Game briefs with reference documents
+
+In Chrome mode, select `/games 68` and submit the saved brief unchanged. Your local coding agent writes the game. It can inspect the supplied Open Adventure 1.12 source through `read_reference`. The harness converts the original YAML data to `reference.json` alongside the new build and includes the BSD license. The data file supplies the map and tables. The agent still has to implement the rules, interactions and presentation.
+
+To attach documents to another catalog entry, put its UTF-8 text files in a dedicated folder such as `references/my-design/` and add `"reference":{"directory":"my-design"}` to that entry in `memory/prompt_library.jsonl`. The agent can read top-level files by name, line or search text. Text-only attachments stay out of the generated game. No scripts are run from the reference folder. Editing the saved brief before starting breaks the exact match, so send additional details as feedback after starting.
+
 ## Browser LLM games
 
 Ask for a feature such as “Let players talk naturally with the crew using an in-browser LLM. Keep button controls available.” The planner selects [browser AI guidance](memory/browser_ai.json) for regular browser games. The native harness installs a portable `browser_ai/` folder beside the HTML and gives the coding model the API. Ordinary opponents, fixed dialogue, board and simulator targets do not require it.

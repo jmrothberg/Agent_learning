@@ -4533,6 +4533,15 @@ class GameAgent(
                     yield AgentEvent("error", f"P800 model request failed: {error}")
                 return
             import browser_ai_support
+            import prompt_references
+            self._reference_files = {}
+            reference_notes = ""
+            if not (plan_only or self._simulator_mode or self._jmr_png_mode):
+                brief = self._goal if continuation else goal
+                self._reference_files = prompt_references.files_for(brief)
+                if self._reference_files:
+                    reference_notes = prompt_references.stage(brief, self.out_path.parent)
+                    yield self._record(AgentEvent("info", "Attached original source references and data."))
             self._local_inference = None
             self._browser_ai_requested = (
                 not (self._simulator_mode or self._jmr_png_mode)
@@ -4555,6 +4564,12 @@ class GameAgent(
                     yield ev
             if self._run_session_complete:
                 return
+            if reference_notes:
+                last = self._messages[-1] if self._messages else {}
+                if last.get("role") == "user" and isinstance(last.get("content"), str):
+                    last["content"] += "\n\n" + reference_notes
+                else:
+                    self._messages.append({"role": "user", "content": reference_notes})
             existing_ai = (continuation and not (self._simulator_mode or self._jmr_png_mode)
                            and (self.out_path.parent / "browser_ai/game_ai.mjs").is_file())
             if (self._browser_ai_requested or existing_ai) and not plan_only:

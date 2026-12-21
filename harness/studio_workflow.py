@@ -68,6 +68,9 @@ def _request(agent, extra=""):
 
 def choices(agent, page, board=False, extra=""):
     options = {}
+    if getattr(agent, "_reference_files", None):
+        options["read_reference"] = ("read supplied source by file and optional line or find. Files: "
+                                     + ", ".join(sorted(agent._reference_files)))
     if getattr(agent, "_current_file", None):
         options["read_source"] = 'inspect an exact slice before patching, line=1 or find="literal"'
     request = _request(agent, extra)
@@ -156,6 +159,9 @@ def _media(agent, work):
         dest = work / src.relative_to(page.parent)
         dest.parent.mkdir(exist_ok=True)
         shutil.copyfile(src, dest)
+    reference = page.parent / "reference.json"
+    if reference.is_file() and not reference.is_symlink():
+        shutil.copyfile(reference, work / reference.name)
     runtime = page.parent / "browser_ai"
     if runtime.is_dir() and not runtime.is_symlink():
         for src in runtime.iterdir():
@@ -257,6 +263,11 @@ async def run_tool(agent, page, name, args):
         if name != "browser_ai_models":
             params["project"] = "."
         return await invoke(page.resolve().parent, name, params), None
+    if name == "read_reference":
+        source = getattr(agent, "_reference_files", {}).get(args.get("file"))
+        if not source or source.is_symlink() or args.keys() - {"file", "line", "find"}:
+            raise ValueError("Choose a listed reference file")
+        return read_source(source.read_text(), int(args.get("line", 1)), args.get("find", "")), None
     if name == "read_source":
         return read_source(agent._current_file, **args), None
     allowed = {"playproof_frames": {"steps", "duration_ms", "fps"},
@@ -359,7 +370,7 @@ def _read_call(body):
         return None
     if name == "studio":
         name = args.pop("tool", None)
-    if name not in ("read_source", "browser_ai_models") or "tool" in args:
+    if name not in ("read_source", "read_reference", "browser_ai_models") or "tool" in args:
         return None
     return {"tool": name, **args}
 
@@ -453,7 +464,7 @@ async def resolve(agent, page, options, reply, follow, notify):
                     if isinstance(request.get(field), dict):
                         request = request[field]
                         break
-            if name not in options or (name != "read_source" and BLOCKED.search(
+            if name not in options or (name not in ("read_source", "read_reference") and BLOCKED.search(
                     " ".join(getattr(agent, "_pending_feedback", [])))):
                 raise ValueError("Unavailable for this target or request")
             key = (name, json.dumps(reads if len(reads) > 1 else request, sort_keys=True))
@@ -594,7 +605,7 @@ async def coder_turn(agent, prefill, force, stage):
         extra = guidance(options) + hint
         turn["content"] += extra
         preparation = (RESEARCH.keys() | MEDIA_TOOLS.keys() | {"render_voice"}) & options.keys()
-        if (inspect or rig or scene or preparation) and not getattr(agent, "_format_stuck_streak", 0):
+        if (inspect or rig or scene or preparation or "read_reference" in options) and not getattr(agent, "_format_stuck_streak", 0):
             prefill, force = "", False
         agent._trace({"kind": "studio_options", "stage": stage, "tools": list(options),
                       "prefill_requested": bool(prefill)})

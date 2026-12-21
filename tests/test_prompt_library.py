@@ -411,3 +411,48 @@ def test_shared_brief_edits_reach_both_targets_without_overrides():
             assert effective_prompt(row, p800_mode=native).startswith(row["prompt"] + "\n")
     row["browser_only"] = True
     assert not effective_prompt(row, p800_mode=True)
+
+
+def test_source_attachment(tmp_path):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    import pytest
+
+    import prompt_references
+    import studio_workflow
+    from browser_ai_support import requested
+    from prompt_library import get_prompt, player_draft
+
+    prompt = player_draft(get_prompt(68))
+    assert requested(prompt)
+    assert not prompt_references.stage("a different goal", tmp_path)
+    assert "reference.json" in prompt_references.stage(prompt, tmp_path)
+    data = json.loads((tmp_path / 'reference.json').read_text())
+    assert len(data["data"]["locations"]) == 185
+    assert "Crowther" in data["license"]
+    agent = SimpleNamespace(_reference_files=prompt_references.files_for(prompt))
+    assert "read_reference" in studio_workflow.choices(agent, None)
+    result, _ = asyncio.run(studio_workflow.run_tool(agent, None, "read_reference",
+                                                      dict(file="main.c", find="do_move")))
+    assert result["matches"]
+    with pytest.raises(ValueError):
+        asyncio.run(studio_workflow.run_tool(agent, None, "read_reference", dict(file="../main.c")))
+    (tmp_path / 'reference.json').write_text("user data")
+    with pytest.raises(ValueError):
+        prompt_references.stage(prompt, tmp_path)
+
+
+def test_text_only_reference(tmp_path, monkeypatch):
+    import prompt_references as refs
+
+    folder = tmp_path / "design"
+    folder.mkdir()
+    (folder / "rules.md").write_text("Example rules")
+    (folder / "link").symlink_to(folder / "rules.md")
+    monkeypatch.setattr(refs, "ROOT", tmp_path)
+    monkeypatch.setattr(refs, "catalog_record", lambda goal: {"reference": {"directory": "design"}})
+    assert list(refs.files_for("demo")) == ["rules.md"]
+    assert "read_reference" in refs.stage("demo", tmp_path)
+    assert not (tmp_path / "reference.json").exists()
