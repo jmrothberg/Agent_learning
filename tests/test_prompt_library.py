@@ -413,7 +413,24 @@ def test_shared_brief_edits_reach_both_targets_without_overrides():
     assert not effective_prompt(row, p800_mode=True)
 
 
-def test_source_attachment(tmp_path):
+def test_cave_optional_attachment(tmp_path):
+    from types import SimpleNamespace
+    import document_refs
+    import prompt_references
+    from prompt_library import get_prompt, player_draft
+
+    prompt = player_draft(get_prompt(68))
+    assert "without asking for a file" in prompt
+    assert not prompt_references.files_for(prompt)
+    assert not prompt_references.stage(prompt, tmp_path)
+    path = tmp_path / "adventure.yaml"
+    path.write_text("locations: [road]")
+    agent = SimpleNamespace(_document_paths=document_refs.collect([path], {}))
+    assert "locations: [road]" in document_refs.preview(agent)
+    assert "road" in document_refs.read(agent, file="attached/adventure.yaml")["text"]
+
+
+def test_source_attachment(tmp_path, monkeypatch):
     import asyncio
     import json
     from types import SimpleNamespace
@@ -428,6 +445,8 @@ def test_source_attachment(tmp_path):
     prompt = player_draft(get_prompt(68))
     assert requested(prompt)
     assert not prompt_references.stage("a different goal", tmp_path)
+    reference = {"directory": "open-adventure-1.12", "data": "adventure.yaml", "license": "COPYING"}
+    monkeypatch.setattr(prompt_references, "catalog_record", lambda goal: {"reference": reference})
     assert "reference.json" in prompt_references.stage(prompt, tmp_path)
     data = json.loads((tmp_path / 'reference.json').read_text())
     assert len(data["data"]["locations"]) == 185

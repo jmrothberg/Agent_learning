@@ -12,7 +12,7 @@ The model sees excerpts and can request more by filename, line, search text or o
 
 Files stay in place. Resuming restores local paths on that machine. New sessions start without previous attachments. Clearing access cannot erase prior messages. Existing installations can run `./setup.sh` once to install the document readers.
 
-In Chrome mode, select `/games 68` and submit the saved brief unchanged. Your local coding agent writes the game. It can inspect the supplied Open Adventure 1.12 source through `read_reference`. The harness converts the original YAML data to `reference.json` alongside the new build and includes the BSD license. The data file supplies the map and tables. The agent still has to implement the rules, interactions and presentation.
+In Chrome mode, drag in `adventure.yaml` and press Enter, then select `/games 68` and submit the brief. For a game based on the prompt alone, skip the file. The agent can read an attached file in sections through `read_reference`.
 
 ## Launchers
 
