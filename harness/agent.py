@@ -4574,6 +4574,8 @@ class GameAgent(
                 self._trace({"kind": "local_inference", **result})
                 message = (f"Local inference passed with {result['model']} from {result['source']}"
                            if result["ok"] else f"Local inference failed: {result['error']}")
+                if result.get("commands"):
+                    message += " · Command checks: " + ", ".join(result["commands"])
                 yield self._record(AgentEvent("info", message))
             async for ev in self._run_build_iterate_loop(
                 continuation=continuation,

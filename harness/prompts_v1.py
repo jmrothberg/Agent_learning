@@ -1069,8 +1069,9 @@ def build_system_prompt(
         _hard = HARD_RULES_SIMULATOR
     else:
         _hard = HARD_RULES if inline_media else HARD_RULES + _GENERATED_ART_RULES
-        from browser_ai_support import requested
+        from browser_ai_support import requested, input_rules
         if requested(goal):
+            _hard.append(input_rules())
             _hard = [rule for rule in _hard if rule != _FILE_RULE]
             _hard.append("Run on localhost or HTTPS with normal browser security. Use the supplied "
                          "browser_ai/game_ai.mjs module beside the HTML for in-browser inference.")

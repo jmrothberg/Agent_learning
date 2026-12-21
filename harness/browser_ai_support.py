@@ -28,8 +28,14 @@ def rows(name, key):
     return [json.loads(line)[key] for line in (MEMORY / name).read_text().splitlines() if line.strip()]
 
 
+def input_rules():
+    patterns = (MEMORY / "browser_ai_patterns.jsonl").read_text().splitlines()
+    return " ".join(row["advice"] for row in map(json.loads, patterns)
+                    if row["id"] in {"intent", "dispatch"})
+
+
 def planning():
-    return [rules()["planning"], *rows("browser_ai_playtests.jsonl", "check")]
+    return [rules()["planning"], input_rules(), *rows("browser_ai_playtests.jsonl", "check")]
 
 
 def prepare(game):
@@ -41,7 +47,23 @@ def prepare(game):
                             cwd=tools, text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or "Browser AI installation failed")
-    return "\n".join([rules()["integration"], *rows("browser_ai_patterns.jsonl", "advice"),
+    if (game / "browser_ai/commands.mjs").is_file():
+        commands = (
+            "For free-text commands use const {createCommandRouter}=await import('./browser_ai/commands.mjs'); "
+            "const router=createCommandRouter({ai, actions:()=>legalActions(), context:()=>publicFacts(), "
+            "revision:()=>actionRevision, apply:id=>applyLegalAction(id)}). "
+            "legalActions() returns [{id,label,aliases:[]}]. Use a stable revision counter that changes on "
+            "meaningful interaction state changes, never every frame. Call await router.submit(text) once, "
+            "router.select(id) for buttons and router.cancel() on reset. It returns the applied ID or null. "
+            "Do not apply the returned ID again. Ask for clarification on null."
+        )
+    else:
+        commands = (
+            "For existing bundles use await ai.choose({input,actions,context}) for unmatched text. "
+            "Map unique labels to IDs. Recheck the action list and revision after awaiting. "
+            "On null ask for clarification. Never import a missing helper."
+        )
+    return "\n".join([rules()["integration"], commands, *rows("browser_ai_patterns.jsonl", "advice"),
                       *rows("browser_ai_playtests.jsonl", "check")])
 
 
@@ -57,7 +79,7 @@ try:
     result = check(Path(sys.argv[1]), real=True)
     if not result['ok']:
         raise RuntimeError(f"Local inference checks failed: {result}")
-    print(json.dumps(dict(ok=True, **result['info'])))
+    print(json.dumps(dict(ok=True, commands=result.get("commands"), **result["info"])))
 except Exception as exc:
     print(json.dumps(dict(ok=False, error=str(exc) or type(exc).__name__)))
 """

@@ -167,3 +167,23 @@ def test_player_handoff_only_reloads_matching_offline_page(tmp_path):
         browser._page.goto.assert_awaited_once_with(live, wait_until="domcontentloaded")
     finally:
         host.close_hosts()
+
+
+def test_input_guidance_for_new_and_previous_clients(tmp_path, monkeypatch):
+    from prompts_v1 import build_system_prompt
+    prompt = build_system_prompt("Use natural language commands with a browser LLM")
+    assert "stable IDs" in prompt and "Never toggle" in prompt
+    assert "stable IDs" not in build_system_prompt("Make a racing game")
+    tools = tmp_path / "tools"
+    (tools / "browser_ai").mkdir(parents=True)
+    (tools / "browser_ai/__main__.py").touch()
+    monkeypatch.setenv("LOCAL_MCP_ROOT", str(tools))
+    monkeypatch.setattr(support.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    game = tmp_path / "demo"
+    (game / "browser_ai").mkdir(parents=True)
+    legacy = support.prepare(game)
+    assert "ai.choose" in legacy and "commands.mjs" not in legacy
+    (game / "browser_ai/commands.mjs").touch()
+    new = support.prepare(game)
+    assert "createCommandRouter" in new and "router.submit" in new and "router.select" in new
+    assert "paraphrase" in new and "Do not apply the returned ID again" in new

@@ -1,3 +1,4 @@
 {"id":"offline","check":"Play through the first meaningful decision with inference unavailable. Confirm a visible alternative remains usable and restart works."}
 {"id":"state","check":"Try an impossible request and a scene change during generation. Confirm neither bypasses rules nor applies stale output."}
 {"id":"live","check":"Test real inference separately on WebGPU. Offline playtests and simulated replies cannot verify model quality."}
+{"id": "commands", "check": "For natural-language controls test an actual player command and a paraphrase against the same state. Assert the intended target changes once, repeating a set request preserves it, the opposite reverses it, and invalid, ambiguous or delayed input causes no mutation. Exercise real ai.choose separately from scripted fallback. A runtime smoke test alone cannot prove game-specific behavior."}
