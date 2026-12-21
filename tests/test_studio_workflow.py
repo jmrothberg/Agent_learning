@@ -79,6 +79,51 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(agent._project_media_inventory(), "")
         self.assertEqual(agent._staged_media, {})
 
+    def test_visible_tool_calls_and_grouped_source_arguments(self):
+        reads = """<think>Ignore <studio>{"tool":"read_source","line":99}</studio></think>
+Check `draw()` first.
+<tool_call><function=studio>
+<parameter=tool>read_source</parameter>
+<parameter=line>2</parameter></function></tool_call>
+<tool_call>{"name":"read_source","arguments":{"find":"third"}}</tool_call>"""
+        follow = AsyncMock(side_effect=[
+            '<studio>{"tool":"read_source","argument":{"line":"1"}}</studio>',
+            "finished",
+        ])
+        result = asyncio.run(studio.resolve(self.agent, self.page, {"read_source": "inspect"},
+                                            reads, follow, Mock()))
+        self.assertEqual(result, "finished")
+        self.assertEqual(follow.await_count, 2)
+        request, evidence, _ = follow.await_args_list[0].args
+        self.assertNotIn("99", request)
+        self.assertIn('"first": 2', evidence)
+        self.assertIn('"matches": [3]', evidence)
+        self.assertIn('"first": 1', follow.await_args.args[1])
+
+    def test_registry_lookup_from_function_request(self):
+        request = """analysis</think><tool_call>
+        <function=studio>
+        <parameter=tool>browser_ai_models</parameter>
+        <parameter=key>example-MLC</parameter>
+        </function></tool_call>"""
+        follow = AsyncMock(return_value="finished")
+        with patch.object(studio, "invoke", AsyncMock(return_value={"example": {}})) as invoke:
+            asyncio.run(studio.resolve(self.agent, self.page, {"browser_ai_models": "list"},
+                                       request, follow, Mock()))
+        invoke.assert_awaited_once_with(self.page.parent, "browser_ai_models", {})
+        self.assertIn("example", follow.await_args.args[1])
+
+    def test_read_envelope_does_not_execute_examples_or_writes(self):
+        read = '<tool_call>{"name":"read_source","arguments":{"line":2}}</tool_call>'
+        for mixed in ("<think>" + read, read + "</think>finished", "<patch>" + read,
+                      read + "<html_file>", read + " prose", "<html_file>" + read + "</html_file>",
+                      read.replace("read_source", "configure_browser_ai")):
+            follow = AsyncMock()
+            result = asyncio.run(studio.resolve(self.agent, self.page, studio.choices(self.agent, self.page),
+                                                mixed, follow, Mock()))
+            follow.assert_not_awaited()
+            self.assertEqual(result, mixed)
+
     def test_read_then_patch(self):
         request = '<studio>{"tool":"read_source","find":"second"}</studio>'
         self.agent._stream = AsyncMock(side_effect=[request, "focused reply"])

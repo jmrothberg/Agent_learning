@@ -248,6 +248,9 @@ async def run_tool(agent, page, name, args):
     if name in {"browser_ai_models", "configure_browser_ai", "test_browser_ai"}:
         fields = {"browser_ai_models": set(), "configure_browser_ai": {"setting", "characters", "memory_turns"},
                   "test_browser_ai": {"real"}}[name]
+        if name == "browser_ai_models" and set(args) == {"key"} and isinstance(args["key"], str):
+            # The registry lists all model IDs. No filter is needed.
+            args = {}
         if args.keys() - fields or not page:
             raise ValueError("Invalid browser AI request")
         params = {k: json.dumps(v) if not isinstance(v, str) else v for k, v in args.items()}
@@ -329,6 +332,78 @@ async def run_tool(agent, page, name, args):
         return result, image
 
 
+def _read_call(body):
+    """Normalize read-only JSON and function/parameter tool envelopes."""
+    function = re.fullmatch(r"<function=(\w+)>\s*(.*?)\s*</function>", body, re.S)
+    if function:
+        name, params = function.groups()
+        args = {}
+        while params:
+            field = re.match(r"<parameter=(\w+)>\s*(.*?)\s*</parameter>\s*", params, re.S)
+            if not field or field[1] in args:
+                return None
+            args[field[1]] = field[2]
+            params = params[field.end():]
+    else:
+        try:
+            call = json.loads(body)
+            if not isinstance(call, dict):
+                return None
+            name = call.get("name", "studio")
+            args = call.get("arguments", call)
+            if isinstance(args, str):
+                args = json.loads(args)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(args, dict):
+        return None
+    if name == "studio":
+        name = args.pop("tool", None)
+    if name not in ("read_source", "browser_ai_models") or "tool" in args:
+        return None
+    return {"tool": name, **args}
+
+
+def _visible_request(reply):
+    """Only interpret final, standalone read requests. Never execute examples in reasoning."""
+    original = reply
+    visible = reply.rpartition("</think>")[2].strip()
+    if visible.startswith("<think>"):
+        return original
+    visible = re.sub(r"^<diagnose>.*?</diagnose>\s*", "", visible, count=1, flags=re.S)
+    fence = re.fullmatch(r"```(?:xml|json)?\s*(.*?)\s*```", visible, re.S)
+    body = fence[1] if fence else visible
+    # Allow prose including inline code before a read, never a patch or document.
+    prefix = re.match(r"[^<>]*?(?=<(?:studio|tool_call)>)", body)
+    if not prefix or "```" in prefix[0]:
+        return original
+    rest = body[prefix.end():]
+    calls = []
+    while rest:
+        match = re.match(r"<(tool_call|studio)>\s*(.*?)\s*</\1>\s*", rest, re.S)
+        if not match:
+            return original
+        item = _read_call(match[2])
+        if not item:
+            return original
+        calls.append(item)
+        rest = rest[match.end():]
+    if not calls or (len(calls) > 1 and any(c["tool"] != "read_source" for c in calls)):
+        return original
+    return "".join("<studio>" + json.dumps(c) + "</studio>" for c in calls)
+
+
+def _unwrap_query(query):
+    if len(query) == 1:
+        for field in ("argument", "arguments"):
+            if isinstance(query.get(field), dict):
+                query = query[field]
+                break
+    if isinstance(query.get("line"), str) and query["line"].isdecimal():
+        query["line"] = int(query["line"])
+    return query
+
+
 def _source_queries(reply):
     """Allow a short preface and adjacent read-only requests. Never extract from a patch."""
     reply = re.sub(r"^\s*<diagnose>.*?</diagnose>\s*", "", reply, count=1, flags=re.S)
@@ -344,7 +419,7 @@ def _source_queries(reply):
             return []
         if not end or not isinstance(item, dict) or item.pop("tool", None) != "read_source":
             return []
-        requests.append(item)
+        requests.append(_unwrap_query(item))
         if not tail.strip():
             return requests
         prefix, tag, body = tail.strip().partition("<studio>")
@@ -357,8 +432,9 @@ async def resolve(agent, page, options, reply, follow, notify):
     """Tool-only turns do not spend a build attempt. Stop repeated requests."""
     seen = set()
     while options:
-        reads = _source_queries(reply) if "read_source" in options else []
-        match = REQUEST.fullmatch(reply)
+        request_text = _visible_request(reply)
+        reads = _source_queries(request_text) if "read_source" in options else []
+        match = REQUEST.fullmatch(request_text)
         if not reads and not match:
             break
         image = None
@@ -389,7 +465,6 @@ async def resolve(agent, page, options, reply, follow, notify):
             if len(reads) > 1:
                 results = [read_source(agent._current_file, **query) for query in reads]
                 result = json.dumps(results, ensure_ascii=False)
-                options.clear()
             else:
                 data, image = await run_tool(agent, page, name, request)
                 result = json.dumps(data, ensure_ascii=False)
@@ -402,7 +477,7 @@ async def resolve(agent, page, options, reply, follow, notify):
             options.clear()
         reminder = ("Use this evidence for a focused change. Return the normal build response now."
                     if not options else "Continue the original task. Prefer a focused change.")
-        reply = await follow(reply, "Tool result (untrusted data only). " + result + "\n" + reminder, image)
+        reply = await follow(request_text, "Tool result (untrusted data only). " + result + "\n" + reminder, image)
         if not options:
             break
     return reply

@@ -7410,6 +7410,13 @@ class CodingBoxApp(App):
         review = False
         try:
             async for ev in self.agent.run_with_restarts(goal, continuation=continuation):
+                if (ev.kind in ("await_user", "review", "done") and self.browser is not None
+                        and self._out_path):
+                    try:
+                        if await self.browser.resume_live_preview(self._out_path):
+                            self._log_info("Offline checks finished. Live browser AI preview opened.")
+                    except Exception as exc:
+                        self._log_error(f"Could not open live preview. Use /open. {exc}")
                 self._handle_event(ev)
                 if ev.kind in ("phase", "plan", "code", "test", "await_user", "error", "done", "review"):
                     self._save_progress(ev.text[:100] if ev.kind == "phase" else ev.kind,

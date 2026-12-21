@@ -8286,6 +8286,18 @@ class LiveBrowser:
             "pointer_drag": pointer_drag,
         }
 
+    async def resume_live_preview(self, path: str | Path) -> bool:
+        """Leave offline checks behind when handing a visible game back to the player."""
+        if (self._headless or self._page is None or not path
+                or not self._page.url.endswith("?agent_ai=offline")):
+            return False
+        from browser_game_host import game_url
+        offline = game_url(path, playtest=True)
+        if self._page.url != offline:
+            return False
+        await self._page.goto(game_url(path), wait_until="domcontentloaded")
+        return True
+
     async def open_url(self, url: str) -> None:
         """Navigate the visible Chromium window to an arbitrary URL."""
         if self._page is None:

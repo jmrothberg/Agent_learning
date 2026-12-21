@@ -141,3 +141,29 @@ def test_native_agent_stages_only_for_requested_build(agent, monkeypatch):
         assert verified == [agent.out_path.parent] * 2
 
     asyncio.run(check())
+
+
+def test_player_handoff_only_reloads_matching_offline_page(tmp_path):
+    from unittest.mock import AsyncMock
+    from tools import LiveBrowser
+    from browser_game_host import game_url
+
+    html = tmp_path / "index.html"
+    html.touch()
+    (tmp_path / "browser_ai").mkdir()
+    (tmp_path / "browser_ai/game_ai.mjs").touch()
+    live = game_url(html)
+    browser = LiveBrowser()
+    browser._page = SimpleNamespace(url=game_url(html, playtest=True), goto=AsyncMock())
+    try:
+        browser._headless = True
+        assert not asyncio.run(browser.resume_live_preview(html))
+        browser._headless = False
+        assert asyncio.run(browser.resume_live_preview(html))
+        browser._page.url = live
+        assert not asyncio.run(browser.resume_live_preview(html))
+        browser._page.url = "about:blank"
+        assert not asyncio.run(browser.resume_live_preview(html))
+        browser._page.goto.assert_awaited_once_with(live, wait_until="domcontentloaded")
+    finally:
+        host.close_hosts()
