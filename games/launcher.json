@@ -1483,5 +1483,16 @@
    "revision": "f4f006a15cab92e1ccf48e93cf00dc95937eda75420044347340ef0d7f4bf637",
    "label": "The Secret of Skull Island"
   }
+ },
+ {
+  "slug": "colossal-cave-adventure",
+  "n": 68,
+  "title": "Colossal Cave Adventure — 3D",
+  "regular": {
+   "status": "yellow",
+   "note": "Won in 29 turns with 150 points. Natural-language commands need WebGPU and a model download.",
+   "revision": "5a3b247ee7d84fd9651e48fb1fcf9406f36212aa65dbe21cdab5462b34ce017d",
+   "href": "../regular/colossal-cave-adventure/"
+  }
  }
 ]
