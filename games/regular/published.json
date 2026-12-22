@@ -76,11 +76,5 @@
     "file": "MARIO.HTML",
     "sha256": "91e25f828970a54780a61f20d3e814400b8cd23282d4d55b7b6bcbf51e9a813c",
     "curated": true
-  },
-  "colossal-cave-adventure": {
-    "file": "index.html",
-    "title": "Colossal Cave Adventure — 3D",
-    "sha256": "5a3b247ee7d84fd9651e48fb1fcf9406f36212aa65dbe21cdab5462b34ce017d",
-    "curated": true
   }
 }

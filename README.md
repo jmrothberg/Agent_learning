@@ -1,13 +1,5 @@
 # Agent_learning
 
-**[▶ Play Colossal Cave Adventure](https://jmrothberg.github.io/Agent_learning/regular/colossal-cave-adventure/)　·　[Share on X](https://twitter.com/intent/tweet?text=Play%20Colossal%20Cave%20Adventure%20in%20your%20browser.%20Agent_learning%20built%20this%20adaptation%20with%20Qwen4%2C%20and%20LFM3%20runs%20in%20the%20browser%20to%20interpret%20your%20commands.&url=https%3A%2F%2Fjmrothberg.github.io%2FAgent_learning%2Fregular%2Fcolossal-cave-adventure%2F)　·　[Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fjmrothberg.github.io%2FAgent_learning%2Fregular%2Fcolossal-cave-adventure%2F)**
-
-Follow the stream, find the keys and bring 100 points of treasure back to the brick building. Use the arrow keys, click objects or type a command like “turn on the lantern.”
-
-For natural-language commands, use Chrome with WebGPU. The first visit downloads the LFM3 model from Hugging Face. It runs in your browser.
-
-[How the game was built and tested](games/regular/colossal-cave-adventure/)
-
 ## Use your own documents on Mac or Ubuntu
 
 Drag a document or folder into the Agent_learning input box, or paste its full path. Press **Enter**. When you see the attachment count, type what you want the agent to build. You can also include the path in your request or feedback.
@@ -21,8 +13,6 @@ Before planning or coding, the selected planning model reviews all attached text
 The model can request more by filename, line, search text or offset. Folders include nested text, source, Markdown, CSV, JSON, YAML, text PDFs, Word DOCX, RTF and LibreOffice ODT files. Scanned pages need OCR. Hidden files, symbolic links, common build directories and common secret filenames are skipped. Use a dedicated folder containing only material you intend to share with the selected model. Document text can enter local traces, chat history and model requests, including requests to remote backends.
 
 Files stay in place. Resuming restores local paths on that machine. New sessions start without previous attachments. Clearing access cannot erase prior messages. Existing installations can run `./setup.sh` once to install the document readers.
-
-In Chrome mode, drag in `adventure.yaml` and press Enter, then select `/games 68` and submit the brief. For a game based on the prompt alone, skip the file. The agent can read an attached file in sections through `read_reference`.
 
 ## Launchers
 
