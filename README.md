@@ -1,5 +1,13 @@
 # Agent_learning
 
+**[▶ Play Colossal Cave Adventure](https://jmrothberg.github.io/Agent_learning/regular/colossal-cave-adventure/)　·　[Share on X](https://twitter.com/intent/tweet?text=Play%20Colossal%20Cave%20Adventure%20in%20your%20browser.%20Agent_learning%20built%20this%20adaptation%20with%20Qwen4%2C%20and%20LFM3%20runs%20in%20the%20browser%20to%20interpret%20your%20commands.&url=https%3A%2F%2Fjmrothberg.github.io%2FAgent_learning%2Fregular%2Fcolossal-cave-adventure%2F)　·　[Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fjmrothberg.github.io%2FAgent_learning%2Fregular%2Fcolossal-cave-adventure%2F)**
+
+Follow the stream, find the keys and bring 100 points of treasure back to the brick building. Use the arrow keys, click objects or type a command like “turn on the lantern.”
+
+For natural-language commands, use Chrome with WebGPU. The first visit downloads the LFM3 model from Hugging Face. It runs in your browser.
+
+[How the game was built and tested](games/regular/colossal-cave-adventure/)
+
 ## Use your own documents on Mac or Ubuntu
 
 Drag a document or folder into the Agent_learning input box, or paste its full path. Press **Enter**. When you see the attachment count, type what you want the agent to build. You can also include the path in your request or feedback.
