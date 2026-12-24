@@ -68,7 +68,6 @@ function showFailure(message) {
 
 export class GameAI extends EventTarget {
   #jobs = new Set()
-  #history = new Map()
   get ready() { return Boolean(details) }
   get info() { return details }
   async load(onProgress) {
@@ -95,7 +94,7 @@ export class GameAI extends EventTarget {
   cancel() {
     for (const job of this.#jobs) job.abort()
   }
-  reset() { this.cancel(); this.#history.clear() }
+  reset() { this.cancel() }
   static unload() { stop(aborted()) }
 
   async #complete(kind, messages, signal, grammar) {
@@ -142,17 +141,18 @@ export class GameAI extends EventTarget {
     return options.includes(text) ? text : null
   }
   async dialogue({character = 'Narrator', personality, message, context = {}, fallback = '', signal}) {
-    const history = this.#history.get(character) || []
+    // Replay only lines the player actually saw, including after a restore.
+    const {recent = [], ...memory} = context.memory || {}
+    const history = config.memoryTurns ? recent.slice(-config.memoryTurns).flatMap(t => [
+      {role:'user',content:t.player}, {role:'assistant',content:t.reply}
+    ]) : []
+    context = {...context,memory}
     const user = {role:'user',content:message}
     const answer = await this.#complete('dialogue', [
       {role:'system',content:'You are '+character+' in Colossal Cave. '+personality+'\nScene and private recollections: '+JSON.stringify(context)+'\nGive one spoken line in your own voice. No narration, headings, or player actions.'},
       ...history, user
     ], signal)
     if (!answer) return fallback
-    if (config.memoryTurns) {
-      const turn = [{role:'user',content:message}, {role:'assistant',content:answer}]
-      this.#history.set(character, [...history,...turn].slice(-2 * config.memoryTurns))
-    }
     return answer
   }
 }

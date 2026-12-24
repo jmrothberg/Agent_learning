@@ -44,11 +44,30 @@ def run(history):
     return last
 class Server(GameHandler):
     def do_POST(self):
-        if self.path!='/turn' or self.headers.get('Origin')!=url or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
+        if self.path not in ('/turn','/voice') or self.headers.get('Origin')!=url or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
         try:
             n=int(self.headers['Content-Length'])
             if not 0<n<=250000:raise ValueError()
             history=json.loads(self.rfile.read(n))
+            if self.path=='/voice':
+                if not isinstance(history,dict):raise ValueError()
+                text,voice,speed=(history.get(k) for k in ('text','voice','speed'))
+                if not isinstance(text,str) or not 0<len(text.strip())<=2000:raise ValueError()
+                if voice not in ('bf_emma','bf_alice','am_onyx','am_fenrir','af_heart','bm_lewis','bm_george'):raise ValueError()
+                if type(speed) not in (int,float) or not 0.5<=speed<=1.5:raise ValueError()
+                try:
+                    from voices import synthesize
+                    data=synthesize(text,voice,speed)
+                except Exception as error:
+                    print("Kokoro unavailable:",error,flush=True)
+                    return self.send_error(503)
+                self.send_response(200)
+                self.send_header('Content-Type','audio/wav')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if not isinstance(history,list) or len(history)>5000 or not all(isinstance(x,str) and re.fullmatch("[a-z0-9][a-z0-9 '-]{0,60}",x) for x in history):raise ValueError()
         except Exception:return self.send_error(400)
         with lock:

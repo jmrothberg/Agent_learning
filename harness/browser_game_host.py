@@ -12,7 +12,7 @@ _LOCK = threading.Lock()
 _TYPES = {'.html', '.css', '.mjs', '.js', '.json', '.wasm', '.bin', '.png', '.webp',
           '.jpg', '.jpeg', '.gif', '.svg', '.avif', '.ico', '.mp3', '.m4a', '.ogg',
           '.wav', '.mp4', '.webm', '.woff', '.woff2', '.ttf', '.glb', '.gltf', '.ktx2',
-          '.obj', '.mtl', '.hdr', '.glsl', '.frag', '.vert', '.wgsl'}
+          '.onnx', '.obj', '.mtl', '.hdr', '.glsl', '.frag', '.vert', '.wgsl'}
 
 
 class GameHandler(SimpleHTTPRequestHandler):

@@ -18,6 +18,20 @@ The original engine runs the map, puzzles, objects, hazards, scoring and endgame
 
 Run `./setup.sh` from the Agent_learning root once to prepare the environment and default browser model. On a Mac, double-click **JMR's colossal cave.command** in this folder. Leave the Terminal window open while playing. The launcher uses the Agent_learning virtual environment, runs the original 1.12 Adventure interpreter on this Mac, and opens the game in Chrome. The port stays the same so the browser can find a saved game next time.
 
+## Talk and listen
+
+Two buttons sit above the command box. Use either one or both. Press **Escape** first if the mouse is captured.
+
+- **Mic off / on** (**V**) lets you speak commands or questions. Allow microphone access, wait for **Listening**, then say “Go east” or “Ask Echo for a hint.” Pause to send. You’ll see what the game heard. It keeps listening until you switch it off or hide the tab.
+- **Speech off / on** (**R**) reads room descriptions and action results with an installed English narrator. Kokoro gives Echo, the bird, snake, troll, dragon, bear and dwarf their own voices. The game remembers this preference. The mic pauses during playback, so wait until the game finishes speaking before you answer.
+- **Effects** (**M**) controls environmental sounds independently.
+
+The microphone starts off. English speech recognition runs locally with [Whisper Tiny](site/voice/whisper-LICENSE), [Transformers.js](site/voice/transformers-LICENSE) and [ONNX Runtime](site/voice/onnx-LICENSE). On the public site the first mic use loads about 65 MB. The desktop copy includes those files. Audio stays in your browser. Both voice controls work without enabling LFM3.
+
+**Try a conversation.** Say “Echo, my name is Sam,” followed by “Echo, my favorite color is violet.” Ask “Echo, what sound do you love most?” Then try “Echo, do you remember my favorite color?” You can address a nearby character by name or select **Talk** and speak a question. A manual save includes each character’s memories. LFM3 can improvise dialogue, but only Adventure can change the world or the score. Hints use the cave’s own game state.
+
+**Voice files.** The game uses the microphone, character memory and Kokoro speech systems adapted from my browser adventure. Common character lines have recordings. For new dialogue, the Mac launcher uses Kokoro MLX in `~/Diffusion_Models/audio/Kokoro-82M-bf16` when installed. The public page loads the quantized Kokoro model from Hugging Face on the first custom spoken reply (roughly 90 MB) and synthesizes it in a local worker. An installed English voice serves as a fallback. [Kokoro JS license](site/voice/kokoro-LICENSE).
+
 ## First expedition
 
 Walk through the doorway. Take the keys and lantern, light it, then walk out and follow the stream south. A compass shows which way you face. Click a nearby object or press E while facing it. Your goal is to bring treasures back to the well house and drop them there.
@@ -32,8 +46,9 @@ Walk through the doorway. Take the keys and lantern, light it, then walk out and
 | L | Switch the lantern on or off |
 | Enter | Type a command or question |
 | J or Tab | Journal, paths, objects and clues |
-| P | Save, restore, restart, optional voice |
-| M | Toggle sound |
+| P | Save, restore, restart |
+| V, R | Toggle microphone or spoken replies |
+| M | Toggle environmental sounds |
 
 Try “take the lantern”, “turn the light on”, “ask bird what scares you?” or “ask Echo for a hint”. Introduce yourself to a creature with “ask bird my name is Jonathan”. You can ask about earlier conversations. A second request for a clue can reveal more. Model suggestions that require interpretation appear for confirmation. Type a slash before a classic command to send it directly to Adventure.
 
