@@ -10,7 +10,7 @@ async function compile() {
  return WebAssembly.compile(await response.arrayBuffer())
 }
 
-export async function turn(history) {
+export async function turn(history, visit) {
  if (!Array.isArray(history) || history.length > 5000 ||
      history.some(s => typeof s !== 'string' || !/^[a-z0-9][a-z0-9 '-]{0,60}$/.test(s)))
    throw Error('Invalid command history')
@@ -29,6 +29,7 @@ export async function turn(history) {
    if (prompts === history.length + 2) return
    if (!line.startsWith('@STATE ')) { lines.push(line); return }
    const [loc,turns,score,question,dark,lit,limit,objects,dwarves] = JSON.parse(line.slice(7))
+   if(visit && prompts>=2 && state.loc!==loc) visit(state.loc, loc, history[prompts-2])
    state = {loc,turns,score,question,dark,lit,limit,objects:[null,...objects],dwarves,text:lines.join('\n').trim()}
    lines = []
    prompts++

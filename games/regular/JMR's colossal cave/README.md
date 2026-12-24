@@ -32,6 +32,29 @@ The microphone starts off. English speech recognition runs locally with [Whisper
 
 **Voice files.** The game uses the microphone, character memory and Kokoro speech systems adapted from my browser adventure. Common character lines have recordings. For new dialogue, the Mac launcher uses Kokoro MLX in `~/Diffusion_Models/audio/Kokoro-82M-bf16` when installed. The public page loads the quantized Kokoro model from Hugging Face on the first custom spoken reply (roughly 90 MB) and synthesizes it in a local worker. An installed English voice serves as a fallback. [Kokoro JS license](site/voice/kokoro-LICENSE).
 
+## Explore in your own words
+
+You can type or speak. Try **“Enter the building and take all objects on the table.”** The room, surfaces, items, inventory and exits determine what is available. A group request spends a normal game turn for each attempted action. Questions and hazards can interrupt a sequence.
+
+| Try saying | What happens |
+| --- | --- |
+| “What’s on the table?” | Lists items on the table without spending a turn. |
+| “Pick up everything except the food.” | Collects matching loose items in this room. |
+| “Drop the keys and the lantern.” | Tries the named items together. |
+| “Drink water then fill your water bottle.” | Uses the bottle twice. The cave decides whether there is a water source. |
+| “Take the lamp and turn it on.” | Resolves “it” against the last object. |
+| “Who can I talk to?” | Lists Echo and the characters nearby. |
+| “Show the map.” | Opens your illustrated record of explored rooms. |
+| “How do I get back to the well house?” | Opens Help with a return route if you’ve visited it. |
+
+The interpreter checks classic commands and familiar phrases first. For other wording, LFM3 chooses among actions for the current room, including landmarks and object interactions. Confirm a suggested action with **Yes** or reject it with **No**. Use a slash to address the original parser directly.
+
+**Map (M)** draws your discoveries on parchment. Look for your red marker and the footsteps on the most recent passage. Drag, zoom, select a landmark or choose **Find me**. The drawing is schematic. Some passages in the original cave are one-way or change with circumstances.
+
+**Help (H)** contains hints and return directions. Choose a destination you’ve visited. Follow one step at a time. An asterisk marks a reverse exit you have yet to try. The original engine still checks locks, light, hazards and inventory.
+
+**Journal (J)** shows the room, possible actions, nearby speakers, your words and the engine’s replies. **Save journal as text** downloads a local record for review. **P → Save** preserves it with your game. Older saves can recover the map from past commands, but they do not contain the full text of past requests.
+
 ## First expedition
 
 Walk through the doorway. Take the keys and lantern, light it, then walk out and follow the stream south. A compass shows which way you face. Click a nearby object or press E while facing it. Your goal is to bring treasures back to the well house and drop them there.
@@ -48,7 +71,9 @@ Walk through the doorway. Take the keys and lantern, light it, then walk out and
 | J or Tab | Journal, paths, objects and clues |
 | P | Save, restore, restart |
 | V, R | Toggle microphone or spoken replies |
-| M | Toggle environmental sounds |
+| M | Illustrated map |
+| H | Help and return directions |
+| Shift + M | Toggle environmental sounds |
 
 Try “take the lantern”, “turn the light on”, “ask bird what scares you?” or “ask Echo for a hint”. Introduce yourself to a creature with “ask bird my name is Jonathan”. You can ask about earlier conversations. A second request for a clue can reveal more. Model suggestions that require interpretation appear for confirmation. Type a slash before a classic command to send it directly to Adventure.
 
@@ -78,6 +103,6 @@ The browser model is independent of the larger model you use to write code. The 
 
 [Open Adventure 1.12](engine/COPYING) preserves the work of Will Crowther and Don Woods, maintained by Eric S. Raymond. The bridge exchanges commands and game state with the renderer. A fixed seed allows saves to replay. The desktop launcher builds the C interpreter with the system compiler. The public site uses the same sources compiled to WebAssembly. To rebuild after a C change, activate Emscripten (tested with 7.0.5) and run `sh engine/build-web.sh`.
 
-With the launcher running, run `../../../.venv/bin/python verify.py` here. Append the [live game URL](https://jmrothberg.github.io/Agent_learning/regular/jmrs-colossal-cave/) to test the hosted build instead. The [original walkthrough](engine/endgame428.log) exercises 469 inputs through the browser UI and finishes with 428 out of 430 points in 467 turns.
+Run `node test_adventure.mjs` from this directory to check grouped commands, gates, map recovery and return paths using the WebAssembly interpreter. With the launcher running, run `../../../.venv/bin/python verify.py` here. Append the [live game URL](https://jmrothberg.github.io/Agent_learning/regular/jmrs-colossal-cave/) to test the hosted build instead. The [original walkthrough](engine/endgame428.log) exercises 469 inputs through the browser UI and finishes with 428 out of 430 points in 467 turns.
 
 The Blender source and scene export script are included. Run Blender in background mode with `forge.py` from this directory to regenerate the models. Rendering uses [Three.js](site/three-LICENSE), with character rigs, materials and dialogue memory adapted from my browser adventure. See the [WebLLM](site/browser_ai/web-llm-LICENSE) and [LFM](site/browser_ai/LFM-LICENSE.txt) notices.

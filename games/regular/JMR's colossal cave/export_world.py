@@ -12,3 +12,8 @@ items=[]
 for key,v in d["objects"]:
  items.append(dict(key=key,label=(v.get("inventory") or key).strip('*'),words=v.get('words') or [],treasure=v.get('treasure',False)))
 Path('site/world.json').write_text(json.dumps(dict(locations=locations,items=items),ensure_ascii=False))
+
+# Preserve every original synonym for input (the renderer only needs one).
+lexicon = {key: [v['words'] for _, v in d[key] if v and v.get('words')]
+           for key in ('motions', 'actions')}
+Path('site/lexicon.json').write_text(json.dumps(lexicon, ensure_ascii=False))

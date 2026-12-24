@@ -1,10 +1,12 @@
+import {createInterpreter, bottle, travelWord, tableSlot} from './intent.mjs'
+import {chart,drawMap,drawHelp} from './atlas.mjs'
 import {listen,stopListening} from './voice/mic.mjs?v=3'
 import {say,silence,narrating,useAudio} from './voice/output.mjs'
 import {creature,texture as skin} from './sculpt.mjs'
 import {remember,recall,memoryAnswer,cast,actor,animateSpeech} from './speakers.js'
 import * as T from './three.module.min.js'
 import config from './browser_ai/settings.mjs'
-import {GameAI} from './browser_ai/game_ai.mjs'
+import {GameAI} from './browser_ai/game_ai.mjs?v=atlas1'
 const $=id=>document.getElementById(id), canvas=$('scene'),PI=Math.PI,tau=2*PI,{cos,sin,hypot,abs,min,max,floor}=Math
 const clamp=(v,a,b)=>max(a,min(b,v)),V=(...a)=>new T.Vector3(...a)
 const renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})
@@ -17,7 +19,7 @@ cam.rotation.order='YXZ'
 function resize(){cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();renderer.setPixelRatio(min(devicePixelRatio,1.65));renderer.setSize(innerWidth,innerHeight,false)}
 onresize=resize;resize()
 const load=async path=>(await fetch(path)).json()
-const [{items,locations},forge]=await Promise.all([load('world.json'),load('forge.json')])
+const [{items,locations},forge,lexicon]=await Promise.all([load('world.json'),load('forge.json'),load('lexicon.json')])
 const geom={},mats={}
 for(const [name,[v,faces]] of Object.entries(forge)){
  let p=[],c=[]
@@ -206,6 +208,8 @@ function surface(){
 }
 const names=['','End of the Road','Hilltop','The Well House','Stream Valley','End of the Forest Road','Cliff Edge','Slit in the Streambed','The Depression','Beneath the Grate','Cobble Crawl','Debris Room','Awkward Canyon','Bird Chamber','Top of the Pit','Hall of Mists','The Crack','East Bank of the Fissure','Gold Room','Hall of the Mountain King']
 const title=i=>names[i]||({EASTBANK:'East Bank',WESTBANK:'West Bank',SOUTHSIDE:'South Side Chamber',WESTSIDE:'West Side Chamber',SWCHASM:'Southwest Chasm',NECHASM:'Northeast Chasm',FLOORHOLE:'Hole in the Floor',PLOVER:'Plover Room',GIANTROOM:'Giant Room',BARRENROOM:'Barren Room',SOFTROOM:'Soft Room',MIRRORCANYON:'Mirror Canyon',WITTSEND:'Witt’s End',SHELLROOM:'Shell Room',Y2:'Y2',DARKROOM:'Dark Room',RESNORTH:'North Shore',MISTWEST:'West End of the Hall of Mists',PITBRINK:'Brink of the Pit',STOREROOM:'Store Room',BREATHTAKING:'Volcano Overlook'})[locations[i]?.key]||(/^SECRET/.test(locations[i]?.key)?'Secret Canyon':/^ALIKE/.test(locations[i]?.key)?'Twisty Little Passages':/^FOREST/.test(locations[i]?.key)?'Deep Forest':'')||locations[i]?.key.toLowerCase().replace(/\d+/g,' $&').replace(/^./,c=>c.toUpperCase())||'Uncharted passage'
+const interpret=createInterpreter({items,locations,lexicon,title})
+let passages=[],routeGoal=null,proposed=null
 const xy={1:[0,0],2:[0,16],3:[0,-10],4:[18,0],5:[0,32],7:[36,0],8:[54,0]}
 const compass=['E','SE','S','SW','W','NW','N','NE'],dirs=['east','se','south','sw','west','nw','north','ne']
 const dir=a=>[sin(a),-cos(a)]
@@ -545,7 +549,7 @@ function furnish(){
   if(i===3){prop(i);continue}
   if([21,22].includes(i)||i===8&&id===19&&state.objects[11][2]!==0&&state.text.includes('flurry'))continue
   let a=idx*2.4+.28,x=2.65*sin(a),z=2.65*cos(a),y=.02
-  if(id===3){idx=({1:0,2:1,19:2,20:3})[i]??(4+items.slice(1,i).filter((_,n)=>![1,2,19,20].includes(n+1)&&present(n+1)).length);x=[-1.55,-.5,.53,1.56][idx%4];z=idx<4?-11:-13.3+1.26*(floor(idx/4)-1);if(idx>=4)x=[-3.47,-2.48,2.48,3.47][idx%4];y=idx<4?.935:.1}
+  if(id===3){idx=tableSlot(id,i)>=0?tableSlot(id,i):(4+items.slice(1,i).filter((_,n)=>![1,2,19,20].includes(n+1)&&present(n+1)).length);x=[-1.55,-.5,.53,1.56][idx%4];z=idx<4?-11:-13.3+1.26*(floor(idx/4)-1);if(idx>=4)x=[-3.47,-2.48,2.48,3.47][idx%4];y=idx<4?.935:.1}
   else if(outdoors){x+=xy[id][0];z+=xy[id][1]}
   else if(i===11){x=0;z=2.43}
   prop(i,x,y,z);idx++
@@ -600,12 +604,14 @@ function hud(){
  $('stats').textContent='Turn '+state.turns+'   ·   '+state.score+' pts'+(lit?'   ·   Oil '+state.limit:'')
  $('place').textContent=title(state.loc)
  $('bag').replaceChildren()
+ button($('bag'),'Talk · Echo',()=>chatWith('guide'))
  for(let k of nearby())button($('bag'),'Talk · '+cast[k].name,()=>chatWith(k))
- for(let i=1;i<items.length;i++)if(carried(i))button($('bag'),itemName(i),()=>itemMenu(i))
+ for(let i=1;i<items.length;i++)if(carried(i)&&i!==21&&i!==22)button($('bag'),i===20?'Bottle · '+bottle(state):itemName(i),()=>itemMenu(i))
  $('line').placeholder=state.question?'Yes or no?':'Enter  ·  Say what you want to do…'
 }
-function closePanel(){$('dialog').hidden=true;halt()}
+function closePanel(){if(proposed)notify('Cancelled.');proposed=null;$('dialog').hidden=true;$('dialog').classList.remove('mapping');halt()}
 function panel(header){
+ proposed=null;$('dialog').classList.remove('mapping')
  document.exitPointerLock?.();halt();$('dialog').hidden=false
  $('panel').replaceChildren();$('dialog').scrollTop=0
  let h=document.createElement('h2');h.textContent=header;$('panel').append(h)
@@ -621,7 +627,15 @@ function itemMenu(i){
  if(i===8||i===4&&carried(8))option(r,'Release bird','free bird')
  if(i===5)option(r,'Wave rod','wave rod')
  if(i===19)option(r,'Eat','eat food')
- if(i===20){option(r,'Fill','fill bottle');option(r,'Pour','pour water')}
+ if(i===20){
+  const liquid=bottle(state)
+  part('p',liquid==='empty'?'The bottle is empty.':'The bottle contains '+liquid+'.')
+  if(liquid==='empty')option(r,'Fill','fill bottle')
+  else{
+   if(liquid==='water')option(r,'Drink','drink water')
+   option(r,'Pour '+liquid,'pour '+liquid)
+  }
+ }
  option(r,'Drop here','drop '+word(i))
 }
 function hint(){
@@ -638,6 +652,37 @@ function hint(){
  if(id===19&&state.objects[11][2]===0)return 'What smaller creature might fight the snake?'
  return locations[id].hints[0]||'Study the description and try the names of things you see. Type BACK to try returning to the previous place.'
 }
+function routeInfo(){
+ const b=$('routeHelp')
+ b.hidden=true
+ if(state.loc===routeGoal||state.end)routeGoal=null
+ if(!routeGoal)return
+ const next=chart(locations,trail,passages).path(state.loc,routeGoal)?.[0]
+ if(!next){routeGoal=null;return}
+ b.hidden=false
+ b.textContent=next.cmd.toUpperCase()+' → '+title(routeGoal)
+}
+function mapView(){
+ if(!state||locked)return
+ panel('The Colossal Cave')
+ $('dialog').classList.add('mapping')
+ drawMap($('panel'),chart(locations,trail,passages),state.loc,title,trail)
+}
+function helpView(destination){
+ if(!state||locked)return
+ panel('Expedition help')
+ part('p','Try “take everything on the table”, “turn on the lantern”, “ask Echo for a hint” or “show the map”.')
+ const r=part('div','','row')
+ button(r,'Ask Echo',()=>{closePanel();talk('guide','Give me a hint')})
+ button(r,'Nearby actions',journalView)
+ button(r,'Map',mapView)
+ drawHelp($('panel'),chart(locations,trail,passages),state.loc,title,destination||routeGoal||(state.loc!==3&&trail.includes(3)?3:1),(step,goal)=>{
+  closePanel()
+  routeGoal=goal
+  issue(step.cmd)
+ })
+ if(routeGoal)button($('panel'),'Stop directions',()=>{routeGoal=null;routeInfo();closePanel()})
+}
 function journalView(){
  panel(title(state.loc))
  part('small',state.turns+' turns · '+state.score+' points')
@@ -645,9 +690,11 @@ function journalView(){
  part('small','Paths and landmarks')
  let r=part('div','','row')
  for(let [vs,to] of locations[state.loc].exits){
-  let v=vs.find(x=>dirs.includes(x))||vs[0]
-  if(!v||v==='xyzzy'||v==='plugh'||v==='plove'||[...r.children].some(o=>o.dataset.v===v))continue
+  let v=travelWord(vs)
+  if(!v||vs.some(s=>['xyzzy','plugh','plove'].includes(s))||[...r.children].some(o=>o.dataset.v===v))continue
   let dest=to>0&&trail.includes(to)?' · '+title(to):''
+  if(state.loc===1&&to===3)dest=' · Enter building'
+  if(state.loc===3&&to===1)dest=' · Leave building'
   let b=button(r,v+dest,()=>{closePanel();issue(v)});b.dataset.v=v
  }
  if(!state.dark&&targets.length){
@@ -659,17 +706,33 @@ function journalView(){
  part('p',trail.slice(-7).map(title).join(' → '))
  r=part('div','','row')
  for(let s of ['look','inventory','score','back'])option(r,s,s)
+ const bulk=interpret('take everything',state,trail)
+ if(bulk.batch?.length>1)button(r,'Take all ('+bulk.batch.length+')',()=>{closePanel();execute(bulk)})
+ button(r,'Map',()=>mapView())
+ part('small','Voices nearby')
+ const speakers=part('div','','row')
+ for(const k of ['guide',...nearby()])button(speakers,'Ask '+cast[k].name,()=>{closePanel();chatWith(k)})
  button(r,'Hint',()=>{closePanel();notify(hint())})
- part('div',journal.slice(-12).reverse().join('\n\n'),'','').id='history'
+ button(r,'Save journal as text',()=>{
+  const text=["JMR's colossal cave",title(state.loc)+' · Turn '+state.turns+' · '+state.score+' points',
+   'Route · '+trail.map(title).join(' → '),...journal].join('\n\n')
+  const link=document.createElement('a')
+  link.download='cave-journal-turn-'+state.turns+'.txt'
+  link.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}))
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+ })
+ part('small','Recent events · newest first')
+ part('div',journal.slice().reverse().join('\n\n'),'','').id='history'
 }
 function save(){
- try{localStorage.setItem(STORE,JSON.stringify({historyList,trail,px,pz,yaw,pitch,memories}));notify('Saved · '+title(state.loc)+' · turn '+state.turns)}
+ try{localStorage.setItem(STORE,JSON.stringify({historyList,trail,passages,journal,px,pz,yaw,pitch,memories}));notify('Saved · '+title(state.loc)+' · turn '+state.turns)}
  catch{notify('Unable to save in this browser.')}
 }
 function menu(){
  panel("JMR's colossal cave")
  part('small','An expedition into Colossal Cave')
- part('p','Bring treasure back to the well house and drop it there. The original game knows short commands like TAKE LAMP, ON, UNLOCK GRATE, DOWN, TAKE CAGE and INVENTORY. You can also ask in plain English.\n\nWASD / ↑ ↓   Walk     Shift   Sprint\n← →   Turn     I / K   Look up / down\nDrag to look or press F to capture the mouse. Escape releases it. Click an object or press E / Space nearby.\nEnter   Speak     Tab   Journal     L   Lantern\nP   Pause     M   Effects     J   Journal\nV   Mic on/off     R   Speech on/off\nTalk to creatures from the satchel bar, or type ASK BIRD, ASK SNAKE or ASK ECHO followed by a question. Ask again for a clearer clue.')
+ part('p','Bring treasure back to the well house and drop it there. The original game knows short commands like TAKE LAMP, ON, UNLOCK GRATE, DOWN, TAKE CAGE and INVENTORY. You can also ask in plain English.\n\nWASD / ↑ ↓   Walk     Shift   Sprint\n← →   Turn     I / K   Look up / down\nDrag to look or press F to capture the mouse. Escape releases it. Click an object or press E / Space nearby.\nEnter   Speak     Tab   Journal     L   Lantern\nP   Pause     M   Map     H   Help     Shift + M   Effects     J   Journal\nV   Mic on/off     R   Speech on/off\nTalk to creatures from the satchel bar, or type ASK BIRD, ASK SNAKE or ASK ECHO followed by a question. Ask again for a clearer clue.')
  let r=part('div','','row')
  button(r,'Resume',closePanel);button(r,'Save',()=>{closePanel();save()})
  if(saved())button(r,'Restore',()=>start(saved()))
@@ -715,40 +778,43 @@ const desktop=location.hostname==='127.0.0.1'&&location.port==='18777'
 $('opt').hidden=desktop
 $('size').textContent=config.model.download
 async function playTurn(list){
- if(!desktop)return (await import('./engine.mjs')).turn(list)
+ if(!desktop)return (await import('./engine.mjs?v=atlas1')).turn(list)
  const r=await fetch('/turn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(list)})
  if(!r.ok)throw Error('The expedition server did not answer. Retry the command.')
  return r.json()
 }
-async function update(list,walked=false,restore=null){
+async function update(list,walked=false,restore=null,group=false){
  const next=await playTurn(list),old=state;state=next;historyList=list
  let id=state.loc
  if(!old||old.loc!==id||restore||walked&&old.loc===id&& !outdoors &&/forest|maze/i.test(state.text)){
   changeView(old,id,walked,restore)
   if(!restore)trail.push(id)
  }else if(walked){halt();if(!outdoors){px*=.72;pz*=.72}}
- furnish();meet();hud()
+ if(old&&old.loc!==id)passages.push([old.loc,id,list.at(-1)])
+ furnish();meet();hud();routeInfo()
  Object.assign($('stats').dataset,{commands:list.length,location:id,ended:!!state.end})
  if(old&&old.loc===id&&old.objects.some((v,i)=>i&&v[0]!==state.objects[i][0]))sound(2)
  if(old&&old.objects[3][2]!==state.objects[3][2])sound(3)
  let text=state.text.replace(/\s*\n\s*\n/g,'\n').replace(/([^.!?])\n/g,'$1 ')
+ if(id===3)text=text.replace('keys on the ground here','keys on the table here')
  if(text==='OK'&&list.length)text='✓  '+list.at(-1)
- journal.push((list.length?'› '+list.at(-1)+'\n':'')+text)
+ if(!restore)journal.push((list.length?'› '+list.at(-1)+'\n':'')+text)
  notify(text||title(id),!!state.question)
- say(text||title(id))
+ if(!group||state.question||state.end)say(text||title(id))
  if(state.end)stopListening()
  if(old?.loc===19&&id===19&&old.objects[11][2]===0&&state.objects[11][2]!==0)flight()
  if(state.question){
   panel('The cave asks');part('p',state.text);let r=part('div','','row');option(r,'Yes','yes');option(r,'No','no')
  }else if(state.end){panel('Expedition ended');part('p',state.text);button(part('div','','row'),'Begin again',()=>start());if(saved())button($('panel'),'Restore',()=>start(saved()))}
 }
-async function issue(cmd,walked=false){
+async function issue(cmd,walked=false,group=false){
  if(locked||!started||!cmd||state.end)return
  locked=true;lastAction=t
  try{
   if(state.question&&!/^(yes|no|y|n)$/.test(cmd)){notify(state.text,true);return}
   if((cmd==='on'&&lit)||(cmd==='off'&&!lit&&carried(2))){notify(lit?'The brass lamp is already lit.':'The lamp is already off.');return}
-  await update([...historyList,cmd],walked)
+  await update([...historyList,cmd],walked,null,group)
+  subject(cmd)
  }catch(e){notify(e.message,true)}finally{locked=false}
 }
 let memories={},speaking=false,selected=''
@@ -763,7 +829,7 @@ function nearby(){
  if(state.dwarves.includes(state.loc))list.push('dwarf')
  return list
 }
-const roomFacts=()=>({place:title(state.loc),visible:items.filter((o,i)=>i&&present(i)&&!state.dark).map(o=>o.label),pack:items.filter((o,i)=>i&&carried(i)).map(o=>o.label),exits:locations[state.loc].exits.filter(([v])=>!['xyzzy','plugh','plove'].includes(v[0])).map(([v])=>v[0]),lamp:lit?'lit':'off',recent:trail.slice(-4).map(title)})
+const roomFacts=()=>({place:title(state.loc),visible:items.filter((o,i)=>i&&present(i)&&!state.dark).map(o=>o.label),pack:items.filter((o,i)=>i&&carried(i)).map(o=>o.label),exits:locations[state.loc].exits.filter(([v])=>!['xyzzy','plugh','plove'].includes(v[0])).map(([v])=>v[0]),lamp:lit?'lit':'off',bottle:carried(20)||present(20)?bottle(state):'absent',recent:trail.slice(-4).map(title)})
 function meet(){
  for(let k of [...nearby(),'guide']){
   let m=memories[k]??={encounters:0,witnessed:[]}
@@ -822,67 +888,140 @@ async function talk(k,message){
  say(reply,k)
 }
 
-function candidates(){
- let a=['look','inventory','score','back']
- if(carried(2)||present(2))a.push('on','off')
- if(present(3))a.push('unlock grate','lock grate')
- if(carried(8))a.push('free bird')
- if(carried(5))a.push('wave rod')
- for(let i=1;i<items.length;i++)if(items[i].words.length){
-  if(carried(i))a.push('drop '+word(i))
-  else if(present(i)&&!state.objects[i][1])a.push('take '+word(i))
+let lastObject=''
+function subject(command){
+ const [verb,noun]=command.split(' ')
+ if(!noun||!['take','drop','wave','unlock','lock','throw','fill','read','open','close','rub','feed','free','light','extinguish','eat'].includes(verb))return
+ const item=items.find(o=>o.words.includes(noun.slice(0,5)))
+ if(item)lastObject=({bottl:'bottle',lante:'lamp'})[noun]||noun
+}
+function resolveObject(text){
+ return lastObject?text.replace(/\b(?:it|that one)\b/g,lastObject):text
+}
+async function collectGroup(action){
+ const origin=state.loc,success=[],failures=[]
+ for(const o of action.batch){
+  if(state.end||state.question||state.loc!==origin||state.dark&&action.mode==='take')break
+  const before=state
+  await issue(o.command,false,true)
+  if(state===before)break
+  const name=o.label.replace(/^(Take|Drop) /,'')
+  if(carried(o.object)===(action.mode==='take'))success.push(name)
+  else failures.push(name+' — '+state.text)
+  if(state.end||state.question||state.loc!==origin||state.dwarves.includes(state.loc)||
+    /knife|threaten|pitch dark|lamp is getting dim|cave is now closed|voice says/i.test(state.text))break
  }
- for(let [vs] of locations[state.loc].exits)if(vs[0])a.push(vs.find(v=>dirs.includes(v))||vs[0])
- return [...new Set(a)]
+ if(state.question||state.end)return
+ const remaining=action.batch.length-success.length-failures.length
+ const summary=[success.length?(action.mode==='take'?'Taken: ':'Dropped: ')+success.join(', ')+'.':'',...failures,
+  remaining?'Stopped with '+remaining+' left. '+state.text:''].filter(Boolean).join('\n')
+ if(summary){journal.push(summary);notify(summary,true);say(summary)}
+ return !remaining&&!failures.length
+}
+function execute(choice){
+ return choice.batch?collectGroup(choice):issue(choice.command)
+}
+function confirmAction(choice){
+ notify('Did you mean “'+choice.label+'”?')
+ panel('Did you mean…?')
+ part('p',choice.label)
+ const r=part('div','','row')
+ button(r,'Yes, do that',()=>{closePanel();execute(choice)})
+ button(r,'No',()=>{silence();closePanel()})
+ proposed=choice
+ say('Did you mean '+choice.label+'?')
 }
 async function speak(raw){
- if(locked||!raw.trim())return
- let q=raw.toLowerCase().replace(/[^a-z0-9 ']/g,' ').replace(/\s+/g,' ').trim()
+ if(locked||!raw.trim()||!state||state.end)return
+ const q=raw.toLowerCase().replace(/’/g,"'").replace(/[^a-z0-9 ']/g,' ').replace(/\s+/g,' ').trim()
  if(!q)return
+ if(proposed){
+  const action=proposed
+  closePanel()
+  if(/^(yes|y|sure|ok|okay|do it|yes please)$/.test(q))return execute(action)
+  if(/^(no|nope|n|cancel|stop)$/.test(q))return notify('Cancelled.')
+ }
+ if(state.question)return issue(q)
+ if(raw.startsWith('/'))return issue(q)
  if(q==='save')return save()
  if(q==='restore'&&saved())return start(saved())
  if(q==='restart')return menu()
- if(state.question)return issue(q)
- if(raw.startsWith('/'))return issue(q)
- if(/^(?:i|inv|inventory)$/.test(q))return issue('inventory')
- if(/^(?:map|journal)$/.test(q))return journalView()
- if(/^(?:light|lamp|lantern) off$/.test(q))return issue('off')
+ if(/^(?:(?:show |open |show me |display )?(?:the |my )?(?:help|directions|route)|how do i get back)$/.test(q))return helpView()
+ if(/^(?:show |open |show me |display )?(?:the |my )?(map|where have i been|where am i)$/.test(q))return mapView()
+ if(/^(?:journal|history|show journal|show history|what can i do(?: here)?|show (?:my )?(?:options|actions))$/.test(q))return journalView()
+ if(/^(?:who (?:is here|can i (?:talk|speak) to)|who's here|show characters)$/.test(q)){
+  const list=['guide',...nearby()].map(k=>cast[k].name)
+  const text='You can talk to '+list.join(' and ')+'. Try “Ask '+list.at(-1)+' for a hint.”'
+  notify(text,true);say(text);return
+ }
+ if(/^(?:what am i (?:carrying|holding)|what (?:items )?do i have|what(?: is|'s) in (?:my |the )?(?:bag|pack|inventory))$/.test(q))return issue('inventory')
+ if(/^(?:what(?: is|'s) in (?:my |the )?(?:water )?bottle|is (?:my |the )?bottle (?:full|empty))$/.test(q)&&(carried(20)||present(20))){
+  const text=bottle(state)==='empty'?'The bottle is empty.':'The bottle contains '+bottle(state)+'.'
+  notify(text);say(text);return
+ }
+ if(/^(how (?:do|can) i (?:get|go)|directions|show me the way|guide me|take me|go back|return) (?:back )?to /.test(q)){
+  const target=q.replace(/^.*? to (?:the )?/,'')
+  const id=trail.find(i=>title(i).toLowerCase().replace(/^the /,'')===target||
+   i===3&&/^(house|building|wellhouse|home)$/.test(target)||i===1&&/^(start|road|beginning)$/.test(target))
+  if(id)return helpView(id)
+ }
  const direct=raw.trim().match(/^(?:hey |hello )?(echo|guide|bird|snake|dragon|dwarf|troll|bear)(?:[,!:\s]+)(.+)/i)
  if(direct&&(/[,!:]/.test(raw)||/^(?:hey |hello |echo |guide )/i.test(raw)||q.split(' ').length>2)){const who=direct[1].toLowerCase();return talk(who==='echo'?'guide':who,direct[2])}
  const a=q.match(/^(?:talk to|speak to|ask|tell|say to|chat with) (?:the )?(echo|guide|bird|snake|dragon|dwarf|troll|bear)\b *(.*)/)
  if(a)return talk(a[1]==='echo'?'guide':a[1],raw.replace(/^(?:talk to|speak to|ask|tell|say to|chat with) (?:the )?(?:echo|guide|bird|snake|dragon|dwarf|troll|bear)\b[,: ]*/i,'')||'Hello')
- if(/\b(bird|songbird)\b/.test(q)&&/\b(cage|caging|capture|trap|catch)\b/.test(q)&&!/\b(not|never|don't|release|free|how|why|where|what)\b/.test(q))return issue('take bird')
- if(/^(help|hint|where|why|what should|what do|can you help|give me a hint|how do|what is|hello|hi |my name|call me|who |tell me|remember|which |why )/.test(q)||raw.trim().endsWith('?')&&!/^(can|could|would) you (please )?(take|pick|turn|grab|light|go|unlock|drop|release|open)/.test(q))return talk(nearby().find(k=>k!=='bird'||present(8))||'guide',raw)
- if(/\b(don't|dont|not|never)\b/.test(q))return notify('No action taken.')
- if(/\b(on|light|ignite|illuminate)\b/.test(q)&&!/\b(off|out|extinguish)\b/.test(q)&&/lamp|lantern|light|^on$/.test(q))return issue('on')
- if(/\b(off|extinguish|douse)\b/.test(q))return issue('off')
- if(/\b(unlock|open)\b/.test(q)&&/grate|gate|hatch/.test(q)&&present(3))return issue('unlock grate')
- if(/\b(release|free|let|drop)\b/.test(q)&&/bird/.test(q))return issue('free bird')
- let pick=/\b(take|grab|get|collect|pick|catch|carry|drop|leave|deposit|bank)\b/.exec(q)
- if(pick){
-  let drop=/drop|leave|deposit|bank/.test(pick[1])
-  const matches=items.map((o,i)=>i).filter(i=>i&&(drop?carried(i):present(i))&&items[i].words.some(w=>q.split(' ').some(k=>k.slice(0,5)===w||k===w)))
-  if(matches.length===1)return issue((drop?'drop ':'take ')+word(matches[0]))
+ // Re-evaluate each clause after the preceding engine turn. Keep noun
+ // lists together and never let a suggestion, question or failed step
+ // silently trigger the rest of a sequence.
+ const clauses=raw.toLowerCase().replace(/’/g,"'").split(/\s*(?:;|\band then\b|\bthen\b|(?:,|\band\b)(?=\s*(?:go|enter|exit|leave|follow|head|descend|ascend|walk|climb|take|pick up|collect|grab|drop|put|turn|switch|open|close|unlock|light|fill|drink|eat|feed|wave|release|throw|read|pour|get)\b))\s*/).map(x=>x.replace(/[^a-z0-9 ']/g,' ').replace(/\s+/g,' ').trim()).filter(Boolean)
+ if(clauses.length>1&&!/^(?:what|how|why|where|who|ask|tell|say|don't|do not|never)\b/.test(q)){
+  journal.push('You · '+raw)
+  for(const clause of clauses){
+   const choice=interpret(resolveObject(clause),state,trail)
+   if(!choice.command&&!choice.batch){
+    notify('Paused at “'+clause+'”. Try that part separately.',true)
+    return
+   }
+   const old=state
+   const ok=await execute(choice)
+   if(state===old||state.question||state.end||ok===false||state.dwarves.includes(state.loc))return
+   if(choice.command&&/^(take|drop) /.test(choice.command)&&!old.objects.some((o,i)=>i&&o[0]!==state.objects[i][0]))return
+   if(/can.t|cannot|don.t|not here|not carrying|unable|locked steel|pitch dark|threaten|knife|lamp is getting dim/i.test(state.text))return
+  }
+  return
  }
- if(q.split(' ').length<=2&&q.length<=60&&!/^(please|could|would|pick up|go to)/.test(q))return issue(q)
- if(!ai.ready)return notify('Try a short command such as TAKE KEYS or GO EAST. '+$('ai').textContent)
- locked=true;notify('Listening…')
- let chosen
- try{
-  const moving=/\b(head|move|walk|run|go|climb|return|through|enter|exit|leave|travel|follow|back|east|west|north|south|up|down|inside|outside)\b/.test(q)
-  const options=candidates().filter(c=>pick?c.startsWith('take ')||c.startsWith('drop '):moving?(!c.includes(' ')&&!['on','off','xyzzy','plugh','plove'].includes(c)):c.includes(' ')||['on','off','look','inventory','score'].includes(c))
-  const gloss={on:'Light the lantern',off:'Extinguish the lantern',inventory:'List all carried possessions',back:'Retrace the last route',look:'Inspect this room',score:'Check my points','take bird':'Catch the bird in the wicker cage','free bird':'Release the bird to fight the snake'}
-  const labels=options.map(c=>gloss[c]||(dirs.includes(c)?'Walk '+c:c))
-  const result=await ai.choose({input:q,actions:labels,aliases:options.map(c=>[c]),context:roomFacts()})
-  chosen=options[labels.indexOf(result)]
- }catch(e){notify(e.message);return}finally{locked=false}
- if(chosen){
-  panel('Did you mean…?');part('p',chosen.toUpperCase());option(part('div','','row'),'Yes, do that',chosen)
- }else notify('I’m unsure. Try naming the object or the direction.')
+ const listText=/^(?:take|grab|get|drop|pick up|collect)\b/i.test(raw)
+  ?raw.toLowerCase().replace(/,\s*(?:and\s+)?(?=\w)/g,' and ').replace(/[^a-z0-9 ']/g,' ').replace(/\s+/g,' ').trim():q
+ const action=interpret(resolveObject(listText),state,trail)
+ if(action.chat)return talk(nearby().find(k=>k!=='bird'||present(8))||'guide',raw)
+ if(action.route)return helpView(action.route)
+ journal.push('You · '+raw)
+ if(action.note){journal.push(action.note);say(action.note);return notify(action.note)}
+ if(action.command||action.batch)return execute(action)
+ if(action.alternatives?.length){
+  panel('Choose one action')
+  const r=part('div','','row')
+  for(const o of action.alternatives)option(r,o.label,o.command)
+  return
+ }
+ const {options=[]}=action
+ if(ai.ready&&options.length){
+  locked=true;notify('Interpreting your words…',true)
+  try{
+   const label=await ai.choose({input:raw,actions:options.map(o=>o.label),aliases:options.map(o=>o.aliases),
+    context:{...roomFacts(),description:state.dark?'Dark':locations[state.loc].desc}})
+   const choice=options.find(o=>o.label===label)
+   if(choice){
+    journal.push('Suggested · '+choice.label)
+    return confirmAction(choice)
+   }
+  }catch(error){return notify(error.message)}finally{locked=false}
+ }
+ const message='I couldn’t match that to a move here. Open the Journal for nearby actions or ask Echo for a hint.'
+ journal.push(message);notify(message,true)
 }
 async function start(snapshot=null){
  if(locked)return
- stopVoice();caption('')
+ stopVoice();caption('');lastObject=''
  locked=true;closePanel();$('title').hidden=true;$('hud').hidden=false
  memories=snapshot?.memories||{};ai=new GameAI()
  {
@@ -897,7 +1036,16 @@ async function start(snapshot=null){
    })
   }
  }
- started=true;state=null;trail=snapshot?.trail||[];journal=[]
+ started=true;state=null;trail=snapshot?.trail||[];journal=snapshot?.journal||[]
+ passages=snapshot?.passages||[];routeGoal=null
+ if(snapshot&&!snapshot.passages){
+  // Older saves contain the entire command stream. Replay in isolation to
+  // recover the movement commands without spending a turn in the live game.
+  try{
+   const engine=await import('./engine.mjs?v=atlas1')
+   await engine.turn(snapshot.historyList,(a,b,c)=>passages.push([a,b,c]))
+  }catch(error){console.warn('Could not recover old routes',error)}
+ }
  try{await update(snapshot?.historyList||[],false,snapshot);if(snapshot)notify('Restored · '+title(state.loc))}
  catch(e){notify(e.message,true);$('title').hidden=false;started=false}
  finally{locked=false}
@@ -1011,24 +1159,30 @@ onkeydown=e=>{
  const c=e.code
  if(document.activeElement===$('line')){if(c==='Escape')$('line').blur();return}
  if(e.metaKey||e.ctrlKey||e.altKey)return
+ if(c==='KeyM'&&!e.shiftKey&&!e.repeat){
+  if($('dialog').classList.contains('mapping'))closePanel()
+  else if($('dialog').hidden)mapView()
+  return
+ }
  if(c==='Escape'||c==='KeyP'){if($('dialog').hidden)menu();else closePanel();return}
  if(!$('dialog').hidden)return
  if(c.startsWith('Arrow')||['Space','Tab','Enter'].includes(c))e.preventDefault()
  if(e.repeat)return
  held[c]=true
  if(c==='KeyF')canvas.requestPointerLock?.()?.catch(()=>{})
+ if(c==='KeyH')helpView()
  if(c==='KeyJ'||c==='Tab')journalView()
  if(c==='KeyE'||c==='Space')interact(sniff())
  if(c==='KeyL')issue(lit?'off':'on')
  if(c==='KeyV')$('mic').click()
  if(c==='KeyR')$('speech').click()
- if(c==='KeyM'){muted=!muted;ambient()}
+ if(c==='KeyM'&&e.shiftKey){muted=!muted;ambient()}
  if(c==='Enter'||c==='Slash'){document.exitPointerLock?.();$('line').focus();halt()}
 }
 onkeyup=e=>held[e.code]=false;onblur=()=>{halt();drag=null}
 function micPaused(){
  return !started||!state||state.end||locked||speaking||narrating()||
-  document.hidden||(!$('dialog').hidden&&!state.question)
+  document.hidden||(!$('dialog').hidden&&!state.question&&!proposed)
 }
 function micRevision(){return state}
 let lastTranscript=''
@@ -1047,6 +1201,7 @@ function cancelPreview(){
 async function heard(text){
  if(micPaused())return
  text=text.replace(/^(ask|tell|talk to|speak to),\s*/i,'$1 ')
+ if(proposed)return speak(text)
  if(state.question){
   const answer=text.toLowerCase().replace(/[^a-z]/g,'')
   if(answer==='yes'||answer==='no'){closePanel();await issue(answer)}
@@ -1069,9 +1224,9 @@ $('mic').onclick=()=>{
 function stopVoice(){stopListening();silence()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopVoice()})
 window.addEventListener('pagehide',stopVoice)
-$('command').onsubmit=e=>{e.preventDefault();let q=$('line').value;$('line').value='';$('line').blur();speak(q)}
+$('command').onsubmit=e=>{e.preventDefault();if(locked||speaking){notify('Finishing the previous request. Press Enter again in a moment.');return}let q=$('line').value;$('line').value='';$('line').blur();speak(q)}
 $('start').onclick=()=>start();$('resume').onclick=()=>start(saved());$('resume').hidden=!saved()
-$('x').onclick=closePanel;$('book').onclick=journalView;$('menu').onclick=menu
+$('map').onclick=mapView;$('help').onclick=$('routeHelp').onclick=()=>helpView();$('x').onclick=closePanel;$('book').onclick=journalView;$('menu').onclick=menu
 $('sound').onclick=()=>{muted=!muted;ambient();$('sound').blur()}
 $('focus').onclick=()=>interact(sniff())
 let then=performance.now()
