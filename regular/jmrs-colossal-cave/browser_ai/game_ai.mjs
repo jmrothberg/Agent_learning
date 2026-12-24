@@ -133,7 +133,7 @@ export class GameAI extends EventTarget {
     const grammar = 'root ::= ' + [none, ...options].map(a => JSON.stringify(a)).join(' | ')
     const lines = options.map((a,i) => [a,...(aliases[i] || [])].join(' / '))
     const text = await this.#complete('choose', [
-      {role:'system',content:'Translate player text to the equivalent allowed action. Return exactly the corresponding label. Preserve direction, target and intent. If ambiguous, negated, unrelated or impossible return ' + none + '.'},
+      {role:'system',content:'Interpret one player request in this room. Each line starts with a permitted action, followed by alternate names after slashes. Match ordinary language and paraphrases. Name a destination using the exit that leads there. Return exactly the action label, without aliases. Never substitute a different object or a different verb. If ambiguous, negated, unrelated or impossible return ' + none + '.'},
       {role:'user',content:'Allowed actions:\nNONE\nInspect parcel\nTake parcel\nPlayer: Do not collect the parcel\nEquivalent action:'},
       {role:'assistant',content:'NONE'},
       {role:'user',content:'Context: '+JSON.stringify(context)+'\nAllowed actions:\n'+none+'\n'+lines.join('\n')+'\nPlayer: '+input+'\nEquivalent action:'}
