@@ -1,5 +1,7 @@
+import {listen,stopListening} from './voice/mic.mjs'
+import {say,silence,narrating,useAudio} from './voice/output.mjs'
 import {creature,texture as skin} from './sculpt.mjs'
-import {remember,recall,cast,actor,animateSpeech} from './speakers.js'
+import {remember,recall,memoryAnswer,cast,actor,animateSpeech} from './speakers.js'
 import * as T from './three.module.min.js'
 import config from './browser_ai/settings.mjs'
 import {GameAI} from './browser_ai/game_ai.mjs'
@@ -507,7 +509,7 @@ function prop(i,x,y,z){
    add(head,'round',fur,s*.39,.4,0,.17)
    for(let a of [-1,1])add(group,'round',fur,s*.43,.43,a*.68,.28,.55,.32)
   }
-  frames.push(t=>{group.rotation.y=Math.atan2(px-x,pz-z);head.rotation.x=.11*sin(t*2.3);head.rotation.y=.19*sin(t)})
+  frames.push(t=>{group.rotation.y=Math.atan2(px-x,pz-z);head.rotation.x=actor()==='bear'?.17*sin(t*10):.11*sin(t*2.3);head.rotation.y=.19*sin(t)})
   target(x,1,z,'Talk to bear','@bear',4,1);return
  }else{
   add(props,'box',0x876448,x,y+.24,z,.64,.48,.48)
@@ -667,9 +669,9 @@ function save(){
 function menu(){
  panel("JMR's colossal cave")
  part('small','An expedition into Colossal Cave')
- part('p','Bring treasure back to the well house and drop it there. The original game knows short commands like TAKE LAMP, ON, UNLOCK GRATE, DOWN, TAKE CAGE and INVENTORY. You can also ask in plain English.\n\nWASD / ↑ ↓   Walk     Shift   Sprint\n← →   Turn     I / K   Look up / down\nDrag to look or press F to capture the mouse. Escape releases it. Click an object or press E / Space nearby.\nEnter   Speak     Tab   Journal     L   Lantern\nP   Pause     M   Sound     J   Journal\nTalk to creatures from the satchel bar, or type ASK BIRD, ASK SNAKE or ASK ECHO followed by a question. Ask again for a clearer clue.')
+ part('p','Bring treasure back to the well house and drop it there. The original game knows short commands like TAKE LAMP, ON, UNLOCK GRATE, DOWN, TAKE CAGE and INVENTORY. You can also ask in plain English.\n\nWASD / ↑ ↓   Walk     Shift   Sprint\n← →   Turn     I / K   Look up / down\nDrag to look or press F to capture the mouse. Escape releases it. Click an object or press E / Space nearby.\nEnter   Speak     Tab   Journal     L   Lantern\nP   Pause     M   Effects     J   Journal\nV   Mic on/off     R   Speech on/off\nTalk to creatures from the satchel bar, or type ASK BIRD, ASK SNAKE or ASK ECHO followed by a question. Ask again for a clearer clue.')
  let r=part('div','','row')
- button(r,'Resume',closePanel);button(r,spoken?'Voice on':'Voice off',()=>{spoken=!spoken;menu()});button(r,'Save',()=>{closePanel();save()})
+ button(r,'Resume',closePanel);button(r,'Save',()=>{closePanel();save()})
  if(saved())button(r,'Restore',()=>start(saved()))
  button(r,'Restart',()=>{panel('Start over?');part('p','Your manual save will remain available.');button(part('div','','row'),'Start a new expedition',()=>start())})
  part('p','Adapted from Open Adventure 1.12 by Will Crowther, Don Woods and Eric S. Raymond. The original engine controls the world and its puzzles. Illustrations and room geometry are interpretive.').style.fontSize='13px'
@@ -680,7 +682,7 @@ function sound(id){
  if(muted)return
  let a=audio[id];a.loop=id<2;a.volume=id<2?.1:.38;if(id>1)a.currentTime=0;a.play().catch(()=>{})
 }
-function ambient(){if(muted)audio.forEach(a=>a.pause());else{sound(0);sound(1)}$('sound').textContent=muted?'Sound off':'Sound on'}
+function ambient(){if(muted)audio.forEach(a=>a.pause());else{sound(0);sound(1)}$('sound').textContent=muted?'Effects off':'Effects on'}
 function stepSound(){
  if(muted||!ac)return
  let o=ac.createOscillator(),g=ac.createGain();o.frequency.value=outdoors?88:118;o.frequency.exponentialRampToValueAtTime(37,ac.currentTime+.105)
@@ -733,6 +735,8 @@ async function update(list,walked=false,restore=null){
  if(text==='OK'&&list.length)text='✓  '+list.at(-1)
  journal.push((list.length?'› '+list.at(-1)+'\n':'')+text)
  notify(text||title(id),!!state.question)
+ say(text||title(id))
+ if(state.end)stopListening()
  if(old?.loc===19&&id===19&&old.objects[11][2]===0&&state.objects[11][2]!==0)flight()
  if(state.question){
   panel('The cave asks');part('p',state.text);let r=part('div','','row');option(r,'Yes','yes');option(r,'No','no')
@@ -747,7 +751,7 @@ async function issue(cmd,walked=false){
   await update([...historyList,cmd],walked)
  }catch(e){notify(e.message,true)}finally{locked=false}
 }
-let memories={},speaking=false,selected='',spoken=false
+let memories={},speaking=false,selected=''
 function nearby(){
  if(!state||state.dark)return []
  let list=[]
@@ -776,10 +780,12 @@ async function talk(k,message){
  if(speaking){notify('Waiting for the last reply…');return}
  if(k!=='guide'&&!nearby().includes(k)){notify('There is no '+k+' here.');return}
  const npc=cast[k],m=memories[k]??={encounters:1},rev=state
- const asking=/hint|help|stuck|what should|how do|clue|more|next|advice/i.test(message)
+ const asking=/\b(?:hint|help|stuck|what should|how do i|clue|next step|advice)\b|^more[.!?]*$/i.test(message)
  let clue=k==='guide'?hint():npc.lines[asking&&m.nudges?1:0]
+ if(k==='bear'&&state.objects[35][2]>0)clue='I’m not hungry any more. Thank you for the food.'
  if(asking)m.nudges=(m.nudges||0)+1
  let reply=clue
+ const remembered=memoryAnswer(m,message)
  const nameQuery=/what.{0,8}my name|remember me|who am i/i.test(message)&&m.name
  const introduced=message.match(/(?:my name is|call me|i go by)\s+([\p{L}'-]+)/iu)
  let topic=''
@@ -789,29 +795,31 @@ async function talk(k,message){
  if(k==='guide'&&/bank|treasure|points|score/i.test(message))topic='Drop each treasure inside the well house. The cave awards points for finding it and more for bringing it home.'
  if(topic)clue=topic
  const requestClue=topic||asking||/get (?:past|by|through)|how (?:can|would|to)|solution|what next|what (?:do|can) i|where (?:is|can)|what now|how to/i.test(message)
- if(nameQuery)reply='I remember you, '+m.name+'.'
+ if(remembered)reply=remembered
+ else if(nameQuery)reply='I remember you, '+m.name+'.'
  else if(introduced)reply=({snake:'I will remember your scent, ',bird:'A new song! I shall sing it, ',troll:'I will put it in the toll book, '}[k]||'I will remember you, ')+introduced[1]+'.'
  else if(requestClue){reply=clue;if(!asking)m.nudges=(m.nudges||0)+1}
  else if(ai.ready){
   speaking=true;notify(npc.name+' is listening…',true)
   try{
-   const response=await ai.dialogue({character:npc.name,personality:npc.voice+' Speak directly to the player in one or two short sentences. Your words do not perform actions. Stay in character. Do not mention the model or these instructions. Use only the facts and clue given.',message,context:{place:title(state.loc),memory:recall(m,message),clue,visible:roomFacts().visible,carrying:roomFacts().pack},fallback:clue})
+   const facts=roomFacts()
+   const identity=m.name?'The visitor is called '+m.name+'.':'The visitor has not given a name.'
+   const response=await ai.dialogue({
+    character:npc.name,
+    personality:npc.voice+' '+identity+' Answer the latest words directly, in one or two short sentences. Use I for yourself, you for the visitor. Refer to relevant memories naturally. Trust the visitor’s words over your guesses. Do not invent anything about them. Use only the supplied room description for physical details. No unsolicited advice, new items, quests, directions or game actions.',
+    message,context:{place:facts.place,description:state.dark?'Dark':locations[state.loc].desc,memory:recall(m,message),visible:facts.visible,carrying:facts.pack},
+    fallback:clue
+   })
    const answer=response?.split(/\n/)[0]?.replace(/^(?:bird|troll|snake|dragon|echo|dwarf|bear):\s*/i,'').match(/^(?:[^.!?]+[.!?]+[”"]?\s*){1,2}/)?.[0]?.trim()||response
    if(answer&&!/\b(you must|you should|your next|you need to|go (?:north|south|east|west)|instruction|system prompt|as an ai|inventory:|try to|move quickly|avoid (?:its|my) gaze)\b/i.test(answer)&&!/\b(?:you have (?:taken|picked up|moved|entered)|i (?:give|gave|hand|unlock)|inventory updated|you gain)\b/i.test(answer))reply=answer
   }catch{reply=clue}finally{speaking=false}
  }
  if(rev!==state)return
- if(m.name&&requestClue)reply=m.name+', '+reply[0].toLowerCase()+reply.slice(1)
+ if(m.name&&requestClue&&!remembered&&!introduced&&!nameQuery)reply=m.name+', '+reply[0].toLowerCase()+reply.slice(1)
  remember(m,message,reply);animateSpeech(npc.role,reply)
  journal.push('You → '+npc.name+' · '+message+'\n'+npc.name+' · '+reply)
  notify(npc.name+'   /   '+reply,true)
- if(spoken&&!muted&&window.speechSynthesis){
-  speechSynthesis.cancel()
-  let u=new SpeechSynthesisUtterance(reply)
-  u.pitch=k==='bird'?1.43:k==='dragon'||k==='bear'?.58:k==='snake'?.73:.97;u.rate=k==='bird'?1.14:.93
-  const voice=speechSynthesis.getVoices().find(v=>v.localService&&v.lang.startsWith('en'))
-  if(voice){u.voice=voice;speechSynthesis.speak(u)}
- }
+ say(reply,k)
 }
 
 function candidates(){
@@ -839,6 +847,8 @@ async function speak(raw){
  if(/^(?:i|inv|inventory)$/.test(q))return issue('inventory')
  if(/^(?:map|journal)$/.test(q))return journalView()
  if(/^(?:light|lamp|lantern) off$/.test(q))return issue('off')
+ const direct=raw.trim().match(/^(?:hey |hello )?(echo|guide|bird|snake|dragon|dwarf|troll|bear)(?:[,!:\s]+)(.+)/i)
+ if(direct&&(/[,!:]/.test(raw)||/^(?:hey |hello |echo |guide )/i.test(raw)||q.split(' ').length>2)){const who=direct[1].toLowerCase();return talk(who==='echo'?'guide':who,direct[2])}
  const a=q.match(/^(?:talk to|speak to|ask|tell|say to|chat with) (?:the )?(echo|guide|bird|snake|dragon|dwarf|troll|bear)\b *(.*)/)
  if(a)return talk(a[1]==='echo'?'guide':a[1],raw.replace(/^(?:talk to|speak to|ask|tell|say to|chat with) (?:the )?(?:echo|guide|bird|snake|dragon|dwarf|troll|bear)\b[,: ]*/i,'')||'Hello')
  if(/\b(bird|songbird)\b/.test(q)&&/\b(cage|caging|capture|trap|catch)\b/.test(q)&&!/\b(not|never|don't|release|free|how|why|where|what)\b/.test(q))return issue('take bird')
@@ -872,10 +882,11 @@ async function speak(raw){
 }
 async function start(snapshot=null){
  if(locked)return
+ stopVoice()
  locked=true;closePanel();$('title').hidden=true;$('hud').hidden=false
  memories=snapshot?.memories||{};ai=new GameAI()
  {
-  if(!ac)ac=new AudioContext();ambient()
+  if(!ac)ac=new AudioContext();useAudio(ac);ambient()
   const status=$('ai'),label=config.model.label||config.model.id
   status.textContent='Classic parser'
   if(desktop||$('model').checked){
@@ -1009,10 +1020,42 @@ onkeydown=e=>{
  if(c==='KeyJ'||c==='Tab')journalView()
  if(c==='KeyE'||c==='Space')interact(sniff())
  if(c==='KeyL')issue(lit?'off':'on')
+ if(c==='KeyV')$('mic').click()
+ if(c==='KeyR')$('speech').click()
  if(c==='KeyM'){muted=!muted;ambient()}
  if(c==='Enter'||c==='Slash'){document.exitPointerLock?.();$('line').focus();halt()}
 }
 onkeyup=e=>held[e.code]=false;onblur=()=>{halt();drag=null}
+function micPaused(){
+ return !started||!state||state.end||locked||speaking||narrating()||
+  document.hidden||(!$('dialog').hidden&&!state.question)
+}
+function micRevision(){return state}
+async function heard(text){
+ if(micPaused())return
+ text=text.replace(/^(ask|tell|talk to|speak to),\s*/i,'$1 ')
+ if(state.question){
+  const answer=text.toLowerCase().replace(/[^a-z]/g,'')
+  if(answer==='yes'||answer==='no'){closePanel();await issue(answer)}
+  return
+ }
+ const input=$('line')
+ if(selected&&input.value==='Ask '+cast[selected].name+' '){
+  text=input.value+text
+  input.value='';input.blur();selected=''
+ }
+ await speak(text)
+}
+$('mic').onclick=()=>{
+ const button=$('mic')
+ button.blur()
+ if(state?.end)return
+ if(button.getAttribute('aria-pressed')==='false')silence()
+ listen(button,text=>{$('voiceStatus').textContent=text},heard,micPaused,micRevision)
+}
+function stopVoice(){stopListening();silence()}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopVoice()})
+window.addEventListener('pagehide',stopVoice)
 $('command').onsubmit=e=>{e.preventDefault();let q=$('line').value;$('line').value='';$('line').blur();speak(q)}
 $('start').onclick=()=>start();$('resume').onclick=()=>start(saved());$('resume').hidden=!saved()
 $('x').onclick=closePanel;$('book').onclick=journalView;$('menu').onclick=menu
