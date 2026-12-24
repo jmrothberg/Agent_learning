@@ -1,4 +1,4 @@
-import {listen,stopListening} from './voice/mic.mjs'
+import {listen,stopListening} from './voice/mic.mjs?v=3'
 import {say,silence,narrating,useAudio} from './voice/output.mjs'
 import {creature,texture as skin} from './sculpt.mjs'
 import {remember,recall,memoryAnswer,cast,actor,animateSpeech} from './speakers.js'
@@ -882,7 +882,7 @@ async function speak(raw){
 }
 async function start(snapshot=null){
  if(locked)return
- stopVoice()
+ stopVoice();caption('')
  locked=true;closePanel();$('title').hidden=true;$('hud').hidden=false
  memories=snapshot?.memories||{};ai=new GameAI()
  {
@@ -1031,6 +1031,19 @@ function micPaused(){
   document.hidden||(!$('dialog').hidden&&!state.question)
 }
 function micRevision(){return state}
+let lastTranscript=''
+function caption(text,live=false){
+ const box=$('transcript'),words=$('words')
+ if(!live)lastTranscript=text
+ box.hidden=!text
+ box.toggleAttribute('data-live',live)
+ words.setAttribute('aria-busy',String(live))
+ words.textContent=text
+ words.scrollTop=words.scrollHeight
+}
+function cancelPreview(){
+ if($('transcript').hasAttribute('data-live'))caption(lastTranscript)
+}
 async function heard(text){
  if(micPaused())return
  text=text.replace(/^(ask|tell|talk to|speak to),\s*/i,'$1 ')
@@ -1051,7 +1064,7 @@ $('mic').onclick=()=>{
  button.blur()
  if(state?.end)return
  if(button.getAttribute('aria-pressed')==='false')silence()
- listen(button,text=>{$('voiceStatus').textContent=text},heard,micPaused,micRevision)
+ listen(button,text=>{$('voiceStatus').textContent=text},heard,micPaused,micRevision,caption,cancelPreview)
 }
 function stopVoice(){stopListening();silence()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopVoice()})
