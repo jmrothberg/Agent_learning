@@ -1483,5 +1483,16 @@
    "revision": "f4f006a15cab92e1ccf48e93cf00dc95937eda75420044347340ef0d7f4bf637",
    "label": "The Secret of Skull Island"
   }
+ },
+ {
+  "slug": "jmrs-colossal-cave",
+  "n": 68,
+  "title": "JMR's colossal cave",
+  "regular": {
+   "status": "green",
+   "note": "Open Adventure 1.12 in 3D. Optional local AI dialogue.",
+   "revision": "c5ee48e99c6adde71dec7a61f9b4b6455fb0afccf1c8cb7e6482ca9de3ee937e",
+   "href": "../regular/jmrs-colossal-cave/"
+  }
  }
 ]
