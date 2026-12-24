@@ -22,7 +22,7 @@ Run `./setup.sh` from the Agent_learning root once to prepare the environment an
 
 Two buttons sit above the command box. Use either one or both. Press **Escape** first if the mouse is captured.
 
-- **Mic off / on** (**V**) lets you speak commands or questions. Allow microphone access, wait for **Listening**, then say “Go east” or “Ask Echo for a hint.” Pause to send. You’ll see what the game heard. It keeps listening until you switch it off or hide the tab.
+- **Mic off / on** (**V**) lets you speak commands or questions. Allow microphone access, wait for **Listening**, then say “Go east” or “Ask Echo for a hint.” Watch **You · Live** above the mic button as you speak. The words can change as Whisper hears more. Pause to send the final version. The **You** line stays visible alongside the reply. Switch the mic off mid-sentence to cancel. It keeps listening until you switch it off or hide the tab.
 - **Speech off / on** (**R**) reads room descriptions and action results with an installed English narrator. Kokoro gives Echo, the bird, snake, troll, dragon, bear and dwarf their own voices. The game remembers this preference. The mic pauses during playback, so wait until the game finishes speaking before you answer.
 - **Effects** (**M**) controls environmental sounds independently.
 
