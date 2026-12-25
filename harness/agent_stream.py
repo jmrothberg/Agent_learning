@@ -978,7 +978,19 @@ class StreamMaterializeMixin:
         # their own checkpoint. A real assistant prefill closes thinking.
         model = active_backend.info.model
         closed = prefill_used and not prefill_folded_into_user
-        mode = chat_template_thinking_kwargs(model, stage=stage, thinking_closed_prefill=closed)
+        # An empty length-limited planning turn can spend the entire retry
+        # reasoning again. Use the existing retry only, never change builds.
+        direct_retry = (
+            stage == "plan" and getattr(self, "_plan_retry_done", False)
+            and getattr(self, "_empty_reasoning_plan_model", None) == model
+            and active_backend.info.name in {"mlx", "vllm"}
+            and not any(k in os.environ for k in (
+                "REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING",
+            ))
+        )
+        mode = chat_template_thinking_kwargs(
+            model, stage=stage, thinking_closed_prefill=closed, disable_thinking=direct_retry,
+        )
         thinking = not (closed or mode.get("enable_thinking") is False
                         or mode.get("reasoning_effort") == "off")
         sampling = coding_sampling(model, thinking=thinking)
@@ -1318,6 +1330,9 @@ class StreamMaterializeMixin:
                 if stage == "plan" and (getattr(self, "_plan_retry_done", False)
                                         or getattr(self, "_plan_syntax_retry_done", False)):
                     opts["_stage"] = "plan_retry"
+                    if direct_retry and mode:
+                        opts["_disable_thinking"] = True
+                        self._trace({"kind": "plan_retry_after_empty_reasoning", "model": model})
             # DOOM3DF3 20260911: assistant prefill closes think (oMLX
             # partial / in-process append_assistant_prefill) → 0 thinking
             # tokens. Keep effort at plan/first_build level so the system
@@ -1385,6 +1400,13 @@ class StreamMaterializeMixin:
                     self._set_role_activity(role, "idle")
 
         self._archive_reply(result.text)
+        if stage == "plan":
+            self._empty_reasoning_plan_model = (
+                model if result.max_tokens_hit and getattr(result, "thinking_tokens", 0)
+                and not (result.text or "").strip()
+                and not (result.crashed or result.stalled or result.looped or result.connection_failed)
+                else None
+            )
         # Stash the streaming-abort signals so callers (the format-
         # rejection branch in run()) can consult them without
         # re-plumbing every _stream() call. Cleared at the top of every

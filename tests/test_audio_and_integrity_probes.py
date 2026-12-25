@@ -145,3 +145,27 @@ def test_screenshot_delta_none_input_returns_none():
     assert screenshot_delta(None, b"x") is None
     assert screenshot_delta(b"x", None) is None
     assert screenshot_delta(None, None) is None
+
+
+def test_custom_receivers_are_not_browser_api_calls():
+    js = """
+    const sfx = { tick: () => 1, ready() { return true; } };
+    sfx.tick(); sfx.ready();
+    const ctx = { notify() {} };
+    ctx.notify();
+    const audio = new Audio();
+    audio.unknownCall();
+    """
+    assert _check_api_allowlist(js) == [("audio", "unknownCall", "HTMLAudioElement")]
+
+
+def test_small_screen_changes_require_independent_input_failure():
+    from agent import GameAgent
+
+    failed = {"ran": True, "any_change": False}
+    assert GameAgent._input_unresponsive(failed)
+    for observation in ({}, {"ran": False, "any_change": False},
+                        {"ran": True, "any_change": True},
+                        dict(failed, first_responsive_key="ArrowRight"),
+                        dict(failed, responsive_evidence={"x": [1, 2]})):
+        assert not GameAgent._input_unresponsive(observation)

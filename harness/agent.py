@@ -1831,6 +1831,14 @@ class GameAgent(
         return " ".join(x for x in parts if x).strip()
 
     @staticmethod
+    def _input_unresponsive(input_test: dict) -> bool:
+        """Similar screenshots alone cannot establish that the controls failed."""
+        return bool(isinstance(input_test, dict) and input_test.get("ran")
+                    and input_test.get("any_change") is False
+                    and not input_test.get("responsive_evidence")
+                    and not input_test.get("first_responsive_key"))
+
+    @staticmethod
     def _auto_revert_should_fire(
         *,
         prev_ok: bool,
@@ -9118,7 +9126,9 @@ class GameAgent(
                     )
                 except Exception:
                     self._last_screenshot_delta = None
-            if before_bytes is not None and after_bytes is not None:
+            input_test = report.get("input_test") or {}
+            if (before_bytes is not None and after_bytes is not None
+                    and self._input_unresponsive(input_test)):
                 try:
                     from tools import screenshot_delta as _sshot_delta
                     input_playtest_delta = _sshot_delta(before_bytes, after_bytes)
@@ -9129,11 +9139,9 @@ class GameAgent(
                     and input_playtest_delta < 0.005
                 ):
                     self._pending_coaching.append(
-                        "STATIC SCREEN WARNING: The screen was completely "
-                        "static before and after input simulation "
-                        f"(pixel delta {input_playtest_delta:.4f}). This "
-                        "usually means controls are unwired, state is not "
-                        "updating, or the RAF loop is drawing the same frame."
+                        "STATIC SCREEN WARNING: The tested inputs showed no response "
+                        f"and the sampled frames were similar (pixel delta {input_playtest_delta:.4f}). "
+                        "Verify the start action and controls before changing them."
                     )
                     self._trace({
                         "kind": "static_screen_warning",
@@ -9143,11 +9151,10 @@ class GameAgent(
                     yield self._record(AgentEvent(
                         "info",
                         f"[yellow]warning[/yellow] (iter {iteration}): "
-                        "static screen detected after simulated input "
+                        "no response observed after simulated input "
                         f"(delta {input_playtest_delta:.4f})"
                     ))
 
-            input_test = report.get("input_test") or {}
             if isinstance(input_test, dict) and input_test.get("ran"):
                 evidence = input_test.get("responsive_evidence") or {}
                 if isinstance(evidence, dict) and evidence:

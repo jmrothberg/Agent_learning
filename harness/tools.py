@@ -2808,12 +2808,15 @@ def _check_api_allowlist(js: str) -> list[tuple[str, str, str]]:
     stripped first via _strip_js_noise. Caller decides severity.
     """
     stripped = _strip_js_noise(js)
+    # A local object literal is stronger type evidence than a name like
+    # "sfx" or "ctx". Calls on these objects are checked by the browser.
+    objects = set(re.findall(r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*\{", stripped))
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str, str]] = []
     for m in _METHOD_CALL_RE.finditer(stripped):
         recv, method = m.group(1), m.group(2)
         recv_key = recv.lower()
-        if recv_key not in _RECEIVER_TYPES:
+        if recv in objects or recv_key not in _RECEIVER_TYPES:
             continue
         allowlist, type_label = _RECEIVER_TYPES[recv_key]
         if method.lower() in allowlist:
@@ -3527,12 +3530,8 @@ def run_micro_probes(
             continue
         for recv, method, type_label in _check_api_allowlist(body):
             api_warnings.append(
-                f"`{recv}.{method}(...)` called but '{method}' is NOT a "
-                f"known method on {type_label}. If `{recv}` is a "
-                f"{type_label}, this is a hallucination — pick the "
-                "real method name (Chromium will throw a TypeError "
-                "otherwise). If `{recv}` is your own object, this "
-                "warning is a false positive; ignore."
+                f"`{recv}.{method}(...)` is not a known method on {type_label}. "
+                f"Check the receiver type and browser errors before changing it."
             )
     if api_warnings:
         warnings.extend(api_warnings)

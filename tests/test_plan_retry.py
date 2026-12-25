@@ -248,3 +248,30 @@ def test_syntax_retry_replaces_only_named_bad_probe_and_keeps_plan(tmp_path):
     assert probes["canvas"] == "!!window.document"
     assert "KeyboardEvent" in probes["input_moves_player"]
     assert "Player visible" in a._criteria
+
+
+def test_only_empty_reasoning_cap_uses_direct_plan_retry(tmp_path, monkeypatch):
+    from backend import BackendInfo
+    for name in ("REASONING_EFFORT", "QWEN_REASONING_EFFORT", "QWEN_ENABLE_THINKING"):
+        monkeypatch.delenv(name, raising=False)
+    a = _agent(tmp_path)
+    backend = a.get_backend("coder")
+    monkeypatch.setattr(backend, "info", BackendInfo("vllm", "Qwen4-35B-A3B", "test", "stub"))
+    a._messages = [{"role": "user", "content": "Plan"}]
+
+    def request(stage, text="", capped=True):
+        result = StreamResult(text=text, tokens=0, duration_s=1, stalled=False,
+                              max_tokens_hit=capped, thinking_tokens=11000)
+        monkeypatch.setattr(backend, "stream_chat", AsyncMock(return_value=result))
+        asyncio.run(a._stream(None, stage=stage))
+        return backend.stream_chat.call_args.kwargs["options"]
+
+    assert "_disable_thinking" not in request("plan")
+    a._plan_retry_done = True
+    retry = request("plan", text=_COMPLETE, capped=False)
+    assert retry["_stage"] == "plan_retry" and retry["_disable_thinking"]
+    assert "_disable_thinking" not in request("first_build")
+    assert "_disable_thinking" not in request("plan", text=_INCOMPLETE)
+    assert "_disable_thinking" not in request("plan")
+    monkeypatch.setenv("REASONING_EFFORT", "high")
+    assert "_disable_thinking" not in request("plan")
