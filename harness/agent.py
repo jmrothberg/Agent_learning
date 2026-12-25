@@ -8545,6 +8545,8 @@ class GameAgent(
                     finally:
                         self._pending_media_task = None
                         self._media_paths_pending = False
+                # First-turn media may only now exist, after the initial probe pass.
+                self._maybe_inject_asset_miss_probe()
                 # Pending paths are promises until the background task finishes.
                 try:
                     self._check_sound_alignment(new_html)

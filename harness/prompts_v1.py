@@ -257,10 +257,7 @@ ASSETS_FORMAT = FormatSpec(
         "code edit."
     ),
     guidelines=[
-        "EMIT <assets> for any canvas-rendered game with visual "
-        "entities the player sees: characters, enemies, projectiles, "
-        "pickups, terrain tiles, decorations. Most arcade / shooter / "
-        "platformer / RPG / racing / adventure games qualify. The "
+        "EMIT <assets> for illustrated entities and requested generated art. The "
         "harness runs Z-Image-Turbo locally and the PNG paths come "
         "back in your first-build prompt; load each via `new Image()` "
         "+ `await img.decode()` (see playbook bullet image-load-race).",
@@ -355,14 +352,9 @@ ASSETS_FORMAT = FormatSpec(
         "so the game stays playable and testable while later frames catch "
         "up. (The generator itself caps assets per turn; do not rely on "
         "that cap — keep the block you TYPE small.)",
-        "SKIP <assets> ONLY for pure-DOM apps where text + emojis are "
-        "enough — todo lists, calculators, tic-tac-toe, color pickers. "
-        "If the canvas has any rendered entity with visual character, "
-        "EMIT <assets>; do not pre-emptively decide procedural drawing "
-        "would be 'good enough'.",
-        "When the harness returns no asset paths in the first-build "
-        "prompt, Z-Image-Turbo was not reachable on this machine; only "
-        "THEN draw entities with classic pixel maps (2D 0/1 or palette "
+        "SKIP <assets> for text interfaces or intentional code-drawn pixel or geometric "
+        "art when that fits the request. Honor explicit requests for generated images.",
+        "If requested images are unavailable, use detailed pixel maps (palette "
         "arrays blitted per texel) or tiny inline data:image sheets — "
         "NOT solid colored fillRect/arc boxes as the final look.",
         "POINT-AND-CLICK / HOTSPOT GAMES: bg_* prompts MUST describe an "
@@ -377,8 +369,7 @@ ASSETS_FORMAT = FormatSpec(
         "Draw adjoining tiles together at normal play size and look for gaps.",
     ],
     guidelines_small=[
-        "EMIT <assets> for any canvas game with visual entities the player "
-        "sees (characters, enemies, projectiles, terrain). Start "
+        "EMIT <assets> for illustrated entities and requested generated art. Start "
         "requestAnimationFrame immediately; loadAssets() runs in the "
         "background and sets window._assetsReady=true when decodes finish "
         "— do not await it before the loop. Draw with sprite(key)/drawImage; "
@@ -399,10 +390,9 @@ ASSETS_FORMAT = FormatSpec(
         "near-identical to idle is flagged — raise strength, never draw "
         "limbs in code.",
         "DRAW CONTRACT: entities with a generated PNG → drawImage via "
-        "sprite(key); procedural fillRect/arc only for HUD, particles, "
-        "grid. SKIP <assets> only for pure-DOM apps (todo lists, "
-        "calculators). If no asset paths return, Z-Image was unreachable "
-        "— only THEN use classic pixel maps / tiny data:image sheets, "
+        "sprite(key). SKIP <assets> for text interfaces or intentional code-drawn "
+        "pixel or geometric art when it fits the request. If requested images are "
+        "unavailable, use detailed pixel maps or inline sheets, "
         "not solid colored boxes for characters/enemies/towers.",
     ],
 )
@@ -1962,7 +1952,9 @@ def _player_plan(goal: str, inline_media: bool) -> str:
     if inline_media:
         parts.append("Create visuals and audio within the game. Omit media tags.")
     else:
-        parts.append("For illustrated entities return <assets> as a JSON array with name, size, view and prompt. "
+        parts.append("Simple pixel or geometric art can be drawn in code when it fits the request. "
+                     "Honor explicit artwork requests and show every generated sprite in its intended role. "
+                     "For illustrated entities return <assets> as a JSON array with name, size, view and prompt. "
                      "Specify the visible side, screen direction and pose for each. Keep related poses consistent. "
                      "For audio return <sounds> with name, prompt, duration in seconds and loop.")
         if keywords := _detect_video_intent(goal):
@@ -2446,8 +2438,7 @@ frame-specific pixel or exact helper names.
 PROBE SYNTAX — each `expr` is eval'd in the page: valid JS, balanced
 `()`, `[]`, `{}`; async probes close the IIFE `(async()=>{...})()`.
 
-EXPECTED — emit an <assets> block whenever the game has visual entities
-the player will see (sprites, characters, projectiles, terrain).
+EXPECTED — emit an <assets> block for illustrated entities or requested generated images.
 
 <assets>
 [
@@ -2461,8 +2452,8 @@ the first-build prompt. Start requestAnimationFrame immediately;
 loadAssets() decodes in the background (await img.decode() inside that
 function only). Draw each entity with sprite(key) / drawImage.
 
-SKIP <assets> ONLY for pure-DOM apps. If canvas entities have visual
-character, EMIT <assets> (do not silently downgrade to bare rectangles).
+SKIP <assets> for text interfaces or intentional code-drawn pixel or geometric
+art when it fits the request. Use distinct, finished shapes for each role.
 
 EXPECTED ALSO — emit a <sounds> block whenever the game has audible
 events the player will hear (firing, hits, pickups, explosions, jumps)

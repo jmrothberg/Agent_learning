@@ -354,3 +354,64 @@ def test_asset_matcher_checks_all_draw_sources():
     for sprite in ("hero.png", "tile.png", "foe.png"):
         assert tools_module._drawn_blob_contains_asset_fname(sources, sprite)
     assert not tools_module._drawn_blob_contains_asset_fname(sources, "ero.png")
+
+
+def test_processed_art_readiness_and_persistent_labels(tmp_path):
+    import asyncio
+    from PIL import Image
+    from assets import render_asset_paths_block
+
+    page = tmp_path / "surface.html"
+    png = tmp_path / "tile.png"
+    Image.new("RGBA", (8, 8), "teal").save(png)
+    block = render_asset_paths_block({"tile": png}, page)
+    helper = block[block.index("function spriteReady("):block.index("function drawEntity(")]
+    assert block.count("if (spriteReady(img))") == 2
+    page.write_text("""<canvas></canvas><canvas hidden></canvas><script>
+    """ + helper + """
+    const surface = document.querySelector("canvas");
+    const ctx = surface.getContext("2d");
+    const hidden = document.querySelector("[hidden]").getContext("2d");
+    const raw = new Image();
+    raw.src = './tile.png';
+    const ignored = ['./early.png', './hidden.png', './once.png'];
+    const label = name => 'MISSING ' + name;
+    (async () => {
+        await raw.decode();
+        const bitmap = await createImageBitmap(raw);
+        const empty = document.createElement('canvas');
+        empty.width = 0;
+        window.checks = [raw, surface, bitmap, new Image(), empty, null,
+                         {width: 8, height: 8}].map(spriteReady);
+        ctx.fillText(label('early'), 0, 10);
+        window._assetsReady = true;
+        ctx.fillText(label('once'), 0, 10);
+        function paint() {
+            ctx.fillText(label('tile'), 0, 20);
+            ctx.fillText(label('unrelated'), 0, 40);
+            hidden.fillText(label('hidden'), 0, 20);
+            requestAnimationFrame(paint);
+        }
+        paint();
+    })();
+    </script>""", encoding="utf-8")
+
+    async def run():
+        browser = tools_module.LiveBrowser(headless=True, run_seconds=0.5)
+        try:
+            report = await browser.load_and_test(page, probes=[{
+                "name": "auto_no_missing_asset_placeholders", "expr": "!window.__assetMisses"
+            }])
+            assert await browser._safe_eval("window.checks") == [
+                True, True, True, False, False, False, False
+            ]
+            return report
+        finally:
+            await browser.close()
+
+    report = asyncio.run(run())
+    assert report["asset_placeholders"] == ["tile"]
+    assert [p["ok"] for p in report["probes"]
+            if p["name"] == "auto_no_missing_asset_placeholders"] == [False]
+    assert any("ASSET_PLACEHOLDERS" in w for w in report["soft_warnings"])
+    assert not report["ok"]

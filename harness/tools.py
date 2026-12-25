@@ -2081,6 +2081,39 @@ const _packedCanvasImages = new WeakMap();
 if (typeof CanvasRenderingContext2D !== "undefined"
     && CanvasRenderingContext2D.prototype) {
     const proto = CanvasRenderingContext2D.prototype;
+    // A resolved key can still paint the loader's fallback on every frame.
+    // Observe actual labels separately from the game's key lookup diagnostics.
+    const labels = new Map();
+    const fillText = proto.fillText;
+    if (fillText) proto.fillText = function(text, ...args) {
+        const result = fillText.call(this, text, ...args);
+        try {
+            if (typeof text === "string" && text.startsWith("MISSING ") &&
+                window._assetsReady === true && this.globalAlpha > 0 && this.canvas.isConnected) {
+                const key = text.slice(8);
+                if (/^[a-zA-Z0-9_-]{1,128}$/.test(key) && (labels.has(key) || labels.size < 256)) {
+                    const now = performance.now();
+                    const record = labels.get(key);
+                    if (!record || now - record.last > 500) {
+                        labels.set(key, {first: now, last: now, canvas: this.canvas});
+                    } else {
+                        record.last = now;
+                        record.canvas = this.canvas;
+                    }
+                }
+            }
+        } catch (e) { /* observation must leave the page alone */ }
+        return result;
+    };
+    window.__activeAssetLabels = () => {
+        const now = performance.now();
+        return Array.from(labels).filter(([, r]) =>
+            r.last - r.first >= 150 && now - r.last <= 500 &&
+            r.canvas.isConnected && r.canvas.clientWidth && r.canvas.clientHeight &&
+            getComputedStyle(r.canvas).visibility === "visible" &&
+            Number(getComputedStyle(r.canvas).opacity) > 0
+        ).map(([key]) => key);
+    };
     const _patternSources = new WeakMap();
     const _origCreatePattern = proto.createPattern;
     if (_origCreatePattern) {
@@ -5856,6 +5889,29 @@ class LiveBrowser:
             except Exception:
                 html_text = ""
             import re as _re
+            # Sibling files can be decoded via blob URLs or drawn via canvases.
+            # Require positive fallback evidence, not absence of a matching URL.
+            if "MISSING " in html_text:
+                labels = await self._safe_eval("window.__activeAssetLabels?.() || []")
+                if isinstance(labels, list):
+                    declared = set(_re.findall(
+                        r"""['"](?:\./)?(?:[\w-]+/)*([\w-]+)\.png['"]""", html_text
+                    ))
+                    missing = sorted(declared.intersection(k for k in labels if isinstance(k, str)))
+                    if missing:
+                        report["asset_placeholders"] = missing
+                        # A lookup-only probe may already have passed before the
+                        # last paint. Report one verdict covering both checks.
+                        name = "auto_no_missing_asset_placeholders"
+                        result = next((p for p in probe_results if p.get("name") == name), None)
+                        if result is None:
+                            result = {"name": name, "synthetic": True}
+                            probe_results.append(result)
+                        result.update(ok=False, expr="No persistent missing artwork labels", err=(
+                            "ASSET_PLACEHOLDERS: The canvas repeatedly displayed MISSING labels "
+                            "after loading finished for " + ", ".join(missing) +
+                            ". Show the generated artwork in those positions during play"
+                        ))
             asset_path_re = _re.compile(
                 r"['\"]\./([A-Za-z0-9_\-]+_assets/[A-Za-z0-9_\-]+\.png)['\"]"
             )
