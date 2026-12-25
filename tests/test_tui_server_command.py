@@ -74,6 +74,33 @@ def test_live_thunderbolt_model_has_a_star_and_is_the_unstaged_default(monkeypat
     assert app._resolve_primary_backend_info().model == "explicit-choice"
 
 
+def test_list_and_picker_star_only_loaded_vllm(monkeypatch):
+    import backend
+
+    app = _bare_app()
+    loaded = "Qwen4-35B-A3B-FP8"
+    idle = backend.HERETIC_MODEL
+    monkeypatch.setattr(backend, "list_ollama_inventory", lambda: ([], set()))
+    monkeypatch.setattr(backend, "list_mlx_inventory", lambda: ([], None))
+    monkeypatch.setattr(backend, "running_mlx_cluster_models", lambda: [])
+    monkeypatch.setattr(backend, "omlx_list_loaded_model_ids", lambda **kwargs: [])
+    monkeypatch.setattr(backend, "vllm_model_is_loaded", lambda name: name == loaded)
+    app._refresh_listing = lambda: [("vllm", loaded), ("vllm", idle)]
+    app._log = MagicMock()
+    app._cmd_list_models()
+    rows = [call.args[0] for call in app._log.call_args_list]
+    assert any(f"* {loaded}" in row for row in rows)
+    assert any(idle in row and f"* {idle}" not in row for row in rows)
+    assert app._model_is_loaded(
+        "vllm", loaded,
+        ollama_loaded=set(), mlx_active=None, omlx_loaded=[], running_cluster_models=set(),
+    )
+    assert not app._model_is_loaded(
+        "vllm", idle,
+        ollama_loaded=set(), mlx_active=None, omlx_loaded=[], running_cluster_models=set(),
+    )
+
+
 def test_model_n_server_stages_mlx_via_omlx(monkeypatch):
     app = _bare_app()
     app._last_listing = [

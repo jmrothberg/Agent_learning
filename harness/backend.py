@@ -449,6 +449,12 @@ def chat_template_thinking_kwargs(
         or level == "off"
     )
     if family == "qwen4":
+        # COMMENT: Heretic llama-server on this 2x4090 box starts with
+        # --reasoning off. Sending native high then 500s the Jinja template
+        # (ASTEROID 20261225). Macs and the Ada vLLM FP8 server keep the
+        # normal Qwen4 effort ladder.
+        if heretic_forces_reasoning_off(model):
+            return {"reasoning_effort": "off"}
         return {"reasoning_effort": "off" if off else map_think_level_for_model(model, level)}
     if family == "qwen38":
         if off:
@@ -2197,6 +2203,32 @@ def _strip_ollama_only_fields(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _completed_browser_plan(text: str) -> str | None:
+    """Keep a complete visible plan when the planner starts an unsolicited file."""
+    plan, marker, _ = text.partition("<html_file>")
+    if not marker or not plan.rstrip().endswith("</probes>"):
+        return None
+    if "<think>" in plan or "</think>" in plan:
+        return None
+    match = re.fullmatch(
+        r"\s*<plan>(.+?)</plan>\s*<criteria>(.+?)</criteria>\s*<probes>(.+?)</probes>\s*",
+        plan, re.S,
+    )
+    if not match or not all(field.strip() for field in match.groups()):
+        return None
+    try:
+        probes = json.loads(match[3])
+    except ValueError:
+        return None
+    if not isinstance(probes, list) or not probes or not all(
+        isinstance(probe, dict) and all(
+            isinstance(probe.get(key), str) and probe[key].strip() for key in ("name", "expr")
+        ) for probe in probes
+    ):
+        return None
+    return plan.rstrip()
+
+
 class MLXServerBackend(Backend):
     """Talks to `mlx_lm.server` via its OpenAI-compatible HTTP API.
 
@@ -2222,6 +2254,8 @@ class MLXServerBackend(Backend):
         on_progress: Callable[[str, int, int], None] | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> StreamResult:
+        if self.info.model == HERETIC_MODEL and self.info.endpoint == HERETIC_URL and heretic_configured():
+            await asyncio.to_thread(prepare_heretic)
         if self.info.name == "vllm" and managed_ada_model(self.info.model, self.info.endpoint):
             await asyncio.to_thread(prepare_ada_model)
         # The two 1214 routes share one server-side checkpoint ID. A catalog
@@ -2419,6 +2453,15 @@ class MLXServerBackend(Backend):
         if cluster_prefix == "MLX_ERGO_CLUSTER" and _ergo_batch_client.get():
             # Consumed by our scheduler before rendering the chat template.
             body.setdefault("chat_template_kwargs", {})["_suite_request"] = True
+        # The browser planner requests structured tags only. On the local
+        # reasoning-off service, a separate build always follows planning.
+        plan_only = (
+            is_vllm and stage == "plan" and not opts.get("_p800_mode")
+            and self.info.model == HERETIC_MODEL and self.info.endpoint == HERETIC_URL
+            and heretic_configured() and heretic_forces_reasoning_off(self.info.model)
+            and bool(messages) and messages[-1].get("role") == "user"
+            and "Return only these tags. Keep the exact name" in str(messages[-1].get("content"))
+        )
         saw_finish = False
         started = time.monotonic()
         parts: list[str] = []
@@ -2668,6 +2711,13 @@ class MLXServerBackend(Backend):
                         piece = delta.get("content") or ""
                         if not piece:
                             continue
+                        if plan_only and ">" in piece and not n_think:
+                            # A tag can span several SSE chunks. Close the HTTP
+                            # stream once we know the extra file is out of scope.
+                            plan = _completed_browser_plan("".join(parts) + piece)
+                            if plan is not None:
+                                parts = [plan]
+                                break
                         parts.append(piece)
                         n_tokens += 1
                         last_activity_at = time.monotonic()
@@ -3312,6 +3362,81 @@ class AnthropicBackend(Backend):
 # -----------------------------------------------------------------------------
 
 
+HERETIC_MODEL = "Qwen4-35B-A3B-Heretic-Q6_K"
+HERETIC_URL = "http://127.0.0.1:8017"
+HERETIC_SERVICE = "qwen4-heretic.service"
+HERETIC_DIR = Path(os.getenv("QWEN4_HERETIC_DIR") or (
+    Path("/run/media") / Path.home().name / "data/Models_Transformer/Qwen4-35B-A3B-Heretic"
+))
+
+
+def heretic_configured() -> bool:
+    return sys.platform.startswith("linux") and (Path.home() / ".config/systemd/user" / HERETIC_SERVICE).is_file()
+
+
+def heretic_ready() -> bool:
+    data = _http_get_json(HERETIC_URL + "/v1/models", timeout=0.5)
+    return isinstance(data, dict) and HERETIC_MODEL in _ids_from_models_payload(data)
+
+
+def heretic_forces_reasoning_off(model: str | None) -> bool:
+    """True only when this Heretic llama-server was launched with --reasoning off.
+
+    Other machines never have this alias or active.json, so their Qwen4
+    thinking settings stay unchanged.
+    """
+    if (model or "").strip() != HERETIC_MODEL:
+        return False
+    try:
+        args = json.loads((HERETIC_DIR / "active.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(args, list):
+        return False
+    tokens = [str(item) for item in args]
+    for i, token in enumerate(tokens):
+        if token == "--reasoning" and i + 1 < len(tokens) and tokens[i + 1] == "off":
+            return True
+        if token in ("--reasoning-off", "--no-reasoning"):
+            return True
+    return False
+
+
+def vllm_model_is_loaded(model: str) -> bool:
+    """True when the named vLLM/Heretic server currently serves this id."""
+    name = (model or "").strip()
+    if not name:
+        return False
+    if name == HERETIC_MODEL:
+        return heretic_ready()
+    endpoint = vllm_endpoint_url()
+    if not endpoint:
+        return False
+    data = _http_get_json(f"{endpoint}/v1/models", timeout=0.5)
+    return isinstance(data, dict) and name in _ids_from_models_payload(data)
+
+
+def prepare_heretic() -> None:
+    if heretic_ready():
+        return
+    subprocess.run(["systemctl", "--user", "start", HERETIC_SERVICE], check=True)
+    if not (HERETIC_DIR / "installed").exists():
+        raise RuntimeError("Qwen4 Heretic installation is still pending. Check " + str(HERETIC_DIR / "server.log"))
+    for _ in range(600):
+        if heretic_ready():
+            return
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", HERETIC_SERVICE]).returncode:
+            break
+        time.sleep(1)
+    raise RuntimeError("Qwen4 Heretic did not start. Check " + str(HERETIC_DIR / "server.log"))
+
+
+def vllm_model_url(model: str, slot: int = 1) -> str:
+    if model == HERETIC_MODEL and heretic_configured():
+        return HERETIC_URL
+    return vllm_endpoint_url(slot)
+
+
 def vllm_endpoint_url(slot: int = 1) -> str:
     primary = os.environ.get("VLLM_SERVER_URL", "").strip().rstrip("/")
     if slot == 1:
@@ -3417,7 +3542,8 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
     else platform default (``mlx`` on macOS, ``auto`` on other platforms).
 
     Effective preference string:
-      "auto"        — prefer a configured vLLM server, then MLX, then Ollama.
+      "auto"        — prefer a configured vLLM server, then a ready Heretic
+                      Qwen4 on :8017, then MLX, then Ollama.
       "vllm"        — use the configured vLLM server.
       "ollama"      — force Ollama; raise if unreachable.
       "mlx"         — force MLX; raise if unreachable.
@@ -3432,6 +3558,16 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
         available = list_vllm_inventory()
         if available:
             return available[0]
+        # COMMENT: Heretic lives on :8017 and is not VLLM_SERVER_URL.
+        # ASTEROI3 20261225: /models starred loaded Qwen4, then auto
+        # fell through to Ollama gemma. Prefer the resident Heretic
+        # before Ollama. heretic_configured() is Linux-only, so Macs
+        # keep the MLX default.
+        if prefer == "auto" and heretic_configured() and heretic_ready():
+            return BackendInfo(
+                "vllm", HERETIC_MODEL,
+                "loaded Qwen4 Heretic on :8017", HERETIC_URL,
+            )
         if prefer == "vllm":
             raise RuntimeError("No vLLM model available at VLLM_SERVER_URL.")
 

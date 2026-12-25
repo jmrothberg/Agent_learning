@@ -38,6 +38,10 @@ The Linux workstation runs `Qwen4-35B-A3B-FP8` through [the vLLM launcher](../sc
 - Select `/model Qwen4-35B-A3B-FP8` in chat, use `/modelall Qwen4-35B-A3B-FP8` for all roles, or pass `--backend vllm` to the CLI. Chat and batch jobs share the worker and its prefix cache.
 - Control the service manually with `systemctl --user start agent-learning-qwen4` or `systemctl --user stop agent-learning-qwen4`.
 - The launcher defaults to GPU 1 with the n-gram table in host memory. To use all four GPUs, set `Environment=CUDA_VISIBLE_DEVICES=0,1,2,3` in the user service’s `[Service]` override. The launcher derives tensor parallelism from that list.
+- The two-card Heretic llama-server (`Qwen4-35B-A3B-Heretic-Q6_K` on `127.0.0.1:8017`) may start with `--reasoning off`. Chat then sends `reasoning_effort=off` for that alias only. Macs and the Ada FP8 vLLM server keep the normal Qwen4 thinking ladder.
+- When that Heretic alias is loaded and `VLLM_SERVER_URL` is unset, Linux `auto` uses it before Ollama. A `*` on `/models` means that model is loaded now; restart chat after a harness change so the new session picks it.
+- The local Heretic integration looks for the user service `qwen4-heretic.service` on Linux. Set `QWEN4_HERETIC_DIR` if its `active.json` and `installed` files live outside `/run/media/$USER/data/Models_Transformer/Qwen4-35B-A3B-Heretic`. The weights and service stay on the host.
+- During structured browser planning on that service with reasoning disabled, chat closes the stream if a complete plan, criteria and valid probe list are followed by an unsolicited `<html_file>`. The separate build retains its normal token budget. Planning retries, P800, MLX and other endpoints bypass this shortcut.
 
 ## Common commands
 

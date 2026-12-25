@@ -3441,6 +3441,9 @@ class CodingBoxApp(App):
         for name in anthropic_models:
             listing.append(("anthropic", name))
         listing.extend(("vllm", info.model) for info in backend_mod.list_vllm_inventory())
+        local = ("vllm", backend_mod.HERETIC_MODEL)
+        if backend_mod.heretic_configured() and local not in listing:
+            listing.append(local)
         self._last_listing = listing
         return listing
 
@@ -3478,18 +3481,62 @@ class CodingBoxApp(App):
         finally:
             self._cluster_scan_pending = False
 
+    def _loaded_model_marks(self) -> tuple[set[str], str | None, list[str], set[str]]:
+        """Resident model ids for /list and /models. Star only loaded rows."""
+        _, ollama_loaded = backend_mod.list_ollama_inventory()
+        _, mlx_active = backend_mod.list_mlx_inventory()
+        running_cluster_models = {info.model for info in backend_mod.running_mlx_cluster_models()}
+        try:
+            omlx_loaded = backend_mod.omlx_list_loaded_model_ids(timeout=0.8)
+        except Exception:
+            omlx_loaded = []
+        return set(ollama_loaded), mlx_active, list(omlx_loaded), running_cluster_models
+
+    def _model_is_loaded(
+        self,
+        provider: str,
+        model: str,
+        *,
+        ollama_loaded: set[str],
+        mlx_active: str | None,
+        omlx_loaded: list[str],
+        running_cluster_models: set[str],
+    ) -> bool:
+        if provider == "ollama":
+            return model in ollama_loaded
+        if provider == "mlx":
+            return (
+                model in running_cluster_models
+                or backend_mod.mlx_name_is_resident(
+                    model,
+                    in_process_active=mlx_active,
+                    omlx_loaded=omlx_loaded,
+                )
+            )
+        if provider == "vllm":
+            return backend_mod.vllm_model_is_loaded(model)
+        return False
+
     async def _open_model_picker(self) -> None:
         listing = self._refresh_listing()
         if not listing:
             self._log_error("No models available.")
             return
-        self._live_clusters = {info.model for info in backend_mod.running_mlx_cluster_models()}
+        ollama_loaded, mlx_active, omlx_loaded, running_cluster_models = self._loaded_model_marks()
+        self._live_clusters = running_cluster_models
         chosen = self._next_model or self._session_model
         options = []
         highlight = 0
         for i, (provider, model) in enumerate(listing):
-            running = provider == "mlx" and model in self._live_clusters
-            label = f"{i+1:2}  {Path(model).name}  ·  {provider.upper()}"
+            running = self._model_is_loaded(
+                provider, model,
+                ollama_loaded=ollama_loaded,
+                mlx_active=mlx_active,
+                omlx_loaded=omlx_loaded,
+                running_cluster_models=running_cluster_models,
+            )
+            star = "*" if running else " "
+            label = f"{i+1:2} {star} {Path(model).name}  ·  {provider.upper()}"
             if provider == "mlx" and backend_mod.mlx_cluster_endpoint(model):
                 if not backend_mod.mlx_m5_only(model):
                     label += "  ·  Two Macs"
@@ -3502,7 +3549,7 @@ class CodingBoxApp(App):
             if model == chosen or (not chosen and running):
                 highlight = i
             options.append(Option(Text(label), id=f"pick-{i+1}"))
-        await self._open_picker("model-picker", "Models", options, highlight)
+        await self._open_picker("model-picker", "Models · * = loaded", options, highlight)
 
     async def _open_picker(self, picker_id: str, title: str, options: list[Option], highlight: int) -> None:
         for previous in self.query(ChoicePicker):
@@ -3526,9 +3573,7 @@ class CodingBoxApp(App):
 
     def _cmd_list_models(self) -> None:
         listing = self._refresh_listing()
-        _, ollama_loaded = backend_mod.list_ollama_inventory()
-        _, mlx_active = backend_mod.list_mlx_inventory()
-        running_cluster_models = {info.model for info in backend_mod.running_mlx_cluster_models()}
+        ollama_loaded, mlx_active, omlx_loaded, running_cluster_models = self._loaded_model_marks()
 
         if not listing:
             self._log_error(
@@ -3542,10 +3587,6 @@ class CodingBoxApp(App):
         self._log("[bold cyan]── available models ──[/bold cyan]")
         # oMLX residency is separate from in-process mlx_lm (_loaded_path).
         # Without this, GLM-5.3 pinned in oMLX showed no * (TUI 20260904).
-        try:
-            omlx_loaded = backend_mod.omlx_list_loaded_model_ids(timeout=0.8)
-        except Exception:
-            omlx_loaded = []
         self._log(
             "[dim]  [O]llama / [M]LX / [V]LLM / open[X]AI / [C]laude  ·  "
             "* = loaded now, including two-Mac servers  ·  ← active = bound to this session  ·  "
@@ -3555,27 +3596,14 @@ class CodingBoxApp(App):
         )
         staged_backend_1 = self._next_backend or "ollama"
         for i, (b, name) in enumerate(listing, 1):
-            if b == "ollama":
-                tag = "O"
-                loaded = "*" if name in ollama_loaded else " "
-            elif b == "mlx":
-                tag = "M"
-                loaded = "*" if (
-                    name in running_cluster_models
-                    or backend_mod.mlx_name_is_resident(
-                        name,
-                        in_process_active=mlx_active,
-                        omlx_loaded=omlx_loaded,
-                    )
-                ) else " "
-            elif b == "vllm":
-                tag, loaded = "V", "*"
-            elif b == "openai":
-                tag = "X"
-                loaded = " "
-            else:  # anthropic
-                tag = "C"
-                loaded = " "
+            tag = {"ollama": "O", "mlx": "M", "vllm": "V", "openai": "X"}.get(b, "C")
+            loaded = "*" if self._model_is_loaded(
+                b, name,
+                ollama_loaded=ollama_loaded,
+                mlx_active=mlx_active,
+                omlx_loaded=omlx_loaded,
+                running_cluster_models=running_cluster_models,
+            ) else " "
 
             is_active_1 = (
                 self._session_backend_info is not None
@@ -3712,6 +3740,11 @@ class CodingBoxApp(App):
             self._print_mlx_kill_hint()
             return
         if backend_name == "vllm":
+            if model_name == backend_mod.HERETIC_MODEL and backend_mod.heretic_configured():
+                import subprocess
+                result = subprocess.run(["systemctl", "--user", "stop", backend_mod.HERETIC_SERVICE])
+                self._log_info("Qwen4 Heretic stopped." if not result.returncode else "Could not stop Qwen4 Heretic.")
+                return
             self._log_info("Stop the vLLM server to release this model's GPU memory.")
             return
         if backend_name in ("openai", "anthropic"):
@@ -4167,7 +4200,7 @@ class CodingBoxApp(App):
             except RuntimeError:
                 return False
         elif chosen_backend == "vllm":
-            desired_endpoint = backend_mod.vllm_endpoint_url(slot)
+            desired_endpoint = backend_mod.vllm_model_url(chosen_name, slot)
         elif chosen_backend == "openai":
             desired_endpoint = backend_mod.openai_endpoint_url()
         elif chosen_backend == "anthropic":
@@ -4251,7 +4284,7 @@ class CodingBoxApp(App):
             if chosen_backend == "mlx":
                 endpoint = self._mlx_endpoint_for_chosen(chosen_name)
             elif chosen_backend == "vllm":
-                endpoint = backend_mod.vllm_endpoint_url()
+                endpoint = backend_mod.vllm_model_url(chosen_name)
             elif chosen_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif chosen_backend == "anthropic":
@@ -4396,9 +4429,9 @@ class CodingBoxApp(App):
             "(slot 1: coder · slot 2: critic · slot 3: architect)"
         )
 
-    async def _prepare_selected_ada_model(self) -> None:
+    async def _prepare_selected_ada_model(self, heretic: bool = False) -> None:
         try:
-            await asyncio.to_thread(backend_mod.prepare_ada_model)
+            await asyncio.to_thread(backend_mod.prepare_heretic if heretic else backend_mod.prepare_ada_model)
         except Exception as exc:
             self._log_error(f"Qwen4 startup failed: {_esc(str(exc))}")
         else:
@@ -4537,7 +4570,9 @@ class CodingBoxApp(App):
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
 
-        if chosen_backend == "vllm" and backend_mod.managed_ada_model(
+        if chosen_backend == "vllm" and chosen_name == backend_mod.HERETIC_MODEL and backend_mod.heretic_configured():
+            self.run_worker(self._prepare_selected_ada_model(True), group="heretic-start", exclusive=True)
+        elif chosen_backend == "vllm" and backend_mod.managed_ada_model(
             chosen_name, backend_mod.vllm_endpoint_url(slot)
         ):
             self.run_worker(self._prepare_selected_ada_model(), group="ada-model-start", exclusive=True)
@@ -5688,7 +5723,7 @@ class CodingBoxApp(App):
                 except RuntimeError:
                     return None
             elif self._next_backend == "vllm":
-                endpoint = backend_mod.vllm_endpoint_url()
+                endpoint = backend_mod.vllm_model_url(self._next_model)
             elif self._next_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif self._next_backend == "anthropic":
@@ -6828,7 +6863,7 @@ class CodingBoxApp(App):
                     self._session_done = True
                     return
             elif self._next_backend == "vllm":
-                endpoint = backend_mod.vllm_endpoint_url()
+                endpoint = backend_mod.vllm_model_url(self._next_model)
             elif self._next_backend == "openai":
                 endpoint = backend_mod.openai_endpoint_url()
             elif self._next_backend == "anthropic":

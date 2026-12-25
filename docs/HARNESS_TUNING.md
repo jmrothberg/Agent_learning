@@ -255,6 +255,14 @@ bullet never reaches the prompt — broaden tags if a good bullet doesn’t fire
   0 tokens. `detect_backend` now uses oMLX **currently loaded** models (`loaded=true` on
   `/v1/models/status`); unloaded/discovered rows do not get a `*` and are not auto-picked.
   `glm5_next` never uses in-process mlx_lm.
+- **Heretic `--reasoning off` vs Qwen4 `reasoning_effort=high`** (ASTEROID `20261225_113855`):
+  llama-server on `:8017` returns HTTP 500 `Conflicting thinking settings`. When that
+  alias is running with `--reasoning off`, send `reasoning_effort=off`. Leave Mac MLX
+  and Ada vLLM `Qwen4-35B-A3B-FP8` on the normal Qwen4 ladder. `/models` and `/list`
+  mark a row with `*` only when that model is loaded now.
+- **Loaded Heretic skipped for Ollama** (ASTEROI3 `20261225_115540`): `/models` starred
+  Qwen4 on `:8017`, but auto-detect only probes `VLLM_SERVER_URL` and then Ollama.
+  When Heretic is ready, auto uses that alias before Ollama.
 - **GLM thinking looks dead in TUI** (BATTLEZO `20260904_095910`): hidden CoT
   (`reasoning_content`) already reset the stall clock but Activity stayed at
   0 tokens / "waiting for first token". TUI now counts thinking chunks live

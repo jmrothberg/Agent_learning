@@ -88,6 +88,7 @@ def clear_env(monkeypatch):
     for prefix in backend._MLX_CLUSTER_PREFIXES:
         for suffix in ("MODEL", "URL", "CHECKPOINT", "STARTUP_LOG", "LAUNCHER", "READY_FILE", "SWAP_LOCK"):
             monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
+    monkeypatch.setattr(backend, "heretic_configured", lambda: False)
     # A relocated oMLX port must not leak into the next test.
     monkeypatch.setattr(backend, "_OMLX_ENDPOINT_OVERRIDE", None)
 
@@ -112,6 +113,29 @@ def isolate_mlx_state():
 # ---------------------------------------------------------------------------
 # Detection scenarios.
 # ---------------------------------------------------------------------------
+
+
+def test_auto_prefers_loaded_heretic_over_ollama(monkeypatch):
+    """ASTEROI3 20261225: Qwen4 Heretic was loaded and starred, but auto
+    skipped :8017 and started Ollama gemma. Prefer the resident Heretic."""
+    monkeypatch.setattr(
+        backend, "_http_get_json",
+        _fake_http({
+            "/api/ps": {"models": [{
+                "name": "gemma4:12b-q8", "expires_at": "2030-01-01T00:00:00Z",
+                "details": {}, "context_length": 32768,
+            }]},
+            "8017/v1/models": {"data": [{"id": backend.HERETIC_MODEL}]},
+        }),
+    )
+    monkeypatch.setattr(backend, "list_local_mlx_models", _fake_local_mlx([]))
+    monkeypatch.setattr(backend, "heretic_configured", lambda: True)
+    monkeypatch.delenv("VLLM_SERVER_URL", raising=False)
+
+    info = backend.detect_backend("auto")
+    assert info.name == "vllm"
+    assert info.model == backend.HERETIC_MODEL
+    assert info.endpoint == backend.HERETIC_URL
 
 
 def test_only_ollama_loaded_picks_ollama(monkeypatch):
@@ -1909,3 +1933,71 @@ def test_managed_ada_context_matches_launcher(monkeypatch):
     assert backend.list_vllm_inventory()[0].context_length == window
     assert window > 32768
     assert "QWEN4_MAX_SEQS:-8" in launcher
+
+
+def test_heretic_reasoning_off_does_not_change_other_qwen4_hosts(monkeypatch, tmp_path):
+    """ASTEROID 20261225: Heretic --reasoning off + reasoning_effort=high → HTTP 500.
+    Ada FP8 and Mac Qwen4 names must keep the normal effort ladder."""
+    monkeypatch.delenv("QWEN_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("QWEN_ENABLE_THINKING", raising=False)
+    active = tmp_path / "active.json"
+    active.write_text(json.dumps(["llama-server", "--reasoning", "off"]), encoding="utf-8")
+    monkeypatch.setattr(backend, "HERETIC_DIR", tmp_path)
+    assert backend.chat_template_thinking_kwargs(backend.HERETIC_MODEL) == {
+        "reasoning_effort": "off"
+    }
+    assert backend.chat_template_thinking_kwargs("Qwen4-35B-A3B-FP8")["reasoning_effort"] == "high"
+    active.write_text(json.dumps(["llama-server", "--reasoning", "on"]), encoding="utf-8")
+    assert backend.chat_template_thinking_kwargs(backend.HERETIC_MODEL)["reasoning_effort"] == "high"
+
+
+def test_vllm_star_only_when_server_lists_the_model(monkeypatch):
+    monkeypatch.setenv("VLLM_SERVER_URL", "http://127.0.0.1:8014")
+    monkeypatch.setattr(
+        backend, "_http_get_json",
+        lambda url, timeout=0.5: {"data": [{"id": "Qwen4-35B-A3B-FP8"}]},
+    )
+    monkeypatch.setattr(backend, "heretic_ready", lambda: False)
+    assert backend.vllm_model_is_loaded("Qwen4-35B-A3B-FP8")
+    assert not backend.vllm_model_is_loaded("not-loaded")
+    assert not backend.vllm_model_is_loaded(backend.HERETIC_MODEL)
+
+
+@pytest.mark.parametrize("case", ["local", "build", "retry", "ada", "remote", "p800", "thinking", "unmanaged", "media", "incomplete"])
+def test_browser_plan_file_boundary(monkeypatch, case):
+    """Replay a split SSE tag without starting a server or generating tokens."""
+    import httpx
+    model = "Qwen4-35B-A3B-FP8" if case == "ada" else backend.HERETIC_MODEL
+    url = "http://localhost:8014" if case in ("ada", "remote") else backend.HERETIC_URL
+    monkeypatch.setattr(backend, "heretic_configured", lambda: case != "unmanaged")
+    monkeypatch.setattr(backend, "heretic_forces_reasoning_off", lambda m: case != "thinking")
+    plan = '<plan>Actions</plan><criteria>Start</criteria><probes>[{"name":"start","expr":"window.started"}]</probes>'
+    if case == "media":
+        plan += "<assets>[]</assets>"
+    if case == "incomplete":
+        plan = plan.replace("}]", "}")
+    pieces = [plan, "\n<ht", "ml_file", ">extra", " remainder"]
+    seen = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for piece in pieces:
+                seen.append(piece)
+                chunk = {"choices": [{"delta": {"content": piece}}]}
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+            yield b"data: [DONE]\n\n"
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, stream=Stream()))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw))
+    client = backend.MLXServerBackend(backend.BackendInfo("vllm", model, "test", url))
+    result = asyncio.run(client._stream_once(
+        [{"role": "user", "content": "Return only these tags. Keep the exact name"}],
+        options={"_stage": {"build": "first_build", "retry": "plan_retry"}.get(case, "plan"),
+                 "_p800_mode": case == "p800"},
+        on_token=None, stall_seconds=10, overall_seconds=30,
+    ))
+    assert not result.stalled and not result.max_tokens_hit
+    assert result.text == (plan if case == "local" else "".join(pieces))
+    assert seen == (pieces[:-1] if case == "local" else pieces)
