@@ -1974,7 +1974,7 @@ def test_browser_plan_file_boundary(monkeypatch, case):
     monkeypatch.setattr(backend, "heretic_forces_reasoning_off", lambda m: case != "thinking")
     plan = '<plan>Actions</plan><criteria>Start</criteria><probes>[{"name":"start","expr":"window.started"}]</probes>'
     if case == "media":
-        plan += "<assets>[]</assets>"
+        plan += "<assets>[]</assets><sounds>["
     if case == "incomplete":
         plan = plan.replace("}]", "}")
     pieces = [plan, "\n<ht", "ml_file", ">extra", " remainder"]
@@ -2001,3 +2001,12 @@ def test_browser_plan_file_boundary(monkeypatch, case):
     assert not result.stalled and not result.max_tokens_hit
     assert result.text == (plan if case == "local" else "".join(pieces))
     assert seen == (pieces[:-1] if case == "local" else pieces)
+
+
+def test_browser_plan_keeps_complete_media_requests():
+    tags = ('<plan>Setup</plan><criteria>Goal</criteria>'
+            '<probes>[{"name":"start","expr":"window.started"}]</probes>'
+            '\n<assets>[{"name":"icon"}]</assets>\n<sounds>[{"name":"cue"}]</sounds>')
+    assert backend._completed_browser_plan(tags + '\n<html_file>') == tags
+    assert backend._completed_browser_plan(tags + '<videos>invalid</videos><html_file>') is None
+    assert backend._completed_browser_plan(tags + '<question>Clarify</question><html_file>') is None

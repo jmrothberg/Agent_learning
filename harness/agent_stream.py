@@ -56,6 +56,14 @@ from patches import apply_patches, classify_format_failure, extract_patches, For
 from ollama_io import StreamResult
 
 
+def _has_own_html_wrapper(prefill: str, reply: str) -> bool:
+    """A format hint in the user message is not part of a returned document."""
+    if not prefill.lstrip().startswith("<html_file>"):
+        return False
+    wrapper = _HTML_RE.search(_strip_thinking(reply))
+    return bool(wrapper and _normalize_extracted_html(wrapper.group(1)))
+
+
 def _repetition_loop_abort_message(
     *,
     tokens: int,
@@ -1886,6 +1894,9 @@ class StreamMaterializeMixin:
             if _pf and result.text.lstrip().startswith(_pf):
                 self._trace({"kind": "prefill_echo_detected", "len": len(_pf)})
                 return result.text.lstrip()
+            if prefill_folded_into_user and _has_own_html_wrapper(prefill, result.text):
+                self._trace({"kind": "folded_html_wrapper_detected"})
+                return result.text
         return (prefill + result.text) if prefill_used else result.text
 
     # -- best-of-N for fix iterations --------------------------------------

@@ -2206,18 +2206,27 @@ def _strip_ollama_only_fields(messages: list[dict]) -> list[dict]:
 def _completed_browser_plan(text: str) -> str | None:
     """Keep a complete visible plan when the planner starts an unsolicited file."""
     plan, marker, _ = text.partition("<html_file>")
-    if not marker or not plan.rstrip().endswith("</probes>"):
+    if not marker or "</probes>" not in plan:
         return None
     if "<think>" in plan or "</think>" in plan:
         return None
+    structured, _, media = plan.partition("</probes>")
     match = re.fullmatch(
         r"\s*<plan>(.+?)</plan>\s*<criteria>(.+?)</criteria>\s*<probes>(.+?)</probes>\s*",
-        plan, re.S,
+        structured + "</probes>", re.S,
     )
     if not match or not all(field.strip() for field in match.groups()):
         return None
     try:
         probes = json.loads(match[3])
+        # Keep every complete media request. Unknown or unfinished tags
+        # leave the original stream running for the regular parser.
+        media = media.strip()
+        while media:
+            block = re.match(r"<(assets|sounds|videos)>(.*?)</\1>", media, re.S)
+            if not block or not isinstance(json.loads(block[2]), list):
+                return None
+            media = media[block.end():].strip()
     except ValueError:
         return None
     if not isinstance(probes, list) or not probes or not all(

@@ -518,3 +518,19 @@ def test_completed_timing_stays_in_activity_until_next_stream(monkeypatch):
     live = app._render_role_activity_line("coder")
     assert "waiting for first token" in live
     assert "last response" not in live
+
+
+def test_folded_format_hint_after_plan_preserves_document_and_rejects_cutoff():
+    from agent_stream import _has_own_html_wrapper, StreamMaterializeMixin as stream
+
+    hint = "<html_file>\n<!DOCTYPE html>\n<html lang"
+    reply = ("<plan>Ready</plan>\n<html_file>\n<!DOCTYPE html>\n"
+             "<html><body><script></script></body>\n</html_file>")
+    assert stream._truncation_diagnosis(hint + reply)
+    assert _has_own_html_wrapper(hint, reply)
+    assert stream._truncation_diagnosis(reply) is None
+    assert stream._extract_html(reply).count("<html>") == 1
+    assert not _has_own_html_wrapper("<patch>", reply)
+    assert not _has_own_html_wrapper(hint, '<html_file>example</html_file>')
+    assert not _has_own_html_wrapper(hint, '<think>' + reply + '</think>continue')
+    assert stream._truncation_diagnosis(reply.replace("</script>", ""))
