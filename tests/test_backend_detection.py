@@ -2041,3 +2041,23 @@ def test_unbound_does_not_stop_active_request(monkeypatch):
         backend.stop_idle_local_qwen(backend.UNBOUND_MODEL)
     assert ctl.call_count == 1
     assert "is-active" in ctl.call_args.args[0]
+
+
+@pytest.mark.parametrize("effort", ["off", "low", "high", "xhigh"])
+def test_unbound_template_flags_agree(monkeypatch, effort):
+    import httpx
+    monkeypatch.setattr(backend, "local_qwen_configured", lambda model: True)
+    monkeypatch.setenv("REASONING_EFFORT", effort)
+    monkeypatch.delenv("QWEN_ENABLE_THINKING", raising=False)
+    seen = {}
+    def respond(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, text="data: [DONE]\n\n")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(respond), **kw))
+    client = backend.MLXServerBackend(backend.BackendInfo("vllm", backend.UNBOUND_MODEL, "test", backend.UNBOUND_URL))
+    asyncio.run(client._stream_once(
+        [{"role": "user", "content": "Check"}], options={"_stage": "first_build"},
+        on_token=None, stall_seconds=10, overall_seconds=30,
+    ))
+    assert seen["chat_template_kwargs"] == {"reasoning_effort": effort, "enable_thinking": effort != "off"}

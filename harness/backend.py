@@ -2454,6 +2454,10 @@ class MLXServerBackend(Backend):
             think_kw = {"enable_thinking": False}
         if think_kw:
             body["chat_template_kwargs"] = dict(think_kw)
+            # llama.cpp defaults enable_thinking to true in auto mode.
+            # Unbound rejects a conflicting off effort before generation.
+            if self.info.model == UNBOUND_MODEL and managed_local_qwen(self.info):
+                body["chat_template_kwargs"]["enable_thinking"] = think_kw.get("reasoning_effort") != "off"
             if "reasoning_effort" in think_kw and (not is_vllm or cluster_prefix in _DEEPSEEK_PREFIXES):
                 body["reasoning_effort"] = think_kw["reasoning_effort"]
             if "enable_thinking" in think_kw and cluster_prefix in _DEEPSEEK_PREFIXES:
