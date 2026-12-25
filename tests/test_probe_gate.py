@@ -776,3 +776,23 @@ def test_probe_normalizes_bare_await_and_return_body():
     assert _normalize_probe_expr(body + ";") == f"(async () => {{{body}}})()"
     expr = "await checkFrame()"
     assert _normalize_probe_expr(expr) == expr
+
+
+def test_model_report_separates_failed_unverified_and_passed_checks():
+    from tools import format_report_for_model, browser_evidence
+
+    report = _stub_report()
+    report["probes"] = [
+        {"name": "a", "ok": True, "expr": "successful_expression"},
+        {"name": "b", "ok": True, "downgraded": "unavailable"},
+        {"name": "c", "ok": False, "downgraded": "unknown"},
+        {"name": "d", "ok": False, "expr": "observed_failure",
+         "observed_state": {"progress": {"before": 0, "after": 0}}},
+    ]
+    text = format_report_for_model(report)
+    assert "1/4 pass" in text and "successful_expression" not in text
+    assert "UNVERIFIED b" in text and "UNVERIFIED c" in text
+    assert "FAIL d" in text and "progress: 0 → 0" in text
+    assert browser_evidence(report)["status"] == "failed"
+    report["probes"].pop()
+    assert browser_evidence(report)["status"] == "unverified"

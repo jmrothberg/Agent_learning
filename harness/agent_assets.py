@@ -233,7 +233,9 @@ class AssetGenerationMixin:
                     f"Keys: {', '.join(sorted(models))}."
                 )
             return instruction
-        return render_asset_paths_block(paths, self.out_path)
+        return render_asset_paths_block(
+            paths, self.out_path, compact=self._lean_prompt is not False,
+        )
 
     def _session_sprite_draw_contract(self) -> str:
         if self._jmr_png_mode_on():
@@ -2291,7 +2293,7 @@ class AssetGenerationMixin:
                     }
                     blocks.append(render_sound_paths_block(
                         new_sounds, self.out_path,
-                        looping_names=new_looping_subset,
+                        looping_names=new_looping_subset, compact=self._lean_prompt is not False,
                     ))
                 if new_video_paths:
                     # Videos are always treated as new — the loader block

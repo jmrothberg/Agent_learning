@@ -2247,11 +2247,10 @@ class GameAgent(
         return self._backend.info.name in {"mlx", "ollama", "vllm"}
 
     def _lean_prompt_active(self) -> bool:
-        """Whether to render the compact `small` system-prompt schema.
+        """Additional history trimming and legacy schema selection.
 
-        Explicit `/leanprompt on|off` wins; otherwise auto-on for local
-        backends (MLX/Ollama) on non-large tiers. SOTA / large / cloud keep
-        the full schema.
+        Fresh browser sessions use the shared player protocol on all backends
+        unless the user explicitly opts out with /leanprompt off.
         """
         if self._lean_prompt is not None:
             return bool(self._lean_prompt)
@@ -4982,7 +4981,7 @@ class GameAgent(
                         simulator_mode=bool(self._simulator_mode),
                         jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                         nudge_ids_out=_plan_nudge_ids,
-                        player_plan=self._is_local_backend(),
+                        player_plan=self._lean_prompt is not False,
                         **from_seed_kwargs,
                     )
                     self._last_plan_nudge_ids = _plan_nudge_ids
@@ -5083,13 +5082,14 @@ class GameAgent(
                 if studio_brief:
                     plan_msg = studio_brief + plan_msg
 
-            # Stop-Losing-To-OneShot todo #6 — when the active prompt
-            # module exposes build_system_prompt (v1+), pass model_class
-            # so mid-tier models get a trimmed prompt. v0 falls back
-            # to the static SYSTEM_PROMPT constant unchanged.
-            lean_active = self._lean_prompt_active()
+            # Player plans and builds share one protocol across backends.
+            # Specialized targets retain their own schemas.
+            lean_active = player_plan or self._lean_prompt_active()
             sys_class = self._system_prompt_class()
-            if hasattr(self._p, "build_system_prompt"):
+            if player_plan and hasattr(self._p, "player_system_prompt"):
+                sys_prompt = self._p.player_system_prompt(goal)
+                sys_class = "player"
+            elif hasattr(self._p, "build_system_prompt"):
                 sys_prompt = self._p.build_system_prompt(
                     goal,
                     model_class=sys_class,
@@ -5308,10 +5308,7 @@ class GameAgent(
                             "Your previous reply was cut off before a complete "
                             "plan (missing <criteria> and/or <probes>). Re-emit the "
                             "FULL <plan>, <criteria>, <probes>"
-                            + (", <assets>" if self.media_pipeline_enabled()
-                               and self._animation_expected() else "")
-                            + " now, concisely. Do NOT repeat any word or phrase "
-                            "more than a few times — write each item exactly once."
+                            " concisely. Keep the original media instructions."
                         ),
                     })
                     _retry_role = self._planning_role()
@@ -6031,7 +6028,7 @@ class GameAgent(
                 sound_block = render_sound_paths_block(
                     self._session_sounds, self.out_path,
                     looping_names=self._session_looping,
-                    pending=_media_pending,
+                    compact=self._lean_prompt is not False, pending=_media_pending,
                 )
                 video_block = render_video_paths_block(
                     self._session_videos, self.out_path,
@@ -6266,7 +6263,7 @@ class GameAgent(
                 sound_block = render_sound_paths_block(
                     self._session_sounds, self.out_path,
                     looping_names=self._session_looping,
-                    pending=_media_pending,
+                    compact=self._lean_prompt is not False, pending=_media_pending,
                 )
                 video_block = render_video_paths_block(
                     self._session_videos, self.out_path,

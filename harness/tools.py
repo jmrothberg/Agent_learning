@@ -4736,7 +4736,7 @@ def format_report_for_model(report: dict[str, Any]) -> str:
         for w in report["warnings"]:
             lines.append(f"  - {w}")
     if report.get("probes"):
-        n_pass = sum(1 for p in report["probes"] if p.get("ok"))
+        n_pass = sum(1 for p in report["probes"] if p.get("ok") and not p.get("downgraded"))
         n = len(report["probes"])
         page_for_syntax = list(report.get("page_errors") or []) or list(
             report.get("errors") or []
@@ -4756,11 +4756,16 @@ def format_report_for_model(report: dict[str, Any]) -> str:
             )
         else:
             lines.append(f"Acceptance probes: {n_pass}/{n} pass")
+            if n_pass < n:
+                lines.append("Browser observations only. Do not patch report text.")
             for p in report["probes"]:
-                tag = "ok " if p.get("ok") else "FAIL"
+                if p.get("downgraded"):
+                    lines.append(f"  UNVERIFIED {p.get('name', 'probe')}")
+                    continue
+                if p.get("ok"):
+                    continue
                 err = f"  ({p['err']})" if p.get("err") else ""
-                expr_limit = 80 if p.get("ok") else 600
-                lines.append(f"  {tag} {p.get('name','probe')}: {p.get('expr','')[:expr_limit]}{err}")
+                lines.append(f"  FAIL {p.get('name','probe')}: {p.get('expr','')[:600]}{err}")
                 if not p.get("ok") and p.get("observed_state"):
                     values = list(p["observed_state"].items())
                     # Show changed fields first so the output stays short.

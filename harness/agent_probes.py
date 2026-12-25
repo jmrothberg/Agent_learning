@@ -1065,16 +1065,14 @@ class ProbeHandlingMixin:
             return
         # Strip the gating `PROBE FAILED [name]` soft_warnings for these probes.
         self._remove_probe_warnings(report, demote)
+        for probe in report["probes"]:
+            if probe.get("name") in demote and not probe.get("ok"):
+                probe["downgraded"] = "Check could not verify the requested behavior"
         names = ", ".join(f"`{n}`" for n in sorted(demote))
         warns = list(report.get("warnings") or [])
         warns.append(
-            "IMPOSSIBLE PROBE (advisory — does not block shipping): these "
-            f"self-probes read state the game's code never assigns — {names}. "
-            "They evaluate falsy regardless of game behavior, so they cannot "
-            "test anything real and must NOT gate shipping. If you still want "
-            "the check, rewrite the probe to read state the running game "
-            "actually exposes; otherwise drop it. Real errors and probes that "
-            "read real game state still gate."
+            f"Unverified checks: {names}. The expected state may be unavailable. "
+            "Verify these outcomes through player input and visible results."
         )
         report["warnings"] = warns
         # ok recompute mirrors tools.py: (no errors) and (no soft_warnings).

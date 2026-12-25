@@ -1235,7 +1235,7 @@ class PromptBuildingMixin:
                                   same subsystem has failed 3+ times
                                   (Item 2, plan 20260514_175012)
           - report ok           → post_clean (encourage <done/>)
-          - regressed           → revert prompt with last-good code inline
+          - regressed           → repair prompt with current code inline
           - structurally broken → truncation-recovery prompt that does
                                   NOT inline the broken file (saves ~5-8K
                                   BPE tokens of prompt and removes a
@@ -1496,16 +1496,15 @@ class PromptBuildingMixin:
             return base
 
         if regressed:
-            best = self._read_best_or_empty()
+            current = self._current_file or self._read_best_or_empty()
             if not scoped_change:
                 report_text += "\n\n" + repair_guidance(report_text, regression=True)
-            base = self._p.regression_instruction(report_text, best)
+            base = self._p.regression_instruction(report_text, current)
             if getattr(self, "_post_clean_shrink_detected", False):
                 base = (
                     "POST-CLEAN REGRESSION: your last patch broke a WORKING "
                     "build (file shrank >20% — likely accidental truncation). "
-                    "Revert to the last known-good version below, then apply "
-                    "ONE minimal fix.\n\n"
+                    "Check for missing behavior before making a focused correction.\n\n"
                     + base
                 )
             return base

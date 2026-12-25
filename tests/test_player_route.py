@@ -185,3 +185,40 @@ def test_player_checks_share_the_same_page_and_run_in_order(tmp_path):
             await browser.close()
 
     asyncio.run(check())
+
+
+def test_player_protocol_keeps_exact_goal_and_leaves_design_open():
+    from prompts_v1 import player_system_prompt, regression_instruction
+
+    goal = "Keep 42 points & the original controls.\nUse two colors."
+    text = player_system_prompt(goal)
+    assert text.count(goal) == 1
+    assert "SEARCH" in text and "REPLACE" in text and "<html_file>" in text
+    assert "visible results" in text and "window.state" in text
+    assert "sprite(key)" not in text and "seed" not in text.lower()
+    assert len(text) < 2200
+    repair = regression_instruction("Event did not occur", "current revision")
+    assert "current revision" in repair and "Event did not occur" in repair
+    assert "passed all tests" not in repair
+
+
+def test_browser_inventory_preserves_assets_without_loader_templates(tmp_path):
+    from unittest.mock import MagicMock
+    from sounds import render_sound_paths_block
+
+    out = tmp_path / "document.html"
+    icon = tmp_path / "icon.png"
+    icon.touch()
+    for model in ("stub", "Qwen4-35B", "example-70b"):
+        agent = GameAgent(model=model, out_path=out, browser=MagicMock(),
+                          max_iters=2, memory_root=str(tmp_path / "memory"))
+        text = agent._render_session_asset_prompt_block({"icon": icon, "gone": tmp_path / "gone.png"})
+        assert text.count("./icon.png") == 1 and "gone.png" not in text
+        assert "_assetsReady" in text and "function " not in text
+        agent.set_lean_prompt(False)
+        assert "function sprite(" in agent._render_session_asset_prompt_block({"icon": icon})
+    audio = {"theme": tmp_path / "theme.ogg"}
+    text = render_sound_paths_block(audio, out, looping_names={"theme"}, pending=True, compact=True)
+    assert "pending" in text and "./theme.ogg (loop)" in text
+    assert "function " not in text
+    assert render_sound_paths_block(audio, out, compact=True) == ""

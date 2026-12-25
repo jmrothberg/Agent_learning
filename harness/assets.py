@@ -2963,7 +2963,7 @@ def write_browser_texture_pack(
 
 
 def render_asset_paths_block(
-    asset_paths: dict[str, Path], session_html_path: Path | str,
+    asset_paths: dict[str, Path], session_html_path: Path | str, *, compact: bool = False,
 ) -> str:
     """Build the injection block listing generated asset paths.
 
@@ -2971,12 +2971,8 @@ def render_asset_paths_block(
     the model can `<img src="./<name>.png">` directly. Empty input →
     empty string (caller should not inject).
 
-    The phrasing is intentionally aggressive ("YOU MUST", "REGRESSION
-    IF YOU DON'T") because small models (qwen3.6, gpt-oss) default to
-    procedural ctx.fillRect drawing — that's what's in their training
-    distribution. Without explicit, repeated instruction to use the
-    PNGs, the model treats the asset list as descriptive rather than
-    actionable, and ships a bare procedural game.
+    Browser sessions use the short inventory. Detailed loader examples
+    remain available with the full prompt option.
     """
     if not asset_paths:
         return ""
@@ -2984,6 +2980,18 @@ def render_asset_paths_block(
     if not asset_paths:
         return ""
     html_dir = Path(session_html_path).resolve().parent
+    if compact:
+        from os.path import relpath
+        lines = [
+            "================ GENERATED ASSETS (sprites) ================",
+            "Show each image in its intended role. Keep controls responsive while loading. "
+            "Signal window._assetsReady when loading finishes. Keep original images usable "
+            "if processing fails. Check the visible result at play size.",
+        ]
+        for name, path in asset_paths.items():
+            rel = Path(relpath(Path(path).resolve(), html_dir)).as_posix()
+            lines.append(f"  - {name}: ./{rel}")
+        return "\n".join(lines)
     lines = [
         "================ GENERATED ASSETS (sprites) ================",
         "Z-Image-Turbo generated these PNGs and saved them next to your",

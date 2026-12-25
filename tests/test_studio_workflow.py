@@ -246,7 +246,10 @@ Check `draw()` first.
             self.assertIn("movie", self.agent._session_videos)
 
     def test_bounds(self):
-        self.assertEqual(set(studio.choices(self.agent, self.page)), {"read_source", *studio.TOOLS})
+        self.assertEqual(set(studio.choices(self.agent, self.page)),
+                         {"read_source", *studio.TOOLS} - {"openbone_rig"})
+        self.assertEqual(set(studio.choices(self.agent, self.page, extra="articulated joints")),
+                         {"read_source", *studio.TOOLS})
         self.assertEqual(set(studio.choices(self.agent, self.page, board=True)),
                          {"read_source", "playproof_frames", "gamelab_profile"})
         for note in ("no live testing", "skip checks", "don't run tests"):

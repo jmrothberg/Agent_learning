@@ -946,6 +946,43 @@ def goal_uses_inline_media(goal: str) -> bool:
     ))
 
 
+_PATCH_EXAMPLE = (
+    "<patch>\n<<<<<<< SEARCH\nexact lines from the current file, including their indentation\n"
+    "=======\nthe lines that should replace them\n>>>>>>> REPLACE\n</patch>"
+)
+
+
+def player_system_prompt(goal: str) -> str:
+    """Common browser protocol. The current turn supplies the task and media."""
+    from browser_ai_support import requested, input_rules
+
+    platform = _FILE_RULE
+    if requested(goal):
+        platform = ("Use localhost or HTTPS with browser_ai/game_ai.mjs beside the HTML. "
+                    + input_rules())
+    return f"""<objective>
+GOAL FROM THE USER:
+{goal}
+</objective>
+
+Honor the brief and subsequent player feedback. Choose the design, algorithms and rendering
+approach that fit them. Deliver one HTML file with CSS and JavaScript for Chromium.
+{platform}
+Keep controls, the objective and restart discoverable. Let the player start before losing
+time or lives. Verify game-specific outcomes through the original controls and visible results.
+Expose live state via window.state or window.gameState for observation. For click-only canvas
+targets expose window.__harnessHotspotCenters() returning [{{id,cx,cy}}] in canvas coordinates.
+
+Respond with the tags requested for this turn. Plan once. For the first build return the
+complete document including closing tags inside <html_file>...</html_file> and brief <notes>.
+For edits preserve working behavior. Copy SEARCH lines exactly from the current file.
+Test reports and earlier versions are evidence only. A broken check belongs in <probes>,
+never in a source patch. Keep the behavior it was meant to verify.
+{_PATCH_EXAMPLE}
+Use <question> only for a decision the player must make. When the brief is satisfied and
+checks support it, return <done/>. Use <confirm_done/> when asked to confirm completion."""
+
+
 def build_system_prompt(
     goal: str,
     *,
@@ -1217,13 +1254,7 @@ ignored.
 </output-tags>
 
 <patch-format>
-<patch>
-<<<<<<< SEARCH
-exact lines from the current file, including their indentation
-=======
-the lines that should replace them
->>>>>>> REPLACE
-</patch>
+{_PATCH_EXAMPLE}
 </patch-format>
 
 <guidelines>
@@ -1931,7 +1962,7 @@ PLAYER_ROUTE = (
 
 
 def _player_plan(goal: str, inline_media: bool) -> str:
-    """Local browser planning. Keep the player's brief authoritative and examples out."""
+    """Browser planning. Keep the player's brief authoritative and examples out."""
     from modality import camera_brief
     from scene_review import scene_brief
     parts = [
@@ -1942,6 +1973,8 @@ def _player_plan(goal: str, inline_media: bool) -> str:
         PLAYER_ROUTE,
         "<probes>JSON array of short checks with name and expr (a boolean JavaScript expression or a promise of one). "
         "Name each Basic behavior in a check. Use the suffix _before_play for opening checks. "
+        "Check results the player can observe. Allow equivalent wording, casing and layouts "
+        "unless specified. Wait for the outcome within a bounded time instead of guessing its frame. "
         "Checks run in order on one fresh page. Include the start action if needed. "
         "Include a structural check and two distinct action checks. "
         "For each action, observe the starting value, send the actual input, wait for its effect, "
@@ -2608,29 +2641,12 @@ def generated_webgl_texture_contract() -> str:
 
 
 def generated_sprite_draw_contract() -> str:
-    """Genre-free draw contract injected when session assets exist."""
+    """Keep the final check about what appears during play."""
     return (
-        "GENERATED-SPRITE DRAW CONTRACT — PNG paths were returned above. "
-        "Every entity that has a generated sprite MUST be drawn with "
-        "`ctx.drawImage` via `sprite(key)` (or `ASSETS[key]` after "
-        "`img.decode()`). Replace the seed's procedural player/enemy/piece "
-        "draw bodies (`fillRect`, `arc`, Unicode glyphs) with drawImage. "
-        "The seed boilerplate is safe to keep ONLY for canvas sizing, RAF, "
-        "input map, and HUD plumbing — NOT for entity draw. Procedural "
-        "shapes are allowed ONLY as a labeled MISSING fallback while an "
-        "image is still decoding, or for entities with NO generated PNG "
-        "(grid lines, particles, health bars). `loadAssets()` alone is "
-        "insufficient — each entity draw path must call drawImage when the "
-        "sprite is ready. Start requestAnimationFrame immediately; do not "
-        "await loadAssets() before the loop.\n"
-        # run_13: 3/10 games burned iter 1 on ASSETS_LOADED_BUT_UNDRAWN.
-        "SELF-CHECK before emitting: every name listed in GENERATED ASSETS "
-        "must appear in a draw call (`sprite('name')` or "
-        "`drawImage(ASSETS.name` / `ASSETS['name']`) in this first build — "
-        "loading without drawing fails the undrawn-art gate.\n"
-        "Expose `window.state = state` (or `window.gameState = state`) "
-        "after init so behavioral probes can read player position, score, "
-        "and game flags."
+        "GENERATED-SPRITE DRAW CONTRACT — SELF-CHECK: verify GENERATED ASSETS appear "
+        "in their intended roles during play, without MISSING labels. When using drawImage, "
+        "decoded images and prepared canvases have different readiness checks. "
+        "Keep window.state consistent with what the player sees."
     )
 
 
@@ -3250,18 +3266,13 @@ def patch_retry_instruction(
     )
 
 
-def regression_instruction(report_text: str, last_good: str) -> str:
+def regression_instruction(report_text: str, current_file: str) -> str:
     return (
-        "REGRESSION: the previous iteration passed all tests. Your "
-        "latest change introduced these problems:\n\n"
+        "REGRESSION: an earlier revision passed the harness. Check the latest failure "
+        "against the brief and preserve working behavior.\n"
         f"{report_text}\n\n"
-        "LAST KNOWN-GOOD VERSION (this passed all tests). Your last patch "
-        "broke a WORKING build — revert to behavior similar to the version "
-        "below (or re-emit it as the COMPLETE game in "
-        "<html_file>...</html_file>):\n\n"
-        "```html\n"
-        f"{last_good}\n"
-        "```"
+        "CURRENT FILE ON DISK — copy SEARCH lines only from here.\n"
+        f"```html\n{current_file}\n```"
     )
 
 

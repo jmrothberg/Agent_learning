@@ -242,7 +242,7 @@ def test_midsession_same_name_trace_records_old_new_hash(tmp_path: Path) -> None
     assert rep["changed"] is True
 
 
-def test_midsession_assets_name_without_path_emits_loader(tmp_path: Path) -> None:
+def test_midsession_assets_name_without_path_supplies_files(tmp_path: Path) -> None:
     """Invaders 20260723_162903: ASSETS['bunker'] / drawSprite('ufo')
     without a *_assets/*.png (or PATHS) URL must NOT get 'No JS patch
     required' — loadAssets never runs and the game stays procedural."""
@@ -273,8 +273,9 @@ def test_midsession_assets_name_without_path_emits_loader(tmp_path: Path) -> Non
     assert "MEDIA REGEN COMPLETE" not in fb
     assert "No JS patch is required" not in fb
     assert "Mid-session asset/sound/video additions" in fb
-    assert "async function loadAssets" in fb or "ULTRA IMPORTANT" in fb
-    assert "bunker" in fb and "player_ship_idle" in fb
+    assert "async function loadAssets" not in fb
+    assert "load these in your next patch" in fb
+    assert "bunker.png" in fb and "player_ship_idle.png" in fb
 
 
 def test_scan_loadable_requires_path_not_assets_lookup() -> None:

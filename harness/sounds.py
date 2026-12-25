@@ -896,6 +896,7 @@ def render_sound_paths_block(
     *,
     looping_names: set[str] | None = None,
     pending: bool = False,
+    compact: bool = False,
 ) -> str:
     """Build the injection block listing generated sound paths.
 
@@ -910,10 +911,8 @@ def render_sound_paths_block(
 
     `pending`: keep paths even if OGGs are not on disk yet (Phase 1 media overlap with first-build stream).
 
-    Phrasing mirrors render_asset_paths_block: aggressive about
-    actually using the generated assets, because mid-tier models
-    default to silent games when their training distribution didn't
-    emphasize <audio> elements.
+    Compact inventories keep the event mapping and loop intent without
+    prescribing a loader or playback API.
     """
     if not sound_paths:
         return ""
@@ -923,6 +922,18 @@ def render_sound_paths_block(
         return ""
     looping = set(looping_names or [])
     html_dir = Path(session_html_path).resolve().parent
+    if compact:
+        from os.path import relpath
+        status = " (pending)" if pending else ""
+        lines = [
+            f"================ GENERATED SOUNDS{status} ================",
+            "Enable audio on a player gesture. Match sounds to events and stop loops when their scene ends.",
+        ]
+        for name, path in sound_paths.items():
+            rel = Path(relpath(Path(path).resolve(), html_dir)).as_posix()
+            suffix = " (loop)" if name in looping else ""
+            lines.append(f"  - {name}: ./{rel}{suffix}")
+        return "\n".join(lines)
     lines = [
         ("================ GENERATED SOUNDS (pending — generating now) ================"
          if pending else

@@ -67,6 +67,9 @@ def _request(agent, extra=""):
                      *getattr(agent, "_pending_feedback", [])])
 
 
+_RIG = re.compile(r"\b(?:rig|rigged|rigging|skeletal|articulated|joints?|openbone|walk cycle|puppet)\b", re.I)
+
+
 def choices(agent, page, board=False, extra=""):
     options = {}
     if document_refs.files(agent):
@@ -96,7 +99,7 @@ def choices(agent, page, board=False, extra=""):
                 if not re.search(r"\b(voice|spoken|narrat\w*|speech)\b", request, re.I):
                     available.pop("render_voice", None)
                 options.update(available)
-            if getattr(agent, "_session_assets", {}):
+            if getattr(agent, "_session_assets", {}) and _RIG.search(request):
                 options["openbone_rig"] = TOOLS["openbone_rig"]
     if (not board and not getattr(agent, "_p800_mode", False) and STUDIO.is_file() and os.getenv("STUDIO_TOOLS") != "0"
             and ONLINE.search(request) and research_allowed(request) and not BLOCKED.search(request)):
@@ -589,7 +592,7 @@ async def coder_turn(agent, prefill, force, stage):
         inspect = "playproof_frames" in options and (
             getattr(agent, "_stuck_streak", 0) or _MOTION.search(request) or _PERFORMANCE.search(request)
         )
-        rig = "openbone_rig" in options and re.search(r"\b(?:rig|rigged|rigging|skeletal|articulated|joints?|openbone|walk cycle|puppet)\b", request, re.I)
+        rig = "openbone_rig" in options
         scene = "three_live_scene" in options and re.search(r"\b(?:three.live|geometry|layout|occlu|perspective|sightline|camera clearance|landmarks|multi.level)", request, re.I)
         if rig or scene:
             preferred = "openbone_rig" if rig else "three_live_scene"
