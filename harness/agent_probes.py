@@ -605,6 +605,10 @@ class ProbeHandlingMixin:
             missing: set[str] = set()
             for m in prop_re.finditer(expr):
                 prop = m.group(1)
+                # DOM properties are supplied by the browser. Keep checking
+                # similarly named fields on the game's own state objects.
+                if m.group(0) in {"document.body", "document.head", "document.documentElement"}:
+                    continue
                 if prop in _IGNORE or prop.startswith("_"):
                     continue
                 # Skip CSSOM / layout reads off DOM APIs (DOOM3DF3:

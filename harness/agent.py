@@ -5846,13 +5846,18 @@ class GameAgent(
                         import time as _time
                         _t0 = _time.monotonic()
 
+                        async def _generate_av():
+                            try:
+                                async for event in self._maybe_generate_assets_and_sounds(
+                                    plan_reply, trigger="phase_a_deferred", media_kinds={"sounds", "videos"},
+                                ):
+                                    yield event
+                            finally:
+                                self._finish_media_reservations(_snd_specs, _vid_specs)
+
                         async def _deferred_av():
                             events = []
-                            async for ev in self._maybe_generate_assets_and_sounds(
-                                plan_reply,
-                                trigger="phase_a_deferred",
-                                media_kinds={"sounds", "videos"},
-                            ):
+                            async for ev in _generate_av():
                                 if ev.kind != "activity":
                                     events.append(ev)
                             return events, _time.monotonic() - _t0
@@ -5860,9 +5865,7 @@ class GameAgent(
                         if self._local_mlx_media_pressure() or self._shares_local_qwen_gpus():
                             self._trace({"kind": "media_serialized_for_memory"})
                             self._media_paths_pending = False
-                            async for ev in self._maybe_generate_assets_and_sounds(
-                                plan_reply, trigger="phase_a_deferred", media_kinds={"sounds", "videos"},
-                            ):
+                            async for ev in _generate_av():
                                 yield ev
                         else:
                             self._pending_media_task = asyncio.create_task(
@@ -8334,11 +8337,6 @@ class GameAgent(
             except Exception:
                 # Never let the scan crash the loop.
                 pass
-            try:
-                self._check_sound_alignment(new_html)
-            except Exception:
-                # Never let the scan crash the loop.
-                pass
 
             # ---- pre-Chromium micro-probes (OpenCoder #4) ---------------
             # Cheap structural sanity check before paying the ~3s Chromium
@@ -8547,6 +8545,11 @@ class GameAgent(
                     finally:
                         self._pending_media_task = None
                         self._media_paths_pending = False
+                # Pending paths are promises until the background task finishes.
+                try:
+                    self._check_sound_alignment(new_html)
+                except Exception as exc:
+                    self._trace_exception("sound_alignment_error", exc)
                 for _test_attempt in (1, 2):
                     if self._user_force_done:
                         yield await self._finish_manual_stop()

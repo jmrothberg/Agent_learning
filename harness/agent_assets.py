@@ -155,7 +155,7 @@ class AssetGenerationMixin:
         r"""\bSOUNDS\.([A-Za-z_][A-Za-z0-9_]*)\b"""
     )
     _SOUND_PATH_RE = __import__("re").compile(
-        r"""['"][^'"\s]*_sounds/([A-Za-z_][A-Za-z0-9_]*)\.(?:ogg|mp3|wav|m4a)['"]""",
+        r"""['"](?:[^'"\s]*_sounds/|\./)?([A-Za-z_][A-Za-z0-9_]*)\.(?:ogg|mp3|wav|m4a)['"]""",
         __import__("re").IGNORECASE,
     )
     _SOUND_LIST_RE = __import__("re").compile(
@@ -606,12 +606,34 @@ class AssetGenerationMixin:
             refs.add(m.group(1))
         return refs
 
+    def _finish_media_reservations(self, sounds: list[dict], videos: list[dict]) -> None:
+        """Discard unfulfilled paths once the media worker returns or fails."""
+        self._media_paths_pending = False
+        for specs, paths, kind in ((sounds, self._session_sounds, "sounds"),
+                                   (videos, self._session_videos, "videos")):
+            missing = []
+            for spec in specs:
+                name = str(spec.get("name") or "").strip()
+                if name in paths and not Path(paths[name]).is_file():
+                    del paths[name]
+                    if kind == "sounds":
+                        self._session_looping.discard(name)
+                    missing.append(name)
+            if missing:
+                self._trace({"kind": "media_paths_unavailable", "media": kind, "names": missing})
+
     def _check_sound_alignment(self, html: str) -> set[str]:
         """Compare HTML sound references against generated files."""
         refs = self._scan_html_for_sound_refs(html)
         if not refs:
             return set()
-        available = set(self._session_sounds.keys())
+        available = {name for name, path in self._session_sounds.items() if Path(path).is_file()}
+        # Owned sessions also allow audio next to the document, including
+        # existing user files that were never registered by a generator.
+        folder = self.out_path.parent
+        for match in self._SOUND_PATH_RE.finditer(html):
+            if (folder / match[0][1:-1]).is_file():
+                available.add(match[1])
         missing = refs - available
         if not missing:
             return set()

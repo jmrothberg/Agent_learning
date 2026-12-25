@@ -166,3 +166,26 @@ def test_loop_truncation_fallback_local_disallows_question():
     )
     assert "minimal <patch>" in saved
     assert not GameAgent._prompt_orders_full_rewrite(saved)
+
+
+def test_failed_pending_media_is_not_advertised_after_generation(tmp_path):
+    agent = _make_agent(tmp_path, backend_name="mlx")
+    agent._media_paths_pending = True
+    agent._session_sounds = {name: tmp_path / f"{name}.ogg" for name in ("cue", "loop", "seed")}
+    agent._session_sounds["cue"].write_bytes(b"OggS")
+    agent._session_looping = {"loop", "seed"}
+    agent._session_videos = {"intro": tmp_path / "intro.mp4"}
+    agent._finish_media_reservations([{"name": "cue"}, {"name": "loop"}], [{"name": "intro"}])
+    assert not agent._media_paths_pending
+    assert set(agent._session_sounds) == {"cue", "seed"}
+    assert agent._session_looping == {"seed"}
+    assert not agent._session_videos
+    assert agent._check_sound_alignment("['./loop.ogg', './cue.ogg']") == {"loop"}
+
+
+def test_sound_paths_respect_adjacent_files_and_skip_remote_urls(tmp_path):
+    agent = _make_agent(tmp_path, backend_name="vllm")
+    (tmp_path / "real.ogg").write_bytes(b"OggS")
+    agent._session_sounds["missing"] = tmp_path / "missing.ogg"
+    html = """['real.ogg', './missing.ogg', 'https://example.org/sound.ogg']"""
+    assert agent._check_sound_alignment(html) == {"missing"}

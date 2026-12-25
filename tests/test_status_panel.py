@@ -625,3 +625,14 @@ def test_ada_sprite_gpu(monkeypatch):
     assert gpu_status.pick_diffuser_cuda_index(_four_gpu_workstation_snap()) == 2
     roomy = _four_gpu_workstation_snap(used=(1000, 2000, 2000, 1000))
     assert gpu_status.pick_diffuser_cuda_index(roomy) == 3
+
+
+def test_test_summary_includes_browser_errors_even_with_green_probes():
+    report = {"ok": False, "probes": [{"name": "start", "ok": True}],
+              "soft_warnings": ["partial patch"], "console_errors": ["net::ERR_FILE_NOT_FOUND cue.ogg"] * 23}
+    assert CodingBoxApp._test_counts(report) == "23 console errors, 1 warning"
+    assert CodingBoxApp._classify_test_blocker(None, report) == ("assets", report["console_errors"][0])
+    report["console_errors"] = []
+    report["soft_warnings"] = []
+    report["probes"] = [{"name": "coverage_gap__movement", "ok": False}]
+    assert CodingBoxApp._classify_test_blocker(None, report) == ("coverage", "movement")

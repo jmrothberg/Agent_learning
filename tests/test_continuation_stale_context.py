@@ -123,3 +123,10 @@ window.state = state;
     names = {f["name"] for f in findings}
     assert "hero_on_bottom_girder" not in names
     assert "real_typo" in names
+
+
+def test_document_body_is_provided_by_browser_but_state_body_is_checked():
+    probes = [{"name": "hud", "expr": "document.body.innerText.includes('Ready')"},
+              {"name": "state", "expr": "state.body != null"}]
+    findings = GameAgent._probes_referencing_unassigned_props(probes, "<script>const state = {};</script>")
+    assert [item["name"] for item in findings] == ["state"]

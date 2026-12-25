@@ -7576,17 +7576,23 @@ class CodingBoxApp(App):
         if queued_new is not None:
             await self._cmd_new(queued_new)
 
+    @staticmethod
+    def _test_counts(report: dict) -> str:
+        """Show the original report categories without counting them as separate defects."""
+        counts = []
+        for key, label in (("errors", "errors"), ("page_errors", "page errors"),
+                           ("console_errors", "console errors"), ("soft_warnings", "warnings")):
+            count = len(report.get(key) or [])
+            if count:
+                counts.append(f"{count} {label if count != 1 else label[:-1]}")
+        return ", ".join(counts) or "no errors or warnings"
+
     def _classify_test_blocker(self, report: dict) -> tuple[str, str]:
         """Return (category, short detail) for the top failing signal."""
         if report.get("ok"):
             return ("clean", "all checks passed")
-        probes = report.get("probes") or []
-        if isinstance(probes, list):
-            failed = [p for p in probes if isinstance(p, dict) and not p.get("ok")]
-            if failed:
-                name = str(failed[0].get("name") or "probe")
-                return ("probe", name[:60])
-        errors = [str(e) for e in (report.get("errors") or []) if e]
+        errors = [str(e) for key in ("errors", "page_errors", "console_errors")
+                  for e in (report.get(key) or []) if e]
         joined = " | ".join(errors).lower()
         if "page failed to load" in joined:
             return ("browser", errors[0][:80] if errors else "page failed to load")
@@ -7594,10 +7600,17 @@ class CodingBoxApp(App):
             "err_file_not_found", "failed to load resource", "404",
             "no such file", "could not decode", "decode()",
         )
-        if any(tok in joined for tok in asset_tokens):
-            return ("assets", errors[0][:80] if errors else "asset load failure")
+        for error in errors:
+            if any(tok in error.lower() for tok in asset_tokens):
+                return ("assets", error[:140])
         if errors:
             return ("runtime", errors[0][:80])
+        for probe in report.get("probes") or []:
+            if isinstance(probe, dict) and not probe.get("ok"):
+                name = str(probe.get("name") or "probe")
+                if name.startswith("coverage_gap__"):
+                    return ("coverage", name.removeprefix("coverage_gap__")[:60])
+                return ("probe", name[:60])
         warns = [str(s) for s in (report.get("soft_warnings") or []) if s]
         if warns:
             return ("runtime", warns[0][:80])
@@ -7800,9 +7813,7 @@ class CodingBoxApp(App):
             playable_with_warnings = ok and getattr(self, "_p800_mode", False) and ev.data.get("soft_warnings")
             if playable_with_warnings:
                 tag = "[yellow]P800 PREVIEW READY WITH WARNINGS[/yellow]"
-            n_err = len(ev.data.get("errors", []))
-            n_iss = len(ev.data.get("soft_warnings", []))
-            self._log(f"{tag} ({n_err} error(s), {n_iss} issue(s))")
+            self._log(f"{tag} ({self._test_counts(ev.data)})")
             # Capture probe pass/fail counts for the iteration line. The
             # agent's test event exposes `probes` as a list of
             # {name, expr, ok, err, ...} dicts (see tools.py). Counting at
@@ -7814,6 +7825,10 @@ class CodingBoxApp(App):
                 self._probes_passed = passed
                 self._probes_total = len(probes)
                 probe_text = f"{passed}/{len(probes)}"
+                gaps = sum(1 for p in probes if isinstance(p, dict)
+                           and str(p.get("name") or "").startswith("coverage_gap__"))
+                if gaps:
+                    probe_text += f" ({gaps} missing coverage checks)"
             blocker_category, blocker_detail = self._classify_test_blocker(ev.data or {})
             decision = "pass" if ok else "blocked"
             if playable_with_warnings:
