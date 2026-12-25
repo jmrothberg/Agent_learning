@@ -875,6 +875,7 @@ class CodingBoxApp(App):
         # qwen3.6:27b isn't buried under a 20KB schema + 6KB project doc).
         # /leanprompt on|off|auto sets this explicitly.
         self._lean_prompt: bool | None = None
+        self._plan_first = False
         # /showthinking — print hidden CoT to the log. Default OFF: counting
         # think tokens is cheap; dumping GLM CoT into RichLog can lag the TUI.
         # Does not change sampling or what the parser sees.
@@ -3238,7 +3239,7 @@ class CodingBoxApp(App):
             "bestof", "best-of-n", "bon", "bestofn",
         }:
             target = "P800" if self._p800_workflow() else "Chrome"
-            self._log_info(f"{target} uses one model to plan, build and repair. Choose /mode wait or /mode auto.")
+            self._log_info(f"{target} uses one model to build and repair. Choose /mode wait or /mode auto.")
             return
         try:
             if cmd in ("help", "h", "?"):
@@ -3344,6 +3345,15 @@ class CodingBoxApp(App):
                 self._cmd_toggle_prefill(arg)
             elif cmd in ("double-screenshot", "doublescreenshot", "ds"):
                 self._cmd_toggle_double_screenshot(arg)
+            elif cmd in ("plan", "planning"):
+                choice = arg.lower()
+                if choice not in ("", "on", "off"):
+                    self._log_info("Usage: /plan on or /plan off. Use /plan to see the current setting.")
+                    return
+                if choice:
+                    self._plan_first = choice == "on"
+                mode = "plan first" if self._plan_first else "code first"
+                self._log_info(f"New Chrome sessions will {mode}. Use /plan on or /plan off.")
             elif cmd in ("leanprompt", "lean-prompt", "lean"):
                 self._cmd_set_leanprompt(arg)
             elif cmd in ("chrome", "800png", "png800"):
@@ -7129,6 +7139,7 @@ class CodingBoxApp(App):
         p800_session = self._p800_mode
         self.agent = GameAgent(
             backend=self._session_backend,
+            plan_first=self._plan_first,
             out_path=self._out_path,
             browser=self.browser,
             max_iters=self._max_iters,

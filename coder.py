@@ -189,6 +189,7 @@ async def _run(
     # Code critic sidecar: "auto" | "on" | "off" (None = env/auto).
     code_critic: str | None = None,
     all_roles: bool = False,
+    plan_first: bool = False,
 ) -> int:
     # Resolve which LLM daemon we'll talk to. --backend overrides the
     # LLM_BACKEND env. If --model was given, build a BackendInfo
@@ -232,6 +233,7 @@ async def _run(
 
     agent = GameAgent(
         backend=backend_inst,
+        plan_first=plan_first,
         out_path=out_path,
         browser=browser,
         max_iters=max_iters,
@@ -405,6 +407,8 @@ def main() -> int:
              "or an HF model id). "
              "When omitted, backend.detect_backend picks for you.",
     )
+    p.add_argument("--plan", "--plan-first", dest="plan_first", action="store_true",
+                   help="Request a separate plan before building. By default the first turn writes code.")
     p.add_argument("--max-iters", type=int, default=6)
     p.add_argument(
         "--out",
@@ -560,6 +564,7 @@ def main() -> int:
         backend_pref=args.backend,
         model_override=args.model,
         max_iters=args.max_iters,
+        plan_first=args.plan_first,
         out_path=_resolve_out_path(args.out, args.goal),
         best_of_n=args.best_of_n,
         num_ctx=resolved_ctx,

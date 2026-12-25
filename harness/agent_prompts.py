@@ -38,7 +38,7 @@ class PromptBuildingMixin:
 
     @staticmethod
     def _player_build_instruction(goal: str) -> str:
-        """The brief and accepted plan are already in the conversation."""
+        """The original brief is already in the system message."""
         from modality import camera_brief
         from scene_review import scene_brief
 
@@ -50,6 +50,42 @@ class PromptBuildingMixin:
             "The player must see the same progress the checks measure.",
             camera_brief(goal), scene_brief(goal),
         )))
+
+    def _direct_build_request(self, build: str, context: str) -> str:
+        """Keep the first turn actionable, including references and optional sidecars."""
+        from tools import (companion_assets_dir_for_html, companion_sounds_dir_for_html,
+                           companion_videos_dir_for_html)
+
+        media_only = (self._scoped_constraints or {}).get("mode") == "media_only"
+        parts = [context.strip(), build]
+        if media_only:
+            parts.append("Return only the requested media lists for the existing names. Keep the source unchanged.")
+        else:
+            parts.append("Start with the requested code. Skip the written plan.")
+        if self.media_pipeline_enabled():
+            def location(directory, suffix):
+                folder = directory(self.out_path).relative_to(self.out_path.parent)
+                return "./" + (folder / f"NAME.{suffix}").as_posix()
+
+            parts.append(
+                "Use inline art and audio when appropriate. Respect requests to avoid generation. "
+                "For requested generated media, include JSON arrays using "
+                "simple file stems for NAME. Reuse supplied files. "
+                f"<assets> entries need name, view, prompt ({location(companion_assets_dir_for_html, 'png')}). "
+                f"<sounds> need name, prompt, duration, loop ({location(companion_sounds_dir_for_html, 'ogg')}). "
+                f"<videos> need name, prompt ({location(companion_videos_dir_for_html, 'mp4')})."
+            )
+        else:
+            parts.append("Keep media inline and omit media tags.")
+        if media_only:
+            return "\n\n".join(part for part in parts if part)
+        parts.append(
+            "After the code include <probes>...</probes> as a JSON array of checks with name and expr. "
+            "Each expr returns a boolean or a promise of one. On one fresh page, use the real controls "
+            "in order, including start if needed. Verify an observable change and the next action. "
+            "Never assign game state or call internal actions to make a check pass."
+        )
+        return "\n\n".join(part for part in parts if part)
 
     # Observation-only boundaries for prompt provenance. These do not
     # participate in prompt assembly; unmatched bytes are kept as `other`.

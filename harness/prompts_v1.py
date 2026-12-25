@@ -973,7 +973,7 @@ time or lives. Verify game-specific outcomes through the original controls and v
 Expose live state via window.state or window.gameState for observation. For click-only canvas
 targets expose window.__harnessHotspotCenters() returning [{{id,cx,cy}}] in canvas coordinates.
 
-Respond with the tags requested for this turn. Plan once. For the first build return the
+Respond with the tags requested for this turn. For the first build return the
 complete document including closing tags inside <html_file>...</html_file> and brief <notes>.
 For edits preserve working behavior. Copy SEARCH lines exactly from the current file.
 Test reports and earlier versions are evidence only. A broken check belongs in <probes>,
@@ -2787,8 +2787,7 @@ def first_build_instruction(
         else '<canvas width="800" height="500">'
     )
     base = (
-        "Plan accepted. The plan, criteria, and probes are fixed — do NOT "
-        "restate requirements or re-plan.\n\n"
+        "Implement the brief now. Preserve any supplied acceptance criteria.\n\n"
         f"{pb}"
         f"{asset_contract}"
         f"{seed_framing}\n\n"
@@ -2851,7 +2850,7 @@ def seed_build_instruction(
         else "EXISTING FILE:\n"
     )
     return (
-        "Plan accepted. The user is starting from an EXISTING game file "
+        "The user is starting from an EXISTING game file "
         "they want you to ADAPT (not replace) to match the goal above.\n\n"
         f"{pb}"
         f"SEED FILE: {seed_path}  (already saved on disk as the working "
@@ -2876,7 +2875,7 @@ def seed_build_instruction(
         # the seed. Invite a corrected probe list this turn — the
         # harness's iter-1 probe-reparse gate accepts a fresh
         # <probes>...</probes> block on seed iter 1.
-        "Your Phase A <probes> were written WITHOUT seeing this file. "
+        "Check any existing <probes> against this file. "
         "If any probe expression references a state property, function, "
         "or DOM element name that does NOT exist in the code below, "
         "RE-EMIT a corrected <probes>...</probes> block alongside your "

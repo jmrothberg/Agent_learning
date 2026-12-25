@@ -13,6 +13,7 @@ from studio_workflow import STATE
 CHECKPOINTS = STATE / "sessions"
 FIELDS = ("_document_paths", "_goal", "_criteria", "_probes", "_todos_items", "_todos_text",
           "_todos_seeded_by_harness", "_ledger_source", "_snapshot_n",
+          "_direct_browser_build", "_last_plan_nudge_ids",
           "_studio_evidence", "_checkpoint_plan", "_required_browser_runtime")
 MEDIA = ("_session_assets", "_session_sounds", "_session_videos")
 
@@ -172,9 +173,14 @@ def _first_build_turn(data):
     """Find the original build request, before any truncated reply or retry."""
     state = data.get("state", {})
     if (data.get("target") != "chrome" or data.get("sha256") or state.get("_snapshot_n")
-            or not state.get("_goal") or not state.get("_criteria")):
+            or not state.get("_goal")):
         return None
     messages = data.get("messages", [])
+    if state.get("_direct_browser_build"):
+        return next((i for i, turn in enumerate(messages)
+                     if turn.get("role") == "user" and turn.get("content")), None)
+    if not state.get("_criteria"):
+        return None
     for i, turn in enumerate(messages[:-1]):
         if (turn.get("role") == "assistant" and "<plan>" in turn.get("content", "").lower()
                 and messages[i+1].get("role") == "user" and messages[i+1].get("content")):

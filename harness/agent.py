@@ -721,6 +721,7 @@ class GameAgent(
         # retired v0 (prompts.py) was deleted; passing "v0" or any
         # missing module raises ImportError immediately.
         prompt_version: str = "v1",
+        plan_first: bool = False,
         # How to seed the first build. "retrieve" (default) = best-match
         # skeleton from past wins; "default" = always use the bundled
         # canvas_basic skeleton (good for tune mode — measures from-scratch
@@ -1093,6 +1094,8 @@ class GameAgent(
         # breathing/bob motion to a deliberately still-frame game (trace
         # 20260613_213711, Opus 4.8 iter 5).
         self._active_visual_playtest_still_frame: bool = False
+        self.plan_first = plan_first
+        self._direct_browser_build = False
         self._skeleton_mode = skeleton_mode
         self._prompt_version = prompt_version
         self._p = self._load_prompt_module(prompt_version)
@@ -4520,8 +4523,8 @@ class GameAgent(
         harness (eval/eval_prompts_plan.py) to test a critical feature of each
         prompt cheaply while keeping a complete, informative trace.
 
-        continuation=False (default): fresh session. Resets _messages, runs
-        phase A planning, picks a memory skeleton, and seeds the first build.
+        continuation=False starts a fresh build. Browser projects go straight
+        to code unless plan_first was enabled or plan_only was requested.
 
         continuation=True: extend a previously-finished session. `goal` is
         treated as new user feedback for the existing game on disk; planning
@@ -4588,7 +4591,7 @@ class GameAgent(
                 self._resume_first_build = False
                 continuation = False
                 self._trace({"kind": "resumed_first_build"})
-                yield self._record(AgentEvent("phase", "Resuming first build from the saved plan"))
+                yield self._record(AgentEvent("phase", "Resuming the saved build request"))
             else:
                 async for ev in self._run_phase_a_and_first_build(
                     goal,
@@ -4829,6 +4832,12 @@ class GameAgent(
         else:
             # eval --patch-only: seed edit with no Phase A / asset gen.
             _patch_only_seed = bool(patch_only) and self.seed_file is not None
+            self._direct_browser_build = not (
+                self.plan_first or plan_only or _patch_only_seed
+                or self._simulator_mode or self._jmr_png_mode
+            )
+            skip_plan = _patch_only_seed or self._direct_browser_build
+            self._last_plan_nudge_ids = []
             if patch_only and self.seed_file is None:
                 yield self._record(AgentEvent(
                     "error", "patch_only requires seed_file",
@@ -4979,39 +4988,45 @@ class GameAgent(
                                 declared_a, self._session_assets,
                             )[:48],
                         })
-                try:
-                    _plan_nudge_ids: list[str] = []
-                    plan_msg = self._p.plan_instruction(
-                        reference_block=reference_block,
-                        goal=goal,
-                        force_minimal_first_build=fmfb,
-                        model_class=self._system_prompt_class(),
-                        simulator_mode=bool(self._simulator_mode),
-                        jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
-                        nudge_ids_out=_plan_nudge_ids,
-                        player_plan=self._lean_prompt is not False,
-                        **from_seed_kwargs,
-                    )
-                    self._last_plan_nudge_ids = _plan_nudge_ids
-                    if fmfb:
-                        self._trace({
-                            "kind": "force_minimal_first_build_applied",
-                            "attempt_idx": getattr(
-                                self, "_restart_attempt_idx", 0,
-                            ),
-                            "prev_signature": getattr(
-                                self, "_prev_attempt_signature", None,
-                            ),
-                        })
-                except TypeError:
+                if self._direct_browser_build:
+                    # Retain reference, inventory and route context assembled below.
+                    # No planner prompt or empty assistant message enters history.
+                    plan_msg = ""
+                    self._last_plan_nudge_ids = ["player-route"]
+                else:
                     try:
-                        plan_msg = self._p.plan_instruction(
-                            reference_block=reference_block, goal=goal,
-                        )
-                    except TypeError:
+                        _plan_nudge_ids: list[str] = []
                         plan_msg = self._p.plan_instruction(
                             reference_block=reference_block,
+                            goal=goal,
+                            force_minimal_first_build=fmfb,
+                            model_class=self._system_prompt_class(),
+                            simulator_mode=bool(self._simulator_mode),
+                            jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
+                            nudge_ids_out=_plan_nudge_ids,
+                            player_plan=self._lean_prompt is not False,
+                            **from_seed_kwargs,
                         )
+                        self._last_plan_nudge_ids = _plan_nudge_ids
+                        if fmfb:
+                            self._trace({
+                                "kind": "force_minimal_first_build_applied",
+                                "attempt_idx": getattr(
+                                    self, "_restart_attempt_idx", 0,
+                                ),
+                                "prev_signature": getattr(
+                                    self, "_prev_attempt_signature", None,
+                                ),
+                            })
+                    except TypeError:
+                        try:
+                            plan_msg = self._p.plan_instruction(
+                                reference_block=reference_block, goal=goal,
+                            )
+                        except TypeError:
+                            plan_msg = self._p.plan_instruction(
+                                reference_block=reference_block,
+                            )
             elif reference_block:
                 # v0 prompt module — no plan_instruction() helper. Manually
                 # prepend the reference and an authority sentence.
@@ -5178,7 +5193,7 @@ class GameAgent(
             self._messages = [
                 {"role": "system", "content": sys_prompt},
             ] + (
-                [] if _patch_only_seed else [
+                [] if skip_plan else [
                     {"role": "user", "content": plan_msg},
                 ]
             )
@@ -5206,6 +5221,10 @@ class GameAgent(
                 f"Trace: {self.trace_path}  (snapshots: {self.snapshots_dir})",
             ))
 
+            if self._direct_browser_build:
+                self._trace({"kind": "direct_browser_build", "seed": bool(self.seed_file)})
+                self._maybe_inject_visual_playtest_auto_probes()
+                self._maybe_inject_media_probes()
             if _patch_only_seed:
                 self._trace({
                     "kind": "patch_only_mode",
@@ -5218,7 +5237,7 @@ class GameAgent(
                     "generation — jumping to seed edit.",
                 ))
 
-            if not _patch_only_seed:
+            if not skip_plan:
                 # ---- PHASE A: planning ------------------------------------------
                 yield self._record(AgentEvent("phase", "planning"))
                 self._plan_retry_done = False
@@ -5775,7 +5794,7 @@ class GameAgent(
                 ))
                 return
 
-            if not _patch_only_seed:
+            if not skip_plan:
                 # Phase 0.4 — pre-warm the coder slot's KV cache while asset
                 # / sound generation runs on GPU 0. The architect just ran on
                 # slot 3 (GPU 3); slot 1 (GPU 1, coder) has never seen this
@@ -5984,7 +6003,7 @@ class GameAgent(
                 # An explicit repair starts from the working source and its replay.
                 # Keep opening-book matches available to the verifier in both modes.
                 components_block = pb_block = ""
-                if _patch_only_seed:
+                if skip_plan:
                     opening_block = ""
                 else:
                     pb_block = self._retrieve_playbook_block(
@@ -6067,6 +6086,8 @@ class GameAgent(
                         build_msg + "\n\n"
                         + self._session_sprite_draw_contract()
                     )
+                if self._direct_browser_build:
+                    build_msg = self._direct_build_request(build_msg, plan_msg)
                 self._messages.append({
                     "role": "user",
                     "content": self._flush_user_injections(build_msg),
@@ -6304,6 +6325,8 @@ class GameAgent(
                         build_msg + "\n\n"
                         + self._session_sprite_draw_contract()
                     )
+                if self._direct_browser_build:
+                    build_msg = self._direct_build_request(build_msg, plan_msg)
                 self._messages.append({
                     "role": "user",
                     "content": self._flush_user_injections(build_msg, first_build=True),
@@ -7005,13 +7028,23 @@ class GameAgent(
             # USER FEEDBACK injection so the next user turn shows the
             # new file paths to the model. No-op when neither block is
             # present, so the hot path stays free.
+            # A direct document can already use its declared paths. WebGL
+            # still needs the follow-up with packed texture names.
+            initial_document = (
+                self._direct_browser_build and not self._current_file
+                and "<html_file>" in reply.lower() and not self._session_uses_webgl()
+            )
             async for ev in self._maybe_generate_assets_and_sounds(
-                reply, trigger="mid_session",
+                reply, trigger="first_build" if initial_document else "mid_session",
             ):
                 yield ev
                 if ev.kind == "error" and (ev.data or {}).get("artwork_failed"):
                     self._run_session_complete = True
                     return
+
+            if self._direct_browser_build and not self._current_file:
+                # Sidecars may have been requested alongside the document.
+                self._maybe_inject_media_probes()
 
             # ---- coverage-gap probe re-parse ---------------------------
             # If the model emitted a fresh <probes> block alongside
@@ -7057,8 +7090,11 @@ class GameAgent(
                 1 for p in prev_probes if not p.get("ok")
             )
             seed_iter1 = bool(self.seed_file) and iteration == start_iter
+            # Direct builds can supply checks against their actual implementation.
+            first_code = self._direct_browser_build and not self._current_file and has_code
             allow_probe_reparse = (
-                bool(self._planning_coverage_gaps)
+                first_code
+                or bool(self._planning_coverage_gaps)
                 or prev_probe_failures > 0
                 or seed_iter1
                 or bool((self._scoped_constraints or {}).get("require_scope_probe"))
@@ -7073,7 +7109,7 @@ class GameAgent(
                     (self._scoped_constraints or {}).get("require_scope_probe")
                 )
                 protected_names = set(self._active_visual_playtest_auto_probes)
-                protected_names.add("auto_no_missing_asset_placeholders")
+                protected_names.update({"auto_no_missing_asset_placeholders", "auto_video_present"})
                 protected = [
                     p for p in self._probes
                     if p.get("name") in protected_names or p.get("harness_authored")
@@ -7119,7 +7155,8 @@ class GameAgent(
                         "scoped_merged": merged_scoped,
                         "remaining_gaps": new_gaps[:6],
                         "trigger": (
-                            "continuation_full_rewrite" if continuation_full_rewrite
+                            "direct_build" if first_code
+                            else "continuation_full_rewrite" if continuation_full_rewrite
                             else "coverage_gap" if self._planning_coverage_gaps
                             else "prev_probe_failures" if prev_probe_failures > 0
                             else "seed_iter1" if seed_iter1

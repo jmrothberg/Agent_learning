@@ -31,6 +31,13 @@ Open **Start Agent.command** on Mac or run `.venv/bin/python chat.py` from this 
 3. Use `/mode wait` for hands-on review or `/mode auto` for automatic checks.
 4. Pick a brief with `/games` or describe your own with `/new`. Play with `/open` and give feedback in chat.
 
+New Chrome projects go straight to code and browser checks on every model.
+Use `/plan on` before starting a project to add a separate planning turn.
+Use `/plan` to see the current setting and `/plan off` to restore direct builds.
+The setting lasts until you change it or exit chat. It leaves an active project alone.
+For a single CLI run, use `coder.py --plan`. Python callers can pass
+`plan_first=True` to `GameAgent`. P800 has its own controls and artwork preparation.
+
 **Play Games.command** opens your local [browser games](games/regular/) and [P800 previews](games/p800/). Choose **Edit in Agent_learning** to continue a project.
 
 ### Browser LLM games

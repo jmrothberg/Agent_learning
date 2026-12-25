@@ -1275,7 +1275,7 @@ class AssetGenerationMixin:
             self._unhonored_asset_request = None
             self._asset_reprompt_count = 0
 
-        if trigger in ("phase_a", "phase_a_deferred") and getattr(self, "_staged_media", None):
+        if trigger in ("phase_a", "phase_a_deferred", "first_build") and getattr(self, "_staged_media", None):
             asset_specs = self._reuse_staged_media(asset_specs, ".png", self._session_assets)
             sound_specs = self._reuse_staged_media(sound_specs, ".ogg", self._session_sounds)
         # Router-vs-model overrule (chess-trace fix 2026-06-22): when the

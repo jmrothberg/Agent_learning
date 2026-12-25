@@ -39,7 +39,9 @@ _HELP_TOPICS = {
         "An 800png package needs both checks on the same build. Controls and art get separate notes.",
     ],
     "mode": [
-        "One model plans, builds and repairs. The harness plays the controls and records what happened.",
+        "Chrome starts with code and checks it in the browser. One model builds and repairs.",
+        "Use [b]/plan on[/b] before a new Chrome session for a separate planning turn. "
+        "Use [b]/plan off[/b] to code first again. [b]/plan[/b] shows the setting.",
         "[b]/mode wait[/b] pauses for you after each build. Use /open to play, then describe what happened or press Enter.",
         "[b]/mode auto[/b] continues checks and repairs without pausing. You can still type feedback.",
         "Use /status to see the current mode. /wait on and /wait off also work.",
@@ -52,7 +54,7 @@ _HELP_TOPICS = {
     "commands": [
         "[b]Target[/b]   /chrome · /800png",
         "[b]Review[/b]   /mode wait · /mode auto",
-        "[b]Build[/b]   /games N · /new followed by your idea · /help batch",
+        "[b]Build[/b]   /games N · /new followed by your idea · /plan on|off · /help batch",
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
         "[b]/progress[/b]   show checklist and evidence · /progress list · /resume [i]ID[/i]",
         "[b]/recover[/b] [i]ID[/i]   copy the latest full HTML separately and open it in Chrome mode",
@@ -391,7 +393,7 @@ _ALIASES = {
     **dict.fromkeys("four-gpu gpus topology".split(), "gpu"),
     **dict.fromkeys("audit edit log open status".split(), "inspect"),
     **dict.fromkeys("keyboard shortcuts".split(), "keys"),
-    **dict.fromkeys("all-roles allroles arch architect auto autonomous-playtest code-critic codecritic critic critique feedback feedback-flows harness judge loadall model2 model3 modelall phases planner play playtest profile review roles solo vc vision vlm-critique vlmcritique wait watch".split(), "mode"),
+    **dict.fromkeys("all-roles allroles arch architect auto autonomous-playtest code-critic codecritic critic critique feedback feedback-flows harness judge loadall model2 model3 modelall phases plan planning planner play playtest profile review roles solo vc vision vlm-critique vlmcritique wait watch".split(), "mode"),
     **dict.fromkeys("load mlx model slots".split(), "models"),
     **dict.fromkeys("memory".split(), "playbook"),
     **dict.fromkeys("reference".split(), "ref"),
