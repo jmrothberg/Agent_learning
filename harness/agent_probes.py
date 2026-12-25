@@ -1003,6 +1003,13 @@ class ProbeHandlingMixin:
             replacements[name] = candidate
         return replacements
 
+    def _refresh_postbuild_probe_findings(self, unassigned: list, baited: list) -> None:
+        """Replace revision-specific findings even when the new scan is clean."""
+        self._probe_lint_findings = [
+            f for f in self._probe_lint_findings
+            if f.get("kind") not in ("unassigned_property_read", "probe_bait_flag")
+        ] + unassigned + baited
+
     def _apply_impossible_probe_downgrade_to_report(self, report: dict[str, Any]) -> None:
         """Demote STRUCTURALLY-IMPOSSIBLE self-probes to non-gating advisories.
 

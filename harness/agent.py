@@ -8201,18 +8201,8 @@ class GameAgent(
                             "game shape.",
                         ))
                     unassigned = []
+                self._refresh_postbuild_probe_findings(unassigned, baited)
                 if unassigned or baited:
-                    # Combine with the tautological findings from Phase A;
-                    # both flow to the model the same way.
-                    self._probe_lint_findings = (
-                        [
-                            f for f in self._probe_lint_findings
-                            if f.get("kind")
-                            not in ("unassigned_property_read", "probe_bait_flag")
-                        ]
-                        + unassigned
-                        + baited
-                    )
                     self._trace({
                         "kind": "probe_lint_postbuild",
                         "iteration": iteration,

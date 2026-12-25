@@ -603,3 +603,62 @@ def test_valid_regex_braces_do_not_block_browser():
     result = run_micro_probes(html)
     assert result["ok"], result["errors"]
     assert "unbalanced" not in format_micro_probes_for_model(result)
+
+
+def test_closed_wrapper_recovers_only_complete_script_tails(monkeypatch):
+    import tools
+    from agent_stream import StreamMaterializeMixin as stream
+
+    for module in (False, True):
+        doc = _wrap("window.ready = true;").replace(
+            "<script>", "<script>const prior = 1;</script>" +
+            ("<script type='module'>export const value = 1;" if module else "<script>")
+        )
+        for tail in ("</script>\n</body></html>", "\n</body></html>"):
+            raw = doc.removesuffix(tail)
+            reply = f"<html_file>{raw}</html_file><notes>done</notes>"
+            result = stream._extract_html(reply)
+            assert result == raw + ("\n</script>" if tail.startswith("</script>") else "") + "\n</body>\n</html>"
+            assert stream._extract_html(reply, close_document=False) == raw
+            assert stream._truncation_diagnosis(reply) is None
+            assert run_micro_probes(result)["ok"]
+            assert not (stream._extract_html("<html_file>" + raw) or "").endswith("</html>")
+    monkeypatch.setattr(tools, "_check_inline_scripts", lambda *a, **kw: None)
+    assert stream._extract_html(reply) == raw
+
+
+def test_closed_wrapper_rejects_unfinished_or_non_script_tails():
+    from agent_stream import StreamMaterializeMixin as stream
+
+    prefix = _wrap("const first = 1;").split("</body>")[0]
+    for tail in ("<script>function unfinished() { work();", "<script>const x = ;",
+                 "<script>const x = 'unfinished;", "<script>partia",
+                 "<script type='application/json'>{}", "<script src='x.js'>",
+                 "<!-- <script>fake();", "<script>"):
+        raw = prefix + tail
+        reply = f"<html_file>{raw}</html_file>"
+        assert stream._extract_html(reply) == raw
+        assert stream._truncation_diagnosis(reply)
+
+
+def test_recovered_document_runs_in_chromium(tmp_path):
+    import asyncio
+    from agent_stream import StreamMaterializeMixin as stream
+    from tools import LiveBrowser
+
+    raw = _wrap("document.title = 'loaded';").split("</script>")[0]
+    path = tmp_path / "document.html"
+    path.write_text(stream._extract_html(f"<html_file>{raw}</html_file>"), encoding="utf-8")
+
+    async def check():
+        browser = LiveBrowser(headless=True, run_seconds=0.1)
+        try:
+            result = await browser.load_and_test(path, probes=[
+                {"name": "loaded", "expr": "document.title === 'loaded'"}
+            ])
+            assert not result["errors"]
+            assert any(p["name"] == "loaded" and p["ok"] for p in result["probes"])
+        finally:
+            await browser.close()
+
+    asyncio.run(check())

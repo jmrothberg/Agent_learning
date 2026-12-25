@@ -632,3 +632,20 @@ def test_partial_quarantine_gate_is_bounded_by_cap(tmp_path: Path):
         report = _syntax_error_report()
         a._handle_probe_eval_errors(report, iteration=it)
     assert a._partial_quarantine_gate_used == a._PARTIAL_QUARANTINE_GATE_CAP
+
+
+def test_clean_rescan_does_not_demote_a_real_failure(tmp_path):
+    a = _make_agent(tmp_path)
+    plan = {"name": "exists", "kind": "tautology"}
+    a._probe_lint_findings = [plan]
+    a._refresh_postbuild_probe_findings(
+        [{"name": "motion", "kind": "unassigned_property_read"}],
+        [{"name": "other", "kind": "probe_bait_flag"}],
+    )
+    assert len(a._probe_lint_findings) == 3
+    a._refresh_postbuild_probe_findings([], [])
+    assert a._probe_lint_findings == [plan]
+    report = {"ok": False, "probes": [{"name": "motion", "ok": False}],
+              "soft_warnings": ["PROBE FAILED [motion]: no movement"]}
+    a._apply_impossible_probe_downgrade_to_report(report)
+    assert not report["ok"] and report["soft_warnings"]

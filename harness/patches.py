@@ -230,6 +230,31 @@ def normalize_markdown_search_replace(reply: str) -> str:
 _PUNCT_ONLY_RE = re.compile(r"^[\W_]+$")
 
 
+_STRING_ROW_RE = re.compile(r'''(['"])([^'"\\\n]{1,256})\1(,?)''')
+
+
+def _rectangular_string_rows(lines: list[str]) -> set[int]:
+    """Identify bounded literal grids where repeated rows are valid data."""
+    rows = set()
+    for start, line in enumerate(lines):
+        if not line.rstrip().endswith("["):
+            continue
+        values = []
+        for i in range(start + 1, min(len(lines), start + 258)):
+            text = lines[i].strip()
+            if text in ("]", "];", "],"):
+                if len(set(values)) > 1:
+                    rows.update(range(start + 1, i))
+                break
+            row = _STRING_ROW_RE.fullmatch(text)
+            if not row or (values and len(row[2]) != len(values[0])):
+                break
+            if not row[3] and (i + 1 >= len(lines) or not lines[i + 1].lstrip().startswith("]")):
+                break
+            values.append(row[2])
+    return rows
+
+
 def _detect_replace_repetition(
     replace_body: str,
     *,
@@ -257,11 +282,14 @@ def _detect_replace_repetition(
         if ln.count("`") % 2 == 1:
             ticks_open = not ticks_open
 
+    data_rows = _rectangular_string_rows(lines)
+
     def _trivial(stripped: str, idx: int) -> bool:
         return (
             len(stripped) < min_line_len
             or bool(_PUNCT_ONLY_RE.match(stripped))
             or in_template[idx]
+            or idx in data_rows
         )
 
     best_line: str | None = None

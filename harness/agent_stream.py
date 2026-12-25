@@ -2082,6 +2082,11 @@ class StreamMaterializeMixin:
 
         html = self._extract_html(reply)
         if html is not None:
+            if not dry_run and "</html>" not in reply.lower() and html.endswith("</html>"):
+                original = self._extract_html(reply, close_document=False)
+                if original and html.startswith(original):
+                    self._trace({"kind": "document_end_tags_restored",
+                                 "tags": html[len(original):].split()})
             normalized = _normalize_extracted_html(html)
             if normalized:
                 html = normalized
@@ -2265,16 +2270,31 @@ class StreamMaterializeMixin:
         return None, "no <patch> or <html_file> in reply"
 
     @staticmethod
-    def _complete_wrapped_body(body: str) -> bool:
-        """A closed response wrapper can delimit HTML with an optional root end tag."""
+    def _wrapped_document_suffix(body: str) -> str:
+        """Recover only an omitted tail of a delimited HTML document.
+
+        Never infer JavaScript, close a raw stream, or fill gaps inside the
+        document. An explicit response end and a syntax check are independent
+        signals that the final script finished.
+        """
         low = body.rstrip().lower()
-        return (
-            low.endswith("</body>")
-            and "</html>" not in low
-            and len(re.findall(r"<html\b", low)) == 1
-            and len(re.findall(r"<body\b", low)) == 1
-            and len(re.findall(r"<script\b", low)) == low.count("</script>")
-        )
+        if ("</html>" in low
+                or len(re.findall(r"<html\b", low)) != 1
+                or len(re.findall(r"<body\b", low)) != 1):
+            return ""
+        open_scripts = len(re.findall(r"<script\b", low)) - low.count("</script>")
+        if low.endswith("</body>") and open_scripts == 0:
+            return "\n</html>"
+        if "</body>" in low:
+            return ""
+        if open_scripts == 1:
+            suffix = "\n</script>\n</body>\n</html>"
+        elif open_scripts == 0 and low.endswith("</script>"):
+            suffix = "\n</body>\n</html>"
+        else:
+            return ""
+        from tools import _check_inline_scripts
+        return suffix if _check_inline_scripts(body + suffix, require_final_script=True) == "" else ""
 
     @staticmethod
     def _truncation_diagnosis(reply: str) -> str | None:
@@ -2292,7 +2312,7 @@ class StreamMaterializeMixin:
         """
         low = reply.lower()
         wrapped = _HTML_RE.search(reply)
-        if wrapped and StreamMaterializeMixin._complete_wrapped_body(wrapped.group(1)):
+        if wrapped and StreamMaterializeMixin._wrapped_document_suffix(wrapped.group(1)):
             return None
         has_doctype = "<!doctype" in low
         has_html_open = "<html" in low
@@ -2367,8 +2387,8 @@ class StreamMaterializeMixin:
             if normalized:
                 # Canonicalize only a complete, explicitly delimited response.
                 # Keep all structural, browser and release checks unchanged.
-                if close_document and StreamMaterializeMixin._complete_wrapped_body(normalized):
-                    return normalized + "\n</html>"
+                if close_document:
+                    return normalized + StreamMaterializeMixin._wrapped_document_suffix(normalized)
                 return normalized
         # 2/3. <html_file> opener but no proper close — pull the embedded doc.
         m = _UNCLOSED_HTML_FILE_RE.search(reply)

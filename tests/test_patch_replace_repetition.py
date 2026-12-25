@@ -207,3 +207,15 @@ def test_apply_patches_accepts_switch_chain():
     result = apply_patches(source, [p])
     assert result.applied == 1
     assert result.failed == []
+
+
+def test_rectangular_literal_rows_are_data_not_repeated_statements():
+    for quote in ("'", '"'):
+        row = f"{quote}001100{quote},\n"
+        grid = "const data = [\n" + row * 5 + f"{quote}000000{quote}\n];"
+        assert _detect_replace_repetition(grid) is None
+        assert _detect_replace_repetition(grid + "\n" + "update();\n" * 4) == ("update();", 4)
+        assert _detect_replace_repetition(grid.replace("000000", "000"))
+        assert _detect_replace_repetition(grid.replace("];", ""))
+        assert _detect_replace_repetition(grid.replace(row * 5, row * 257))
+        assert _detect_replace_repetition(grid.replace("001100", "000000"))

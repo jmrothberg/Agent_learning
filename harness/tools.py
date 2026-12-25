@@ -3178,7 +3178,7 @@ def browser_script_error(html: str) -> str | None:
     return _check_inline_scripts(html) or None
 
 
-def _check_inline_scripts(html: str) -> str | None:
+def _check_inline_scripts(html: str, *, require_final_script: bool = False) -> str | None:
     """Return empty string for success, None if unavailable, or a syntax error."""
     import json
     import subprocess
@@ -3189,12 +3189,15 @@ def _check_inline_scripts(html: str) -> str | None:
 
     class Scripts(HTMLParser):
         kind = None
+        final_source = ""
+        final_end = None
 
         def handle_starttag(self, tag, attrs):
             if tag != "script":
                 return
             attrs = dict(attrs)
             mime = (attrs.get("type") or "").lower().strip()
+            self.final_source = ""
             self.kind = None
             if "src" not in attrs and mime in (
                 "", "module", "text/javascript", "application/javascript",
@@ -3204,11 +3207,14 @@ def _check_inline_scripts(html: str) -> str | None:
 
         def handle_endtag(self, tag):
             if tag == "script":
+                if self.kind:
+                    self.final_end = self.getpos()
                 self.kind = None
 
         def handle_data(self, data):
             if self.kind and data.strip():
                 blocks.append((self.getpos()[0], self.kind, data))
+                self.final_source = data.strip()
 
     parser = Scripts()
     try:
@@ -3218,6 +3224,15 @@ def _check_inline_scripts(html: str) -> str | None:
         return None  # Leave malformed HTML to the browser.
     if not blocks:
         return None
+    # Closing a document needs positive evidence of a finished inline script.
+    # A lone identifier can parse even if the model stopped mid-expression.
+    if require_final_script:
+        # The parser must consume the actual last closing tag, not just an
+        # earlier script followed by a comment containing a fake opener.
+        prefix = html[:html.lower().rfind("</script>")]
+        end = (1 + prefix.count("\n"), len(prefix.rsplit("\n", 1)[-1]))
+        if parser.final_end != end or not parser.final_source.endswith((";", "}", ")")):
+            return None
     # Playwright ships Node on every supported platform. Use stdin so long
     # scripts are never truncated or passed through the shell.
     check = r"""
