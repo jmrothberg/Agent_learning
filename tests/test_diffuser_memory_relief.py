@@ -391,3 +391,24 @@ def test_ollama_cpu_offload_fraction() -> None:
 
     with patch.object(gs, "ollama_ps_at_endpoint", return_value=[]):
         assert gs.ollama_cpu_offload_fraction("http://127.0.0.1:11434") is None
+
+
+def test_only_managed_qwen_yields_both_cards_for_media(monkeypatch, tmp_path):
+    import backend
+    from types import SimpleNamespace
+    monkeypatch.delenv("AGENT_ENABLE_MEMORY_RELIEF", raising=False)
+    monkeypatch.setattr(backend, "local_qwen_configured", lambda name: True)
+    stop = MagicMock(return_value=True)
+    monkeypatch.setattr(backend, "stop_idle_local_qwen", stop)
+    a = GameAgent.__new__(GameAgent)
+    a._trace = MagicMock()
+    a._backend = SimpleNamespace(info=backend.BackendInfo("vllm",backend.UNBOUND_MODEL,"test",backend.UNBOUND_URL))
+    assert a._should_release_diffusers_after_media()
+    assert a._ensure_vram_for_diffuser_media(reason="sounds")["freed"] == [backend.UNBOUND_MODEL]
+    stop.assert_called_once_with(backend.UNBOUND_MODEL)
+    a._backend.info.endpoint = "http://remote:8018"
+    assert not a._shares_local_qwen_gpus()
+    assert not a._should_release_diffusers_after_media()
+    a._backend.info.endpoint = backend.UNBOUND_URL
+    monkeypatch.setenv("AGENT_ENABLE_MEMORY_RELIEF", "0")
+    assert not a._shares_local_qwen_gpus()

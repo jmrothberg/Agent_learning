@@ -2263,8 +2263,8 @@ class MLXServerBackend(Backend):
         on_progress: Callable[[str, int, int], None] | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> StreamResult:
-        if self.info.model == HERETIC_MODEL and self.info.endpoint == HERETIC_URL and heretic_configured():
-            await asyncio.to_thread(prepare_heretic)
+        if managed_local_qwen(self.info):
+            await asyncio.to_thread(prepare_local_qwen, self.info.model)
         if self.info.name == "vllm" and managed_ada_model(self.info.model, self.info.endpoint):
             await asyncio.to_thread(prepare_ada_model)
         # The two 1214 routes share one server-side checkpoint ID. A catalog
@@ -2463,11 +2463,11 @@ class MLXServerBackend(Backend):
             # Consumed by our scheduler before rendering the chat template.
             body.setdefault("chat_template_kwargs", {})["_suite_request"] = True
         # The browser planner requests structured tags only. On the local
-        # reasoning-off service, a separate build always follows planning.
+        # servers, a separate build always follows planning. Ignore hidden reasoning.
         plan_only = (
             is_vllm and stage == "plan" and not opts.get("_p800_mode")
-            and self.info.model == HERETIC_MODEL and self.info.endpoint == HERETIC_URL
-            and heretic_configured() and heretic_forces_reasoning_off(self.info.model)
+            and managed_local_qwen(self.info)
+            and (self.info.model == UNBOUND_MODEL or heretic_forces_reasoning_off(self.info.model))
             and bool(messages) and messages[-1].get("role") == "user"
             and "Return only these tags. Keep the exact name" in str(messages[-1].get("content"))
         )
@@ -2720,7 +2720,7 @@ class MLXServerBackend(Backend):
                         piece = delta.get("content") or ""
                         if not piece:
                             continue
-                        if plan_only and ">" in piece and not n_think:
+                        if plan_only and ">" in piece:
                             # A tag can span several SSE chunks. Close the HTTP
                             # stream once we know the extra file is out of scope.
                             plan = _completed_browser_plan("".join(parts) + piece)
@@ -3379,6 +3379,15 @@ HERETIC_DIR = Path(os.getenv("QWEN4_HERETIC_DIR") or (
 ))
 
 
+UNBOUND_MODEL = "Qwen4-35B-A3B-Unbound-v2-Q8_0"
+UNBOUND_URL = "http://127.0.0.1:8018"
+UNBOUND_SERVICE = "qwen4-unbound.service"
+LOCAL_QWEN = {
+    HERETIC_MODEL: (HERETIC_URL, HERETIC_SERVICE),
+    UNBOUND_MODEL: (UNBOUND_URL, UNBOUND_SERVICE),
+}
+
+
 def heretic_configured() -> bool:
     return sys.platform.startswith("linux") and (Path.home() / ".config/systemd/user" / HERETIC_SERVICE).is_file()
 
@@ -3386,6 +3395,19 @@ def heretic_configured() -> bool:
 def heretic_ready() -> bool:
     data = _http_get_json(HERETIC_URL + "/v1/models", timeout=0.5)
     return isinstance(data, dict) and HERETIC_MODEL in _ids_from_models_payload(data)
+
+
+def local_qwen_configured(model: str) -> bool:
+    if model == HERETIC_MODEL:
+        return heretic_configured()
+    return (model == UNBOUND_MODEL and sys.platform.startswith("linux")
+            and (Path.home() / ".config/systemd/user" / UNBOUND_SERVICE).is_file())
+
+
+def managed_local_qwen(info: BackendInfo | None) -> bool:
+    model = getattr(info, "model", None)
+    return bool(getattr(info, "name", None) == "vllm" and model in LOCAL_QWEN
+                and info.endpoint == LOCAL_QWEN[model][0] and local_qwen_configured(model))
 
 
 def heretic_forces_reasoning_off(model: str | None) -> bool:
@@ -3416,33 +3438,54 @@ def vllm_model_is_loaded(model: str) -> bool:
     name = (model or "").strip()
     if not name:
         return False
-    if name == HERETIC_MODEL:
-        return heretic_ready()
-    endpoint = vllm_endpoint_url()
+    endpoint = vllm_model_url(name)
     if not endpoint:
         return False
     data = _http_get_json(f"{endpoint}/v1/models", timeout=0.5)
     return isinstance(data, dict) and name in _ids_from_models_payload(data)
 
 
-def prepare_heretic() -> None:
-    if heretic_ready():
+def stop_idle_local_qwen(model: str) -> bool:
+    """Release only our own idle service. Leave active and unknown endpoints alone."""
+    if not local_qwen_configured(model):
+        return False
+    url, unit = LOCAL_QWEN[model]
+    if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode:
+        return False
+    slots = _http_get_json(url + "/slots", timeout=2)
+    if not isinstance(slots, list) or not slots or any(
+        not isinstance(slot, dict) or slot.get("is_processing") is not False for slot in slots
+    ) or not vllm_model_is_loaded(model):
+        raise RuntimeError(f"{model} is busy or starting. Wait for the active request to finish.")
+    subprocess.run(["systemctl", "--user", "stop", unit], check=True)
+    return True
+
+
+def prepare_local_qwen(model: str) -> None:
+    """Load the selected local weights on demand after media or a model change."""
+    if not local_qwen_configured(model):
+        raise RuntimeError(f"Local service unavailable for {model}")
+    if vllm_model_is_loaded(model):
         return
-    subprocess.run(["systemctl", "--user", "start", HERETIC_SERVICE], check=True)
-    if not (HERETIC_DIR / "installed").exists():
-        raise RuntimeError("Qwen4 Heretic installation is still pending. Check " + str(HERETIC_DIR / "server.log"))
+    if model == HERETIC_MODEL and not (HERETIC_DIR / "installed").exists():
+        raise RuntimeError(f"Qwen4 Heretic installation is incomplete. Check {HERETIC_DIR / 'server.log'}")
+    for other in LOCAL_QWEN:
+        if other != model:
+            stop_idle_local_qwen(other)
+    _, unit = LOCAL_QWEN[model]
+    subprocess.run(["systemctl", "--user", "start", unit], check=True)
     for _ in range(600):
-        if heretic_ready():
+        if vllm_model_is_loaded(model):
             return
-        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", HERETIC_SERVICE]).returncode:
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode:
             break
         time.sleep(1)
-    raise RuntimeError("Qwen4 Heretic did not start. Check " + str(HERETIC_DIR / "server.log"))
+    raise RuntimeError(f"{model} did not start. Check {unit} and its server.log.")
 
 
 def vllm_model_url(model: str, slot: int = 1) -> str:
-    if model == HERETIC_MODEL and heretic_configured():
-        return HERETIC_URL
+    if local_qwen_configured(model):
+        return LOCAL_QWEN[model][0]
     return vllm_endpoint_url(slot)
 
 
@@ -3567,6 +3610,8 @@ def detect_backend(prefer: str | None = None) -> BackendInfo:
         available = list_vllm_inventory()
         if available:
             return available[0]
+        if prefer == "auto" and local_qwen_configured(UNBOUND_MODEL) and vllm_model_is_loaded(UNBOUND_MODEL):
+            return BackendInfo("vllm", UNBOUND_MODEL, "loaded Qwen4 Unbound v2", UNBOUND_URL)
         # COMMENT: Heretic lives on :8017 and is not VLLM_SERVER_URL.
         # ASTEROI3 20261225: /models starred loaded Qwen4, then auto
         # fell through to Ollama gemma. Prefer the resident Heretic

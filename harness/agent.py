@@ -2939,6 +2939,11 @@ class GameAgent(
             "0", "false", "no", "off",
         )
 
+    def _shares_local_qwen_gpus(self) -> bool:
+        from backend import managed_local_qwen
+        info = getattr(getattr(self, "_backend", None), "info", None)
+        return managed_local_qwen(info) and not self._memory_relief_opt_out()
+
     def _local_mlx_media_pressure(self) -> bool:
         import sys
         info = getattr(getattr(self, "_backend", None), "info", None)
@@ -3035,6 +3040,8 @@ class GameAgent(
             )
         except Exception:
             return False
+        if self._shares_local_qwen_gpus():
+            return True
         # Linux/Ollama shared-VRAM: free the diffuser GPU for the coder.
         if name == "ollama" and self._cuda_available_for_relief():
             return True
@@ -3226,6 +3233,13 @@ class GameAgent(
         same info dict shape as video relief (``freed``, ``ollama_unloaded``).
         """
         info: dict = {"freed": [], "forced": False}
+        if self._shares_local_qwen_gpus():
+            from backend import stop_idle_local_qwen
+            model = self._backend.info.model
+            if stop_idle_local_qwen(model):
+                info["freed"].append(model)
+                self._trace({"kind": "local_qwen_released_for_media", "reason": reason, "model": model})
+            return info
         self._maybe_unload_ollama_for_media(info, reason=reason)
         if info.get("ollama_unloaded"):
             self._trace({
@@ -3273,7 +3287,10 @@ class GameAgent(
             except Exception:
                 pass
             self._asset_generator = None
-            self._maybe_unload_ollama_for_media(info, reason="video")
+            if self._shares_local_qwen_gpus():
+                info["freed"].extend(self._ensure_vram_for_diffuser_media(reason="video")["freed"])
+            else:
+                self._maybe_unload_ollama_for_media(info, reason="video")
             self._trace({
                 "kind": "video_memory_relief",
                 "available_gb": info["available_gb"],
@@ -5840,7 +5857,7 @@ class GameAgent(
                                     events.append(ev)
                             return events, _time.monotonic() - _t0
 
-                        if self._local_mlx_media_pressure():
+                        if self._local_mlx_media_pressure() or self._shares_local_qwen_gpus():
                             self._trace({"kind": "media_serialized_for_memory"})
                             self._media_paths_pending = False
                             async for ev in self._maybe_generate_assets_and_sounds(

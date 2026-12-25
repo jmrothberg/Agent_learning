@@ -3441,9 +3441,9 @@ class CodingBoxApp(App):
         for name in anthropic_models:
             listing.append(("anthropic", name))
         listing.extend(("vllm", info.model) for info in backend_mod.list_vllm_inventory())
-        local = ("vllm", backend_mod.HERETIC_MODEL)
-        if backend_mod.heretic_configured() and local not in listing:
-            listing.append(local)
+        for model in backend_mod.LOCAL_QWEN:
+            if backend_mod.local_qwen_configured(model) and ("vllm", model) not in listing:
+                listing.append(("vllm", model))
         self._last_listing = listing
         return listing
 
@@ -3740,10 +3740,12 @@ class CodingBoxApp(App):
             self._print_mlx_kill_hint()
             return
         if backend_name == "vllm":
-            if model_name == backend_mod.HERETIC_MODEL and backend_mod.heretic_configured():
-                import subprocess
-                result = subprocess.run(["systemctl", "--user", "stop", backend_mod.HERETIC_SERVICE])
-                self._log_info("Qwen4 Heretic stopped." if not result.returncode else "Could not stop Qwen4 Heretic.")
+            if backend_mod.local_qwen_configured(model_name):
+                try:
+                    stopped = backend_mod.stop_idle_local_qwen(model_name)
+                    self._log_info(f"{model_name} stopped." if stopped else f"{model_name} is already idle.")
+                except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+                    self._log_error(str(exc))
                 return
             self._log_info("Stop the vLLM server to release this model's GPU memory.")
             return
@@ -4429,9 +4431,12 @@ class CodingBoxApp(App):
             "(slot 1: coder · slot 2: critic · slot 3: architect)"
         )
 
-    async def _prepare_selected_ada_model(self, heretic: bool = False) -> None:
+    async def _prepare_selected_ada_model(self, local_model: str = "") -> None:
         try:
-            await asyncio.to_thread(backend_mod.prepare_heretic if heretic else backend_mod.prepare_ada_model)
+            if local_model:
+                await asyncio.to_thread(backend_mod.prepare_local_qwen, local_model)
+            else:
+                await asyncio.to_thread(backend_mod.prepare_ada_model)
         except Exception as exc:
             self._log_error(f"Qwen4 startup failed: {_esc(str(exc))}")
         else:
@@ -4570,8 +4575,8 @@ class CodingBoxApp(App):
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
 
-        if chosen_backend == "vllm" and chosen_name == backend_mod.HERETIC_MODEL and backend_mod.heretic_configured():
-            self.run_worker(self._prepare_selected_ada_model(True), group="heretic-start", exclusive=True)
+        if chosen_backend == "vllm" and backend_mod.local_qwen_configured(chosen_name):
+            self.run_worker(self._prepare_selected_ada_model(chosen_name), group="local-qwen-start", exclusive=True)
         elif chosen_backend == "vllm" and backend_mod.managed_ada_model(
             chosen_name, backend_mod.vllm_endpoint_url(slot)
         ):
@@ -8307,7 +8312,11 @@ def main() -> int:
     # sprites). SKIP_DIFFUSER_PRELOAD=1 opts out for users who never
     # want art/audio and don't want ~15-60s on launch.
     from gpu_status import managed_ada_media
-    if sys.argv[1:] == ["--suite"] or managed_ada_media() or os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False"):
+    # These local llama.cpp services use both cards. Load media on demand
+    # only after the idle coder has yielded the GPUs.
+    shared_cards = any(backend_mod.local_qwen_configured(m) for m in backend_mod.LOCAL_QWEN)
+    if (sys.argv[1:] == ["--suite"] or managed_ada_media() or shared_cards
+            or os.environ.get("SKIP_DIFFUSER_PRELOAD", "").strip() not in ("", "0", "false", "False")):
         pass
     else:
         try:

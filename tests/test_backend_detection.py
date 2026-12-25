@@ -89,6 +89,7 @@ def clear_env(monkeypatch):
         for suffix in ("MODEL", "URL", "CHECKPOINT", "STARTUP_LOG", "LAUNCHER", "READY_FILE", "SWAP_LOCK"):
             monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
     monkeypatch.setattr(backend, "heretic_configured", lambda: False)
+    monkeypatch.setattr(backend, "UNBOUND_SERVICE", "unused-test-service.service")
     # A relocated oMLX port must not leak into the next test.
     monkeypatch.setattr(backend, "_OMLX_ENDPOINT_OVERRIDE", None)
 
@@ -2010,3 +2011,33 @@ def test_browser_plan_keeps_complete_media_requests():
     assert backend._completed_browser_plan(tags + '\n<html_file>') == tags
     assert backend._completed_browser_plan(tags + '<videos>invalid</videos><html_file>') is None
     assert backend._completed_browser_plan(tags + '<question>Clarify</question><html_file>') is None
+
+
+def test_unbound_is_local_only_and_auto_respects_explicit_server(monkeypatch):
+    monkeypatch.setattr(backend, "local_qwen_configured", lambda name: name == backend.UNBOUND_MODEL)
+    monkeypatch.setattr(backend, "_http_get_json", _fake_http({
+        "8018/v1/models": {"data": [{"id": backend.UNBOUND_MODEL}]},
+        "8014/v1/models": {"data": [{"id": "Qwen4-35B-A3B-FP8"}]},
+    }))
+    info = backend.detect_backend("auto")
+    assert info.model == backend.UNBOUND_MODEL and info.endpoint == backend.UNBOUND_URL
+    assert backend.managed_local_qwen(info)
+    assert backend.vllm_model_url(info.model, 2) == backend.UNBOUND_URL
+    monkeypatch.setenv("VLLM_SERVER_URL", "http://127.0.0.1:8014")
+    assert backend.detect_backend("auto").model == "Qwen4-35B-A3B-FP8"
+    assert not backend.managed_local_qwen(backend.detect_backend("auto"))
+    monkeypatch.setenv("REASONING_EFFORT", "high")
+    monkeypatch.delenv("QWEN_ENABLE_THINKING", raising=False)
+    assert backend.chat_template_thinking_kwargs(info.model)["reasoning_effort"] == "high"
+
+
+def test_unbound_does_not_stop_active_request(monkeypatch):
+    from unittest.mock import Mock
+    ctl = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(backend.subprocess, "run", ctl)
+    monkeypatch.setattr(backend, "local_qwen_configured", lambda name: True)
+    monkeypatch.setattr(backend, "_http_get_json", lambda *a, **kw: [{"is_processing": True}])
+    with pytest.raises(RuntimeError, match="busy"):
+        backend.stop_idle_local_qwen(backend.UNBOUND_MODEL)
+    assert ctl.call_count == 1
+    assert "is-active" in ctl.call_args.args[0]
