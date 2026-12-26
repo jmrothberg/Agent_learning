@@ -31,6 +31,10 @@ Open **Start Agent.command** on Mac or run `.venv/bin/python chat.py` from this 
 3. Use `/mode wait` for hands-on review or `/mode auto` for automatic checks.
 4. Pick a brief with `/games` or describe your own with `/new`. Play with `/open` and give feedback in chat.
 
+When you switch models, chat waits for the current request to finish and
+releases the previous idle local model where supported. Models shared with
+another slot stay loaded. Chat leaves remote and unmanaged servers running.
+
 New Chrome projects go straight to code and browser checks on every model.
 Use `/plan on` before starting a project to add a separate planning turn.
 Use `/plan` to see the current setting and `/plan off` to restore direct builds.

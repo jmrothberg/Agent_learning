@@ -4069,6 +4069,10 @@ class CodingBoxApp(App):
         else:
             self._log_info("usage: /server on|off   or   /model <N|name> server")
             return
+        if self._agent_is_streaming() or getattr(self, "_ask_in_flight", False):
+            self.run_worker(self._switch_after_stream(arg, 0), group="pending-model-1", exclusive=True)
+            return
+        previous_mode = self._mlx_force_inprocess, self._mlx_via_server
         # off forces dense Qwen3.8-27B back in-process. on clears that.
         self._mlx_force_inprocess = not want
         if want:
@@ -4095,6 +4099,9 @@ class CodingBoxApp(App):
             self._session_backend_info.name if self._session_backend_info else None
         )
         if bname == "mlx" and name:
+            if not self._release_previous_model(1, "mlx", name):
+                self._mlx_force_inprocess, self._mlx_via_server = previous_mode
+                return
             if self.agent is not None:
                 self._apply_model_to_active_session(
                     "mlx", name, source="/server",
@@ -4159,45 +4166,66 @@ class CodingBoxApp(App):
             return backend_mod.omlx_api_model_id(chosen_name)
         return chosen_name
 
-    def _unload_omlx_if_leaving(
-        self, chosen_backend: str, chosen_name: str,
-    ) -> list[str]:
-        """Unload oMLX-resident Flash when leaving for in-process MLX (GLM…).
+    def _release_previous_model(self, slot: int, provider: str, model: str) -> bool:
+        """Finish the handoff before launching the next local server."""
+        suffix = "" if slot == 1 else str(slot)
+        old = getattr(self, "_session_backend_info" + suffix, None)
+        # A managed server may have been warmed by the picker before /new.
+        staged = getattr(self, "_next_model" + suffix, None)
+        staged_provider = getattr(self, "_next_backend" + suffix, None)
+        if self.agent is None and staged and staged_provider in ("vllm", "mlx"):
+            if staged_provider == "vllm":
+                endpoint = backend_mod.vllm_model_url(staged, slot)
+            else:
+                endpoint = backend_mod.mlx_cluster_endpoint(staged)
+            if endpoint and (old is None or old.model != staged):
+                old = backend_mod.BackendInfo(staged_provider, staged, "picker", endpoint)
+        if not old or old.name not in ("ollama", "vllm", "mlx"):
+            return True
+        if old.name == provider:
+            if provider == "ollama" and old.model.removesuffix(":latest") == model.removesuffix(":latest"):
+                return True
+            if provider == "mlx" and backend_mod.endpoint_is_omlx(old.endpoint):
+                if (self._mlx_uses_omlx(model)
+                        and backend_mod.omlx_api_model_id(old.model) == backend_mod.omlx_api_model_id(model)):
+                    return True
+            elif old.model == model and not (provider == "mlx" and old.endpoint == "in-process"
+                                             and self._mlx_uses_omlx(model)):
+                return True
+        for other in ("", "2", "3"):
+            if other == suffix:
+                continue
+            peer = getattr(self, "_session_backend_info" + other, None)
+            if peer and peer.name == old.name and peer.endpoint == old.endpoint:
+                if peer.model.removesuffix(":latest") == old.model.removesuffix(":latest"):
+                    return True
+            if (getattr(self, "_next_backend" + other, None) == old.name
+                    and getattr(self, "_next_model" + other, None) == old.model):
+                if old.name != "ollama" or backend_mod.ollama_endpoint_url(int(other or 1)) == old.endpoint:
+                    return True
+        # The cluster launcher already holds the shared switch lock and
+        # sequences shutdown and startup when changing between two Macs.
+        if (old.name == provider == "mlx" and backend_mod.mlx_cluster_endpoint(old.model)
+                and backend_mod.mlx_cluster_endpoint(model)):
+            return True
+        if self._agent_is_streaming() or getattr(self, "_ask_in_flight", False):
+            self._log_info("The previous model is still in use. Model selection unchanged.")
+            return False
+        try:
+            if backend_mod.release_idle_model(old):
+                self._log_info(f"Released idle {_esc(old.model)}.")
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            self._log_error(f"Model selection unchanged. {_esc(str(exc))}")
+            return False
+        return True
 
-        Trace 20260804_182457: /model GLM after Flash only freed Z-Image;
-        MLXBackend._loaded_path was null (Flash lived in oMLX), so ~163GB
-        stayed while chat tried to load GLM → process death. oMLX stayed up.
-        """
-        freed: list[str] = []
-        old = getattr(self, "_session_backend_info", None)
-        if old is None or getattr(old, "name", None) != "mlx":
-            return freed
-        old_model = getattr(old, "model", None) or ""
-        old_ep = getattr(old, "endpoint", None)
-        old_via_omlx = backend_mod.requires_omlx_server(old_model) or (
-            backend_mod.endpoint_is_omlx(old_ep)
-        )
-        if not old_via_omlx:
-            return freed
-        # Staying on the same oMLX model — keep weights warm.
-        if (
-            chosen_backend == "mlx"
-            and self._mlx_uses_omlx(chosen_name)
-            and backend_mod.omlx_api_model_id(chosen_name)
-            == backend_mod.omlx_api_model_id(old_model)
-        ):
-            return freed
-        ok, detail = backend_mod.omlx_unload_model(old_model, old_ep)
-        mid = backend_mod.omlx_api_model_id(old_model)
-        if ok:
-            freed.append(f"oMLX ({mid})")
-            self._log_info(f"[dim]unloaded oMLX model [b]{mid}[/b] ({detail})[/dim]")
+    async def _switch_after_stream(self, arg, slot):
+        while self._agent_is_streaming() or getattr(self, "_ask_in_flight", False):
+            await asyncio.sleep(0.15)
+        if slot == 0:
+            self._cmd_set_mlx_server(arg)
         else:
-            self._log_info(
-                f"[yellow]oMLX unload failed for {mid}: {detail}[/yellow] "
-                "[dim]— free RAM in /admin if the next model OOMs[/dim]"
-            )
-        return freed
+            self._cmd_set_model_slot(arg, slot)
 
     def _apply_model_to_active_session_slot(
         self, chosen_backend: str, chosen_name: str, slot: int, role: str | None, *, source: str,
@@ -4312,31 +4340,13 @@ class CodingBoxApp(App):
         except Exception as e:
             self._log_error(f"model swap failed: {e}")
             return False
-        # Leave oMLX Flash before in-process GLM/Qwen relief + first load.
-        try:
-            omlx_freed = self._unload_omlx_if_leaving(chosen_backend, chosen_name)
-        except Exception:
-            omlx_freed = []
         if chosen_backend == "mlx" and self.agent is not None:
             try:
                 relief = self.agent._relieve_vram_for_mlx_model_swap(chosen_name)
-                freed = list(omlx_freed) + list(relief.get("freed") or [])
-                if freed:
-                    self._log_info(
-                        "[dim]freed VRAM for MLX model swap: "
-                        f"{_esc(', '.join(freed))}[/dim]"
-                    )
+                if freed := relief.get("freed"):
+                    self._log_info(f"[dim]freed VRAM for MLX: {_esc(', '.join(freed))}[/dim]")
             except Exception:
-                if omlx_freed:
-                    self._log_info(
-                        "[dim]freed VRAM for MLX model swap: "
-                        f"{_esc(', '.join(omlx_freed))}[/dim]"
-                    )
-        elif omlx_freed:
-            self._log_info(
-                "[dim]freed VRAM for MLX model swap: "
-                f"{_esc(', '.join(omlx_freed))}[/dim]"
-            )
+                pass
         if self.agent is not None:
             self.agent._backend = new_backend
         self._session_backend = new_backend
@@ -4453,6 +4463,11 @@ class CodingBoxApp(App):
             self._log_info("Qwen4 is ready.")
 
     def _cmd_set_model_slot(self, arg: str, slot: int) -> None:
+        if self._agent_is_streaming() or getattr(self, "_ask_in_flight", False):
+            self._log_info("Switching after the current request finishes.")
+            self.run_worker(self._switch_after_stream(arg, slot),
+                            group=f"pending-model-{slot}", exclusive=True)
+            return
         slot_str = "" if slot == 1 else str(slot)
         next_model_attr = f"_next_model{slot_str}"
         next_backend_attr = f"_next_backend{slot_str}"
@@ -4581,6 +4596,10 @@ class CodingBoxApp(App):
             self._log_error(f"{chosen_name} is downloading or verifying on both Macs. Your selection is unchanged.")
             return
 
+        if not self._release_previous_model(slot, chosen_backend, chosen_name):
+            self._mlx_via_server = prev_via
+            self._mlx_force_inprocess = prev_force
+            return
         setattr(self, next_backend_attr, chosen_backend)
         setattr(self, next_model_attr, chosen_name)
         setattr(self, next_role_attr, role)
@@ -5718,9 +5737,9 @@ class CodingBoxApp(App):
     def _agent_is_streaming(self) -> bool:
         """True when any model slot is mid-stream."""
         return bool(
-            self._is_streaming
-            or self._model2_is_streaming
-            or self._model3_is_streaming
+            getattr(self, "_is_streaming", False)
+            or getattr(self, "_model2_is_streaming", False)
+            or getattr(self, "_model3_is_streaming", False)
         )
 
     def _resolve_primary_backend_info(self) -> backend_mod.BackendInfo | None:
@@ -6903,6 +6922,10 @@ class CodingBoxApp(App):
                 self._log_error(str(e))
                 self._session_done = True
                 return
+        # /backend auto can change providers without going through the picker.
+        if not self._release_previous_model(1, info.name, info.model):
+            self._session_done = True
+            return
         # Flash cannot use in-process mlx_lm (BATTLEZ2 20260904_094928).
         # Qwen3.8-27B uses the same oMLX load so other processes share it.
         if info.name == "mlx" and self._mlx_uses_omlx(info.model):

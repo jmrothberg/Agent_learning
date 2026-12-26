@@ -6343,6 +6343,93 @@ def mlx_endpoint_for_model(model: str) -> str:
 # -----------------------------------------------------------------------------
 
 
+def release_idle_model(info: BackendInfo) -> bool:
+    """Release one previous local selection. Never evict an entire server."""
+    model, endpoint = info.model, (info.endpoint or "").rstrip("/")
+    if not model or not endpoint or info.name in ("openai", "anthropic"):
+        return False
+    if info.name == "mlx" and endpoint == _MLX_IN_PROCESS_ENDPOINT:
+        resident = MLXBackend._loaded_path or MLXBackend._loaded_vlm_path
+        if resident != model:
+            return False
+        if MLXBackend._load_lock and MLXBackend._load_lock.locked():
+            raise RuntimeError(f"{model} is still loading.")
+        return bool(MLXBackend.release_weights(wait_for_metal=True))
+    if not _loopback_host(_endpoint_host_port(endpoint)[0]):
+        return False
+    if info.name == "ollama":
+        # Use the original daemon, including pinned secondary slots. Ask its
+        # scheduler to expire only these weights, then wait for actual removal.
+        def resident_tag(*, required=False):
+            data = _http_get_json(endpoint + "/api/ps", timeout=2)
+            if data is None and not required:
+                # An unavailable old daemon must not trap the user on it.
+                return None
+            if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+                raise RuntimeError(f"Cannot confirm Ollama residency at {endpoint}.")
+            for row in data["models"]:
+                if not isinstance(row, dict):
+                    continue
+                tag = row.get("name") or row.get("model")
+                if isinstance(tag, str) and tag.removesuffix(":latest") == model.removesuffix(":latest"):
+                    if row.get("active_requests") or row.get("loading"):
+                        raise RuntimeError(f"{tag} is busy.")
+                    return tag
+            return None
+
+        tag = resident_tag()
+        if not tag:
+            return False
+        ok, detail = unload_ollama_model(tag, endpoint)
+        if not ok:
+            raise RuntimeError(detail)
+        deadline = time.monotonic() + 10
+        while resident_tag(required=True):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{tag} is still resident on {endpoint}.")
+            time.sleep(0.15)
+        return True
+    if managed_local_qwen(info):
+        return stop_idle_local_qwen(model)
+    if info.name == "vllm" and managed_ada_model(model, endpoint):
+        # Only the app-managed service, with explicit idle scheduler evidence.
+        unit = "agent-learning-qwen4.service"
+        ctl = ["systemctl", "--user"]
+        if subprocess.run([*ctl, "is-active", "--quiet", unit]).returncode:
+            return False
+        with urllib.request.urlopen(endpoint + "/metrics", timeout=2) as response:
+            metrics = response.read().decode()
+        counts = re.findall(
+            r"^vllm:num_requests_(running|waiting)(?:\{[^\n]*?\})?\s+([\d.eE+-]+)", metrics, re.M,
+        )
+        if {key for key, _ in counts} != {"running", "waiting"} or any(float(v) != 0 for _, v in counts):
+            raise RuntimeError(f"Cannot confirm {model} is idle.")
+        subprocess.run([*ctl, "stop", unit], check=True)
+        return True
+    if info.name != "mlx":
+        return False
+    prefix = _mlx_cluster_prefix(model, endpoint)
+    if prefix:
+        swap = os.getenv("MLX_CLUSTER_SWAP_LOCK")
+        if not swap or endpoint != mlx_cluster_endpoint(model):
+            return False
+        import fcntl
+        with open(swap, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _stop_idle_mlx_cluster(prefix, allow_switch=True)
+        return True
+    if endpoint_is_omlx(endpoint) and omlx_api_model_id(model) in omlx_list_loaded_model_ids(endpoint):
+        status = _http_get_json(endpoint + "/api/status", timeout=2)
+        if (not isinstance(status, dict) or status.get("active_requests") != 0
+                or status.get("waiting_requests") or status.get("models_loading")):
+            raise RuntimeError(f"Cannot confirm {model} is idle.")
+        ok, detail = omlx_unload_model(model, endpoint)
+        if not ok:
+            raise RuntimeError(detail)
+        return True
+    return False
+
+
 def unload_ollama_model(name: str, endpoint: str | None = None) -> tuple[bool, str]:
     """Tell Ollama to evict `name` from VRAM by POSTing keep_alive=0.
 
