@@ -5037,8 +5037,10 @@ class CodingBoxApp(App):
         from browser_game_host import game_url
         url = game_url(target)
         try:
-            webbrowser.open(url)
-            self._log_info(f"opened {url}")
+            if webbrowser.open(url):
+                self._log_info(f"opened {url}")
+            else:
+                self._log_error(f"Browser did not open. Try {url}")
         except Exception as e:
             self._log_error(f"could not open browser: {e}")
 
@@ -7042,7 +7044,11 @@ class CodingBoxApp(App):
             self._update_status()
             self.browser = LiveBrowser(run_seconds=3.0)
             try:
-                await self.browser.start()
+                import browser_ai_support
+                seeded_ai = self._session_seed is not None and (
+                    self._session_seed.parent / "browser_ai/game_ai.mjs"
+                ).is_file()
+                await self.browser.start(loopback=seeded_ai or browser_ai_support.requested(goal))
             except Exception as e:
                 self._log_error(
                     f"Could not launch Chromium: {e}\n"
@@ -7587,10 +7593,13 @@ class CodingBoxApp(App):
                 if (ev.kind in ("await_user", "review", "done") and self.browser is not None
                         and self._out_path):
                     try:
-                        if await self.browser.resume_live_preview(self._out_path):
-                            self._log_info("Offline checks finished. Live browser AI preview opened.")
+                        if (self._out_path.is_file() and
+                                (self._out_path.parent / "browser_ai/game_ai.mjs").is_file()):
+                            from browser_game_host import game_url
+                            self._log_info(f"Play at {game_url(self._out_path)} or use /open")
+                        await self.browser.resume_live_preview(self._out_path)
                     except Exception as exc:
-                        self._log_error(f"Could not open live preview. Use /open. {exc}")
+                        self._log_error(f"Could not show preview. Use /open. {exc}")
                 self._handle_event(ev)
                 if ev.kind in ("phase", "plan", "code", "test", "await_user", "error", "done", "review"):
                     self._save_progress(ev.text[:100] if ev.kind == "phase" else ev.kind,

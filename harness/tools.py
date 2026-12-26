@@ -1762,7 +1762,7 @@ def _console_message_text(message) -> str:
         from urllib.parse import unquote, urlsplit
 
         url = message.location.get("url") or ""
-        if url.startswith("file://"):
+        if url.startswith(("file://", "http://127.0.0.1:")):
             path = Path(unquote(urlsplit(url).path))
             text = f"{text} ({'/'.join(path.parts[-3:])})"
     return _truncate(text, _MAX_MSG_LEN)
@@ -4907,7 +4907,7 @@ class LiveBrowser:
         self._viewport = viewport if viewport is not None else _resolve_browser_viewport()
         self._run_seconds = run_seconds
         self._headless = headless
-        self._webgpu_args = []
+        self._loopback_preview = False
         self.require_probe_evidence = require_probe_evidence
         # Buffers reset on every load_and_test call.
         # 2.4: split error sources so format_report_for_model can show
@@ -4935,18 +4935,13 @@ class LiveBrowser:
         # cosmetics inform.
         self._action_not_sprited_seen_before = False
 
-    async def start(self) -> None:
+    async def start(self, *, loopback: bool = False) -> None:
         """Launch the browser. Call once before load_and_test."""
+        self._loopback_preview = loopback
         # Lazy import: keeps the sync CLI lightweight.
         from playwright.async_api import async_playwright
 
         self._pw = await async_playwright().start()
-        # headless=False is the whole point - the user wants to SEE the game.
-        # --window-position keeps the window from landing on top of the terminal
-        # by default (X/Wayland may ignore this; tile-WM users will arrange it
-        # themselves anyway).
-        # headless=False is the normal interactive case (TUI lets the user
-        # SEE the game). headless=True is for the test driver.
         # CORS-taint fix (1.1): see comment in test_html_file. Without
         # these flags, drawImage(<file:// PNG>) taints the canvas and
         # any getImageData probe (including the harness's frozen check
@@ -4955,13 +4950,13 @@ class LiveBrowser:
         # try/catch — error-prone and frequently broke working games.
         # Set the flags at launch and the issue goes away entirely.
         # Browser AI games use a loopback origin, so keep normal web security.
-        launch_args: list[str] = list(self._webgpu_args) or [
+        # Leave GPU selection to Chromium in the player window.
+        launch_args: list[str] = [] if loopback else [
             "--allow-file-access-from-files",
             "--disable-web-security",
         ]
         if not self._headless:
             launch_args.extend([
-                f"--window-position=850,50",
                 f"--window-size={self._viewport[0]},{self._viewport[1]}",
             ])
         self._browser = await self._pw.chromium.launch(
@@ -5182,16 +5177,15 @@ class LiveBrowser:
             browser_is_closed = True
 
         path = Path(path).resolve()
-        from browser_game_host import game_url, webgpu_launch_args
+        from browser_game_host import game_url
         file_url = game_url(path, playtest=True)
-        gpu_args = webgpu_launch_args() if file_url.endswith("?agent_ai=offline") else []
-        if browser_is_closed or gpu_args != self._webgpu_args:
-            self._webgpu_args = gpu_args
+        loopback = file_url.startswith("http://127.0.0.1:")
+        if browser_is_closed or loopback != self._loopback_preview:
             try:
                 await self.close()
             except Exception:
                 pass
-            await self.start()
+            await self.start(loopback=loopback)
 
         revision = _browser_revision(path)
         if batches and getattr(self, "_art_page", None) is not self._page:
@@ -8392,7 +8386,13 @@ class LiveBrowser:
         offline = game_url(path, playtest=True)
         if self._page.url != offline:
             return False
+        if self._browser is not None and (
+                not self._browser.is_connected() or self._page.is_closed()):
+            await self.close()
+            await self.start(loopback=True)
         await self._page.goto(game_url(path), wait_until="domcontentloaded")
+        if self._browser is not None:
+            await self._page.bring_to_front()
         return True
 
     async def open_url(self, url: str) -> None:
