@@ -4581,7 +4581,7 @@ class GameAgent(
             self._reference_files = {}
             reference_notes = ""
             if not (plan_only or self._simulator_mode or self._jmr_png_mode):
-                brief = self._goal if continuation else goal
+                brief = getattr(self, "_reference_goal", self._goal if continuation else goal)
                 self._reference_files = prompt_references.files_for(brief)
                 if self._reference_files:
                     reference_notes = prompt_references.stage(brief, self.out_path.parent)

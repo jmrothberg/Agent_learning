@@ -792,6 +792,7 @@ class CodingBoxApp(App):
         self._session_done: bool = True
         self._finishing_session = False
         self._pending_documents: dict[str, str] = {}
+        self._pending_reference_goal: str | None = None
         self._queued_new: str | None = None  # empty string means bare /new
         # /model stages an Ollama tag for the NEXT session; the running
         # session keeps whatever it was constructed with. None = let
@@ -3050,15 +3051,23 @@ class CodingBoxApp(App):
             arg = text[len(command):].strip()
             if arg.lower() == "clear":
                 self._pending_documents.clear()
+                if getattr(self, "_pending_reference_goal", None):
+                    self._pending_reference_goal = ""
                 docs._extract.cache_clear()
                 if self.agent is not None:
                     self.agent._document_paths = {}
+                    self.agent._reference_files = {}
+                    self.agent._reference_goal = ""
                     if getattr(self.agent, "_checkpoint_key", None):
                         self._save_progress("documents cleared", active=not self._session_done)
                 self._log_info("Document access cleared. Prior conversation text remains.")
                 return None
             if not arg:
-                for label, group in (("Staged", self._pending_documents), ("Current", active)):
+                import prompt_references
+                staged = prompt_references.files_for(getattr(self, "_pending_reference_goal", None) or "")
+                current = getattr(self.agent, "_reference_files", {})
+                for label, group in (("Staged", {**self._pending_documents, **staged}),
+                                     ("Current", {**active, **current})):
                     self._log_info(f"{label} documents ({len(group)}) " + _esc(", ".join(group)))
                 return None
             text = arg
@@ -4833,6 +4842,7 @@ class CodingBoxApp(App):
                 "first, then /new <goal>"
             )
             return
+        self._pending_reference_goal = None
         if not arg:
             await self._fresh_start()
             return
@@ -4971,6 +4981,12 @@ class CodingBoxApp(App):
             self._log_error(f"{_esc(match['title'])} has no prompt for this hardware mode.")
             return
         try:
+            # Keep the selected catalog reference even if the player edits the draft.
+            import prompt_references
+            files = prompt_references.files_for(goal_text) if match.get("reference") else {}
+            self._pending_reference_goal = goal_text if files else None
+            if files:
+                self._log_info("Attached reference · " + _esc(", ".join(sorted(files))))
             inp = self.query_one("#user-input", Input)
             inp.value = goal_text
             self._last_game_number = n
@@ -7311,6 +7327,9 @@ class CodingBoxApp(App):
                 self._log_info("Restored the plan and available media. Retrying the first build.")
             else:
                 self._log_info("Restored saved revision. Continuing with the current model.")
+        if not checkpoint and self._pending_reference_goal is not None:
+            self.agent._reference_goal = self._pending_reference_goal
+        self._pending_reference_goal = None
         self._use_documents()
         self.run_worker(self._consume_events(goal, continuation=bool(checkpoint)), exclusive=True)
 

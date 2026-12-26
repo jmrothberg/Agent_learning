@@ -413,7 +413,7 @@ def test_shared_brief_edits_reach_both_targets_without_overrides():
     assert not effective_prompt(row, p800_mode=True)
 
 
-def test_cave_optional_attachment(tmp_path):
+def test_cave_bundled_reference_and_manual_attachment(tmp_path):
     from types import SimpleNamespace
     import document_refs
     import prompt_references
@@ -421,8 +421,10 @@ def test_cave_optional_attachment(tmp_path):
 
     prompt = player_draft(get_prompt(68))
     assert "without asking for a file" in prompt
-    assert not prompt_references.files_for(prompt)
-    assert not prompt_references.stage(prompt, tmp_path)
+    files = prompt_references.files_for(prompt)
+    assert files["adventure.yaml"].parent.name == "open-adventure-1.20"
+    assert "COPYING" in files
+    assert "reference.json" in prompt_references.stage(prompt, tmp_path)
     path = tmp_path / "adventure.yaml"
     path.write_text("locations: [road]")
     agent = SimpleNamespace(_document_paths=document_refs.collect([path], {}))
