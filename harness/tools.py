@@ -4450,7 +4450,7 @@ def extract_crash_source_slices(
         if not err:
             continue
         for m in _STACK_FRAME_RE.finditer(err):
-            path_str = m.group("path")
+            path_str = unquote(m.group("path"))
             try:
                 line_no = int(m.group("line"))
                 col_no = int(m.group("col"))
@@ -4907,6 +4907,7 @@ class LiveBrowser:
         self._viewport = viewport if viewport is not None else _resolve_browser_viewport()
         self._run_seconds = run_seconds
         self._headless = headless
+        self._webgpu_args = []
         self.require_probe_evidence = require_probe_evidence
         # Buffers reset on every load_and_test call.
         # 2.4: split error sources so format_report_for_model can show
@@ -4915,6 +4916,7 @@ class LiveBrowser:
         self._errors: list[str] = []
         self._console_errors: list[str] = []
         self._page_errors: list[str] = []
+        self._error_stacks: list[str] = []
         self._warnings: list[str] = []
         self._logs: list[str] = []
         self._pw = None
@@ -4952,7 +4954,8 @@ class LiveBrowser:
         # cure used to be the model writing crossOrigin="anonymous" +
         # try/catch — error-prone and frequently broke working games.
         # Set the flags at launch and the issue goes away entirely.
-        launch_args: list[str] = [
+        # Browser AI games use a loopback origin, so keep normal web security.
+        launch_args: list[str] = list(self._webgpu_args) or [
             "--allow-file-access-from-files",
             "--disable-web-security",
         ]
@@ -5013,6 +5016,10 @@ class LiveBrowser:
             return
         self._page_errors.append(text)
         self._errors.append(text)
+        # Playwright keeps JS locations in .stack, separate from the message.
+        stack = getattr(exc, "stack", None)
+        if isinstance(stack, str) and len(self._error_stacks) < _MAX_MSGS:
+            self._error_stacks.append(stack[:4096])
 
     _ASSET_DECODE_SETTLE_JS = (
         "(()=>{"
@@ -5174,17 +5181,19 @@ class LiveBrowser:
         except Exception:
             browser_is_closed = True
 
-        if browser_is_closed:
+        path = Path(path).resolve()
+        from browser_game_host import game_url, webgpu_launch_args
+        file_url = game_url(path, playtest=True)
+        gpu_args = webgpu_launch_args() if file_url.endswith("?agent_ai=offline") else []
+        if browser_is_closed or gpu_args != self._webgpu_args:
+            self._webgpu_args = gpu_args
             try:
                 await self.close()
             except Exception:
                 pass
             await self.start()
 
-        path = Path(path).resolve()
         revision = _browser_revision(path)
-        from browser_game_host import game_url
-        file_url = game_url(path, playtest=True)
         if batches and getattr(self, "_art_page", None) is not self._page:
             await self._page.add_init_script(path=Path(__file__).with_name("art_evidence.js"))
             self._art_page = self._page
@@ -5196,6 +5205,7 @@ class LiveBrowser:
             self._errors.clear()
             self._console_errors.clear()
             self._page_errors.clear()
+            self._error_stacks.clear()
             self._warnings.clear()
             self._logs.clear()
             await self._page.goto(file_url, wait_until="load", timeout=10_000)
@@ -6494,7 +6504,8 @@ class LiveBrowser:
         # in CDN scripts won't pollute the report).
         report["path"] = str(path)
         report["crash_source_slices"] = extract_crash_source_slices(
-            list(self._page_errors) + list(self._console_errors),
+            [stack.replace(file_url + ":", path.as_uri() + ":") for stack in self._error_stacks]
+            + list(self._page_errors) + list(self._console_errors),
             file_filter=path,
         )
 
@@ -7043,7 +7054,7 @@ class LiveBrowser:
               const s = window.state || window.gameState || {};
               const d = s.dialog;
               return {
-                scene: s.scene ?? s.currentScene ?? s.location,
+                scene: s.scene ?? s.currentScene ?? s.location ?? s.room,
                 invLen: Array.isArray(s.inventory) ? s.inventory.length : -1,
                 dialogOpen: d?.open === true,
                 text: d?.lines?.[d.idx ?? d.index ?? 0]
@@ -7273,61 +7284,25 @@ class LiveBrowser:
                     })
                     out.append(check)
                     continue
-                result = await self._safe_eval("""
-(() => {
-  const s = window.state || window.gameState || {};
-  const root = (window.SCENES || window.scenes || s.SCENES || s.scenes);
-  const sceneList = Array.isArray(root) ? root :
-    (root && typeof root === 'object' ? Object.values(root) : []);
-  const hotspots = sceneList.flatMap(sc => Array.isArray(sc && sc.hotspots) ? sc.hotspots : []);
-  const textOf = h => [h.id, h.name, h.label, h.verb, h.action, h.type, h.item, h.requiresItem, h.itemRequired, h.useWith, h.needs]
-    .map(v => v == null ? '' : String(v)).join(' ').toLowerCase();
-  const hasInventory = Array.isArray(s.inventory);
-  const hasSelected = ['selectedItem','activeItem','heldItem','selectedInventory','inventorySelection']
-    .some(k => Object.prototype.hasOwnProperty.call(s, k));
-  const hasTake = hotspots.some(h => /\\b(take|get|pick\\s*up|pickup)\\b/.test(textOf(h)));
-  const hasUse = hotspots.some(h => /\\b(use|dig|shovel|unlock|open|combine)\\b/.test(textOf(h)));
-  const hasDialog = !!(s.dialog || s.dialogue || s.message || s.caption || s.statusText);
-  const missing = [];
-  if (!sceneList.length) missing.push('state.scenes/SCENES');
-  if (!hotspots.length) missing.push('scene hotspots[]');
-  if (!hasInventory) missing.push('state.inventory[]');
-  if (!hasSelected) missing.push('selectedItem/active inventory field');
-  if (!(hasTake || hasUse || hasDialog)) missing.push('take/use/dig hotspot or dialog state');
-  return { ok: missing.length === 0, missing };
-})()
-""")
-                ok = bool(isinstance(result, dict) and result.get("ok"))
-                missing = (
-                    ", ".join(result.get("missing") or [])
-                    if isinstance(result, dict) else "runtime state probe failed"
-                )
-                check.update({
-                    "ok": ok,
-                    "hard": True,
-                    "err": "" if ok else (
-                        "point-and-click puzzle chain not exposed: " + missing
-                    ),
-                })
-                if ok:
-                    click_res = await self._pointclick_hotspot_click_verify()
-                    if isinstance(click_res, dict) and not click_res.get("skipped"):
-                        if not click_res.get("ok"):
-                            check["ok"] = False
-                            if click_res.get("hard"):
-                                check["hard"] = True
-                            check["err"] = str(click_res.get("err") or "HOTSPOT_ALIGNMENT_MISS")
+                # A game can use any room, inventory or dialogue representation.
+                # Only judge a real click when the browser can identify a target.
+                click_res = await self._pointclick_hotspot_click_verify()
+                if not click_res or click_res.get("skipped"):
+                    check["skipped"] = True
+                elif not click_res.get("ok"):
+                    check.update(ok=False, hard=bool(click_res.get("hard")),
+                                 err=click_res.get("err") or "HOTSPOT_ALIGNMENT_MISS")
+                else:
+                    check["hotspot_click_ok"] = True
+                    if hotspot_screenshot_path:
+                        try:
+                            await self._page.screenshot(
+                                path=hotspot_screenshot_path, full_page=False, timeout=750,
+                            )
+                        except Exception:
+                            pass
                         else:
-                            check["hotspot_click_ok"] = True
-                            if hotspot_screenshot_path:
-                                try:
-                                    await self._page.screenshot(
-                                        path=hotspot_screenshot_path, full_page=False, timeout=750,
-                                    )
-                                except Exception:
-                                    pass
-                                else:
-                                    check["hotspot_screenshot"] = str(hotspot_screenshot_path)
+                            check["hotspot_screenshot"] = str(hotspot_screenshot_path)
             elif rtype == "state_expr":
                 # Generic ADVISORY runtime check: evaluate a self-contained JS
                 # boolean expression in the page. Never hard-gates (hard=False)

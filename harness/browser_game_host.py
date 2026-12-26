@@ -3,6 +3,7 @@ import atexit
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
+import sys
 from pathlib import Path
 import threading
 from urllib.parse import quote, unquote, urlsplit
@@ -51,6 +52,13 @@ class GameHandler(SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         return self.target
+
+
+def webgpu_launch_args():
+    """Linux Chromium requires Vulkan for browser inference on supported GPUs."""
+    if not sys.platform.startswith("linux"):
+        return []
+    return ["--enable-features=Vulkan", "--enable-unsafe-webgpu"]
 
 
 def game_url(path, *, playtest=False, gallery=False):

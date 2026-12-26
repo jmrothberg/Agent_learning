@@ -75,6 +75,13 @@ import json, sys
 from pathlib import Path
 sys.path.insert(1, sys.argv[2])
 from browser_ai.probe import check
+from browser_game_host import webgpu_launch_args
+# Older Studio probes launch Chromium internally with no launch-options
+# parameter. Supply defaults only in this disposable diagnostic process.
+if args := webgpu_launch_args():
+    from functools import partialmethod
+    from playwright.sync_api import BrowserType
+    BrowserType.launch = partialmethod(BrowserType.launch, args=args + ["--use-angle=vulkan"])
 try:
     result = check(Path(sys.argv[1]), real=True)
     if not result['ok']:

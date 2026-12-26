@@ -214,8 +214,7 @@ def test_plan_turn_injects_opening_book_before_plan_contract() -> None:
 def test_pointclick_puzzle_chain_recipe_is_executable() -> None:
     src = inspect.getsource(LiveBrowser._run_opening_book_recipes)
     assert "pointclick_puzzle_chain" in src
-    assert "selectedItem" in src
-    assert "state.inventory[]" in src
+    assert "_pointclick_hotspot_click_verify" in src
     assert "pointclick_opening_book_applicable" in src
 
 
@@ -258,37 +257,23 @@ def test_pointclick_skipped_on_non_p_and_c_goal(tmp_path: Path) -> None:
     assert checks[0].get("skipped") is True
 
 
-async def _pointclick_hard_fail_when_applicable(tmp_path: Path) -> None:
+def test_pointclick_checks_behavior_without_requiring_scene_fields(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock
+
     html = tmp_path / "game.html"
     html.write_text("<script>window.state={};</script>", encoding="utf-8")
     browser = LiveBrowser(headless=True)
-
-    async def _fake_eval(_js: str):
-        return {"ok": False, "missing": ["state.inventory[]", "scene hotspots[]"]}
-
-    browser._safe_eval = _fake_eval  # type: ignore[method-assign]
-    checks = await browser._run_opening_book_recipes(
-        html,
-        [{
-            "id": "pointclick-puzzle-chain",
-            "kind": "playtest",
-            "recipe": {"type": "pointclick_puzzle_chain"},
-        }],
-        input_test={"ran": False},
-        canvas_info=None,
-        frozen=None,
-        goal="point and click adventure with inventory and hotspots",
-        visual_recipe_id="canvas-point-and-click",
-    )
-
-    assert len(checks) == 1
-    assert checks[0]["ok"] is False
-    assert checks[0]["hard"] is True
-    assert "inventory" in checks[0]["err"]
-
-
-def test_pointclick_hard_fails_when_p_and_c_state_missing(tmp_path: Path) -> None:
-    asyncio.run(_pointclick_hard_fail_when_applicable(tmp_path))
+    for result in ({"skipped": True}, {"ok": True}, {"ok": False, "hard": True, "err": "Click failed"}):
+        browser._pointclick_hotspot_click_verify = AsyncMock(return_value=result)
+        checks = asyncio.run(browser._run_opening_book_recipes(
+            html, [{"id": "pointclick-puzzle-chain", "recipe": {"type": "pointclick_puzzle_chain"}}],
+            input_test={"ran": False}, canvas_info=None, frozen=None,
+            goal="point and click adventure with inventory and hotspots",
+        ))
+        assert len(checks) == 1
+        assert bool(checks[0].get("skipped")) == bool(result.get("skipped"))
+        assert checks[0]["hard"] == bool(result.get("hard"))
+        assert checks[0]["ok"] == result.get("ok", True)
 
 
 def test_opening_book_asset_recipe_execution(tmp_path: Path) -> None:
