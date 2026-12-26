@@ -68,13 +68,22 @@ class PromptBuildingMixin:
                 return "./" + (folder / f"NAME.{suffix}").as_posix()
 
             parts.append(
-                "Use inline art and audio when appropriate. Respect requests to avoid generation. "
+                "Respect code-only requests. For illustrated sprites, include requested poses "
+                "and foreground equipment. Show the finished art even on objects created before loading. "
                 "For requested generated media, include JSON arrays using "
                 "simple file stems for NAME. Reuse supplied files. "
                 f"<assets> entries need name, view, prompt ({location(companion_assets_dir_for_html, 'png')}). "
                 f"<sounds> need name, prompt, duration, loop ({location(companion_sounds_dir_for_html, 'ogg')}). "
                 f"<videos> need name, prompt ({location(companion_videos_dir_for_html, 'mp4')})."
             )
+            if self._session_uses_webgl():
+                from urllib.parse import quote
+                pack = quote(self._texture_bundle_path().relative_to(self.out_path.parent).as_posix())
+                parts.append(
+                    f"For generated WebGL textures the harness supplies ./{pack} beside the page. "
+                    "Load that script before the game and use window.CODING_BOX_TEXTURES by name "
+                    "for local-file compatibility."
+                )
         else:
             parts.append("Keep media inline and omit media tags.")
         if media_only:

@@ -13,7 +13,7 @@ from studio_workflow import STATE
 CHECKPOINTS = STATE / "sessions"
 FIELDS = ("_document_paths", "_goal", "_criteria", "_probes", "_todos_items", "_todos_text",
           "_todos_seeded_by_harness", "_ledger_source", "_snapshot_n",
-          "_direct_browser_build", "_last_plan_nudge_ids",
+          "_direct_browser_build", "_last_plan_nudge_ids", "_art_batches",
           "_studio_evidence", "_checkpoint_plan", "_required_browser_runtime")
 MEDIA = ("_session_assets", "_session_sounds", "_session_videos")
 

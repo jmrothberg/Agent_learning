@@ -295,6 +295,35 @@ def _undrawn_likely_state_gated(undrawn: list[str]) -> bool:
     return all(_UNDRAWN_STATE_GATED_RE.search(str(s) or "") for s in undrawn)
 
 
+def _review_generated_art(report, batches, evidence):
+    """Only failed loads and whole missing batches warrant a repair."""
+    if not isinstance(evidence, dict):
+        report["warnings"].append("Generated artwork could not be verified.")
+        return
+    expected = set().union(*batches)
+    drawn = expected.intersection(evidence.get("drawn", []))
+    loaded = expected.intersection(evidence.get("loaded", [])) | drawn
+    failed = expected.intersection(evidence.get("failed", [])) - loaded
+    report["generated_art"] = {
+        "loaded": sorted(loaded), "drawn": sorted(drawn), "failed": sorted(failed),
+        "unseen": sorted(expected - drawn),
+    }
+    if failed:
+        report["soft_warnings"].append("Generated images failed to load: " + ", ".join(sorted(failed)))
+    for batch in batches:
+        unseen = sorted(batch - drawn - failed)
+        if not unseen:
+            continue
+        # Partial coverage is normal for poses and later scenes. Report it
+        # without spending another model turn or prescribing a loader.
+        partial = bool(batch & drawn) or _undrawn_likely_state_gated(unseen)
+        target = "warnings" if partial else "soft_warnings"
+        report[target].append(
+            "Generated art not observed during play: " + ", ".join(unseen[:12]) +
+            ". Use the existing images on objects already present when loading finishes."
+        )
+
+
 def _drawn_blob_contains_asset_fname(drawn_blob: str, fname: str) -> bool:
     """True when drawImage event sources include this exact PNG filename.
 
@@ -2181,6 +2210,8 @@ if (typeof CanvasRenderingContext2D !== "undefined"
                         && Math.hypot(transform.c, transform.d) * Math.abs(height) <= 1;
                 }
                 _recordCanvasImage(src, "image", this.globalAlpha !== 0 && !tiny);
+                if (this.globalAlpha > 0 && !tiny && width && height)
+                    window.__artPaint?.(this.canvas, image);
             } catch (e) { /* observation must leave the game alone */ }
             return result;
         };
@@ -2207,6 +2238,7 @@ if (typeof CanvasRenderingContext2D !== "undefined"
                 const src = _patternSources.get(this.fillStyle);
                 if (src && aw > 0 && ah > 0 && this.globalAlpha > 0) {
                     _recordCanvasImage(src, "pattern");
+                    window.__artPaint?.(this.canvas, src);
                     return result;
                 }
                 // 32x32 is the entity-vs-UI threshold. HUD bars
@@ -2243,7 +2275,10 @@ if (typeof CanvasRenderingContext2D !== "undefined"
                     const style = _m === "fill" ? this.fillStyle
                         : (_m === "stroke" || _m === "strokeRect") ? this.strokeStyle : null;
                     const src = _patternSources.get(style);
-                    if (src && this.globalAlpha > 0) _recordCanvasImage(src, "pattern");
+                    if (src && this.globalAlpha > 0) {
+                        _recordCanvasImage(src, "pattern");
+                        window.__artPaint?.(this.canvas, src);
+                    }
                     if (window.__strokeEvents.n < 1000000) window.__strokeEvents.n++;
                 }
                 catch (e) {}
@@ -3336,7 +3371,7 @@ def missing_browser_runtime(html: str, expected: str) -> str:
 
 
 def run_micro_probes(
-    html: str, out_path: "Path | None" = None
+    html: str, out_path: "Path | None" = None, *, browser_art_review: bool = False,
 ) -> dict[str, Any]:
     """Pre-Chromium structural sanity check.
 
@@ -3673,17 +3708,18 @@ def run_micro_probes(
         # in <assets>, generated them all, then forgot to wire them in.
         # Probes pass, visual judge sees a blank canvas, iter "succeeds".
         # Soft warnings only; the model decides whether to wire or drop.
-        unused_warnings = _check_unused_assets(html, out_path)
+        unused_warnings = _check_unused_assets(html, out_path, skip_sprites=browser_art_review)
         if unused_warnings:
             warnings.extend(unused_warnings)
             stats["unused_assets"] = len(unused_warnings)
 
-        wiring_errors = _check_sprite_draw_wiring(html, out_path)
+        # Dynamic paths and library renderers cannot be judged from literal strings.
+        wiring_errors = [] if browser_art_review else _check_sprite_draw_wiring(html, out_path)
         if wiring_errors:
             errors.extend(wiring_errors)
             stats["sprite_draw_wiring"] = len(wiring_errors)
 
-        paths_errors = _check_paths_key_coverage(html, out_path)
+        paths_errors = [] if browser_art_review else _check_paths_key_coverage(html, out_path)
         if paths_errors:
             errors.extend(paths_errors)
             stats["paths_key_coverage"] = len(paths_errors)
@@ -3933,7 +3969,7 @@ def browser_texture_sources(seed_html: str, seed_dir: Path) -> dict[str, Path]:
 
 
 def _check_unused_assets(
-    html: str, out_path: "Path | None"
+    html: str, out_path: "Path | None", *, skip_sprites: bool = False
 ) -> list[str]:
     """Find generated assets (PNG/OGG) on disk under the session dir
     that are NOT referenced by the HTML. Returns warning strings.
@@ -3990,6 +4026,8 @@ def _check_unused_assets(
               if "CODING_BOX_TEXTURES" in html_text else set())
     out_warnings: list[str] = []
     for kind, dirs in (("sprite", sprite_dirs), ("sound", sound_dirs)):
+        if kind == "sprite" and skip_sprites:
+            continue
         for d in dirs:
             try:
                 files = sorted(d.iterdir())
@@ -5100,6 +5138,7 @@ class LiveBrowser:
         simulator_mode: bool = False,
         jmr_png_mode: bool = False,
         opaque_skip_names: set[str] | frozenset[str] | list[str] | None = None,
+        art_batches: list[list[str]] | None = None,
     ) -> dict[str, Any]:
         """Navigate to the file, let it run, return the report.
 
@@ -5120,6 +5159,8 @@ class LiveBrowser:
         _opaque_skip = frozenset(
             str(n).lower() for n in (opaque_skip_names or ()) if n
         )
+        batches = [{n for n in batch if n.lower() not in _opaque_skip} for batch in art_batches or ()]
+        batches = [batch for batch in batches if batch and not (simulator_mode or jmr_png_mode)]
         report_intro_dismissed: str | None = None
 
         # Auto-reopen logic: if the user (or the system) closed the browser window unexpectedly,
@@ -5144,6 +5185,9 @@ class LiveBrowser:
         revision = _browser_revision(path)
         from browser_game_host import game_url
         file_url = game_url(path, playtest=True)
+        if batches and getattr(self, "_art_page", None) is not self._page:
+            await self._page.add_init_script(path=Path(__file__).with_name("art_evidence.js"))
+            self._art_page = self._page
         try:
             # Stop the previous build before clearing the buffers. Its game
             # loop can still log errors while Chromium starts a navigation.
@@ -5881,6 +5925,9 @@ class LiveBrowser:
         else:
             _decode_settle = {"ready": False, "waited_ms": 0, "raf_ticks": 0, "skipped": True}
         report["asset_decode_settle"] = _decode_settle
+        if batches:
+            current_art = await self._safe_eval("window.__artEvidence?.()")
+            _review_generated_art(report, batches, current_art)
         try:
             draw_events = await self._safe_eval(
                 "window.__drawImageEvents || []"

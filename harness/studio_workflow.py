@@ -120,7 +120,7 @@ def guidance(options):
             "If evidence is needed before your normal reply, you may instead return ONLY "
             '<studio>{"tool":"TOOL","FIELD":"value"}</studio>. Replace TOOL and FIELD with listed names. '
             'Put all fields next to tool, without an argument wrapper. '
-            "Wait for the result. No shell. Only generate requested media with listed tools. Skip disallowed tests. "
+            "Wait for the result. No shell. Use the normal media tags for requested generation when enabled. Skip disallowed tests. "
             "Browser tools examine the last saved page only.\n" +
             "\n".join(f"{name} — {details}" for name, details in options.items()))
 

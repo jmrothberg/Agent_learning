@@ -169,6 +169,17 @@ class AssetGenerationMixin:
     def _jmr_png_mode_on(self) -> bool:
         return bool(getattr(self, "_jmr_png_mode", False))
 
+    def _remember_generated_art(self, produced):
+        self._session_assets.update(produced)
+        if not produced or self._jmr_png_mode_on() or getattr(self, "_simulator_mode", False):
+            return
+        batches = [sorted(set(batch) - produced.keys()) for batch in getattr(self, "_art_batches", [])]
+        self._art_batches = [batch for batch in batches if batch] + [sorted(produced)]
+
+    def _texture_bundle_path(self):
+        directory = companion_assets_dir_for_html(self.out_path)
+        return directory / f"{self.out_path.stem}-textures.js"
+
     def _session_uses_webgl(self) -> bool:
         from modality import detect_fps_navigation_modality
         if self._jmr_png_mode_on() or getattr(self, "_simulator_mode", False):
@@ -208,8 +219,7 @@ class AssetGenerationMixin:
                     if model_path.is_relative_to(root) and model_path.is_file():
                         models[name] = model_path
                         break
-            directory = companion_assets_dir_for_html(self.out_path)
-            bundle = directory / f"{self.out_path.stem}-textures.js"
+            bundle = self._texture_bundle_path()
             names = write_browser_texture_pack(
                 {**self._session_assets, **paths}, bundle, models=models,
             )
@@ -224,7 +234,8 @@ class AssetGenerationMixin:
             if names:
                 instruction += (
                     "\nRead texture data URLs from window.CODING_BOX_TEXTURES. "
-                    f"Keys: {', '.join(names)}."
+                    f"Keys: {', '.join(names)}. Show the finished artwork on objects already "
+                    "present at startup as well as objects appearing later."
                 )
             if models:
                 instruction += (
@@ -1067,7 +1078,7 @@ class AssetGenerationMixin:
             return
         if produced:
             produced = self._remap_session_assets_to_jmr_png(produced)
-            self._session_assets.update(produced)
+            self._remember_generated_art(produced)
             produced_names = set(produced.keys())
             self._pending_dropped_assets = [
                 n for n in (getattr(self, "_pending_dropped_assets", None) or [])
@@ -1645,7 +1656,7 @@ class AssetGenerationMixin:
                 produced = self._remap_session_assets_to_jmr_png(produced)
                 new_asset_paths = dict(produced)
 
-                self._session_assets.update(produced)
+                self._remember_generated_art(produced)
                 if produced and getattr(self, "_pending_dropped_assets", None):
                     self._pending_dropped_assets = [
                         n for n in self._pending_dropped_assets
@@ -2198,12 +2209,6 @@ class AssetGenerationMixin:
                 n: p for n, p in new_asset_paths.items()
                 if n not in html_asset_refs
             }
-            if new_assets:
-                pending = getattr(self, "_new_assets_not_in_html", None)
-                if pending is None:
-                    self._new_assets_not_in_html = set(new_assets.keys())
-                else:
-                    self._new_assets_not_in_html = pending | set(new_assets.keys())
             already_sounds = {
                 n: p for n, p in new_sound_paths.items()
                 if n in html_sound_refs
@@ -2279,13 +2284,15 @@ class AssetGenerationMixin:
                 )
                 msg_parts.append("\n".join(lines))
 
-            if new_assets or new_sounds or new_video_paths:
+            # Refresh the data pack even for same-name replacements.
+            webgl_assets = new_asset_paths if new_asset_paths and self._session_uses_webgl() else {}
+            if new_assets or webgl_assets or new_sounds or new_video_paths:
                 # New names → emit the full loader block so the model
                 # knows how to wire them in via a <patch>.
                 blocks: list[str] = []
-                if new_assets:
+                if new_assets or webgl_assets:
                     blocks.append(self._render_session_asset_prompt_block(
-                        new_assets,
+                        webgl_assets or new_assets,
                     ))
                 if new_sounds:
                     new_looping_subset = {
@@ -2304,9 +2311,9 @@ class AssetGenerationMixin:
                 blocks = [b for b in blocks if b]
                 if blocks:
                     msg_parts.append(
-                        "Mid-session asset/sound/video additions — load "
-                        "these in your next patch and use them where "
-                        "appropriate. The files exist on disk now:\n\n"
+                        "Generated media is ready. Keep working artwork. Show the requested "
+                        "art during play, including on objects present before loading finishes. "
+                        "Use these existing files without regenerating them:\n\n"
                         + "\n\n".join(blocks)
                     )
 

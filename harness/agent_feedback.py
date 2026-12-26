@@ -2545,14 +2545,8 @@ class FeedbackRoutingMixin:
                     "================ ASSET GENERATION REQUIRED ================\n"
                     "The user asked you to GENERATE NEW ART:\n"
                     f'  "{_unhonored[:300]}"\n'
-                    "New art does NOT exist until you emit an <assets> block. THIS "
-                    "turn, emit <assets> with a NEW `name` for each new sprite and a "
-                    "SHORT prompt for each (for a recolor/variant, reuse the base "
-                    "entity's description with the requested change — e.g. a second "
-                    "fighter that is the same character in a different color, one "
-                    "entry per pose). You MAY also <patch> the code to load and draw "
-                    "them. Do NOT reply with only a diagnosis or code — the sprites "
-                    "will not appear without an <assets> block.\n"
+                    "Include <assets> with a name and short prompt for each new image. "
+                    "Show the artwork consistently across poses and on existing objects.\n"
                     "==========================================================="
                 )
                 self._trace({

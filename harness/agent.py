@@ -1216,8 +1216,8 @@ class GameAgent(
         # the NEXT _prune_messages forces a structured compaction instead of
         # rebuilding the same prompt that just produced 0 tokens for 180s+.
         self._force_compact_after_stall: bool = False
-        # Mid-session assets generated but not yet referenced in HTML PATHS.
-        self._new_assets_not_in_html: set[str] = set()
+        # Preserve generation batches so older artwork cannot satisfy a new request.
+        self._art_batches: list[list[str]] = []
         # Allow a startup repair when both animation and tested input are unresponsive.
         self._dead_first_build_pending: bool = False
         self._dead_first_build_recoveries: int = 0
@@ -3782,6 +3782,7 @@ class GameAgent(
                     simulator_mode=bool(self._simulator_mode),
                     jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                     opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
+                    art_batches=self._art_batches,
                 )
                 extra["report_ok"] = report.get("ok", False)
                 extra["report_summary"] = format_report_for_model(report)[:400]
@@ -6471,7 +6472,6 @@ class GameAgent(
             # Reset per-iter flags so the media-only-bonus check sees
             # only THIS iter's regen state.
             self._media_regenerated_this_iter = False
-            self._new_assets_not_in_html = set()
             # Harness-owned recovery: generate sprites dropped by the
             # per-turn cap on the prior turn (Dragon's Lair trace).
             async for ev in self._maybe_autogen_pending_dropped_assets():
@@ -8264,9 +8264,6 @@ class GameAgent(
             if not probe_only_refresh:
                 save_text(self.out_path, new_html)
             self._current_file = new_html
-            if self._new_assets_not_in_html:
-                refs = self._scan_html_for_asset_refs(new_html)
-                self._new_assets_not_in_html -= refs
             self._scoped_violation_streak = 0  # Fix B: progress made, reset thrash counter
             snap_path = self._save_snapshot(new_html)
             shot_path = snap_path.with_suffix(".png") if snap_path else None
@@ -8376,7 +8373,11 @@ class GameAgent(
             # unbalanced braces, and elision markers. Only ERRORS skip
             # the browser; warnings pass through and Chromium gets the
             # final word.
-            mp = run_micro_probes(new_html, out_path=self.out_path)
+            review_art = self.browser is not None and not (self._simulator_mode or self._jmr_png_mode)
+            mp = run_micro_probes(
+                new_html, out_path=self.out_path,
+                browser_art_review=review_art and bool(self._art_batches or getattr(self, "_pending_media_task", None)),
+            )
             runtime_error = missing_browser_runtime(new_html, self._required_browser_runtime)
             if runtime_error:
                 mp["errors"].append(runtime_error)
@@ -8464,64 +8465,6 @@ class GameAgent(
                 self._last_test_report = self._previous_report = fake_report  # todo #3 — full report
                 continue
 
-            # Skip Chromium when mid-session art landed but HTML was not
-            # patched with PATHS/loader entries (Fieldrunners 20260703).
-            _paths_pending = self._new_assets_not_in_html
-            if _paths_pending and self.browser is not None:
-                pending_list = ", ".join(sorted(_paths_pending))
-                self._trace({
-                    "kind": "browser_test_skipped",
-                    "iteration": iteration,
-                    "reason": "paths_pending_after_mid_session_assets",
-                    "pending_assets": sorted(_paths_pending),
-                    "micro_probes_ok": bool(mp.get("ok", True)),
-                })
-                yield self._record(AgentEvent(
-                    "info",
-                    "[dim]browser skipped — mid-session sprites exist on "
-                    "disk but HTML PATHS/loader not updated yet.[/dim]",
-                ))
-                self._stuck_streak += 1
-                fake_report = {
-                    "ok": False,
-                    "errors": [
-                        "MID-SESSION ASSETS NOT WIRED: generated sprites "
-                        f"({pending_list}) exist on disk but this HTML does "
-                        "not reference them. Emit a <patch> adding PATHS/loader "
-                        "entries and wire drawSprite/sprite for these exact "
-                        "keys before browser verification.",
-                    ],
-                    "soft_warnings": [],
-                    "warnings": mp.get("warnings") or [],
-                    "title": "(skipped browser — paths pending)",
-                    "canvas": None,
-                    "input_listeners": {},
-                    "input_test": None,
-                    "frozen_canvas": None,
-                    "body_chars": 0,
-                    "body_sample": "",
-                    "logs": [],
-                    "probes": [],
-                    "test_skipped": "paths_pending_after_mid_session_assets",
-                }
-                mp_text = format_micro_probes_for_model(mp) if not mp.get("ok", True) else (
-                    fake_report["errors"][0]
-                )
-                self._last_report_summary = mp_text
-                yield self._record(AgentEvent("test", mp_text, fake_report))
-                next_user = self._build_fix_prompt(
-                    report=fake_report, regressed=False, partial_failed=partial_failed,
-                )
-                next_user = self._wrap_report_block(next_user, fake_report)
-                self._fix_mode = True
-                self._messages.append({
-                    "role": "user",
-                    "content": self._flush_user_injections(next_user),
-                })
-                self._previous_report_ok = False
-                self._last_test_report = self._previous_report = fake_report
-                continue
-
             if self._user_force_done:
                 yield await self._finish_manual_stop()
                 return
@@ -8606,7 +8549,11 @@ class GameAgent(
                             simulator_mode=bool(self._simulator_mode),
                             jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                             opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
+                            art_batches=self._art_batches if review_art else None,
                         )
+                        if report.get("generated_art"):
+                            self._trace({"kind": "generated_art_review", "iteration": iteration,
+                                         "evidence": report["generated_art"]})
                         harness_crash = None
                         break
                     except Exception as e:
@@ -10749,6 +10696,7 @@ class GameAgent(
                     simulator_mode=bool(self._simulator_mode),
                     jmr_png_mode=bool(getattr(self, "_jmr_png_mode", False)),
                     opaque_skip_names=getattr(self, "_video_i2v_source_names", None) or None,
+                    art_batches=self._art_batches,
                 )
                 break
             except Exception as e:
