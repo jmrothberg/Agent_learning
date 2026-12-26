@@ -6434,8 +6434,10 @@ class GameAgent(
         syntax_retries = 2
         hard_max = end_iter + revert_bonus_cap + syntax_retries
         scope_rejection = ""
+        rejected_edit = None
 
         for iteration in range(start_iter, hard_max + 1):
+            previous_rejection, rejected_edit = rejected_edit, None
             if self._user_force_done:
                 yield await self._finish_manual_stop()
                 return
@@ -6967,6 +6969,8 @@ class GameAgent(
                     return
 
             self._messages.append({"role": "assistant", "content": reply})
+            if self._last_drained_feedback:
+                previous_rejection = None
             self._last_drained_feedback = []
             self._extract_and_queue_lookups(reply)
             self._capture_todos(reply)
@@ -7732,6 +7736,25 @@ class GameAgent(
                 })
             if new_html is None:
                 self._last_iter_materialized = False
+                # Ignore changes to the explanation, but compare the full edits
+                # exactly, including case and whitespace. A new build resets this.
+                if (self._current_file and not self._media_regenerated_this_iter
+                        and not self._pending_feedback and not html_in_reply):
+                    edits = tuple((p.search, p.replace) for p in patches_in_reply)
+                    if not edits:
+                        edits = tuple(re.findall(r"(?is)<patch>.*?</patch>", reply))
+                    if edits:
+                        rejected_edit = (self._current_file, edits)
+                        if rejected_edit == previous_rejection:
+                            self._trace({"kind": "repeated_rejected_edit", "iteration": iteration})
+                            self._run_session_complete = True
+                            self._record_session_outcome(ok=False)
+                            yield self._record(AgentEvent(
+                                "review", "The same edit failed twice. Kept the current build. "
+                                "Send feedback to continue.",
+                                {"preserve_build": True, "report_ok": False},
+                            ))
+                            return
                 if not self._current_file:
                     # Keep first-build rescue armed until code lands.
                     self._force_first_build_prefill = True

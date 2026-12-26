@@ -3680,6 +3680,9 @@ class FeedbackRoutingMixin:
             text not in internal_feedback for text in self._last_drained_feedback
         )
 
+        if self._last_turn_contract["user_feedback_count"] and not first_build:
+            parts.append("Address the player's feedback first. Leave unrelated changes for later.")
+
         # Push a confirmation line into the TUI agent log via the token
         # callback. Plain text only — the TUI renders streamed tokens
         # via Rich's Text() (no markup parsing) so any [tag] would

@@ -262,19 +262,20 @@ def test_truncated_patch_missing_replace_terminator_is_recovered() -> None:
     assert "requestAnimationFrame(frame);" in patches[0].replace
 
 
-def test_mid_reply_malformed_patch_still_dropped() -> None:
+def test_closing_tag_delimits_each_complete_edit() -> None:
     reply = (
-        "<patch>\n"
-        "<<<<<<< SEARCH\n"
-        "  old();\n"
-        "=======\n"
-        "  new();\n"
-        "</patch>\n"  # malformed: closed WITHOUT the REPLACE marker
-        "Some prose after the patch block.\n"
+        "<patch>\n<<<<<<< SEARCH\nold();\n=======\nnew();\n</patch>\n"
+        "<patch>\n<<<<<<< SEARCH\nx();\n=======\ny();\n</patch>\n"
+        "Some prose after the patch blocks.\n"
     )
-    # Not end-of-stream truncation (reply continues past the block) —
-    # the malformed block must not be silently "repaired".
-    assert extract_patches(reply) == []
+    assert [(p.search, p.replace) for p in extract_patches(reply)] == [
+        ("old();", "new();"), ("x();", "y();")
+    ]
+
+
+def test_missing_replace_requires_unambiguous_nonempty_edit() -> None:
+    for body in ("", "new();\n=======\nother();\n", "new();\n<notes>unfinished</notes>\n"):
+        assert extract_patches(f"<patch>\n<<<<<<< SEARCH\nold();\n=======\n{body}</patch>") == []
 
 
 def test_truncation_at_divider_is_not_repaired() -> None:

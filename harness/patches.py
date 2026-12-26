@@ -460,6 +460,21 @@ def _strip_internal_fences(body: str) -> str:
     return new
 
 
+def _close_single_edit(block: re.Match) -> str:
+    """A standalone closing tag can delimit one nonempty replacement."""
+    body = block["body"]
+    if ">>>>>>> REPLACE" in body or re.search(
+        r"(?im)^[ \t]*(?:</?(?:patch|html_file|notes|probes|assets|sounds|studio)\b|>{5,})", body
+    ):
+        return block[0]
+    candidate = f"<patch>\n{body}>>>>>>> REPLACE\n</patch>"
+    match = _PATCH_RE.fullmatch(candidate)
+    if not match or any(not part.strip() or _has_embedded_marker(part)
+                        for part in (match["search"], match["replace"])):
+        return block[0]
+    return candidate
+
+
 def repair_reply(reply: str) -> str:
     """Pi-mono-style "prepareArguments" pass: fix common malformations
     BEFORE the regex parser sees the text.
@@ -476,6 +491,7 @@ def repair_reply(reply: str) -> str:
       * Loose spacing inside SEARCH/REPLACE/DIVIDER markers (normalized to
         single space / standard format).
       * Consecutive duplicate `=======` divider lines (collapsed to one).
+      * Single edits closed by </patch> without a REPLACE marker.
       * Unclosed <patch> blocks ending with REPLACE marker (closes them).
 
     We do NOT touch the body of <patch> blocks here; per-patch repairs
@@ -511,6 +527,12 @@ def repair_reply(reply: str) -> str:
         "<patch>", reply, flags=re.MULTILINE | re.DOTALL,
     )
 
+    # Check each wrapper independently, before collapsing duplicate dividers.
+    reply = re.sub(
+        r"(?im)^<patch>[ \t]*\n(?P<body>(?:(?![ \t]*</?patch\b).*\n)*)[ \t]*</patch>[ \t]*$",
+        _close_single_edit, reply,
+    )
+
     # 2. Collapse consecutive duplicate/empty ======= divider lines
     # This matches multiple ======= lines separated only by whitespace or newlines.
     reply = re.sub(r"\n=======(?:\s*=======)+", "\n=======", reply)
@@ -538,9 +560,8 @@ def repair_reply(reply: str) -> str:
     # that has '<<<<<<< SEARCH' and exactly one '=======' divider plus some
     # replace-body content, but the stream cut off before the
     # '>>>>>>> REPLACE' terminator. Append the terminator so step 3 can
-    # auto-close the block. End-of-reply ONLY — a malformed block in the
-    # middle of a reply is left alone (it is a format error, not a
-    # truncation). Motivating trace: dojo-fight 20260610_140129 attempt 1
+    # auto-close the block. Only infer BOTH missing closers at end of reply.
+    # Motivating trace: dojo-fight 20260610_140129 attempt 1
     # iter 7 — the model's only <patch> of the session was dropped for a
     # missing terminator and the iteration was wasted.
     last_open = reply.rfind("<patch>")

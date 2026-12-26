@@ -3488,8 +3488,6 @@ def ask_instruction(
 # ===========================================================================
 
 VLM_REVIEW_NOTE = (
-    "A SCREENSHOT of the current game state is attached above. Use it "
-    "to guide your patch. Look for: missing UI, weird positions, wrong "
-    "colors, off-canvas content, blank areas. Mention what you SEE in "
-    "<notes>."
+    "Use the screenshot as evidence for the player's request and failing checks. "
+    "Leave unrelated cosmetic issues alone."
 )
