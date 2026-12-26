@@ -178,6 +178,7 @@ from agent_helpers import (
     _declared_stems_complete,
     _missing_declared_stems,
     _is_degenerate_baseline,
+    _game_in_plan,
     _is_placeholder_first_build,
     _normalize_extracted_html,
     _patch_set_bracket_break,
@@ -2336,6 +2337,9 @@ class GameAgent(
         A huge untagged plan essay in first-build prefill caused a silent
         0-token stall; inner <plan> elision alone saved 707 chars.
         """
+        # Reasoning that mentions `<assets>` would match up to the real closing tag
+        # (FIVEFLOO 20261224: 119k chars kept instead of 10k, 126 s of prefill).
+        content = _strip_thinking(content)
         if not content:
             return content
         matches = list(self._PLAN_KEEP_TAGS_RE.finditer(content))
@@ -2424,7 +2428,7 @@ class GameAgent(
         return "\n".join(parts)
 
     def _planning_untagged_prose_chars(self, content: str) -> int:
-        tagged = sum(len(m.group(0)) for m in self._PLAN_KEEP_TAGS_RE.finditer(content or ""))
+        tagged = sum(len(m.group(0)) for m in self._PLAN_KEEP_TAGS_RE.finditer(_strip_thinking(content or "")))
         return max(0, len(content or "") - tagged)
 
     def _should_pre_lean_plan_before_first_build(self) -> bool:
@@ -4545,6 +4549,7 @@ class GameAgent(
         # ---- PHASE A: planning ------------------------------------------
         # ---- seed file OR memory skeleton for the first build ----------
         # ---- PHASE B: build/iterate -------------------------------------
+        self._planned_game = ""  # Only reuse a complete game from this run’s planning reply.
         self._run_session_complete = False
         self._crash_traced_this_session = False
         self._stopped_early_reason = None
@@ -5767,6 +5772,7 @@ class GameAgent(
                 # without scanning the whole token stream. Added 2026-05-31 from
                 # the prompt-library eval: a harness that stopped at the `plan`
                 # event lost the criteria/probes traces that fire just after it.
+                self._planned_game = _game_in_plan(plan_reply)
                 _prose_chars, _canonical_chars = self._p.measure_plan_reply(
                     plan_reply or ""
                 )
@@ -6625,7 +6631,13 @@ class GameAgent(
             self._mlx_stall_retries_this_iter = 0
             while True:
                 try:
-                    if use_bon:
+                    if iteration == start_iter and getattr(self, "_planned_game", "") and not self._current_file:
+                        reply, self._planned_game = self._planned_game, ""
+                        self._trace({"kind": "first_build_from_plan", "chars": len(reply)})
+                        yield self._record(AgentEvent(
+                            "info", "the plan already holds a complete game — testing it as the first build",
+                        ))
+                    elif use_bon:
                         yield self._record(AgentEvent(
                             "best_of_n",
                             f"sampling {bon_n} candidates",

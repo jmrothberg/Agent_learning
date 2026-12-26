@@ -60,6 +60,7 @@ from typing import Any, Awaitable, Callable, Iterable, Literal
 
 import ollama
 
+import fast_qwen
 from ollama_io import (
     Candidate,
     DeliberationDetector,
@@ -331,6 +332,8 @@ def coding_sampling(model: str, *, thinking: bool = True) -> dict[str, float | i
     and the GLM-5.3 and Inkling generation configs. Qwen publishes two profiles.
     Unknown checkpoints keep the caller's existing policy.
     """
+    if own := fast_qwen.sampling(model, thinking):
+        return own  # tuned with its engine: less random text is guessed ahead better
     name = (model or "").lower().rstrip("/").rsplit("/", 1)[-1]
     family = _thinking_family(name)
     if name in ("ergo", "ergo-mlx-mxfp4") or name.startswith("amazon-ergo-"):
@@ -1343,6 +1346,7 @@ class MLXBackend(Backend):
         inline (submitting back to the same single-thread executor deadlocks).
         """
         freed_path = cls._loaded_path or cls._loaded_vlm_path
+        fast_qwen.close(cls._loaded_vlm_model)  # no-op unless it is the fast engine's child
         cls._loaded_model = None
         cls._loaded_tokenizer = None
         cls._loaded_path = None
@@ -1437,6 +1441,12 @@ class MLXBackend(Backend):
         # Free either slot if it holds a different (or any) model.
         if cls._loaded_vlm_model is not None or cls._loaded_model is not None:
             cls.release_weights()
+        # A folder with fast_engine.json gets its own engine; None = load as always.
+        fast = None if adapter else fast_qwen.open_engine(path, _mlx_subprocess_fork_guard)
+        if fast is not None:
+            cls._loaded_vlm_model, cls._loaded_vlm_processor, cls._loaded_vlm_config = fast
+            cls._loaded_vlm_path, cls._loaded_vlm_adapter = path, adapter
+            return fast
         with _mlx_subprocess_fork_guard():
             from mlx_vlm import load as _vlm_load  # type: ignore
             from mlx_vlm.utils import load_config as _vlm_load_config  # type: ignore
@@ -1876,6 +1886,9 @@ class MLXBackend(Backend):
                 model, processor, config = self._load_vlm_sync(info_model)
                 if needs_load:
                     loop.call_soon_threadsafe(q.put_nowait, ("loaded", None, None, None))
+                if image_bytes_list and fast_qwen.no_vision(info_model):
+                    fast_qwen.say(f"{len(image_bytes_list)} image(s) not sent: this model has no vision weights")
+                    image_bytes_list.clear()
                 # Write image bytes to temp PNGs.
                 for i, img in enumerate(image_bytes_list):
                     p = _Path(tmp_dir) / f"img_{i:02d}.png"
@@ -1896,6 +1909,9 @@ class MLXBackend(Backend):
                 else:
                     history = cleaned_messages
                     prefill_content = ""
+
+                if image_paths and isinstance(model, fast_qwen.FastQwen):
+                    history = fast_qwen.placed(history, messages)
 
                 try:
                     prompt = apply_chat_template_safe(
@@ -1932,12 +1948,23 @@ class MLXBackend(Backend):
                 if image_paths:
                     image_arg = image_paths if len(image_paths) > 1 else image_paths[0]
 
+                if isinstance(model, fast_qwen.FastQwen):
+                    def _standard(text: str, left: int):
+                        self.release_weights()
+                        m, p, _ = self._load_vlm_sync(info_model)
+                        return _vlm_stream(m, p, text, **{**kwargs, "max_tokens": left})
+                    sent = {k: v for k, v in kwargs.items() if k != "prefill_step_size"}
+                    if image_paths:
+                        sent["images"] = image_paths
+                    gens = fast_qwen.stream(
+                        model, prompt, sent,
+                        progress=_prompt_progress, cancelled=worker_cancel.is_set, standard=_standard,
+                    )
+                else:
+                    gens = _vlm_stream(model, processor, prompt, image=image_arg, **kwargs)
+
                 last_gen = None
-                for gen in _vlm_stream(
-                    model, processor, prompt,
-                    image=image_arg,
-                    **kwargs,
-                ):
+                for gen in gens:
                     if worker_cancel.is_set():
                         break
                     last_gen = gen
@@ -1948,7 +1975,8 @@ class MLXBackend(Backend):
                     )
                 pt = getattr(last_gen, "prompt_tokens", None) if last_gen else None
                 ct = getattr(last_gen, "generation_tokens", None) if last_gen else None
-                loop.call_soon_threadsafe(q.put_nowait, ("done", None, pt, ct))
+                reused = getattr(last_gen, "kv_reused", None)  # only the fast engine has it
+                loop.call_soon_threadsafe(q.put_nowait, ("done", reused, pt, ct))
             except BaseException as e:  # noqa: BLE001
                 import traceback as _tb
                 err_text = "".join(
@@ -2183,7 +2211,7 @@ class MLXBackend(Backend):
         through `mlx_vlm.stream_generate` with images, so we can
         honestly advertise the capability.
         """
-        if classify_model_modality(self.info.model) != "vlm":
+        if classify_model_modality(self.info.model) != "vlm" or fast_qwen.no_vision(self.info.model):
             return False
         try:
             import mlx_vlm  # noqa: F401
@@ -6685,7 +6713,7 @@ def discover_local_vlm() -> str | None:
     downloaded, _active = list_mlx_inventory()
     for entry in downloaded:
         base = entry.split("/")[-1] if "/" in entry else entry
-        if classify_model_modality(base) == "vlm":
+        if classify_model_modality(base) == "vlm" and fast_qwen.marker(entry) is None:  # never load a second copy of it
             return entry
     # Also scan dirs that list_mlx_inventory's _is_chat_capable_tag may
     # filter out — some VLM packagings don't ship a chat template marker
@@ -6693,7 +6721,7 @@ def discover_local_vlm() -> str | None:
     for root in _default_mlx_search_dirs():
         for path in _scan_mlx_models_dir(root):
             base = path.split("/")[-1] if "/" in path else path
-            if classify_model_modality(base) == "vlm":
+            if classify_model_modality(base) == "vlm" and fast_qwen.marker(path) is None:
                 return path
     return None
 

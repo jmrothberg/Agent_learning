@@ -5062,6 +5062,10 @@ class GameMemory:
                 # Promote to a skeleton — sidecar carries the goal so future
                 # retrieval can match on it. Name uses session_id to avoid
                 # collisions; goals_dir keeps the human-readable copy too.
+                # Not a /quick game: it needs the library beside it, and a /new
+                # game must not start from one (quick_build.py).
+                if "browser-libs/game-kit.js" in best_html_path.read_text(encoding="utf-8", errors="replace"):
+                    return out_dir
                 skel_name = f"won_{session_id}.html"
                 skel_path = self.live_skeletons_dir / skel_name
                 try:

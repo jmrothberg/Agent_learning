@@ -723,6 +723,34 @@ _SKELETON_MIN_BODY_BYTES = 800     # post-comment-strip JS volume below this is 
 _PLACEHOLDER_FIRST_BUILD_MIN_CODE = 24
 
 
+def _game_in_plan(reply: str) -> str:
+    """The finished `<html_file>` that a planning reply already holds, else "".
+
+    FIVEFLOO 20261224: the plan ended in a complete, working game; it was
+    ignored and the second attempt was cut off. The text is passed on as
+    written. A draft that names none of the art or sound it asked for is left
+    to the normal first build.
+    """
+    visible = _strip_thinking(reply or "")
+    found = list(_HTML_RE.finditer(visible))
+    if not found:
+        return ""
+    html = found[-1].group(1)
+    whole = re.match(r"\s*(?:<!doctype\s+html\b|<html[\s>])", html, re.I) and re.search(
+        r"</script\s*>.*</html\s*>\s*\Z", html, re.I | re.S
+    )
+    if not whole or len(html) < 2000 or _is_placeholder_first_build(html):
+        return ""
+    names = {
+        name
+        for block in re.findall(r"<(?:assets|sounds)>(.*?)</(?:assets|sounds)>", visible, re.I | re.S)
+        for name in re.findall(r'"name"\s*:\s*"([^"]+)"', block)
+    }
+    if names and not any(name in html for name in names):
+        return ""
+    return found[-1].group(0)
+
+
 def _is_placeholder_first_build(html: str) -> bool:
     """True when a FIRST-build `<html_file>` declared a <canvas> game but
     its inline <script> body/bodies have effectively NO executable code —

@@ -3263,6 +3263,8 @@ class CodingBoxApp(App):
                 self._cmd_set_mlx_server(arg)
             elif cmd == "unload":
                 self._cmd_unload(arg)
+            elif cmd == "quick":
+                await self._cmd_quick(arg)
             elif cmd == "new":
                 await self._cmd_new(arg)
             elif cmd == "batch":
@@ -4021,6 +4023,8 @@ class CodingBoxApp(App):
         Flash always does, even after /server off. /server off or
         /model N local keeps a dense model in-process.
         """
+        if backend_mod.fast_qwen.folder(model):
+            return False  # has its own engine; oMLX would load it the slow way
         if backend_mod.mlx_cluster_endpoint(model):
             return False
         if backend_mod.requires_omlx_server(model or ""):
@@ -4164,7 +4168,7 @@ class CodingBoxApp(App):
         """oMLX /v1 ids are basenames; keep absolute paths for in-process MLX."""
         if self._mlx_uses_omlx(chosen_name):
             return backend_mod.omlx_api_model_id(chosen_name)
-        return chosen_name
+        return backend_mod.fast_qwen.folder(chosen_name) or chosen_name
 
     def _release_previous_model(self, slot: int, provider: str, model: str) -> bool:
         """Finish the handoff before launching the next local server."""
@@ -4833,6 +4837,18 @@ class CodingBoxApp(App):
             await self._fresh_start()
             return
         await self._new_session(arg)
+
+    async def _cmd_quick(self, arg: str) -> None:
+        """/quick <request>: a small tested first version in seconds, then feedback as usual."""
+        if self._p800_workflow() or not arg or self._next_seed is not None:
+            self._log_info("Use /quick followed by your idea, for a new Chrome game (/chrome, and /seed off).")
+            return
+        if self.agent is not None and not self._session_done:
+            self._log_error("a session is currently running — press Ctrl+D to ship it first, then /quick <idea>")
+            return
+        await self._new_session(arg)
+        if self.agent is not None and not self._session_done:
+            self.agent.quick = True  # read by _consume_events, which starts when this handler returns
 
     def _cmd_batch(self, arg: str) -> None:
         if not self._p800_workflow():
@@ -7544,7 +7560,11 @@ class CodingBoxApp(App):
         terminal_error = ""
         review = False
         try:
-            async for ev in self.agent.run_with_restarts(goal, continuation=continuation):
+            events = self.agent.run_with_restarts(goal, continuation=continuation)
+            if getattr(self.agent, "quick", False) and not continuation:
+                from quick_build import first_version
+                events = first_version(self.agent, goal)
+            async for ev in events:
                 if (ev.kind in ("await_user", "review", "done") and self.browser is not None
                         and self._out_path):
                     try:

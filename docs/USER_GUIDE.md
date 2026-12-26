@@ -83,6 +83,8 @@ On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, r
 3. **Choose how to review.** Use `/mode wait` to play each build with `/open` and give feedback, or `/mode auto` to run checks and repairs automatically. In interactive browser sessions, Auto stops after a verified clean build with a complete checklist. If input responds but the same gameplay or asset checks keep failing after a repair, **Review needed** keeps the build available without marking it passed. Use `/open` to play it and send feedback to request another change.
 4. **Choose a game.** Type `/games` and pick a title with the same controls as `/models`. The first Enter loads the editable brief. Press Enter again to start. Use `/games 67` to load the Star Wars trench run directly. For your own idea, use `/new` followed by the goal and controls.
 
+**Fast Qwen on Mac.** Select a local Qwen model configured with `fast_engine.json`. Regular builds, `/games` and feedback use its fast engine automatically. Use `/quick <idea>` only for a small first draft with the loaded engine’s game studio. The studio, draft model and engine must be installed locally. The regular workflow uses standard MLX if the fast engine fails to load.
+
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.
 
 ### How the agent picks tools

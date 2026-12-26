@@ -67,6 +67,7 @@ These pin fixes from specific production traces. Prefer **extending** an existin
 | `test_assets.py` (`test_apply_jmr_size_floor_scales_animated_subjects_only`), `test_simulator_mode.py` (`test_jmr_png_size_floor_reaches_generator_and_traces`) | FROGGERC: `/640png` animated subjects < 32 px are floored (aspect kept) before generation; singles (bullets, cars) untouched; `jmr_size_floor_applied` traced |
 | `test_skeleton_2d_arcade_routing.py` (`test_overworld_rpg_gets_grid_not_pinball`), `test_assets.py` (`test_parse_drops_self_from_image`), `test_simulator_mode.py` (`test_unused_assets_skips_jmr_packed_pose_leftovers`) | ZELDATOP: overworld RPG seeds `canvas_grid_basic` not pinball; self-`from_image` dropped; packed singles (`npc.png`) not unused when HTML uses `jmr:spr` |
 | `test_plan_crisp_prevention.py` (`test_lean_compact_drops_untagged_plan_essay`, `test_jmr_pre_lean_fires_on_modest_untagged_prose`, `test_full_html_keeps_short_tagged_plan`), `test_visual_playtest_auto_probes.py` (`test_dig_tunnel_grid_skips_chase_auto_probes`), `test_simulator_mode.py` (`test_unused_assets_skips_jmr_packed_pose_leftovers`), `test_probe_ordering_and_cosmetic_gates.py` (`test_effectful_probes_sort_input_moves_before_auto_chaser`) | DIGDUGD3: drop untagged Phase-A essay before first-build; FPGA vs full-HTML pre-lean thresholds; dig/tunnel grids skip chase autos; leftover pose PNGs not unused; `input_moves_player` before auto-chaser |
+| `test_quick_build.py` | `/quick`: studio calls over the engine's pipe and beside a chat, the page with its library in `browser-libs/`, feedback on that page, clear errors without the fast engine |
 | `test_repetition.py` (`test_adjacent_spam_ignores_numbered_corner_table`, `test_adjacent_spam_still_fires_on_long_numbered_run`, `test_inline_data_bloat_grace_gate`) | BATTLE10: `c1..c4 = {x:0,y:0}` must not trip Window 4; identical-line spam still fires; `adjacent_line_spam` graced inside open `<html_file>`/`<patch>` |
 | `test_capability_round.py` (`test_polish_cap_zero_in_simulator_mode`) | `/640` + `/640png`: no polish turns after green; media mode keeps `_POLISH_TURN_CAP` |
 | `test_post_clean_truth_source.py` (`test_partial_patch_advisory_only_when_probes_green_and_no_page_errors`) | DOOM3DFI r1: partial patch stays advisory only when ok + all probes green + no page errors |
@@ -308,5 +309,5 @@ Every `tests/test_*.py` must appear below (enforced by `tests/test_docs_index.py
 | `test_game_room.py` | `test_game_suite.py` | `test_browser_ai_support.py` |
 | `test_chat_popup.py` | `test_game_submission.py` | `test_interactive_review.py` |
 | `test_media_performance.py` | `test_repair_strategies.py` | `test_studio_research.py` |
-| `test_document_review.py` | | |
+| `test_document_review.py` | `test_fast_qwen.py` | `test_quick_build.py` |
 <!-- END AUTO-TEST-INDEX -->

@@ -50,11 +50,12 @@ _HELP_TOPICS = {
         "[b]/games[/b] opens the picker. Click a title or use ↑ ↓ and Enter. Esc closes it.",
         "[b]/games N[/b] loads the brief. Read or edit it, then press Enter.",
         "For your own game, type [b]/new[/b] followed by your idea and controls.",
+        "[b]/quick[/b] followed by your idea makes a small first version in seconds (fast engine only). Then type feedback.",
     ],
     "commands": [
         "[b]Target[/b]   /chrome · /800png",
         "[b]Review[/b]   /mode wait · /mode auto",
-        "[b]Build[/b]   /games N · /new followed by your idea · /plan on|off · /help batch",
+        "[b]Build[/b]   /games N · /new followed by your idea · /quick idea · /plan on|off · /help batch",
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
         "[b]/progress[/b]   show checklist and evidence · /progress list · /resume [i]ID[/i]",
         "[b]/recover[/b] [i]ID[/i]   copy the latest full HTML separately and open it in Chrome mode",

@@ -108,6 +108,7 @@ Do **not** patch random `games/*.html` to fix the agent — change harness/memor
 | [`agent_gates.py`](harness/agent_gates.py) | Report post-processing gates (`_apply_*_to_report` except scoped check) |
 | [`agent_critic.py`](harness/agent_critic.py) | VLM / visual playtest / autonomous playtest |
 | [`agent_assets.py`](harness/agent_assets.py) | Mid-session asset/sound generation and alignment |
+| [`quick_build.py`](harness/quick_build.py) | `/quick`: first version from the fast engine's studio, library in `browser-libs/game-kit.js` |
 
 ### `run()` section index
 
