@@ -18,7 +18,9 @@ def test_old_help_topics_lead_to_the_same_workflow(topic):
     lines = tui_help.help_topic_lines(topic)
     assert lines == tui_help.help_topic_lines("mode")
     assert "One model" in lines[0]
-    assert "/mode wait" in lines[1] and "/mode auto" in lines[2]
+    help_text = " ".join(lines)
+    for command in ("/plan on", "/plan off", "/mode wait", "/mode auto"):
+        assert command in help_text
 
 
 def test_unknown_topic_returns_none():

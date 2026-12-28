@@ -67,12 +67,12 @@ Find the cause. {hint} Repair the cause and keep the whole game as it is.
 First name the cause and the exact values that are right, in two or three sentences. Check them against every place that makes or uses them. {form}"""
 HINT = "It is often one helper whose parameters do not match the way it is called, or a value that is not set yet."
 PLACES = "Several things in the wrong place nearly always have one cause: two functions work out the same position in two different ways, or a panel takes room that the playfield also uses. Give every thing its own room: move the playfield or the panel as a whole, not one figure after the other."
-_SAID = {"view": "The player cannot see the world", "nan": "This text on the screen holds a value that is none", "words": "These words stand on top of each other", "cut": "This text is cut off at the edge",
+_SAID = {"bare": "The player sees no world", "view": "The player cannot see the world", "nan": "This text on the screen holds a value that is none", "words": "These words stand on top of each other", "cut": "This text is cut off at the edge",
          "window": "The page does not fit into the window, so part of it cannot be seen. Make everything fit without scrolling, and call preventDefault for the game keys", "small": "The playfield is far too small. Let it fill the window as far as its proportions and the panels allow (CSS size, sharp pixels), without changing the game", "loose": "Some things hang in the air",
          "off": "A thing stands partly outside", "covered": "A thing is hidden under a panel",
          "number": "This draws nothing, because a number is missing", "colour": "This is no colour, so the color before it stays",
          "empty": "This picture has its place on the screen, but nothing was ever painted into it"}
-_PLACE = {"view", "words", "cut", "window", "small", "loose", "off", "covered"}
+_PLACE = {"view", "bare", "words", "cut", "window", "small", "loose", "off", "covered"}
 ORDER = "Look at the order in which the script runs: what is called or read before it exists. "
 CLOCK = """
 The time that requestAnimationFrame gives the first frame can lie a little before performance.now(). With `last = performance.now()` the first dt is then negative, and an index such as Math.floor(t * 3) % 2 is -1, which no list has. Keep dt at 0 or more.
@@ -121,7 +121,14 @@ def cut(reply: str, attempt: int) -> str | None:
     if at < 0 or closed or "</html>" in page.lower():
         return None
     lines = page.rstrip().splitlines()                     # the last line may be half a line
-    return reply[:at] + "\n".join(lines[:max(1, len(lines) - 1 - BACK[attempt])])
+    lines = lines[:max(1, len(lines) - 1 - BACK[attempt])]
+    said = [x.strip() for x in lines if x.strip()]
+    # Repeated map rows, sprites and closing tags are often intentional.
+    if (len(said) > 5 and len(set(said[-5:])) == 1
+            and re.match(r"(?:else\s+)?if\s*\(|(?:var|let|const)\s+", said[-1])):
+        while lines and lines[-1].strip() in ("", said[-1]):
+            lines.pop()
+    return reply[:at] + "\n".join(lines)
 
 
 async def mend(agent, reply: str) -> str:
@@ -247,17 +254,17 @@ def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene
     if broken:
         rows.append("While the game runs, these hold a number that is none (NaN). Look at what stands beside it and at where it is made:\n"
                     + "".join(f"  {row[:300]}\n" for row in broken))
-    places = [k for k in kinds if k in _PLACE and k != "view"]
-    if (places or "view" in kinds) and scene:
+    places = [k for k in kinds if k in _PLACE and k not in ("view", "bare")]
+    if (places or {"view", "bare"} & set(kinds)) and scene:
         rows.append(f"One frame of your game in numbers, function by function:\n{scene[:3500]}\n")
-    return QUIET.format(faults="\n".join(rows), hint=" ".join([HINT] * (len(places) < len(kinds)) + [PLACES] * bool(places)), form=FORM)
+    return QUIET.format(faults="\n".join(rows), hint=" ".join([HINT] * (len(set(kinds) - _PLACE) > 0) + [PLACES] * bool(places)), form=FORM)
 
 
 SEE = """This is your running game, a few seconds after the start and after a few keys. Look at the picture next to what was asked for.
 Is something plainly wrong that a player sees at once? For example: a figure that must be there cannot be found, two sides that must differ look the same, figures are far too small or too dark to be seen, the camera looks at nothing, the world stands on its head, a text lies over the figures, a large part of the picture is empty.
 Judge only what this picture shows. What comes later in the play is not missing. A plain style is not wrong, and neither is a short effect such as a flash or a trail.
 Begin with one line that names the worst fault, so that a stranger can check it by looking at the picture: FAULT: and one sentence. If nothing is plainly wrong, answer only: FAULT: none.
-Then find the lines of your page that cause it and repair them. Change only how the game is shown: places, sizes, colors, light, camera. Leave its rules, numbers, levels and words alone. """
+Then find the lines of your page that cause it and repair them. Change only how the game is shown: places, sizes, colors, light, camera. Leave its rules, numbers, levels and words alone. Score, lives, waves, money, speed and difficulty are never the fault here. """
 CLAIM = """This is a picture of a running browser game. Somebody says about it: "{claim}"
 
 Check this yourself. First describe in one or two sentences what the picture really shows at that point: count, colors, sizes, places. Then end with one line: CLAIM: TRUE or CLAIM: FALSE. Write nothing after it."""
@@ -266,6 +273,9 @@ Check this yourself. First describe in one or two sentences what the picture rea
 HEAD = "The world stands on its head: the ground or the land is above and the sky is below it, or figures are upside down."
 TURN = ("Your last repair helped, but now the world stands on its head: the ground is above, the sky below. One sign is wrong where the world is turned into the picture: "
         "the up direction of the view, y in the projection, or a pitch with the wrong sign. Find it and turn that one sign, for the world and the figures alike. Change nothing else. ")
+
+
+_RULE = re.compile(r"\b(far too many|too many) (waves|lives|levels|points)|\bpoints? (are|is) (awarded|scored|given)|\btoo (hard|easy|difficult|slow|fast)\b|\bscore (jumps|already|should|reads)|\b(waves?|points) (is|are) (far )?too", re.I)
 
 
 async def eyes(agent, reply: str) -> str:
@@ -292,6 +302,9 @@ async def eyes(agent, reply: str) -> str:
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "all right", "seen": seen[:400]})
             break
         claim = HEAD if turn else claim
+        if not turn and _RULE.search(claim.partition(". ")[0]):
+            agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "a rule, not a picture", "seen": seen[:400]})
+            break
         if not turn and not all([await _true(agent, before[k], claim) for k in ("shot", "later") if before.get(k)]):     # and still so a second later
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "it is not so", "seen": seen[:400]})
             break
@@ -473,6 +486,14 @@ def worse(before: dict, after: dict, dead: bool = False) -> str:
     lost = was - {p.get("name") for p in after.get("probes") or [] if p.get("ok")}
     if lost:
         return "checks that passed before fail: " + ", ".join(sorted(map(str, lost)))
+    # A single responsive key can mask the loss of another. Only compare
+    # controls the browser actually exercised again with detailed evidence.
+    prior = (before.get("input_test") or {}).get("responsive_evidence") or {}
+    check = after.get("input_test") or {}
+    if prior and check.get("ran") and isinstance(check.get("responsive_evidence"), dict):
+        lost = set(prior).intersection(check.get("keys_tried") or []) - check["responsive_evidence"].keys()
+        if lost:
+            return "controls stopped responding: " + ", ".join(sorted(lost))
     return "it no longer answers the keys" if _answers(before) and not _answers(after) else ""
 
 

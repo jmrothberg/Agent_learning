@@ -23,7 +23,14 @@ def test_keyboard_and_mouse_picker():
         async with app.run_test(size=(100, 28)) as pilot:
             await pilot.pause()
             assert app.screen.query_one("#suite-model", Select).value == 1
-            assert len(app.screen.query_one(SelectionList).selected) == len(load_prompt_library())
+            rows = load_prompt_library()
+            games = app.screen.query_one(SelectionList)
+            assert set(games.selected) == {r["n"] for r in rows if effective_prompt(r, p800_mode=True)}
+            await pilot.click("#suite-mode")
+            await pilot.press("down", "enter")
+            assert set(games.selected) == {r["n"] for r in rows}
+            await pilot.click("#suite-mode")
+            await pilot.press("up", "enter")
             await pilot.click("#suite-clear")
             await pilot.press("space", "down", "space")
             assert len(app.screen.query_one(SelectionList).selected) == 2
@@ -42,8 +49,9 @@ def test_new_suite_freezes_complete_catalog_by_sixes(tmp_path, mode):
     rows = load_prompt_library()
     project = suite.prepare(tmp_path, "mlx", "new model", mode, rows)
     plan = json.loads((project / "catalog.json").read_text())
-    assert len(plan) == len(rows)
-    for i, (row, entry) in enumerate(zip(rows, plan)):
+    compatible = [r for r in rows if effective_prompt(r, p800_mode=mode == "p800")]
+    assert [entry["n"] for entry in plan] == [r["n"] for r in compatible]
+    for i, (row, entry) in enumerate(zip(compatible, plan)):
         assert entry["batch"] == i // 6 + 1
         case = project / "source" / f"{row['n']:02d}-{row['name']}"
         assert (case / "request.txt").read_text() == effective_prompt(row, p800_mode=mode == "p800")
@@ -51,6 +59,16 @@ def test_new_suite_freezes_complete_catalog_by_sixes(tmp_path, mode):
     assert not list(game_portal.entries(tmp_path))
     assert project.name in game_portal.refresh(tmp_path).read_text()
     assert project != suite.prepare(tmp_path, "mlx", "new model", mode, rows[:1])
+
+
+def test_browser_only_suite_requires_a_supported_target(tmp_path):
+    row = dict(n=1, name="example", title="Example", prompt="Keep this brief.", browser_only=True)
+    with pytest.raises(ValueError, match="Regular HTML"):
+        suite.prepare(tmp_path, "mlx", "model", "p800", [row])
+    assert not list(tmp_path.iterdir())
+    row["p800_enabled"] = True
+    project = suite.prepare(tmp_path, "mlx", "model", "p800", [row])
+    assert (project / "source/01-example/request.txt").read_text() == row["prompt"]
 
 
 def test_batch_mode_shared_across_clients_and_released_on_exit(tmp_path, monkeypatch):

@@ -170,5 +170,6 @@ def test_legacy_role_help_explains_one_model():
     import tui_help
     for name in ("architect", "allroles"):
         lines = tui_help.help_topic_lines(name)
-        assert "One model plans, builds and repairs" in lines[0]
+        assert "One model builds and repairs" in lines[0]
+        assert "/plan on" in " ".join(lines)
         assert not any("/critic" in line or "/architect" in line for line in lines)

@@ -30,7 +30,10 @@ def prepare(root, provider, model, mode, selected):
         raise ValueError("Choose a format and at least one game.")
     rows = []
     names = set()
-    for i, row in enumerate(selected):
+    for row in selected:
+        # A full catalog can contain titles that require a desktop browser.
+        if mode == "p800" and row.get("browser_only") and not row.get("p800_enabled"):
+            continue
         name = row["name"]
         if not re.fullmatch(r"[a-z0-9_-]+", name) or name in names or name == "source":
             raise ValueError(f"Invalid or duplicate game folder {name!r}")
@@ -38,8 +41,10 @@ def prepare(root, provider, model, mode, selected):
         goal = effective_prompt(row, p800_mode=mode == "p800")
         if not goal or row["prompt"] not in goal:
             raise ValueError(f"{row['title']} has no complete brief for this mode.")
-        rows.append(dict(row, batch=i // BATCH_SIZE + 1, mode=mode, needs=None,
+        rows.append(dict(row, batch=len(rows) // BATCH_SIZE + 1, mode=mode, needs=None,
                          sha256=hashlib.sha256(row["prompt"].encode()).hexdigest()))
+    if not rows:
+        raise ValueError("No compatible games selected. Choose Regular HTML for browser-only games.")
     now = datetime.now()
     project = root / now.strftime("suite-%Y%m%d-%H%M%S-%f")
     project.mkdir(parents=True)

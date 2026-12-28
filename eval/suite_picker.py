@@ -7,7 +7,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Select, SelectionList
 
 import backend
-from prompt_library import load_prompt_library
+from prompt_library import effective_prompt, load_prompt_library
 
 
 class SuitePicker(ModalScreen):
@@ -28,6 +28,7 @@ class SuitePicker(ModalScreen):
         super().__init__()
         self.listing = listing
         self.rows = load_prompt_library()
+        self.available = []
         self.models = []
         self.initial = 0
         for i, (provider, model) in enumerate(listing):
@@ -52,20 +53,37 @@ class SuitePicker(ModalScreen):
                 yield Button("All", id="suite-all")
                 yield Button("Clear", id="suite-clear")
                 yield Label(id="suite-count")
-            yield SelectionList(*[(Text(f"{r['n']:2}   {r['title']}"), r["n"], True) for r in self.rows],
-                                id="suite-games")
+            yield SelectionList(id="suite-games")
             with Horizontal():
                 yield Button("Start suite", variant="success", id="suite-start")
                 yield Button("Cancel", id="suite-cancel")
                 yield Label("↑ ↓ move    Space select    Tab next")
 
     def on_mount(self):
-        self.update_count()
+        self.show_games()
         self.query_one("#suite-model").focus()
+
+    def on_select_changed(self, event):
+        if event.select.id == "suite-mode":
+            self.show_games()
+
+    def show_games(self):
+        games = self.query_one(SelectionList)
+        mode = self.query_one("#suite-mode", Select).value
+        selected = set(games.selected)
+        select_all = len(selected) == len(self.available)
+        self.available = [r for r in self.rows if effective_prompt(r, p800_mode=mode == "p800")]
+        games.clear_options()
+        games.add_options([
+            (Text(f"{r['n']:2}   {r['title']}"), r["n"], select_all or r["n"] in selected)
+            for r in self.available
+        ])
+        games.highlighted = 0 if self.available else None
+        self.update_count()
 
     def update_count(self):
         count = len(self.query_one(SelectionList).selected)
-        self.query_one("#suite-count", Label).update(f"{count} of {len(self.rows)} games")
+        self.query_one("#suite-count", Label).update(f"{count} of {len(self.available)} games")
         self.query_one("#suite-start", Button).disabled = not count
 
     def on_selection_list_selected_changed(self):
@@ -81,7 +99,7 @@ class SuitePicker(ModalScreen):
             selected = set(games.selected)
             provider, model = self.listing[self.query_one("#suite-model", Select).value]
             self.dismiss((provider, model, self.query_one("#suite-mode", Select).value,
-                          [r for r in self.rows if r["n"] in selected]))
+                          [r for r in self.available if r["n"] in selected]))
         elif event.button.id == "suite-cancel":
             self.action_cancel()
         else:

@@ -162,10 +162,9 @@ def test_seed_build_instruction_now_invites_probe_correction():
         "<html><script>const state = { player: { x: 0 } };</script></html>",
         "/some/path/x.best.html",
     )
-    assert "Phase A" in p
-    assert "<probes>" in p
-    # Specifically calls out the blind-authoring problem.
-    assert "WITHOUT seeing this file" in p or "without seeing" in p.lower()
+    assert "Check any existing <probes> against this file" in p
+    assert "does NOT exist in the code below" in p
+    assert "RE-EMIT a corrected <probes>...</probes> block" in p
 
 
 def test_seed_build_instruction_preserves_existing_anchors():

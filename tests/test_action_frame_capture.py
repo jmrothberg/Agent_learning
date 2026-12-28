@@ -144,11 +144,18 @@ def test_assets_defines_derived_frame_threshold():
     assert 0.0 < assets._DERIVED_FRAME_MIN_DELTA < 1.0
 
 
-def test_generate_assets_records_parent_delta():
-    src = inspect.getsource(assets.generate_assets)
-    assert "_derived_frame_delta(" in src
-    assert 'stat["parent_delta"]' in src
-    assert "from_image" in src
+def test_generate_assets_records_parent_delta(tmp_path):
+    from test_assets import StubGenerator
+
+    renderer = StubGenerator()
+    paths = assets.generate_assets([
+        {"name": "idle", "prompt": "green bird", "size": (64, 64)},
+        {"name": "wing", "prompt": "raised wing", "size": (64, 64), "from_image": "idle"},
+    ], tmp_path / "frames", image_generator=renderer)
+    stats = {stat["name"]: stat for stat in renderer.last_stats}
+    assert stats["wing"]["from_image"] == "idle"
+    delta = assets._derived_frame_delta(paths["wing"], paths["idle"])
+    assert delta is not None and stats["wing"]["parent_delta"] == round(delta, 4)
 
 
 def test_agent_warns_on_near_identical_derived_frame():

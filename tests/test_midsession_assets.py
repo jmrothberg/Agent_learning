@@ -105,8 +105,8 @@ def test_midsession_assets_inject_feedback(tmp_path: Path) -> None:
     # The next user turn should see a feedback block referencing the
     # new asset path so the model can load it via new Image().
     assert any(
-        "Mid-session asset/sound/video additions" in fb
-        and "bullet" in fb
+        "Generated media is ready" in fb
+        and "bullet.png" in fb
         for fb in a._pending_feedback
     )
 
@@ -272,9 +272,9 @@ def test_midsession_assets_name_without_path_supplies_files(tmp_path: Path) -> N
     fb = a._pending_feedback[0]
     assert "MEDIA REGEN COMPLETE" not in fb
     assert "No JS patch is required" not in fb
-    assert "Mid-session asset/sound/video additions" in fb
+    assert "Generated media is ready" in fb
     assert "async function loadAssets" not in fb
-    assert "load these in your next patch" in fb
+    assert "Use these existing files without regenerating them" in fb
     assert "bunker.png" in fb and "player_ship_idle.png" in fb
 
 
@@ -317,9 +317,9 @@ def test_midsession_new_name_still_emits_loader_block(tmp_path: Path) -> None:
 
     assert a._pending_feedback, "expected a queued feedback line"
     fb = a._pending_feedback[0]
-    # New name → full loader block injected.
-    assert "Mid-session asset/sound/video additions" in fb
-    assert "explosion" in fb
+    # A new image needs a usable relative path, without a prescribed loader.
+    assert "Generated media is ready" in fb
+    assert "explosion.png" in fb
 
 
 def test_scoped_media_lock_drops_new_asset_names(tmp_path: Path) -> None:

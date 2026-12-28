@@ -24,13 +24,33 @@
     for (const t of still) if (small(t) && !t.words.length && size(t) > 60 && by.get(t.n).length < 4) { const c = bars.find(r => r[8] > t.from && r[0].every(f => f !== t.n)); if (!c) continue; const h = Math.max(0, Math.min(t.b[3], c[4]) - Math.max(t.b[1], c[2])) / (t.b[3] - t.b[1]); if (h > .3 && h < 1) out.push({ kind: 'covered', what: `${t.n} stands at ${say(t.b)}, but ${c[0][0] === 'px' ? c[0][1] : c[0].slice(-3)[0] || c[0][0]} paints a panel over it at ${say([1, 2, 3, 4].map(i => Math.round(c[i])))}`, count: 1 }); }
     const all = new Map(); a.things.forEach(t => (all.get(t.n) || all.set(t.n, []).get(t.n)).push(t)); const out4 = t => t.b[0] < -4 || t.b[1] < -4 || t.b[2] > W + 4 || t.b[3] > H + 4, wide = [...all].filter(([, g]) => g.some(out4));
     if (wide.length === 1) { const [n, g] = wide[0]; if (g.length > 3 && g.every(out4) && g.every(t => small(t) && size(t) > 60 && !t.words.length) && z.things.filter(t => t.n === n).length > 3 && z.things.every(t => t.n !== n || out4(t))) out.push({ kind: 'off', what: `not one of the ${g.length} things painted by ${n} lies inside the canvas (${W} x ${H}): they are at ${g.slice(0, 5).map(t => say(t.b)).join('; ')}. The places are worked out in other units, or a transform counts twice`, count: Math.min(6, g.length) }); }
+    if (a.things.length < 3 && z.things.length < 3 && W * H > 2e5 && a.canvas === z.canvas) {
+      const big = a.canvas, r = big.getBoundingClientRect();
+      if (r.width * r.height > innerWidth * innerHeight * .25 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === big) {
+        const s = document.createElement('canvas'); s.width = 64; s.height = 40;
+        const x = s.getContext('2d'), pixels = [];
+        x.drawImage(big, 0, 0, s.width, s.height);
+        try {
+          const d = x.getImageData(0, 0, s.width, s.height).data;
+          for (let i = 0; i < d.length; i += 4) pixels.push([d[i], d[i + 1], d[i + 2]]);
+        } catch (e) {
+          // Cross-origin images can be displayed even when pixel reads are forbidden.
+          if (e.name !== 'SecurityError') throw e;
+        }
+        if (pixels.length) {
+          const mid = pixels.sort((p, q) => p[0] + p[1] + p[2] - q[0] - q[1] - q[2])[pixels.length / 2];
+          const even = pixels.filter(p => p.every((v, k) => Math.abs(v - mid[k]) < 13)).length / pixels.length;
+          if (even > .985) out.push({ kind: 'bare', what: `the playfield is empty: ${Math.round(even * 100)}% of the ${W} x ${H} canvas has the background's color, and only ${a.things.length} thing${a.things.length === 1 ? ' is' : 's are'} painted on it. Find out why the world around the player is not painted`, count: 6 });
+        }
+      }
+    }
     const same = (r, rs) => rs.some(q => q[5] === r[5] && [1, 2, 3, 4].every(i => Math.abs(q[i] - r[i]) <= 1)), hit = new Set();
     a.mine.forEach((t, i) => { const w = t[3] - t[1], h = t[4] - t[2]; if (!t[5] || !String(t[5]).trim() || w < 14 || h < 7 || hit.size > 3 || t[1] < 0 || t[3] > W || !same(t, z.mine)) return;
       const c = a.mine.find((r, k) => k > i && !r[5] && r[3] - r[1] > 14 && r[4] - r[2] > 14 && (r[3] - r[1]) * (r[4] - r[2]) < W * H * .12 && Math.min(r[4], t[4]) - Math.max(r[2], t[2]) > h * .6 && [r[1], r[3]].some(x => x > t[1] + w * .15 && x < t[3] - w * .15) && same(r, z.mine));
       if (c && !hit.has(t[5])) { hit.add(t[5]); out.push({ kind: 'covered', what: `the word "${t[5]}" at x ${Math.round(t[1])}..${Math.round(t[3])} y ${Math.round(t[2])}..${Math.round(t[4])} is cut by a box that ${c[0][0] || 'the script'} paints over it at x ${Math.round(c[1])}..${Math.round(c[3])} y ${Math.round(c[2])}..${Math.round(c[4])}`, count: 1 }); } });
     return out.slice(0, 8); };
   const tell = () => { if (!rows.length) return ''; const big = rows.map(r => r[6]).sort((a, b) => b.width * b.height - a.width * a.height)[0], W = big.width, H = big.height, mine = rows.filter(r => r[6] === big), chains = mine.map(r => [...r[0]].reverse()); let k = 0; const first = chains.reduce((x, y) => y.length > x.length ? y : x, []); while (k < first.length - 1 && chains.every(c => c.length <= k || c[k] === first[k])) k++;
-    const groups = new Map(); last = { W, H, things: [], mine }; mine.forEach((r, i) => { const n = chains[i][k] || chains[i].at(-1) || 'main'; if (r[3] - r[1] >= W * .98 && r[4] - r[2] >= H * .98) return; (groups.get(n) || groups.set(n, []).get(n)).push(r); });
+    const groups = new Map(); last = { W, H, things: [], mine, canvas: big }; mine.forEach((r, i) => { const n = chains[i][k] || chains[i].at(-1) || 'main'; if (r[3] - r[1] >= W * .98 && r[4] - r[2] >= H * .98) return; (groups.get(n) || groups.set(n, []).get(n)).push(r); });
     const out = [`canvas ${W} wide, ${H} high; x grows to the right, y grows down`];
     for (const [n, g] of groups) { const boxes = []; for (const r of g) { let b = r.slice(1, 5), words = r[5] ? [r[5]] : []; for (let i = 0; i < boxes.length; i++) { const o = boxes[i]; if (b[0] <= o.b[2] + 3 && b[2] >= o.b[0] - 3 && b[1] <= o.b[3] + 3 && b[3] >= o.b[1] - 3) { b = [Math.min(b[0], o.b[0]), Math.min(b[1], o.b[1]), Math.max(b[2], o.b[2]), Math.max(b[3], o.b[3])]; words = [...o.words, ...words]; boxes.splice(i, 1); i = -1; } } boxes.push({ b, words, from: r[8], cover: r[7] }); }
       for (const x of boxes) last.things.push({ n, b: x.b.map(Math.round), words: x.words, from: x.from });

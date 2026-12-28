@@ -88,9 +88,44 @@ async def _faults(tab, page: str) -> dict:
     out = {"shot": shot, "later": later, "quiet": quiet + await tab.evaluate("window.__tg_look()") + layout["faults"], "scene": layout["text"]}
     if space := await tab.evaluate("window.__tg_space()"):
         out["quiet"], out["scene"] = space["faults"] + out["quiet"], space["text"] + ("\n" + out["scene"] if out["scene"] else "")
+    if any(x["kind"] == "bare" for x in out["quiet"]):
+        out["scene"] = await _idle(tab, page) + out["scene"]
     if any(x["kind"] in ("number", "nan") for x in out["quiet"]):
         out["broken_values"] = await _broken(tab, page)
     return out
+
+
+async def _idle(tab, page: str) -> str:
+    """Locate skipped blocks inside functions that ran repeatedly during the preview."""
+    cdp = await tab.context.new_cdp_session(tab)
+    try:
+        await cdp.send("Profiler.enable")
+        await cdp.send("Debugger.enable")
+        await cdp.send("Profiler.startPreciseCoverage", {"callCount": True, "detailed": True})
+        await tab.reload(wait_until="commit")               # blocks are counted only in code compiled after the start
+        await tab.wait_for_timeout(500)
+        for key in ("Enter", "Space"):
+            await tab.keyboard.press(key, delay=60)
+        await tab.wait_for_timeout(500)
+        rows, lines = [], page.splitlines()
+        for script in (await cdp.send("Profiler.takePreciseCoverage"))["result"]:
+            source = (await cdp.send("Debugger.getScriptSource", {"scriptId": script["scriptId"]}))["scriptSource"]
+            if (start := page.find(source)) < 0 or not source.strip():
+                continue
+            first_line = page.count("\n", 0, start) + 1
+            # Chromium counts UTF-16 units. Keep offsets aligned after emoji.
+            source = re.sub(r"[\U00010000-\U0010ffff]", "xx", source)
+            for f in script["functions"]:
+                if f["ranges"][0]["count"] < 10 or not f["functionName"]:
+                    continue
+                for r in f["ranges"][1:]:
+                    if r["count"] == 0 and len(source[r["startOffset"]:r["endOffset"]].strip()) > 20:
+                        a, b = (first_line + source.count("\n", 0, r[k]) for k in ("startOffset", "endOffset"))
+                        rows.append((b - a, f"  {f['functionName']}(): line {a} is `{lines[a - 1].strip()[:160]}`, and what follows it up to line {b} never runs"))
+        rows = [text for _, text in sorted(rows, key=lambda x: -x[0])[:6]]
+        return "These blocks were never reached during the preview:\n" + "\n".join(rows) + "\n" if rows else ""
+    finally:
+        await cdp.detach()
 
 
 async def _broken(tab, page: str) -> list[str]:

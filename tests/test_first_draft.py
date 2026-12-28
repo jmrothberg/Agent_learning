@@ -585,3 +585,86 @@ def test_a_crash_inside_the_library_names_the_line_and_the_object(tmp_path):
     report = asyncio.run(look())
     note = first_draft.what_is_wrong(html, report)
     assert "Mesh with PlaneGeometry" in note and "HTMLCanvasElement as map" in note and report["call_path"][0] == 9, note
+
+
+def test_a_start_with_the_face_to_a_wall_and_burnt_out_light_count(tmp_path):
+    from tools import LiveBrowser
+    (tmp_path / "three-game-r160.min.js").write_bytes((ROOT / "game-helpers/three/three-game-r160.min.js").read_bytes())
+    wall = SPACE.replace("cam.position.set(0, 3, 6);", """cam.position.set(0, 2, -5);
+const w = new THREE.Mesh(new THREE.BoxGeometry(30, 9, 1), new THREE.MeshLambertMaterial({ color: 0x884422 })), v = w.clone(); w.position.z = -7; v.position.z = 40; s.add(w, v);""")
+
+    async def look(*pages):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page) for page in pages]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    said = [" ".join(x["what"] for x in r["quiet"] if x["kind"] == "view") for r in asyncio.run(look(
+        wall, wall.replace("Math.sin(t) * .1", "Math.PI"), SPACE.replace("0x888888, 2)", "0xffffff, 60)").replace("0x55aa33", "0xffffff")))]
+    assert "face to a wall" in said[0] and "the free way is yaw" in said[0], said[0]
+    assert "face to a wall" not in said[1] and "burnt out" in said[2], said
+
+
+def test_a_page_that_went_round_in_a_circle_goes_on_from_before_it():
+    lines = "\n".join(f"let v{i} = {i};" for i in range(12))
+    reply = "<html_file>\n<html><script>\n" + lines + "\nif (a) {}" + "\nelse if (b) {}\n" * 60 + "else if"
+    assert first_draft.cut(reply, 0).rstrip().endswith("if (a) {}")
+    assert first_draft.cut(reply.split("if (a)")[0], 0).endswith("let v10 = 10;")
+
+
+def test_an_empty_playfield_tells_which_lines_are_skipped_in_every_frame(tmp_path):
+    from tools import LiveBrowser
+    html = """<html><body style="margin:0"><canvas hidden width="1920" height="1080"></canvas><canvas id="c" width="960" height="600"></canvas><script>
+const icons = "🚀🌎🌌🌟🎯🪐🌠🌍🌙🔥"; const x = c.getContext("2d"), seen = new Uint8Array(100); let t = 0;
+for (let i = .5; i < 9; i++) seen[i] = 1;
+function render() {
+  x.fillStyle = "#06080f"; x.fillRect(0, 0, 960, 600);
+  for (let i = 0; i < 100; i++) {
+    if (!seen[i]) continue;
+    x.fillStyle = "#a80"; x.fillRect(i % 10 * 90, (i / 10 | 0) * 60, 80, 50);
+  }
+  x.fillStyle = "#fff"; x.fillRect(400 + Math.sin(t += .1) * 9, 300, 14, 14);
+}
+function loop() { render(); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+    async def look(*pages):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page) for page in pages]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    empty, full_ = asyncio.run(look(html, html.replace("let i = .5", "let i = 0")))
+    note = first_draft.unseen(html, empty["quiet"], None, empty["scene"])
+    assert "playfield is empty" in note and "line 7 is `if (!seen[i]) continue;`" in note and "helper whose parameters" not in note, note
+    assert not any(x["kind"] == "bare" for x in full_["quiet"])
+
+
+def test_improvement_preserves_each_retested_control(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+
+    def played(tried, responses):
+        return dict(GOOD, input_test=dict(ran=True, any_change=True, keys_tried=tried,
+                                         responsive_evidence=responses))
+
+    keys = ["ArrowLeft", "ArrowRight"]
+    before = played(keys, {"ArrowLeft": ["x"], "ArrowRight": ["x"]})
+    after = played(keys, {"ArrowRight": ["x"]})
+    agent = agent_with(tmp_path, EDIT, reports=[before, after])
+    original = page(ROWS)
+    assert improve(agent, original) == original
+    assert "ArrowLeft" in agent.said[-1]["reason"]
+    assert len(agent.tested) == 2
+    # A shorter sweep or an older report cannot establish a lost response.
+    assert not first_draft.worse(before, played(["ArrowRight"], {"ArrowRight": ["x"]}))
+    assert not first_draft.worse(before, GOOD)
+    assert not first_draft.worse(before, before)
+
+
+def test_continuation_preserves_repeated_data_and_closing_braces():
+    for row in ['"0000000000",', "[0,0,0,0],", "}", "</div>"]:
+        prefix = "<html_file>\n<html>\n<script>\n" + (row + "\n") * 10
+        assert first_draft.cut(prefix + "partial", 0) == prefix.rstrip()

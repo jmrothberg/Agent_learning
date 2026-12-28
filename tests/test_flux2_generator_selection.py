@@ -52,6 +52,8 @@ def test_macos_prefers_flux2_when_model_and_binary_present(tmp_path: Path, monke
 
 def test_macos_never_falls_back_to_zimage(monkeypatch) -> None:
     """Policy: Apple Silicon Macs use FLUX2 only — never Z-Image-Turbo."""
+    # This fallback scenario has no verified portable FLUX.3 installation.
+    monkeypatch.delenv("AGENT_PORTABLE_MLX", raising=False)
     monkeypatch.setattr(assets.sys, "platform", "darwin", raising=False)
     monkeypatch.setattr(assets, "_resolve_flux2_path", lambda: None)
     monkeypatch.setattr(assets, "_resolve_mflux_generate_flux2", lambda: None)

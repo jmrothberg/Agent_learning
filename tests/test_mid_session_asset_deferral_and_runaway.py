@@ -34,6 +34,8 @@ def _agent_with_mid_session_state(tmp_path: Path) -> GameAgent:
         max_iters=3,
         memory_root=str(tmp_path / "memory"),
     )
+    from test_assets import StubGenerator
+    a._asset_generator = StubGenerator()
     # Mid-session state — already have some assets generated.
     a._session_assets = {
         "white_pawn_idle": Path("/tmp/white_pawn_idle.png"),
@@ -104,10 +106,6 @@ def test_phase_0_13_does_not_defer_when_no_style_rebrand_pending(tmp_path):
     # Pending feedback is an unrelated behavior bug — must NOT defer.
     a._pending_feedback = ["the AI is too slow, takes 30 seconds to move"]
     a._pending_coaching = []
-    # Mock the image generator so we don't try to load real diffusers.
-    a._asset_generator = None  # forces _maybe_generate_assets_and_sounds early-exit
-    # Actually let's not get into the gen path — we just check the
-    # deferral didn't fire by emitting a tiny reply.
     reply = (
         "<assets>["
         '{"name":"black_pawn_walk","prompt":"pixel-art black chess pawn mid-step"}'
@@ -115,18 +113,11 @@ def test_phase_0_13_does_not_defer_when_no_style_rebrand_pending(tmp_path):
     )
 
     async def _drive():
-        try:
-            async for _ in a._maybe_generate_assets_and_sounds(
-                reply, trigger="mid_session"
-            ):
-                pass
-        except Exception:
-            # Diffuser path may fail in a stubbed env — we only care about
-            # the trace event from the deferral check, which fires before
-            # any gen.
+        async for _ in a._maybe_generate_assets_and_sounds(reply, trigger="mid_session"):
             pass
 
     asyncio.run(_drive())
+    assert a._asset_generator.calls
 
     assert not any(
         t.get("kind") == "mid_session_assets_deferred_for_user_style"
@@ -147,15 +138,11 @@ def test_phase_0_13_skipped_on_phase_a(tmp_path):
     reply = "<assets>[" '{"name":"player","prompt":"player sprite"}' "]</assets>"
 
     async def _drive():
-        try:
-            async for _ in a._maybe_generate_assets_and_sounds(
-                reply, trigger="phase_a"
-            ):
-                pass
-        except Exception:
+        async for _ in a._maybe_generate_assets_and_sounds(reply, trigger="phase_a"):
             pass
 
     asyncio.run(_drive())
+    assert a._asset_generator.calls
 
     assert not any(
         t.get("kind") == "mid_session_assets_deferred_for_user_style"

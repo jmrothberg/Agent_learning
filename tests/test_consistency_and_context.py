@@ -53,19 +53,21 @@ def test_zimage_img2img_shares_components_no_extra_vram():
     assert "self._pipeline.components" in src
 
 
-def test_generate_assets_uses_txt2img_merged_for_pose_frames():
-    src = inspect.getsource(assets.generate_assets)
-    # 2026-05-30 (proven in animation_ab/): img2img at guidance_scale=0 stays
-    # locked to the idle pose at every strength/model. Pose frames are now
-    # TXT2IMG with the parent's character+style prompt merged with the pose
-    # clause (fixed seed keeps the character). The from_image branch must NOT
-    # call img2img.
-    assert "pose_txt2img" in src
-    # pose frames merge the parent character prompt with the pose clause and
-    # generate via txt2img
-    assert "_safe_generate(image_generator, merged)" in src
-    # img2img is no longer called to generate pose frames
-    assert "_safe_img2img(" not in src and "generate_img2img(" not in src
+def test_generate_assets_uses_txt2img_merged_for_pose_frames(tmp_path):
+    from test_assets import StubGenerator, Img2ImgStubGenerator
+
+    generator, image_editor = StubGenerator(), Img2ImgStubGenerator()
+    specs = [
+        {"name": "jump", "prompt": "legs bent", "size": (64, 64), "from_image": "idle"},
+        {"name": "idle", "prompt": "gold suit", "size": (64, 64)},
+    ]
+    paths = assets.generate_assets(specs, tmp_path / "frames", image_generator=generator,
+                                   img2img_generator=image_editor)
+    assert set(paths) == {"idle", "jump"} and not image_editor.calls
+    pose = next(row for row in generator.last_stats if row["name"] == "jump")
+    assert pose["pose_txt2img"]
+    assert any("gold suit" in text and "legs bent" in text for text in generator.calls)
+    assert "gold suit" in pose["merged_prompt"] and "legs bent" in pose["merged_prompt"]
 
 
 # ---- Fix C: stop steering toward code limbs --------------------------------

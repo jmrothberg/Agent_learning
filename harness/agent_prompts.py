@@ -52,7 +52,7 @@ class PromptBuildingMixin:
             runtime and f'Three.js r160 lies beside the page. Load it with <script src="{runtime}"></script> before your own '
             "script; it gives the global THREE. Let it do the camera, depth and light instead of a 3D projection of your own. "
             "Repeat equal things with THREE.InstancedMesh and setMatrixAt, not with a geometry of your own. "
-            "Its lights are in physical units: hemisphere about 2, directional about 3, a point light or torch 40 to 200. A camera with yaw 0 looks along -z; forward is (-sin yaw, 0, -cos yaw). No CDN.",
+            "Its lights are in physical units: hemisphere about 2, directional about 3, a point light or torch 10 to 40 in a corridor, 100 only in a big hall. A camera with yaw 0 looks along -z; forward is (-sin yaw, 0, -cos yaw). Start the player in the open, looking along the longest free way. No CDN.",
         )))
 
     def _direct_build_request(self, build: str, context: str) -> str:

@@ -1183,6 +1183,8 @@ def test_render_block_flushes_cache_on_assets_ready(tmp_path: Path):
 
 def test_diffuser_display_label_follows_backbone(monkeypatch) -> None:
     """Status text must not hard-lock to Z-Image when FLUX2 is selected."""
+    # This fallback scenario has no verified portable FLUX.3 installation.
+    monkeypatch.delenv("AGENT_PORTABLE_MLX", raising=False)
     monkeypatch.setenv("DIFFUSER_TXT2IMG_BACKBONE", "flux2")
     assert "FLUX2" in assets.diffuser_display_label(None)
     assert "Z-Image" not in assets.diffuser_display_label(None)
@@ -1240,6 +1242,8 @@ def test_construct_generator_skips_hub_zimage_when_flux2_local(
     """macOS never constructs Z-Image — even if a local Z-Image dir exists."""
     zimg = tmp_path / "Z-Image-Turbo"
     zimg.mkdir()
+    # This fallback scenario has no verified portable FLUX.3 installation.
+    monkeypatch.delenv("AGENT_PORTABLE_MLX", raising=False)
     monkeypatch.setattr(assets, "_resolve_zimage_path", lambda: str(zimg))
     monkeypatch.setattr(assets, "_resolve_flux2_path", lambda: None)
     monkeypatch.setattr(assets, "_resolve_mflux_generate_flux2", lambda: None)
