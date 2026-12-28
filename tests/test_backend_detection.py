@@ -1529,7 +1529,7 @@ def test_start_session_closes_playwright_before_inprocess_mlx_load():
     chunk = chat_src[start:start + 14000]
     close_at = chunk.find("await self.browser.close()")
     warm = chunk.find("warm_load")
-    browser = chunk.find("await self.browser.start()")
+    browser = chunk.find("await self.browser.start(")
     assert close_at != -1 and warm != -1 and browser != -1
     assert close_at < warm < browser
     assert "isinstance(self._session_backend, backend_mod.MLXBackend)" in chunk
@@ -2061,3 +2061,10 @@ def test_unbound_template_flags_agree(monkeypatch, effort):
         on_token=None, stall_seconds=10, overall_seconds=30,
     ))
     assert seen["chat_template_kwargs"] == {"reasoning_effort": effort, "enable_thinking": effort != "off"}
+
+
+def test_a_past_answer_is_rendered_as_it_was_written():
+    import backend
+    first = backend.append_assistant_prefill("<|im_start|>assistant\n<think>", "<html_file>\n")
+    later = backend.append_assistant_prefill("<|im_start|>assistant\n<think></think><html_file>\nx</html_file><|im_end|>\n<|im_start|>assistant\n<think>", "The cause: ")
+    assert later.startswith(first) and later.endswith("<think>\n</think>\n\nThe cause: ")

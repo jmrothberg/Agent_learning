@@ -9,7 +9,8 @@ file (block-wise guess and check, about 3x mlx_vlm) in place of mlx_vlm's
      "accept": "exact",                         "exact" = the model's own distribution
                                                 "loose" = faster, a little less random
      "vision": true,                            pictures may be sent (needs the next line)
-     "vision_weights": "/path/vision.safetensors"}  the vision tower, loaded with the first picture
+     "vision_weights": "/path/vision.safetensors",  the vision tower, loaded with the first picture
+     "live_check": true}                        a syntax error in a page is taken back while it is written (live_check.py)
 
 Shape: MLXBackend keeps a `FastQwen` in its VLM slot. That object is a pipe to a child
 process (this same file, `serve`) which owns the weights and the Metal context, so
@@ -130,6 +131,7 @@ def open_engine(model: str, fork_guard: Callable) -> tuple[Any, Any, Any] | None
         with fork_guard():
             processor, config = _template_parts(model)
             fast = FastQwen(model, engine, drafter, str(m.get("accept", "exact")), vision=str(vision_weights(model) or ""))
+            fast.live = m.get("live_check") is True
         return fast, processor, config
     except Exception as e:  # noqa: BLE001 - any failure means the standard path
         close(fast)
@@ -158,6 +160,7 @@ class FastQwen:
     def __init__(self, model: str, engine: Path, drafter: Path, accept: str = "exact",
                  vision: str = "", command: list[str] | None = None) -> None:
         self.model, self.closed, self.dropped, self.count, self.stats = model, False, False, 0, {}
+        self.live = False                       # check the scripts of a page while it is written
         self.inbox: queue.Queue = queue.Queue()
         self.errors: collections.deque = collections.deque(maxlen=30)
         cmd = command or [sys.executable, str(Path(__file__).resolve()), "serve",
@@ -216,7 +219,7 @@ class FastQwen:
         """Text pieces with running counts, one per token that completes a character."""
         self.count += 1
         me, over, asked, heard = self.count, False, False, time.monotonic()
-        self._send(id=me, prompt=prompt, **options)
+        self._send(id=me, prompt=prompt, **options, **({"live_check": True} if self.live else {}))
         try:
             while not over:
                 if cancelled() and not asked:
@@ -681,9 +684,10 @@ class Text:
 
 
 class Writer:
-    """Prompts in, text out, on a loaded engine. Keeps two conversations, so that a side question
-    (critic, feedback routing) does not cost the main chat its memory."""
-    BLOCK, KEEP, FAR, MOMENTS = 1024, 2, 4096, 12
+    """Prompts in, text out, on a loaded engine. Keeps three conversations, so that side questions
+    (critic, feedback routing, two pictures compared both ways round) do not cost the main chat its memory."""
+    BLOCK, KEEP, FAR, MOMENTS = 1024, 3, 4096, 12
+    engine, checker = "", None                                       # live_check.py: started with the first page, False = not here
 
     def __init__(self, s: Any, words: Any, stop: set[int], mark: int, eyes: Eyes | None = None) -> None:
         self.s, self.w, self.stop, self.mark = s, words, stop, mark  # mark: the token that begins a message
@@ -740,6 +744,35 @@ class Writer:
             t.shifted = moment[2]
         if self.d is not None:
             self.d.cut(moment[0])
+
+    def _as_written(self, ids: list[int]) -> list[int]:
+        """The same prompt with a past answer in the tokens it was written in. The template cuts an old answer into
+        tokens anew and not always at the same places; from the first other cut on, all would be read again."""
+        best, special = (0, 0), {*self.stop, self.mark}
+        for t in self.texts:
+            i = j = 0
+            a, b, mine = b"", b"", t.ids
+            while i < len(mine) and j < len(ids):
+                if not a and not b and mine[i] == ids[j]:
+                    i, j = i + 1, j + 1
+                    if i > best[0]:
+                        best, whole = (i, j), mine
+                    continue
+                left = len(a) <= len(b)
+                if (mine[i] if left else ids[j]) in special or left and mine[i] < 0:
+                    break
+                if left:
+                    a, i = a + self.w.bytes(mine[i]), i + 1
+                else:
+                    b, j = b + self.w.bytes(ids[j]), j + 1
+                k = min(len(a), len(b))
+                if a[:k] != b[:k]:
+                    break
+                a, b = a[k:], b[k:]
+                if not a and not b and i > best[0]:
+                    best, whole = (i, j), mine
+        i, j = best
+        return ids if i < 64 or ids[:j] == whole[:i] or j >= len(ids) else whole[:i] + ids[j:]
 
     def _find(self, ids: list[int], real: list[int], first: int) -> Text:
         """The conversation that shares most with this prompt, wound back to where they part.
@@ -920,6 +953,48 @@ class Writer:
         thought, end, shown = text.rpartition(b"</think>")
         return (bool(end) or b"<think>" not in text) and shown.rfind(b"<html_file") > shown.rfind(b"</html_file>")
 
+    def _watch(self, begun: list[int], tell: Callable) -> Any:
+        """Looks at the scripts of this answer while they are written, or None if it cannot."""
+        if self.checker is False:
+            return None
+        try:
+            import importlib.util
+            if "live_check" not in sys.modules:
+                spec = importlib.util.spec_from_file_location("live_check", Path(__file__).with_name("live_check.py"))
+                sys.modules["live_check"] = module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            self.checker = self.checker or sys.modules["live_check"].Checker(self.engine)
+            return sys.modules["live_check"].Watch(self.checker, self.w.bytes, begun, self.s.lm.args.vocab_size)
+        except Exception as e:  # noqa: BLE001
+            self.checker = False
+            tell(note=f"pages are not checked while they are written: {type(e).__name__}: {e}"[:300])
+            return None
+
+    def _look(self, watch: Any, end: bool, tell: Callable) -> dict | None:
+        """A fault that the page has by now, see live_check.py. A breakdown of the check only ends the check."""
+        try:
+            return watch.look_on(end) if watch and self.checker else None
+        except Exception as e:  # noqa: BLE001
+            self.checker = False
+            tell(note=f"the check of the page stopped: {type(e).__name__}: {e}"[:300])
+            return None
+
+    def _again(self, t: Text, ids: list[int], keys: list[int], at: int, ban: set[int], T: float, near: list) -> tuple:
+        """Takes back everything from token `at` on and draws that one again -> the moment it went back to"""
+        moment = max((m for m in [*t.moments, *near] if m[0] < at), key=lambda m: m[0])
+        self._back(t, moment)
+        t.moments, near[:] = [m for m in t.moments if m[0] <= moment[0]], [m for m in near if m[0] <= moment[0]]
+        del ids[at:], keys[at:]
+        k = at - moment[0]
+        if k > 16:                                                   # further back than the last rounds: read up to there
+            self._out(t, keys[:moment[0]])
+            self._read(t, keys, ids, [], lambda **_: None, lambda: False)
+            self.s.cand, k = None, 1
+        y = self.s.again(ids, k, T, ban)
+        ids.append(y)
+        keys.append(y)
+        return moment
+
     def write(self, ids: list[int], tell: Callable, halt: Callable, max_tokens: int,
               images: list[str] | None = None, **options: Any) -> dict:
         """Answers one prompt. If its pictures cannot be read, it is answered without them."""
@@ -937,7 +1012,7 @@ class Writer:
         return self._write(real, list(real), [], tell, halt, max_tokens, **options)
 
     def _write(self, ids: list[int], keys: list[int], seen: list[Seen], tell: Callable, halt: Callable, max_tokens: int,
-               temperature: float = 0.0, seed: int | None = None, **sampling: Any) -> dict:
+               temperature: float = 0.0, seed: int | None = None, live_check: bool = False, **sampling: Any) -> dict:
         import mlx.core as mx
         from brain_fast import spell
         s, T, t0 = self.s, float(temperature), time.perf_counter()
@@ -951,6 +1026,9 @@ class Writer:
         s.seed(int.from_bytes(os.urandom(4), "little") if seed is None else int(seed))
         s.fixed = None
         prompt = len(ids)
+        if not seen:
+            ids[:] = keys[:] = self._as_written(ids)
+            prompt = len(ids)
         t = self._find(keys, ids, seen[0].at if seen else prompt)
         cached = len(t.ids) if t.moments or len(t.ids) > 64 else 0
         tell(read=len(t.ids), of=prompt)
@@ -967,13 +1045,17 @@ class Writer:
             s.ask = dict(cost=0.0, longest=15)
         t1, n, tail, why, read, last = time.perf_counter(), 0, b"", "length", prompt - 1, prompt - 1
         mine, redrawn = max((i for i in range(prompt) if ids[i] == self.mark), default=0), 0
+        told, near, faults = prompt, [], []                          # tokens shown; the last rounds; what live_check took back
+        watch = self._watch(ids[mine:], tell) if live_check else None
+        if watch:
+            self._moment(t, prompt - 1)                              # a short prompt was read without one
         try:
-            while n < max_tokens:
+            while len(ids) - prompt < max_tokens:
                 if halt():
                     why = "cancel"
                     break
                 before = read, self.e.snap(), t.shifted
-                new = s.turn(ids, T, max(0, max_tokens - n - 1), self.stop)
+                new = s.turn(ids, T, max(0, max_tokens - (len(ids) - prompt) - 1), self.stop)
                 ids += new
                 keys += new
                 if new[-1] in self.stop and redrawn < 3 and self._unfinished(ids[mine:-1]):
@@ -984,13 +1066,26 @@ class Writer:
                     new[-1] = s.again(ids, read - before[0], T, {*self.stop, self.mark})
                     ids.append(new[-1])
                     keys.append(new[-1])
-                    tell(note=f"the answer ended inside an open <html_file> after {n + len(new) - 1} tokens; going on ({redrawn} of 3)")
+                    tell(note=f"the answer ended inside an open <html_file> after {len(ids) - prompt - 1} tokens; going on ({redrawn} of 3)")
                 elif len(new) <= s.stood:                            # it had read past the end of the answer
                     self._back(t, before)
                 else:
                     read += len(new)
-                pieces = []
-                for token in new:
+                over = lambda: ids[-1] in self.stop or len(ids) - prompt >= max_tokens
+                if watch:
+                    near = [*near[-11:], before]                     # 12 rounds, some 60 MB each
+                    watch.add(new)
+                while fault := self._look(watch, over(), tell):
+                    at = mine + fault["at"]
+                    faults.append((fault["line"], fault["msg"], self.w.bytes(ids[at]).decode("utf-8", "replace")))
+                    before = self._again(t, ids, keys, at, {*fault["ban"], *self.stop, self.mark}, T, near)
+                    read, last = len(ids) - 1, min(last, len(ids) - 1)
+                    watch.back(fault["at"])
+                    watch.add(ids[-1:])
+                if self.checker is False:
+                    watch = None                                     # it broke down: go on without it
+                pieces, upto = [], len(ids) if watch is None or over() else max(told, mine + watch.shown)
+                for token in ids[told:upto]:
                     n += 1
                     if token in self.stop:
                         why = "stop"
@@ -1000,7 +1095,9 @@ class Writer:
                         pieces.append((piece, n))
                     if n >= max_tokens:
                         break
-                tell(text=pieces, p=prompt, cached=cached)
+                told = upto
+                if pieces or watch is None:
+                    tell(text=pieces, p=prompt, cached=cached)
                 if why == "stop":
                     break
                 if read - last >= 1024:
@@ -1011,12 +1108,14 @@ class Writer:
             raise
         if tail:
             tell(text=[(tail.decode("utf-8", "replace"), n)], p=prompt, cached=cached)
+        if faults:
+            tell(note=f"{len(faults)} times a syntax error was taken back while the page was written")
         if n:
             t.moments = [m for m in t.moments if m[0] < before[0]] + [before]
         self._out(t, keys[:read])
         mx.clear_cache()
         t2 = time.perf_counter()
-        return dict(done=why, n=n, p=prompt, cached=cached, reading_s=round(t1 - t0, 2), writing_s=round(t2 - t1, 2),
+        return dict(done=why, n=n, p=prompt, cached=cached, **({"faults": faults} if faults else {}), reading_s=round(t1 - t0, 2), writing_s=round(t2 - t1, 2),
                     tokens_a_second=round(n / max(1e-9, t2 - t1), 1), rounds=s.rounds, kept=round(s.kept / max(1, s.rounds), 2))
 
 
@@ -1089,8 +1188,10 @@ def open_writer(model: str, engine: str, drafter: str, accept: str, vision: str 
     config = json.loads((Path(model) / "config.json").read_text(encoding="utf-8"))
     eos = config.get("eos_token_id")
     stop = {*brain.w.stop, *(eos if isinstance(eos, list) else [eos] if isinstance(eos, int) else [])}
-    return Writer(brain.s, brain.w, stop, brain.w.encode("<|im_start|>")[0],
-                  Eyes(model, vision) if vision else None)
+    writer = Writer(brain.s, brain.w, stop, brain.w.encode("<|im_start|>")[0],
+                    Eyes(model, vision) if vision else None)
+    writer.engine = engine
+    return writer
 
 
 def serve(writer_of: Callable[[], Writer], lines: Any, out: Any, leave: Callable = os._exit) -> None:

@@ -342,7 +342,39 @@ def _should_grace_inline_data_bloat(
         return False
     if completion_tokens >= _LOOP_GRACE_TOKEN_CEILING:
         return False
+    if _stuck_on_same_lines(assembled_text):
+        return False
     return _in_unclosed_output_block(assembled_text)
+
+
+def _stuck_on_same_lines(text: str) -> bool:
+    """True when the last lines are one small set of code statements over and over.
+
+    Equal rows of sprites, maps and tables are data (`"..gbb..",`) and may go on
+    for long. The same statements again and again are a stuck model: Colossal
+    Cave 20261226 wrote four `let lastAi... = false;` lines until the ceiling.
+    """
+    lines = [line.strip() for line in text[-8000:].splitlines()[1:-1] if line.strip()]
+    tail = lines[-32:]
+    if len(tail) == 32 and len(set(tail)) <= 8 and sum(line.endswith(";") for line in tail) >= 24:
+        return True
+    tail = lines[-80:]                              # no sprite or map has 80 rows of two kinds
+    return len(tail) == 80 and len(set(tail)) <= 2
+
+
+def _assistant_prefill_text(messages: list[dict] | None) -> str:
+    """The reply text the harness already wrote for the model, or ''.
+
+    First builds are prefilled with `<html_file>\\n<!DOCTYPE html>\\n<html lang`,
+    so the streamed parts alone never show the opening tag. Without it the
+    grace above was never given: sprite rows and map tables cut 4 of 7 first
+    builds in the middle (Donkey Kong, Doom, Colossal Cave, 20261226).
+    """
+    last = messages[-1] if messages else None
+    if not isinstance(last, dict) or last.get("role") != "assistant":
+        return ""
+    text = last.get("content")
+    return text if isinstance(text, str) else ""
 
 
 class RepetitionDetector:
@@ -1104,7 +1136,7 @@ async def stream_chat(
             if delib.code_emission_started and repeat.feed(piece):
                 if _should_grace_inline_data_bloat(
                     stall_reason=repeat.stall_reason,
-                    assembled_text="".join(parts),
+                    assembled_text=_assistant_prefill_text(messages) + "".join(parts),
                     grace_already_used=loop_grace_used,
                     completion_tokens=n_tokens,
                 ):

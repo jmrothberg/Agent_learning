@@ -222,3 +222,18 @@ def test_browser_inventory_preserves_assets_without_loader_templates(tmp_path):
     assert "pending" in text and "./theme.ogg (loop)" in text
     assert "function " not in text
     assert render_sound_paths_block(audio, out, compact=True) == ""
+
+
+def test_a_check_that_never_answers_ends(monkeypatch):
+    """asteroids 20261227: a callback threw, its promise never settled, the session stood still."""
+    import tools
+
+    class Page:
+        async def evaluate(self, js):
+            await asyncio.sleep(3600)
+
+    monkeypatch.setattr(tools, "PROBE_SECONDS", 0.05)
+    browser = LiveBrowser()
+    browser._page = Page()
+    ok, message, reason = asyncio.run(browser._run_probe("new Promise(() => {})"))
+    assert ok is False and "no result within" in message

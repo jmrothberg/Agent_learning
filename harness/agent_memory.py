@@ -668,6 +668,8 @@ class MemoryRetrievalMixin:
                 except OSError as exc:
                     browser_tools = False
                     self._trace({"kind": "browser_runtime_stage_error", "err": str(exc)})
+            if stage == "plan":
+                self._supplied_runtime = runtime_path          # a direct build has no opening book in its prompt and must be told
             block = render_opening_book_block(
                 outline, playtests, asset_audits, animation_audits,
                 char_budget=char_budget if char_budget is not None else (3600 if stage == "plan" else 1400),

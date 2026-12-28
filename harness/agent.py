@@ -6107,7 +6107,7 @@ class GameAgent(
                         goal, stage="plan",
                     )
                     self._active_skeleton = None
-                    build_msg = self._player_build_instruction(goal)
+                    build_msg = self._player_build_instruction(goal, getattr(self, "_supplied_runtime", ""))
                     self._trace({"kind": "player_build", "chars": len(build_msg)})
                 else:
                     if self._skeleton_mode == "default":
@@ -6805,6 +6805,9 @@ class GameAgent(
                             self, reply_prefill, prefill_force,
                             "first_build" if self._current_file is None or self._snapshot_n == 0 else "fix",
                         )
+                        if not self._current_file:
+                            import first_draft
+                            reply = await first_draft.improve(self, reply)
                         for _ev in self._drain_stream_ui_events():
                             yield _ev
                         yield self._record(AgentEvent("activity", "idle"))

@@ -255,9 +255,12 @@ def test_22_per_asset_stats_attached_to_generator(tmp_path):
         # bg_color/alpha_pixel_ratio populated by the chroma-key pass
         assert "bg_color" in s
         assert "alpha_pixel_ratio" in s
-    # First call: cache miss; second call (same specs) should be a hit.
-    out2 = assets.generate_assets(specs, tmp_path / "session2", image_generator=gen)
+    # Reuse is scoped to the same game. Distinct games need their own art.
+    assert not any(s["cache_hit"] for s in stats)
+    assets.generate_assets(specs, tmp_path / "session", image_generator=gen)
     assert all(s["cache_hit"] for s in gen.last_stats), gen.last_stats
+    assets.generate_assets(specs, tmp_path / "session2", image_generator=gen)
+    assert not any(s["cache_hit"] for s in gen.last_stats)
 
 
 def test_22_per_asset_stats_capture_chromakey(tmp_path):

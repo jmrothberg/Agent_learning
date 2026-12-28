@@ -1316,6 +1316,8 @@ class StreamMaterializeMixin:
                 if _plan_cap > 0:
                     opts.setdefault("max_tokens", _plan_cap)
                     self._trace({"kind": "plan_stage_token_cap", "max_tokens": _plan_cap})
+            if getattr(self, "_reply_cap", 0):                 # a short side question (first_draft.eyes)
+                opts["max_tokens"] = self._reply_cap
             if stage:
                 # Harness-internal key: backends read it for stage-aware
                 # reasoning effort and strip it before the wire.
@@ -1642,7 +1644,9 @@ class StreamMaterializeMixin:
             and "</html_file>" not in result.text
             and "<html_file>" in result.text
         )
-        if (cap_hit_explicit or cap_hit_heuristic) and stage == "plan":
+        if getattr(self, "_reply_cap", 0):
+            pass                                                # meant to end there: nothing to coach
+        elif (cap_hit_explicit or cap_hit_heuristic) and stage == "plan":
             self._record(AgentEvent("info", "The planning reply ended at its token window."))
         elif (cap_hit_explicit or cap_hit_heuristic) and getattr(self, "_p800_mode", False):
             self._record(AgentEvent("info", "The model reply ended at its token window. P800 can continue unfinished HTML."))

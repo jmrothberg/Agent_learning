@@ -174,6 +174,9 @@ def extract_p800_edits(reply, *, stem=None):
     # a filename or the end of a truncated stream.
     text = reply.strip().replace("\r\n", "\n")
     prefix, opener, rest = text.partition("<patch>")
+    # A closed edit must not hide an unfinished edit before its wrapper.
+    if opener and ">>>>>>> REPLACE" not in text and _EDIT_BOUNDARY.search(prefix):
+        return []
     if opener and prefix and not re.search(r"[<>]|=======|~~~|```", prefix):
         text = opener + rest
     if re.match(r"<patch>\s*<<<<<<< SEARCH\n", text) and ">>>>>>> REPLACE" not in text:

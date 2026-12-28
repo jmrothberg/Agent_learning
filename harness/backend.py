@@ -66,6 +66,7 @@ from ollama_io import (
     DeliberationDetector,
     DiagnoseBloatDetector,
     RepetitionDetector,
+    _assistant_prefill_text,
     StreamResult,
     _should_grace_inline_data_bloat,
     stream_chat_with_retry,
@@ -552,6 +553,12 @@ def append_assistant_prefill(prompt: str, prefill_content: str) -> str:
     if not prefill_content:
         return prompt
     stripped = prompt.rstrip()
+    if prompt.endswith("<think>"):
+        # Qwen4 leaves the tag bare and renders every past answer as `<think></think>` + text. The answers
+        # were written after the line breaks added here, so none would match and each follow-up would read
+        # the whole game again (FIVEFLO2 20261227: 13 s instead of 1.5). The history gets the same breaks.
+        # The other way round, no breaks here, the model stops thinking aloud and repairs worse (0 of 4, before 4 of 4).
+        stripped = prompt.replace("<think></think>", "<think>\n</think>\n\n")
     if stripped.endswith("<think>"):
         return stripped + "\n</think>\n\n" + prefill_content
     return prompt + prefill_content
@@ -2154,7 +2161,7 @@ class MLXBackend(Backend):
                 if delib.code_emission_started and repeat.feed(piece):
                     if _should_grace_inline_data_bloat(
                         stall_reason=repeat.stall_reason,
-                        assembled_text="".join(parts),
+                        assembled_text=_assistant_prefill_text(messages) + "".join(parts),
                         grace_already_used=loop_grace_used,
                         completion_tokens=n_tokens,
                     ):
@@ -2776,7 +2783,7 @@ class MLXServerBackend(Backend):
                             signature = (repeat.stall_reason or "", repeat.loop_line or "")
                             if signature not in deferred and _should_grace_inline_data_bloat(
                                 stall_reason=repeat.stall_reason,
-                                assembled_text="".join(parts),
+                                assembled_text=_assistant_prefill_text(messages) + "".join(parts),
                                 grace_already_used=bool(deferred),
                                 completion_tokens=n_tokens,
                             ):

@@ -1,0 +1,587 @@
+"""AGENT_FIRST_DRAFT: the model repairs the end of a page that cannot start, and may enlarge one that runs."""
+from __future__ import annotations
+
+import asyncio
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "harness")]
+
+import first_draft  # noqa: E402
+import glance  # noqa: E402
+from agent import GameAgent  # noqa: E402
+from ollama_io import StreamResult  # noqa: E402
+
+ROWS = [f"let v{i} = {i};" for i in range(60)]
+GOOD = {"ok": True, "canvas": {"raf_ran": True}, "input_test": {"ran": True, "any_change": True}, "errors": [],
+        "probes": [{"name": "starts", "ok": True}]}
+
+
+def page(rows, end="</script></body></html>\n</html_file>"):
+    return "<html_file>\n<!DOCTYPE html>\n<html><body><canvas></canvas><script>\n" + "\n".join(rows) + "\n" + end
+
+
+class Backend:
+    """Writes the given replies one after another and remembers what it was asked."""
+    info = SimpleNamespace(name="mlx", model="fixture", endpoint="in-process", source="test", context_length=None)
+
+    def __init__(self, *replies):
+        self.replies, self.asked = list(replies), []
+
+    async def is_vlm(self):
+        return False
+
+    async def stream_chat(self, messages, **kwargs):
+        self.asked.append([dict(m) for m in messages])
+        return StreamResult(self.replies.pop(0), 1, 0.1, False)
+
+
+def agent_with(tmp_path, *replies, reports=()):
+    agent = GameAgent(model="fixture", backend=Backend(*replies), out_path=tmp_path / "game.html", max_iters=1)
+    agent._goal, agent._messages = "Draw boxes.", [{"role": "system", "content": "s"}, {"role": "user", "content": "Draw boxes."}]
+    left, agent.tested, agent.said = list(reports), [], []
+
+    async def load_and_test(path, **kwargs):
+        agent.tested.append(Path(path).read_text())
+        return left.pop(0)
+
+    agent.browser = SimpleNamespace(load_and_test=load_and_test)
+    trace = agent._trace
+    agent._trace = lambda row: (agent.said.append(row), trace(row))
+    return agent
+
+
+def improve(agent, reply):
+    before = [dict(m) for m in agent._messages]
+    out = asyncio.run(first_draft.improve(agent, reply))
+    assert agent._messages == before                       # the session never sees the extra turns
+    return out
+
+
+def test_off_by_default_and_never_for_boards(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENT_FIRST_DRAFT", raising=False)
+    agent = agent_with(tmp_path)
+    broken = page([*ROWS, "let 5 = 5;"])
+    assert improve(agent, broken) == broken and not agent._backend.asked
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+    agent._simulator_mode = True
+    assert first_draft.mode(agent) == ""
+    agent._simulator_mode, agent._backend.info = False, SimpleNamespace(name="anthropic")
+    assert first_draft.mode(agent) == ""
+
+
+def edit(old, new):
+    return f"{old}\n=======\n{new}\n>>>>>>> REPLACE\n</patch>"
+
+
+def test_a_finished_page_with_a_syntax_error_gets_small_edits(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, edit("let a = b ? 1 : ;", "let a = 1;"), edit("let c = [2:3];", "let c = [2, 3];"), reports=[GOOD])
+    first = page([*ROWS[:40], "let a = b ? 1 : ;", *ROWS[40:], "let c = [2:3];"]) + "\n<notes>n</notes>"
+    out = improve(agent, first)
+    asked = [a[-2]["content"] for a in agent._backend.asked]
+    assert "Unexpected token ';'" in asked[0] and "  > 43: let a = b ? 1 : ;" in asked[0] and "let c = [2:3];" in asked[1]
+    assert out == first.replace("b ? 1 : ;", "1;").replace("[2:3]", "[2, 3]") and len(agent.tested) == 1
+
+
+def test_a_page_that_stops_in_the_middle_is_finished(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, "\n</script></body></html>\n</html_file>")
+    out = improve(agent, page([*ROWS, "let half = (1 +"], end=""))
+    assert "let v59" in out and "half" not in out and first_draft.page_of(out)[2]
+
+
+def test_a_cut_page_goes_back_further_each_time_and_edits_that_do_not_help_are_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, "\nlet w1 = 1;", "\nlet w2 = 1;", "\nlet w3 = 1;", reports=[])
+    improve(agent, page([*ROWS, "let half = (1 +"], end=""))
+    kept = [int(re.findall(r"let v(\d+)", a[-1]["content"])[-1]) for a in agent._backend.asked]
+    assert kept == [59, 53, 23]
+    broken = page([*ROWS, "let 5 = 5;"])
+    agent = agent_with(tmp_path, *[edit("let v3 = 3;", "let 3 = 3;")] * 3, reports=[dead("SyntaxError"), {}])
+    agent._backend.replies += [edit("let v3 = 3;", "let v3 = 33;")] * 2
+    assert improve(agent, broken) == broken                    # an error further up is no progress
+
+
+def test_a_missing_bracket_is_told_as_such():
+    note = first_draft.unreadable("a\nb\n", "JavaScript syntax error at HTML line 3: Unexpected end of input")
+    assert "is not closed" in note and "2: b" in note
+
+
+EDIT = "let v5 = 5;\n=======\nlet v5 = 5;\nlet boss = 1;\n>>>>>>> REPLACE\n</patch>"
+
+
+@pytest.mark.parametrize("after, kept", [
+    (GOOD, True),
+    ({**GOOD, "errors": ["boss is not defined"]}, False),
+    ({**GOOD, "probes": [{"name": "starts", "ok": False}]}, False),
+    ({**GOOD, "input_test": {"ran": True, "any_change": False}}, False),
+    ({**GOOD, "frozen_canvas": True}, True),                # a title screen that stands still
+    ({**GOOD, "frozen_canvas": True, "input_test": {}}, False),
+    ({**GOOD, "errors": ["Failed to load resource: boss.png"]}, True),
+    ({}, False),
+])
+def test_a_larger_page_counts_only_if_the_browser_finds_nothing_worse(tmp_path, monkeypatch, after, kept):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+    agent = agent_with(tmp_path, EDIT, reports=[GOOD, after])
+    first = page(ROWS) + '\n<probes>[{"name": "starts", "expr": "true"}]</probes>'
+    out = improve(agent, first)
+    assert ("let boss = 1;" in out) is kept and out.endswith("</probes>") and len(agent.tested) == 2
+    if not kept:
+        assert out == first
+    assert agent.said[-1]["kind"] == "first_draft_grow" and agent.said[-1]["kept"] is kept
+
+
+def test_no_larger_page_from_edits_that_do_not_fit(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+    agent = agent_with(tmp_path, "let nowhere = 0;\n=======\nx\n>>>>>>> REPLACE\n</patch>", reports=[GOOD])
+    assert improve(agent, page(ROWS)) == page(ROWS) and len(agent.tested) == 1
+    agent = agent_with(tmp_path, EDIT + "\n<patch>\n<<<<<<< SEARCH\nlet nowhere = 0;\n=======\nx\n>>>>>>> REPLACE\n</patch>", reports=[GOOD])
+    assert improve(agent, page(ROWS)) == page(ROWS) and len(agent.tested) == 1        # one of two edits does not fit
+
+
+def dead(error, line=10):
+    return {"ok": False, "page_errors": [error], "errors": [error], "canvas": {"raf_ran": False}, "input_test": {"ran": True},
+            "probes": [{"name": "starts", "ok": True}], "crash_source_slices": [{"line": line, "snippet": f"  > {line}: here"}]}
+
+
+def full(old, new):
+    """The cause first, then the whole edit."""
+    return "it is read too early.\n<patch>\n<<<<<<< SEARCH\n" + edit(old, new)
+
+
+LATE = "UNCAUGHT: Cannot access 'v7' before initialization"
+
+
+@pytest.mark.parametrize("how", ["mend", "grow"])
+def test_a_page_that_dies_in_the_browser_gets_one_repair_and_then_the_rest(tmp_path, monkeypatch, how):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", how)
+    masked = {**GOOD, "soft_warnings": ["ENTITY-NOT-RENDERED [player]"]}         # could not be seen while it was dead
+    agent = agent_with(tmp_path, full("let v7 = 7;", "let v7 = 70;"), EDIT, reports=[dead(LATE), masked, masked])
+    first = page(ROWS) + "\n<notes>n</notes>"
+    out = improve(agent, first)
+    note = agent._backend.asked[0][-2]["content"]
+    assert LATE in note and "At line 10:\n  > 10: here" in note and "Lines with v7:\n  10: let v7 = 7;" in note
+    assert "let v7 = 70;" in out and out.endswith("<notes>n</notes>") and ("let boss = 1;" in out) is (how == "grow")
+    assert len(agent.tested) == (3 if how == "grow" else 2)                      # the repaired page is not tested again
+
+
+def test_the_second_repair_goes_on_from_the_first_if_another_error_shows(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, full("let v7 = 7;", "let v7 = 70;"), full("let v9 = 9;", "let v9 = 90;"),
+                       reports=[dead(LATE), dead("UNCAUGHT: v9.go is not a function"), GOOD])
+    out = improve(agent, page(ROWS))
+    assert "let v7 = 70;" in out and "let v9 = 90;" in out and "Lines with v9:" in agent._backend.asked[1][-2]["content"]
+
+
+@pytest.mark.parametrize("after, asked", [
+    ([dead(LATE), dead(LATE)], 2),                                               # nothing helped: two tries, then as it was
+    ([{**GOOD, "errors": ["wave is not defined"]}, dead(LATE)], 2),              # it runs, with a new error
+    ([{**GOOD, "probes": [{"name": "starts", "ok": False}]}, {}], 2),
+])
+def test_a_repair_that_does_not_help_changes_nothing(tmp_path, monkeypatch, after, asked):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+    agent = agent_with(tmp_path, edit("let v7 = 7;", "let v7 = 70;"), edit("let v7 = 7;", "let v7 = 71;"), reports=[dead(LATE), *after])
+    assert improve(agent, page(ROWS)) == page(ROWS) and len(agent._backend.asked) == asked
+
+
+def test_a_canvas_that_never_starts_is_repaired_and_a_living_one_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    still = {"ok": False, "canvas": {"raf_ran": False}, "input_test": {}, "soft_warnings": ["HEURISTIC: your animation loop is not running."]}
+    agent = agent_with(tmp_path, full("let v7 = 7;", "loop();"), reports=[still, GOOD])
+    assert "loop();" in improve(agent, page(ROWS)) and "animation loop" in agent._backend.asked[0][-2]["content"]
+    agent = agent_with(tmp_path, reports=[GOOD])
+    assert improve(agent, page(ROWS)) == page(ROWS) and not agent._backend.asked
+
+
+def test_an_error_in_here_keeps_the_first_draft(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
+    agent = agent_with(tmp_path, reports=[])               # the browser fails
+    assert improve(agent, page(ROWS)) == page(ROWS)
+
+
+def test_the_build_loop_saves_the_mended_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    full = page([*ROWS[:50], "const c = document.querySelector('canvas').getContext('2d');", *["c.fillRect(1, 1, 9, 9);"] * 90, "let 5 = 5;"])
+    opening = "<html_file>\n<!DOCTYPE html>\n<html"
+    backend = Backend(full[len(opening):].replace("><body>", " lang=\"en\"><body>", 1), edit("let 5 = 5;", "c.fill();"))
+    agent = GameAgent(model="fixture", backend=backend, out_path=tmp_path / "game.html", max_iters=1)
+
+    async def until_written():
+        async for event in agent.run("Draw boxes."):
+            if event.kind == "code":
+                return
+
+    asyncio.run(asyncio.wait_for(until_written(), 60))
+    saved = (tmp_path / "game.html").read_text()
+    assert "c.fill();" in saved and "let 5 = 5" not in saved and len(backend.asked) == 2
+
+
+def test_mend_leaves_full_playtest_to_build_loop(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    monkeypatch.setenv("AGENT_EYES", "0")
+    agent = agent_with(tmp_path)
+    agent.browser._page = object()
+    previews = []
+
+    async def preview(browser, path, html):
+        previews.append(html)
+        return GOOD
+
+    monkeypatch.setattr(glance, "glance", preview)
+    reply = page(ROWS)
+    assert improve(agent, reply) == reply
+    assert len(previews) == 1 and not agent.tested and not agent._backend.asked
+
+
+def test_mode_from_the_models_own_settings(monkeypatch):
+    from types import SimpleNamespace
+
+    import fast_qwen
+    import first_draft
+    agent = SimpleNamespace(_backend=SimpleNamespace(info=SimpleNamespace(model="/models/x")), _is_local_backend=lambda: True)
+    monkeypatch.delenv("AGENT_FIRST_DRAFT", raising=False)
+    monkeypatch.setattr(fast_qwen, "marker", lambda m: {"first_draft": "mend"} if m == "/models/x" else None)
+    assert first_draft.mode(agent) == "mend"
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "off")
+    assert first_draft.mode(agent) == ""
+    monkeypatch.delenv("AGENT_FIRST_DRAFT")
+    agent._backend.info.model = "/models/other"
+    assert first_draft.mode(agent) == ""
+
+
+def test_a_bad_value_shows_its_line_and_the_clock_not_the_browsers_own_names():
+    page = "const COMP = [1, 2];\nlet t = 0, last = performance.now();\nfunction loop(now){\n  ctx.drawImage(COMP[Math.floor(t*3)%2], 0, 0);\n  requestAnimationFrame(loop);\n}\n"
+    report = {"page_errors": ["UNCAUGHT: Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type 'X'."],
+              "crash_source_slices": [{"line": 4, "snippet": "  > 4:   ctx.drawImage(COMP[Math.floor(t*3)%2], 0, 0);"}]}
+    note = first_draft.what_is_wrong(page, report)
+    assert "At line 4" in note and "Where COMP gets its value" in note and "first dt is then negative" in note
+    assert "Lines with drawImage" not in note and "Lines with value" not in note
+    late = first_draft.what_is_wrong(page, {"page_errors": ["UNCAUGHT: Cannot access 'last' before initialization"]})
+    assert "Lines with last" in late and "first dt" not in late and "order in which" in late
+
+
+UNSEEN = {**GOOD, "quiet": [{"kind": "number", "what": "lineTo(NaN, NaN)", "at": [10, 12], "times": 900}],
+          "broken_values": ["state.rocks[0] = {size: 3, r: NaN}"]}
+
+
+def test_a_page_that_draws_nothing_is_told_where_and_which_value(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, "size 3 is not in the list.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;"), reports=[UNSEEN, {**GOOD, "quiet": []}])
+    out = improve(agent, page(ROWS))
+    assert "let v7 = 70;" in out
+    note = agent._backend.asked[0][-2]["content"] if agent._backend.asked[0][-1]["role"] == "assistant" else agent._backend.asked[0][-1]["content"]
+    assert "lineTo(NaN, NaN)" in note and "size: 3" in note and "called from line 12" in note
+    assert agent.said[-1]["kind"] == "first_draft_unseen" and agent.said[-1]["kept"]
+
+
+@pytest.mark.parametrize("after", [UNSEEN, {**GOOD, "quiet": [], "errors": ["wave is not defined"]}])
+def test_a_repair_that_shows_no_more_or_breaks_something_is_not_kept(tmp_path, monkeypatch, after):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent = agent_with(tmp_path, *["x.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;")] * 2, reports=[UNSEEN, after, after])
+    reply = page(ROWS)
+    assert improve(agent, reply) == reply
+    assert agent._first_draft_test[1] is UNSEEN
+
+
+def test_quiet_js_finds_what_a_canvas_swallows_and_keeps_the_line_numbers(tmp_path):
+    sync = pytest.importorskip("playwright.sync_api")
+    page = ("<!DOCTYPE html>\n<html><head>\n<title>t</title></head><body><canvas id=c></canvas><script>\nconst x = c.getContext('2d');\n"
+            "const s = document.createElement('canvas'); s.width = s.height = 16;\nx.fillStyle = '#59footer';\nx.fillRect(NaN, 0, 5, 5);\nx.drawImage(s, 0, 0);\n"
+            "x.fillStyle = 'red'; x.fillRect(0, 0, 5, 5); x.fillStyle = x.createLinearGradient(0, 0, 1, 1);\n</script></body></html>")
+    listening = glance.listening(page)
+    assert listening.count("\n") == page.count("\n")
+    file = tmp_path / "p.html"
+    file.write_text(listening)
+    with sync.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception:  # noqa: BLE001
+            pytest.skip("no browser here")
+        tab = browser.new_page()
+        tab.goto(file.as_uri())
+        found = {f["kind"]: f["at"][0] for f in tab.evaluate("window.__quiet().found")}
+        browser.close()
+    assert found == {"colour": 6, "number": 7, "empty": 8}
+
+
+def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
+    """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
+    class Tab:
+        viewport_size = None
+        def __init__(self, *shots): self.shots, self.keyboard = list(shots), SimpleNamespace(down=self.wait, up=self.wait)
+        async def wait(self, *_): pass
+        wait_for_timeout = wait
+        async def screenshot(self): return self.shots.pop(0) if len(self.shots) > 1 else self.shots[0]
+        async def evaluate(self, *_): return []
+        async def query_selector_all(self, *_): return []
+    frozen = {**GOOD, "frozen_canvas": True, "input_test": {"ran": True, "any_change": False}, "soft_warnings": ["FROZEN-CANVAS: 32x32", "other"]}
+    for shots, runs in ((("a", "b"), True), (("a",), False)):
+        agent = agent_with(tmp_path, reports=[dict(frozen)])
+        agent.browser._page = Tab(*shots)
+        report = asyncio.run(first_draft._play(agent, "<html></html>", 0, None))
+        assert first_draft._runs(report) is runs
+        assert report["soft_warnings"] == (["other"] if runs else frozen["soft_warnings"])
+
+
+LAYOUT = """<!DOCTYPE html>
+<html><head><title>t</title></head><body style="margin:0;background:#111"><canvas id=c width=600 height=400></canvas><script>
+const x = c.getContext('2d'); let t = 0;
+function floors() { x.fillStyle = '#c22'; for (let i = 1; i < 5; i++) x.fillRect(20, i * 80, 560, 8); }
+function ladder(a, y, h) { x.fillStyle = '#cc2'; x.fillRect(a, y, 12, h); }
+function hero() { x.fillStyle = '#28c'; x.fillRect(100, 30, 20, 50); }
+function panel() { x.fillStyle = '#000'; x.fillRect(0, 0, 600, 60); x.fillStyle = '#fff'; x.font = '16px sans-serif'; x.fillText('SCORE ' + String(undefined / 2).padStart(5, '0'), 20, 30); x.fillText('LIVES 3', 40, 34); }
+function loop() { t++; x.clearRect(0, 0, 600, 400); floors(); ladder(60, 88, 72); ladder(200, 168, 72); ladder(300, 248, 72); ladder(400, 120, 20); hero(); panel(); x.fillRect(t % 600, 390, 9, 9); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+
+def test_the_short_look_counts_what_a_player_sees_wrong(tmp_path):
+    import tools
+    async def look(page):
+        browser = tools.LiveBrowser(headless=True)
+        try:
+            await browser.start()
+        except Exception:  # noqa: BLE001
+            pytest.skip("no browser here")
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", page)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    report = asyncio.run(look(LAYOUT))
+    assert first_draft._runs(report) and {x["kind"] for x in report["quiet"]} == {"nan", "words", "loose", "covered", "small"}
+    note = first_draft.unseen(LAYOUT, report["quiet"], report.get("broken_values"), report["scene"])
+    assert "3 of 4 things painted by ladder touch what floors paints" in note and "x 400..412 y 120..140" in note
+    assert (tmp_path / "p.html").read_text() == LAYOUT                      # the game's file never keeps the listeners
+    dead = asyncio.run(look(LAYOUT.replace("hero(); panel()", "hero(); nobody()")))
+    assert not first_draft._runs(dead) and dead["crash_source_slices"][0]["line"] == 8
+
+
+def test_a_function_written_twice_is_named(tmp_path):
+    page = "function paint(g, p) {\n}\nfor (const p of [1]) paint(null, p);\nfunction paint() {\n  return G.x;\n}\nconst G = {};\n"
+    note = first_draft.what_is_wrong(page, {"page_errors": ["UNCAUGHT: Cannot access 'G' before initialization"], "call_path": [5, 3],
+                                            "crash_source_slices": [{"line": 5, "snippet": "  > 5:   return G.x;"}, {"line": 3, "snippet": "  > 3: for (const p of [1]) paint(null, p);"}]})
+    assert "written more than once" in note and "paint: lines 1, 4" in note
+
+
+def test_the_next_try_hears_why_the_last_one_was_not_used():
+    talk = first_draft.Talk("<html>p</html>")
+    talk.answered("n1", "The cause: the icons have no context. <patch>copy me</patch>")
+    talk.result("it does not run", {"page_errors": ["Assignment to constant variable."], "crash_source_slices": [{"line": 3, "snippet": "  > 3: ctx = g;"}]})
+    assert "Assignment to constant" in talk.news and "ctx = g" in talk.news and "icons have no context" in talk.news
+    assert len(talk.messages) == 1 and "copy me" not in talk.news            # it would write the same edits again
+    talk.answered("n2", "a2")
+    talk.result("")
+    assert talk.messages[1]["content"].endswith("n2") and "Assignment" in talk.messages[1]["content"] and talk.on("x") is talk
+    assert "in your page now" in talk.news and len(talk.messages) == 3
+    talk.answered("n" * 30000, "a")
+    talk.result("")
+    assert talk.on("new").messages == [{"role": "assistant", "content": "<html_file>\nnew</html_file>"}]
+
+
+def test_the_picture_of_the_running_game_leads_to_a_repair_that_must_show(tmp_path, monkeypatch):
+    """Checkers with one color for both sides (20261227): no counter sees it, the model does."""
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    from PIL import Image
+    import io
+
+    def png(color):
+        data = io.BytesIO()
+        Image.new("RGB", (40, 30), color).save(data, "PNG")
+        return data.getvalue()
+
+    fix = "both sides are purple.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;")
+    for new, answers, kept, reason in (("gold", ["24 purple. CLAIM: TRUE", "12 gold. CLAIM: FALSE", "upright. CLAIM: FALSE", "none"], True, ""),
+                                       ("gold", ["sky. CLAIM: TRUE", "land. CLAIM: FALSE", "sky below. CLAIM: TRUE", "upright. CLAIM: FALSE", "no idea", "none"], False, ""),
+                                       ("gold", ["24 purple. CLAIM: TRUE", "24 purple. CLAIM: TRUE", "none"], False, "still shows"),
+                                       ("purple", ["24 purple. CLAIM: TRUE", "none"], False, "same as before"),
+                                       ("gold", ["both. CLAIM: FALSE"], False, "it is not so")):
+        agent = agent_with(tmp_path, fix, *answers)
+        agent.browser._page = object()
+        async def yes(*_): return True
+        async def seen(_agent, text, *_): return {**GOOD, "alive": True, "quiet": [], "shot": png(new if "let v7 = 70;" in text else "purple")}
+        agent._detect_vlm = yes
+        monkeypatch.setattr(first_draft, "_look", seen)
+        out = asyncio.run(first_draft.eyes(agent, page(ROWS)))
+        said = [r for r in agent.said if r["kind"] == "first_draft_eyes"][0]
+        assert ("let v7 = 70;" in out) is kept and said["kept"] is (kept or said.get("head", False)) and reason in said["reason"]
+
+
+def test_a_side_question_is_capped_and_not_coached(tmp_path):
+    agent = agent_with(tmp_path, "so it is. CLAIM: TRUE")
+    asked = []
+    real = agent._backend.stream_chat
+    async def stream_chat(*a, **k):
+        asked.append(k)
+        return await real(*a, **k)
+    agent._backend.stream_chat = stream_chat
+    assert asyncio.run(first_draft._true(agent, b"x", "both sides are purple")) is True
+    assert "250" in str(asked[0]) and not agent._reply_cap and len(agent._messages) == 2
+
+
+def test_a_list_opened_with_a_brace_is_told_as_such_also_in_the_later_repairs():
+    page = '<script>\nconst L = [{ map:{\n  "###"\n ,"#.#"}\n}];\n</script>\n'
+    note = first_draft.what_is_wrong(page, {"page_errors": ["UNCAUGHT: Unexpected string"]})
+    assert "> 3:" in note and "Line 2 opens a list with {" in note and "SEARCH" in note
+
+
+FIRST_FRAME = """<html><body><canvas id="c" width="960" height="600"></canvas><script>
+const x = c.getContext("2d"), P = [document.createElement("canvas"), document.createElement("canvas")]; let t = 0, last = performance.now();
+for (const p of P) { p.width = p.height = 20; p.getContext("2d").fillRect(0, 0, 20, 20); }
+function draw() { const f = P[Math.floor(t / .6) % 2]; x.drawImage(f, 50 + t * 90, 50); x.font = "16px Arial"; x.fillText("TALK", 300, 316); x.strokeRect(320, 280, 60, 60); }
+function loop(now) { t += (now - last) / 1000; last = now; x.clearRect(0, 0, 960, 600); draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>
+"""
+
+
+def test_the_early_first_frame_always_shows_and_a_box_over_a_word_counts(tmp_path):
+    from tools import LiveBrowser
+
+    async def look(html):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", html)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    dead = asyncio.run(look(FIRST_FRAME))
+    assert not first_draft._runs(dead) and "Keep dt at 0 or more" in first_draft.what_is_wrong(FIRST_FRAME, dead)
+    report = asyncio.run(look(FIRST_FRAME.replace("t += (now - last) / 1000", "t += Math.max(0, now - last) / 1000")))
+    assert first_draft._runs(report) and any('the word "TALK"' in x["what"] for x in report["quiet"])
+
+
+def test_of_several_slips_each_repair_goes_on_from_the_last(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    monkeypatch.setattr(first_draft, "_open", lambda agent: True)
+    monkeypatch.setattr(first_draft, "mend", lambda agent, reply: asyncio.sleep(0, reply))
+    monkeypatch.setattr(first_draft, "_look", lambda agent, new, n, probes: asyncio.sleep(0, GOOD if "let v7 = 7;" in new and "let v9 = 9;" in new else dead("UNCAUGHT: Unexpected string")))
+    monkeypatch.setattr(first_draft, "_play", lambda *a: asyncio.sleep(0, GOOD))
+    agent = agent_with(tmp_path, full("let v7 = = 7;", "let v7 = 7;"), full("let v9 = = 9;", "let v9 = 9;"))
+    agent.browser = SimpleNamespace()
+    out = improve(agent, page(ROWS).replace("let v7 = 7;", "let v7 = = 7;").replace("let v9 = 9;", "let v9 = = 9;"))
+    assert "let v7 = 7;" in out and "let v9 = 9;" in out
+
+
+def test_a_direct_3d_build_is_told_of_the_library_beside_it_and_the_look_finds_it(tmp_path):
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+    agent._retrieve_opening_book_block("Build a Minecraft first-person voxel sandbox.", stage="plan")
+    path = agent._supplied_runtime
+    assert (tmp_path / path).is_file() and f'src="{path}"' in agent._player_build_instruction("", path)
+    agent._retrieve_opening_book_block("Build a checkers game.", stage="plan")
+    assert agent._supplied_runtime == "" and "THREE" not in agent._player_build_instruction("", "")
+    from tools import LiveBrowser
+
+    async def look(html):
+        agent.browser = LiveBrowser()
+        await agent.browser.start()
+        try:
+            return await first_draft._look(agent, html, 0, None)
+        finally:
+            await agent.browser.close() if hasattr(agent.browser, "close") else None
+    html = f'<html><body><script src="{path}"></script>\n<script>\nif (!THREE.Scene) throw 1;\nnew THREE.Vector3().copy(null);\n</script></body></html>'
+    report = asyncio.run(look(html))
+    assert "reading 'x'" in report["page_errors"][0] and report["call_path"] == [4]
+
+
+def test_figures_that_all_stand_outside_the_canvas_count(tmp_path):
+    from tools import LiveBrowser
+    html = """<html><body><canvas id="c" width="960" height="600"></canvas><script>
+const x = c.getContext("2d"); let t = 0;
+function board() { for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j += 2) x.fillRect(200 + i * 60, 60 + j * 60, 58, 58); }
+function pieces() { for (let i = 0; i < 6; i++) x.fillRect((200 + i * 60) * 6, 500 * 6 + Math.sin(t) * 3, 40, 40); }
+function loop() { t += .1; x.clearRect(0, 0, 960, 600); board(); pieces(); x.fillRect(20 + t * 9 % 90, 20, 30, 30); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+    async def look(page):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", page)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    said = [x["what"] for x in asyncio.run(look(html))["quiet"]]
+    assert any("not one of the 6 things painted by pieces" in x for x in said), said
+    assert not any("not one" in x["what"] for x in asyncio.run(look(html.replace(") * 6", ")").replace("500 * 6", "500")))["quiet"])
+
+
+SPACE = """<html><body style="margin:0"><script src="./three-game-r160.min.js"></script>
+<script>
+const r = new THREE.WebGLRenderer(); r.setSize(960, 600); document.body.append(r.domElement);
+const s = new THREE.Scene(), cam = new THREE.PerspectiveCamera(70, 1.6, .1, 200); s.background = new THREE.Color(0x88ccff);
+s.add(new THREE.HemisphereLight(0xffffff, 0x888888, 2));
+const m = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0x55aa33 }), 400), o = new THREE.Object3D();
+for (let i = 0; i < 400; i++) { o.position.set(i % 20 - 10, 0, -(i / 20 | 0)); o.updateMatrix(); m.setMatrixAt(i, o.matrix); } s.add(m);
+cam.position.set(0, 3, 6); let t = 0;
+function loop() { t += .01; cam.rotation.y = Math.sin(t) * .1; r.render(s, cam); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+
+def test_a_three_js_world_is_told_in_numbers_and_an_empty_or_upturned_view_counts(tmp_path):
+    from tools import LiveBrowser
+    (tmp_path / "three-game-r160.min.js").write_bytes((ROOT / "game-helpers/three/three-game-r160.min.js").read_bytes())
+
+    async def look(*pages):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page) for page in pages]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    good, away, turned, dark = asyncio.run(look(SPACE, SPACE.replace("cam.rotation.y =", "cam.rotation.y = Math.PI +"), SPACE.replace("let t = 0;", "let t = 0; cam.rotation.z = Math.PI;"),
+                                                SPACE.replace("0x88ccff", "0x000000").replace("0x888888, 2", "0x888888, .01")))
+    said = lambda r: " ".join(x["what"] for x in r["quiet"] if x["kind"] == "view")
+    assert not good["page_errors"] and not said(good) and "InstancedMesh of 400" in good["scene"] and "1 in view" in good["scene"]
+    assert "no object is in view" in said(away) and "on its head" in said(turned) and "almost black" in said(dark)
+    note = first_draft.unseen(SPACE, away["quiet"], None, away["scene"])
+    assert "The player cannot see the world" in note and "the camera stands at (0, 3, 6)" in note
+
+
+def test_a_repair_cannot_run_on_without_an_end_and_a_name_used_twice_shows_where_it_is_called(tmp_path):
+    agent = agent_with(tmp_path, "x")
+    seen = []
+
+    async def stream(*a, **k):
+        seen.append(agent._reply_cap)
+        return "x"
+    agent._stream = stream
+    asyncio.run(first_draft._ask(agent, prefill="", stage="fix"))
+    asyncio.run(first_draft._ask(agent, prefill="", stage="first_build"))
+    assert seen == [9000, 0]
+    from tools import LiveBrowser
+    html = "<html><body><canvas></canvas>\n<script>\nfunction frame() {}\nvar frame = 5;\nrequestAnimationFrame(frame);\n</script></body></html>"
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", html)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    report = asyncio.run(look())
+    assert "not of type 'Function'" in report["page_errors"][0] and report["call_path"][0] == 5
+
+
+def test_a_crash_inside_the_library_names_the_line_and_the_object(tmp_path):
+    from tools import LiveBrowser
+    (tmp_path / "browser-libs").mkdir()
+    (tmp_path / "browser-libs/three-game-r160.min.js").write_bytes((ROOT / "game-helpers/three/three-game-r160.min.js").read_bytes())
+    html = SPACE.replace("./three", "./browser-libs/three").replace("let t = 0;", "let t = 0; s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshLambertMaterial({ map: document.createElement('canvas') })));")
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", html)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    report = asyncio.run(look())
+    note = first_draft.what_is_wrong(html, report)
+    assert "Mesh with PlaneGeometry" in note and "HTMLCanvasElement as map" in note and report["call_path"][0] == 9, note

@@ -528,8 +528,9 @@ def repair_reply(reply: str) -> str:
     )
 
     # Check each wrapper independently, before collapsing duplicate dividers.
+    # A literal </patch> can be the final source line before an explicit REPLACE.
     reply = re.sub(
-        r"(?im)^<patch>[ \t]*\n(?P<body>(?:(?![ \t]*</?patch\b).*\n)*)[ \t]*</patch>[ \t]*$",
+        r"(?im)^<patch>[ \t]*\n(?P<body>(?:(?![ \t]*</?patch\b).*\n)*)[ \t]*</patch>[ \t]*$(?!\n[ \t]*>{5,})",
         _close_single_edit, reply,
     )
 

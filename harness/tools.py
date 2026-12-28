@@ -535,6 +535,9 @@ _PROBE_EVAL_ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+PROBE_SECONDS = 60.0  # far more than a check needs; without a limit one that never answers stops the session
+
+
 def _classify_probe_eval_error(err: str) -> str | None:
     """Return a compact class when a probe failed before yielding a value.
 
@@ -7336,6 +7339,8 @@ class LiveBrowser:
         (ok, err, err_kind). Wraps in (() => Boolean(EXPR))() so the model
         can write either a boolean expression or an IIFE.
         """
+        import asyncio
+
         expr = _normalize_probe_expr(expr)
         if problem := probe_state_write(expr):
             return False, problem, "probe_state_write"
@@ -7348,11 +7353,16 @@ class LiveBrowser:
         # cannot change any existing sync probe's result.
         wrapped = _wrap_probe_expr_for_eval(expr)
         try:
-            res = await self._page.evaluate(wrapped)
+            # A callback that throws never settles the promise around it (asteroids
+            # 20261227: the session stood still in here for good).
+            res = await asyncio.wait_for(self._page.evaluate(wrapped), PROBE_SECONDS)
             if isinstance(res, dict) and res.get("__probe_err"):
                 err = str(res["__probe_err"])[:200]
                 return False, err, _classify_probe_eval_error(err)
             return bool(res), "", None
+        except asyncio.TimeoutError:
+            err = f"the check gave no result within {PROBE_SECONDS:.0f} s; an error in one of its callbacks, or in the page, keeps it waiting"
+            return False, err, _classify_probe_eval_error(err)
         except Exception as e:
             err = str(e)[:200]
             return False, err, _classify_probe_eval_error(err)

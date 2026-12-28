@@ -15,6 +15,8 @@ import time
 import types
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -446,3 +448,35 @@ def test_stop_inside_an_open_file_is_drawn_again(monkeypatch, prompt, stops, tex
     r = w.write(list(prompt), tell, lambda: False, max_tokens=6 if end == "length" else 20, temperature=0.5)
     assert "".join(got) == text and r["done"] == end and len(notes) == len(asked) == min(3, stops if 4 in prompt else 0)
     assert all(kept[-1] == 6 and bad == {9, 1} for kept, bad in asked)
+
+
+def test_a_past_answer_is_found_again_in_the_tokens_it_was_written_in():
+    """The template cuts old answers anew, not always at the same places. Only the cut may change, never the text."""
+    import random
+    import fast_qwen as F
+    V = [bytes([c]) for c in range(256)] + [bytes([a, b]) for a in range(97, 123) for b in range(97, 123)]
+    two, rng = {v: i for i, v in enumerate(V)}, random.Random(1)
+    w = object.__new__(F.Writer)
+    w.w, w.stop, w.mark = SimpleNamespace(bytes=lambda i: V[i] if i < len(V) else b""), {5000}, 5001
+    text = lambda n: bytes(rng.choice(range(97, 123)) for _ in range(n))
+    said = lambda ids: b"".join(V[i] if i < len(V) else b"<%d>" % i for i in ids)
+
+    def cut(b):
+        out, i = [], 0
+        while i < len(b):
+            n = 2 if rng.random() < .5 and b[i:i + 2] in two else 1
+            out.append(two[b[i:i + n]])
+            i += n
+        return out
+
+    for _ in range(100):
+        a, b, c, t = text(80), text(300), text(50), F.Text()
+        t.ids = cut(a) + [5001] + cut(b) + [5000]
+        w.texts = [F.Text(), t]
+        prompt = cut(a) + [5001] + cut(b) + [5000] + cut(c)
+        assert w._as_written(prompt)[:len(t.ids)] == t.ids and said(w._as_written(prompt)) == said(prompt)
+        prompt = cut(a) + [5001] + cut(b[:200] + b"!" + b[200:]) + [5000] + cut(c)
+        new = w._as_written(prompt)
+        same = next(k for k in range(len(new)) if new[k] != t.ids[k])
+        assert said(new) == said(prompt) and len(said(new[:same])) >= 270
+        assert w._as_written(prompt := cut(text(300))) == prompt

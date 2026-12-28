@@ -109,6 +109,8 @@ Do **not** patch random `games/*.html` to fix the agent — change harness/memor
 | [`agent_critic.py`](harness/agent_critic.py) | VLM / visual playtest / autonomous playtest |
 | [`agent_assets.py`](harness/agent_assets.py) | Mid-session asset/sound generation and alignment |
 | [`quick_build.py`](harness/quick_build.py) | `/quick`: first version from the fast engine's studio, library in `browser-libs/game-kit.js` |
+| [`first_draft.py`](harness/first_draft.py) | `AGENT_FIRST_DRAFT`: repair or enlarge the first page before it is saved |
+| [`live_check.py`](harness/live_check.py) | Syntax check of a page while the fast engine writes it (`live_check` in `fast_engine.json`) |
 
 ### `run()` section index
 

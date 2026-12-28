@@ -771,3 +771,48 @@ def test_format_only_retry_skips_truncated_outputs():
             last_stream_looped=True, last_stream_loop_kind=reason, rejection_kind="unclosed_html_file")
     assert not GameAgent._should_skip_format_doctor(
         last_stream_looped=False, last_stream_loop_kind=None, rejection_kind="unclosed_html_file")
+
+
+def _first_build_with_art(rows: int = 6) -> tuple[str, str]:
+    prefill = "<html_file>\n<!DOCTYPE html>\n<html lang"
+    art = "".join('"..gbbbbbbg..",\n' for _ in range(rows))
+    return prefill, '="en">\n<script>\nconst WORK_IDLE = art([\n' + art + "]);\n"
+
+
+def test_prefilled_first_build_gets_the_open_page_grace():
+    """20261226: the opening tag is in the prefill, not in the streamed parts."""
+    prefill, streamed = _first_build_with_art()
+    messages = [{"role": "user", "content": "Build Donkey Kong"},
+                {"role": "assistant", "content": prefill}]
+    detector = ollama_io.RepetitionDetector()
+    assert detector.feed(streamed) is True          # equal sprite rows do look like a loop
+    gate = dict(stall_reason=detector.stall_reason, grace_already_used=False)
+    assert ollama_io._should_grace_inline_data_bloat(assembled_text=streamed, **gate) is False
+    whole = ollama_io._assistant_prefill_text(messages) + streamed
+    assert ollama_io._should_grace_inline_data_bloat(assembled_text=whole, **gate) is True
+    assert ollama_io._should_grace_inline_data_bloat(
+        assembled_text=whole, completion_tokens=ollama_io._LOOP_GRACE_TOKEN_CEILING, **gate) is False
+
+
+def test_prefill_text_only_from_a_trailing_assistant_message():
+    assert ollama_io._assistant_prefill_text([]) == ""
+    assert ollama_io._assistant_prefill_text(None) == ""
+    assert ollama_io._assistant_prefill_text([{"role": "user", "content": "<html_file>"}]) == ""
+    assert ollama_io._assistant_prefill_text([{"role": "assistant", "content": [{"type": "text"}]}]) == ""
+
+
+def test_same_statements_over_and_over_get_no_grace():
+    """20261226 Colossal Cave: a really stuck model must not run on to the ceiling."""
+    names = ("Abort", "Cancelled", "Applied", "Stale")
+    page = "<html_file>\n<script>\n" + "".join(f"let lastAiReply{n} = false;\n" for n in names) * 10
+    gate = dict(stall_reason="inline_data_bloat", grace_already_used=True)
+    assert ollama_io._should_grace_inline_data_bloat(assembled_text=page, **gate) is False
+
+
+def test_long_runs_of_equal_data_rows_keep_the_grace():
+    walls = '"1222222222211111111111111111111111",\n' * 40
+    page = "<html_file>\n<script>\nconst MAP = [\n" + '"1111111111111111111111111111111111",\n' + walls
+    gate = dict(stall_reason="inline_data_bloat", grace_already_used=True)
+    assert ollama_io._should_grace_inline_data_bloat(assembled_text=page, **gate) is True
+    endless = page + '"1222222222211111111111111111111111",\n' * 60
+    assert ollama_io._should_grace_inline_data_bloat(assembled_text=endless, **gate) is False
