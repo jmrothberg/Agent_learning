@@ -1021,6 +1021,9 @@ class CodingBoxApp(App):
         self._log_info("[b]/models[/b] choose a model with ↑ ↓ and Enter, or click")
         self._log_info("[b]/chrome[/b] regular browser · [b]/800png[/b] P800 desktop and KU5P")
         self._log_info("[b]/mode wait[/b] review each build · [b]/mode auto[/b] continue automatically")
+        import first_draft
+        first_draft.remembered()
+        self._log_info(self._mend_line())
         self._log_info("Type an idea or choose [b]/games[/b] · [b]/help[/b] for controls")
         if self._room_game:
             item, source = self._room_game
@@ -3365,6 +3368,8 @@ class CodingBoxApp(App):
                     self._plan_first = choice == "on"
                 mode = "plan first" if self._plan_first else "code first"
                 self._log_info(f"New Chrome sessions will {mode}. Use /plan on or /plan off.")
+            elif cmd == "mend":
+                self._cmd_mend(arg)
             elif cmd in ("leanprompt", "lean-prompt", "lean"):
                 self._cmd_set_leanprompt(arg)
             elif cmd in ("chrome", "800png", "png800"):
@@ -6749,6 +6754,23 @@ class CodingBoxApp(App):
             f"code critic: [b]{new_mode}[/b] → {self._code_critic_label()}"
         )
         self._update_status()
+
+    def _cmd_mend(self, arg: str) -> None:
+        """/mend — repair a first version by itself before you see it. Alone it means on. Kept for the next start."""
+        import first_draft
+        choice = arg.strip().lower() or "on"
+        if choice not in ("on", "off", "auto"):
+            self._log_info("Type /mend to switch it on, /mend off to switch it off, /mend auto to leave it to the model.")
+            return
+        first_draft.choose(choice)
+        self._log_info(self._mend_line())
+
+    @staticmethod
+    def _mend_line() -> str:
+        import first_draft
+        return {"on": "[b]/mend[/b] is ON · local models repair the first version of a Chrome game · [b]/mend off[/b] stops it",
+                "off": "[b]/mend[/b] is OFF · type [b]/mend[/b] and local models repair their first version by themselves",
+                "auto": "[b]/mend[/b] is AUTO · on only for models that are set up for it · type [b]/mend[/b] to switch it on for every local model"}[first_draft.setting()]
 
     def _cmd_set_leanprompt(self, arg: str) -> None:
         """/leanprompt on|off|auto — control the compact system-prompt schema.

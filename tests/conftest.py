@@ -46,3 +46,10 @@ def agent_no_browser(tmp_path: Path, tmp_memory: Path) -> GameAgent:
         max_iters=4,
         memory_root=str(tmp_memory),
     )
+
+
+@pytest.fixture(autouse=True)
+def no_saved_mend(tmp_path_factory, monkeypatch):
+    """What /mend is set to on this machine does not count in tests."""
+    import first_draft
+    monkeypatch.setattr(first_draft, "SAVED", tmp_path_factory.mktemp("mend") / "games" / ".mend")

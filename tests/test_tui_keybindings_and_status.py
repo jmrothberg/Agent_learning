@@ -52,7 +52,7 @@ def test_help_leaves_live_status_in_place():
     app._update_status = MagicMock()
     app._last_test_block = "Latest result"
     app._cmd_help()
-    assert app._log.call_count == 10
+    assert app._log.call_count == 11
     assert app._last_test_block == "Latest result"
     app._update_status.assert_not_called()
 

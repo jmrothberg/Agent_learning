@@ -36,7 +36,7 @@ releases the previous idle local model where supported. Models shared with
 another slot stay loaded. Chat leaves remote and unmanaged servers running.
 
 New Chrome projects go straight to code and browser checks on every model.
-Use `/plan on` before starting a project to add a separate planning turn.
+Use `/plan on` before starting a project to add a separate planning turn. Type `/mend` once to let a local model repair its first version by itself.
 Use `/plan` to see the current setting and `/plan off` to restore direct builds.
 The setting lasts until you change it or exit chat. It leaves an active project alone.
 For a single CLI run, use `coder.py --plan`. Python callers can pass

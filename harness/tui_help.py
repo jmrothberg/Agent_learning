@@ -22,6 +22,7 @@ def quick_start_lines() -> list[str]:
         "  [b]/800png[/b]   P800 desktop in Chrome and KU5P checks",
         "  [b]/mode wait[/b]   Play each build and type feedback or press Enter",
         "  [b]/mode auto[/b]   Continue checks and repairs on its own",
+        "  [b]/mend[/b]   Repair the first version by itself before you see it · /help mend",
         "[b]Start[/b]   [b]/games[/b] opens the picker · [b]/games N[/b] loads one · [b]/new[/b] starts fresh",
         "[b]Documents[/b] Drop a file or folder or paste its path · /docs list · /docs clear",
         "[b]/open[/b] play · [b]/status[/b] progress · [b]done[/b] finish",
@@ -46,6 +47,14 @@ _HELP_TOPICS = {
         "[b]/mode auto[/b] continues checks and repairs without pausing. You can still type feedback.",
         "Use /status to see the current mode. /wait on and /wait off also work.",
     ],
+    "mend": [
+        "[b]/mend[/b] switches it on. It stays on, also after a restart.",
+        "A local model then looks at the first version of its Chrome game and repairs what it finds: "
+        "a crash, a black or empty world, things cut off, too large or in the wrong place.",
+        "This takes about a minute more, longer with a large model. After that your game goes through the usual checks.",
+        "[b]/mend off[/b] switches it off. [b]/mend auto[/b] leaves it to the model: on for models that are set up for it, off for all others.",
+        "Not for 800png and not for cloud models. The setting counts from the next first version.",
+    ],
     "games": [
         "[b]/games[/b] opens the picker. Click a title or use ↑ ↓ and Enter. Esc closes it.",
         "[b]/games N[/b] loads the brief. Read or edit it, then press Enter.",
@@ -55,6 +64,7 @@ _HELP_TOPICS = {
     "commands": [
         "[b]Target[/b]   /chrome · /800png",
         "[b]Review[/b]   /mode wait · /mode auto",
+        "[b]Repair[/b]   /mend on · /mend off · /mend auto · /help mend",
         "[b]Build[/b]   /games N · /new followed by your idea · /quick idea · /plan on|off · /help batch",
         "[b]Play[/b]   /open · type feedback · done or Ctrl+D to finish",
         "[b]/progress[/b]   show checklist and evidence · /progress list · /resume [i]ID[/i]",
@@ -371,7 +381,7 @@ _HELP_TOPICS = {
 def help_topics_index_lines() -> list[str]:
     return [
         "[b]/help topics[/b] · choose a page",
-        "  /help getting-started · /help targets · /help mode · /help commands",
+        "  /help getting-started · /help targets · /help mode · /help mend · /help commands",
         "  /help games · /help batch · /help keys · /help check",
         "  /help assets · /help ref · /help sounds · /help videos",
         "  /help models · /help server · /help backend · /help gpu",
@@ -395,6 +405,7 @@ _ALIASES = {
     **dict.fromkeys("audit edit log open status".split(), "inspect"),
     **dict.fromkeys("keyboard shortcuts".split(), "keys"),
     **dict.fromkeys("all-roles allroles arch architect auto autonomous-playtest code-critic codecritic critic critique feedback feedback-flows harness judge loadall model2 model3 modelall phases plan planning planner play playtest profile review roles solo vc vision vlm-critique vlmcritique wait watch".split(), "mode"),
+    **dict.fromkeys("first-draft firstdraft mending repair repairs".split(), "mend"),
     **dict.fromkeys("load mlx model slots".split(), "models"),
     **dict.fromkeys("memory".split(), "playbook"),
     **dict.fromkeys("reference".split(), "ref"),

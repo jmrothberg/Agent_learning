@@ -95,6 +95,29 @@ def mode(agent) -> str:
     return wish if wish in ("mend", "grow") and not special and agent._is_local_backend() else ""
 
 
+SAVED = Path(__file__).resolve().parents[1] / "games" / ".mend"      # what /mend was set to on this machine; games/ stays out of git
+
+
+def remembered() -> None:
+    """At the start of the chat: the last /mend counts again. A variable set outside comes first."""
+    if not os.environ.get("AGENT_FIRST_DRAFT") and SAVED.is_file() and (word := SAVED.read_text(encoding="utf-8").strip()) in ("mend", "off"):
+        os.environ["AGENT_FIRST_DRAFT"] = word
+
+
+def choose(word: str) -> None:
+    """/mend on | off | auto, kept for the next start. auto: what the model's own fast_engine.json says."""
+    os.environ.pop("AGENT_FIRST_DRAFT", None)
+    if word != "auto":
+        os.environ["AGENT_FIRST_DRAFT"] = {"on": "mend"}.get(word, word)
+    SAVED.parent.mkdir(exist_ok=True)
+    SAVED.write_text(os.environ.get("AGENT_FIRST_DRAFT", "auto") + "\n", encoding="utf-8")
+
+
+def setting() -> str:
+    word = os.environ.get("AGENT_FIRST_DRAFT", "").strip().lower()
+    return "auto" if not word else "on" if word in ("mend", "grow") else "off"
+
+
 def ideas(request: str) -> str:
     """Lines with ideas from people's own games for this request. Empty until such a library is there."""
     try:

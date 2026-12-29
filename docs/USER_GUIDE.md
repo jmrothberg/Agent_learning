@@ -85,6 +85,8 @@ On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, r
 
 **Fast Qwen on Mac.** Select a local Qwen model configured with `fast_engine.json`. Regular builds, `/games` and feedback use its fast engine automatically. Use `/quick <idea>` only for a small first draft with the loaded engine’s game studio. The studio, draft model and engine must be installed locally. The regular workflow uses standard MLX if the fast engine fails to load.
 
+**Repair the first version.** Type `/mend` in the chat. A local model then looks at the first version of its Chrome game and repairs a crash, a black world or things in the wrong place before you see it. The setting stays on after a restart. `/mend off` switches it off, `/mend auto` leaves it to the model. `/help mend` explains it.
+
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.
 
 ### How the agent picks tools

@@ -61,10 +61,10 @@ def test_same_help_and_controls_on_both_targets(target):
     send("/mode auto")
     assert not app._effective_step_mode()
     send("/help")
-    text = "\n".join(logs[-10:])
+    text = "\n".join(logs[-11:])
     assert target in text.lower() and "AUTO" in text.splitlines()[0]
-    assert len(text.splitlines()) <= 10
-    assert all(key in text for key in ("/chrome", "/800png", "/mode wait", "/mode auto", "/games", "/open"))
+    assert len(text.splitlines()) <= 11
+    assert all(key in text for key in ("/mend", "/chrome", "/800png", "/mode wait", "/mode auto", "/games", "/open"))
     send("/mode wait")
     assert app._effective_step_mode()
     send("/wait off")
@@ -115,3 +115,26 @@ def test_publish_is_in_command_help_and_dispatches(monkeypatch):
     monkeypatch.setattr(app, "_cmd_publish", publish)
     asyncio.run(app._handle_slash("/publish regular"))
     publish.assert_called_once_with("regular")
+
+
+def test_mend_is_one_word_in_the_chat_and_is_remembered(monkeypatch):
+    import os
+
+    import first_draft
+    from types import SimpleNamespace as N
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "x")          # put back after the test, whatever the command sets
+    monkeypatch.delenv("AGENT_FIRST_DRAFT")
+    app, logs = app_with_logs()
+    ubuntu = N(_backend=N(info=N(name="vllm", model="any/large-model")), _is_local_backend=lambda: True)
+    cloud = N(_backend=N(info=N(name="openai", model="x")), _is_local_backend=lambda: False)
+    assert first_draft.mode(ubuntu) == ""                 # nobody asked for it
+    for command, state, how in (("/mend", "ON", "mend"), ("/mend off", "OFF", ""), ("/mend on", "ON", "mend"), ("/mend auto", "AUTO", "")):
+        asyncio.run(app._handle_slash(command))
+        assert state in logs[-1] and first_draft.mode(ubuntu) == how and first_draft.mode(cloud) == ""
+        os.environ.pop("AGENT_FIRST_DRAFT", None)         # a new start
+        first_draft.remembered()
+        assert first_draft.mode(ubuntu) == how and state in app._mend_line()
+    asyncio.run(app._handle_slash("/mend please"))
+    assert "/mend off" in logs[-1] and first_draft.setting() == "auto"
+    asyncio.run(app._handle_slash("/help mend"))
+    assert any("switches it on" in line for line in logs[-6:])
