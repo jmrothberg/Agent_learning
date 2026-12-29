@@ -108,6 +108,121 @@ def test_a_cut_page_goes_back_further_each_time_and_edits_that_do_not_help_are_d
     assert improve(agent, broken) == broken                    # an error further up is no progress
 
 
+def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_path):
+    from tools import LiveBrowser
+    road = ("<!DOCTYPE html><html><body><canvas width=640 height=400></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;\n"
+            "function project(x, y, z) { return [320 + x * 300 / z, 200 - y * 300 / z]; }\n"
+            "function hill(n, h) { return h; }\n"
+            "function road() { c.beginPath(); for (let i = 1; i < 60; i++) c.lineTo(...project(5, HEIGHT, i * 10)); c.stroke(); }\n"
+            "function f() { t++; c.fillStyle = '#285'; c.fillRect(0, 0, 640, 400); road(); c.fillStyle = '#fff'; c.fillRect(t % 600, 300, 30, 20); requestAnimationFrame(f); } f();</script></body></html>")
+    left = road.replace("i * 10)", "t * 5 + i * 10)").replace("HEIGHT", "2")
+    lost = road.replace("<script>", "<div>GAME OVER</div><div>BALLS 0</div><script>").replace("HEIGHT", "2")
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", x) for x in (road.replace("HEIGHT", "hill(i, i * i * 30)"), road.replace("HEIGHT", "2"), lost, left)]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    steep, flat, dead, behind = asyncio.run(look())
+    assert any("so steep a world" in x["what"] for x in steep["quiet"]) and not any("steep" in x["what"] for x in flat["quiet"]), steep["quiet"]
+    assert any("hill(): n 1..59, h 30..104430; called from road" in x["what"] for x in steep["quiet"]) and any("does not take the way of the player off z" in x["what"] for x in behind["quiet"]), behind["quiet"]
+    assert "project() got in this frame from road(), 59 calls: x 5..5, y 2..2, z 10..590" in flat["scene"], flat["scene"]
+    assert [x["kind"] for x in dead["quiet"] if x["kind"] == "over"] == ["over"] and not any(x["kind"] == "over" for x in flat["quiet"])
+
+
+def test_a_repair_that_loses_the_road_is_seen():
+    before = "canvas 960 wide, 600 high; x grows to the right, y grows down\ndrawRoad: x -618..1578 y 250..632 (partly off the canvas)\ndrawCar: x 424..536 y 526..600"
+    assert glance.gone(before, before.replace("y 250..632", "y 280..300")) == "drawRoad" and not glance.gone(before, before.replace("y 250..632", "y 300..600"))
+    assert not glance.gone(before, "") and not glance.gone(None, before)
+
+
+def test_her_own_check_is_told_as_such_and_a_repair_in_circles_is_one_failed_try(tmp_path, monkeypatch):
+    text = '<script>\nconst c = 640, d = 618;\nif (!(c <= d)) throw new Error("playfield overlaps");\n</script>\n'
+    note = first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: playfield overlaps"], "values": "line 3: c = 640; d = 618"})
+    assert "Line 3 is a check that you wrote yourself" in note and "order in which" not in note
+    assert "wrote yourself" not in first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: x is not defined"]})
+    agent = agent_with(tmp_path, "x")
+
+    async def stream(*a, **k):
+        agent._last_stream_stalled = True
+        return "x"
+    agent._stream = stream
+    asyncio.run(first_draft._ask(agent, prefill="", stage="fix"))
+    assert not first_draft._stop(agent)
+    # a page that ran and crashes when the picture is taken goes back to the repairs
+    monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
+    agent, given = agent_with(tmp_path, "x"), []
+    agent.browser._page = object()
+
+    async def yes(*_): return True
+    async def dead(*_): return {**GOOD, "page_errors": ["UNCAUGHT: late"], "shot": b"x"}
+    async def revived(_agent, reply, seen=None): given.append(seen); return "mended"
+    agent._detect_vlm = yes
+    monkeypatch.setattr(first_draft, "_look", dead)
+    monkeypatch.setattr(first_draft, "_revived", revived)
+    assert asyncio.run(first_draft.eyes(agent, page(ROWS))) == "mended" and given[0]["page_errors"] == ["UNCAUGHT: late"]
+
+
+def test_a_stretched_canvas_is_told(tmp_path):
+    from tools import LiveBrowser
+    html = "<html><body><canvas width=400 height=600 style='width:900px;height:600px;FIT'></canvas><script>const x = document.querySelector('canvas').getContext('2d'); let t = 0; function f() { t++; x.fillStyle = '#258'; x.fillRect(0, 0, 400, 600); x.fillStyle = '#fff'; x.fillRect(t % 380, 300, 30, 30); requestAnimationFrame(f); } f();</script></body></html>"
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [[x["what"] for x in (await glance.glance(browser, tmp_path / "p.html", html.replace("FIT", fit)))["quiet"] if x["kind"] == "wide"] for fit in ("", "object-fit:contain")]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    bent, whole = asyncio.run(look())
+    assert "400 x 600" in bent[0] and "pulled wide" in bent[0] and not whole
+
+
+def test_a_giant_car_a_black_world_and_a_bar_above_the_window_are_told(tmp_path):
+    from tools import LiveBrowser
+    base = ("<html><body style='margin:0;STYLE'>TOP<canvas width=960 height=600 style='CSS'></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;"
+            "function road() { c.fillStyle = '#583'; c.fillRect(0, 0, 960, 600); c.fillStyle = '#777'; c.fillRect(300, 200, 400, 400); }"
+            "function drawPlayer() { c.fillStyle = '#d22'; c.fillRect(CAR); } function drawHud() { c.fillStyle = '#fff'; c.font = '20px Arial'; c.fillText('SCORE ' + t, 30, 40); }"
+            "function f() { t++; c.fillStyle = '#000'; c.fillRect(0, 0, 960, 600); WORLD drawHud(); requestAnimationFrame(f); } f();</script></body></html>")
+    def fill(style="", top="", css="width:1200px;height:750px", car="430 + t % 9, 450, 100, 80", world="road(); drawPlayer();"):
+        return base.replace("STYLE", style).replace("TOP", top).replace("CSS", css).replace("CAR", car).replace("WORLD", world)
+    column = "height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center"
+    pages = [fill(), fill(car="200 + t % 9, 170, 560, 400"), fill(world=""), fill(column, "<div style='height:70px;flex:none'><p>Score 10</p></div>", "flex:none;width:1264px;height:790px")]
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [[(x["kind"], x["what"]) for x in (await glance.glance(browser, tmp_path / "p.html", x))["quiet"]] for x in pages]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+
+    async def one(text):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return " ".join(x["what"] for x in (await glance.glance(browser, tmp_path / "q.html", text))["quiet"])
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    fine, giant, black, high = asyncio.run(look())
+    assert not fine and [k for k, _ in giant] == ["big"] and "drawPlayer paints" in giant[0][1], (fine, giant)
+    assert any(k == "bare" and "only signs and numbers" in w for k, w in black), black
+    assert any(k == "window" for k, w in high), high
+    # who should have painted, and that it never could
+    blind = "const seen = { vis: false }; function look(x, z) { seen.vis = seen.vis && z > 1; return seen; } function wall(x, z) { if (!look(x, z).vis) return false; c.fillRect(x, 9, 9, 9); return true; }"
+    black = asyncio.run(one(fill(world="for (let i = 0; i < 9; i++) wall(i * 50, 20);").replace("function road", blind + " function road")))
+    assert "wall(): x 0..400, z 20..20; called from f; ALWAYS returned false" in black and "always had vis = false" in black, black
+
+
+def test_a_page_that_lacks_only_its_last_tag_is_closed_without_the_model(tmp_path):
+    agent = agent_with(tmp_path, "x")
+    page = "<html_file>\n<!DOCTYPE html>\n<html><body><canvas></canvas><script>\nlet a = 1;\n</script>\n</body>"
+    done = asyncio.run(first_draft.mend(agent, page))
+    assert first_draft.page_of(done)[2] and done.startswith(page) and "</html>" in done
+
+
 def test_a_missing_bracket_is_told_as_such():
     note = first_draft.unreadable("a\nb\n", "JavaScript syntax error at HTML line 3: Unexpected end of input")
     assert "is not closed" in note and "2: b" in note
@@ -177,6 +292,7 @@ def test_the_second_repair_goes_on_from_the_first_if_another_error_shows(tmp_pat
                        reports=[dead(LATE), dead("UNCAUGHT: v9.go is not a function"), GOOD])
     out = improve(agent, page(ROWS))
     assert "let v7 = 70;" in out and "let v9 = 90;" in out and "Lines with v9:" in agent._backend.asked[1][-2]["content"]
+    assert "These edits are in your page now" in agent._backend.asked[1][-2]["content"] and "without success" not in agent._backend.asked[1][-2]["content"]
 
 
 @pytest.mark.parametrize("after, asked", [
@@ -396,7 +512,8 @@ def test_the_picture_of_the_running_game_leads_to_a_repair_that_must_show(tmp_pa
         return data.getvalue()
 
     fix = "both sides are purple.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;")
-    for new, answers, kept, reason in (("gold", ["24 purple. CLAIM: TRUE", "12 gold. CLAIM: FALSE", "upright. CLAIM: FALSE", "none"], True, ""),
+    for new, answers, kept, reason in (("gold", ["24 purple. CLAIM: TRUE", "12 gold. CLAIM: FALSE", "upright. CLAIM: FALSE", "on the floor. CLAIM: FALSE", "none"], True, ""),
+                                       ("gold", ["24 purple. CLAIM: TRUE", "12 gold. CLAIM: FALSE", "upright. CLAIM: FALSE", "in the sky. CLAIM: TRUE", "on the floor. CLAIM: FALSE", "none"], False, "hang in the air"),
                                        ("gold", ["sky. CLAIM: TRUE", "land. CLAIM: FALSE", "sky below. CLAIM: TRUE", "upright. CLAIM: FALSE", "no idea", "none"], False, ""),
                                        ("gold", ["24 purple. CLAIM: TRUE", "24 purple. CLAIM: TRUE", "none"], False, "still shows"),
                                        ("purple", ["24 purple. CLAIM: TRUE", "none"], False, "same as before"),
@@ -544,6 +661,36 @@ def test_a_three_js_world_is_told_in_numbers_and_an_empty_or_upturned_view_count
     assert "The player cannot see the world" in note and "the camera stands at (0, 3, 6)" in note
 
 
+def test_a_three_js_fault_names_the_object_and_the_line_of_thought_that_ends_it(tmp_path):
+    from tools import LiveBrowser
+    (tmp_path / "three-game-r160.min.js").write_bytes((ROOT / "game-helpers/three/three-game-r160.min.js").read_bytes())
+    wall = "let t = 0; const w = new THREE.Mesh(new THREE.BoxGeometry(30, 20, 1), MAT); w.position.z = -4; s.add(w);"
+    pages = [SPACE.replace("(70, 1.6", "(70 * Math.PI / 180, 1.6"), SPACE.replace("), 400)", "), 300)").replace("s.add(m);", "m.count = 400; s.add(m);"),
+             SPACE.replace("let t = 0;", wall.replace("MAT", "new THREE.MeshLambertMaterial({ color: 0x884422, vertexColors: true })")), SPACE.replace("let t = 0;", wall.replace("MAT", "({}).wood")),
+             SPACE.replace("(70, 1.6", "(70, 0.5"),
+             SPACE.replace("let t = 0;", "const k = document.createElement('canvas'); k.width = k.height = 64; k.getContext('2d').fillRect(0, 0, 64, 64); " + wall.replace("MAT", "new THREE.MeshLambertMaterial({ map: new THREE.CanvasTexture(k) })")),
+             SPACE.replace("let t = 0;", "let t = 0; const W = {}, rows = [];\ns.add(new THREE.Mesh(new THREE.PlaneGeometry(W.w * 2, 9)), new THREE.InstancedMesh(new THREE.BoxGeometry(), undefined, rows.length));"),
+             SPACE.replace("let t = 0;", "let t = 0; const pics = {};\nconst m9 = new THREE.MeshLambertMaterial({ map: pics.grass });")]
+    seen = []
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            for page in pages:
+                seen.append(await glance.glance(browser, tmp_path / "p.html", page))
+            return [" ".join(x["what"] for x in r["quiet"] if x["kind"] == "view") for r in seen]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    said = asyncio.run(look())
+    assert "in degrees, not in radians" in said[0] and "room for only 300" in said[1], said
+    assert "Take vertexColors out" in said[2] and "is undefined: look at the line" in said[3] and "stretched" in said[4], said
+    assert "holds rgba(0, 0, 0, 255)" in said[5] and "width that is no number" in said[6] and "made for 0 pieces" in said[6], said
+    assert "a material is made with map: undefined" in said[7] and "map: undefined" not in " ".join(said[:7]), said
+    place = next(x["at"][0] for x in seen[6]["quiet"] if "0 pieces" in x["what"])
+    assert "rows.length" in pages[6].splitlines()[place - 1] and f"line {place}" in seen[6]["values"]
+
+
 def test_a_repair_cannot_run_on_without_an_end_and_a_name_used_twice_shows_where_it_is_called(tmp_path):
     agent = agent_with(tmp_path, "x")
     seen = []
@@ -603,7 +750,7 @@ const w = new THREE.Mesh(new THREE.BoxGeometry(30, 9, 1), new THREE.MeshLambertM
     said = [" ".join(x["what"] for x in r["quiet"] if x["kind"] == "view") for r in asyncio.run(look(
         wall, wall.replace("Math.sin(t) * .1", "Math.PI"), SPACE.replace("0x888888, 2)", "0xffffff, 60)").replace("0x55aa33", "0xffffff")))]
     assert "face to a wall" in said[0] and "the free way is yaw" in said[0], said[0]
-    assert "face to a wall" not in said[1] and "burnt out" in said[2], said
+    assert "face to a wall" not in said[1] and "plain white" in said[2], said
 
 
 def test_a_page_that_went_round_in_a_circle_goes_on_from_before_it():
@@ -668,3 +815,55 @@ def test_continuation_preserves_repeated_data_and_closing_braces():
     for row in ['"0000000000",', "[0,0,0,0],", "}", "</div>"]:
         prefix = "<html_file>\n<html>\n<script>\n" + (row + "\n") * 10
         assert first_draft.cut(prefix + "partial", 0) == prefix.rstrip()
+
+
+def test_a_crash_shows_what_the_variables_held(tmp_path):
+    from tools import LiveBrowser
+    html = """<html><body><canvas id="c" width="960" height="600"></canvas><script>
+const x = c.getContext("2d"), bank = { run: [1, 2, 3, 4] }, G = { time: 0, pose: "run" }; let last = performance.now();
+function draw() {
+  const list = bank[G.pose];
+  const f = Math.floor(G.time * 8) % 4;
+  x.fillRect(0, 0, list[f].toFixed(1), 5);
+}
+function loop(now) { G.time += (now - last) / 1000; last = now; draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            first = await glance.glance(browser, tmp_path / "p.html", html)
+            sound = html.replace("G.time += (now - last)", "G.time += Math.max(0, now - last)")
+            return first, await glance.glance(browser, tmp_path / "p.html", sound), await glance.glance(browser, tmp_path / "p.html", sound.replace("list[f].toFixed(1)", "list[f] * G.size"))
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    report, sound, quiet = asyncio.run(look())
+    note = first_draft.what_is_wrong(html, report)
+    assert "f = -1" in note and "list = Array(4)" in note and "G.time = -0.0" in note and "in draw()" in note, note
+    note = first_draft.unseen(html, quiet["quiet"], None, None, quiet["values"])
+    assert "This draws nothing" in note and "G.size = undefined" in note, note
+    assert not sound["page_errors"] and "values" not in sound                    # and the browser is free again
+
+
+def test_a_playfield_too_high_for_the_window_is_told_its_size_and_cards_are_no_fault(tmp_path):
+    from tools import LiveBrowser
+    html = """<html><body style="margin:0;text-align:center"><h1 style="margin:0">BOARD</h1><canvas id="c" width="900" height="900"></canvas><p style="margin:0">Arrow keys move</p>
+<div style="position:absolute;left:5px;top:5px">K</div><div style="position:absolute;left:5px;top:5px">\u2660</div><script>
+const x = c.getContext("2d"); let t = 0;
+function loop() { t += .1; x.fillStyle = "#a80"; for (let i = 0; i < 9; i++) x.fillRect(i * 100, 90 * i, 90, 90); x.fillStyle = `hsl(${t * 40},80%,50%)`; x.fillRect(300, 100, 200, 200); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", html)
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    report = asyncio.run(look())
+    assert [x["kind"] for x in report["quiet"]] == ["window"], report["quiet"]
+    note = first_draft.unseen(html, report["quiet"], None, report["scene"])
+    assert "Leave the canvas' own width and height" in note and "One frame of your game in numbers" not in note

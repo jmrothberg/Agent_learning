@@ -9,7 +9,7 @@
   const found = new Map(), colours = new Map(), looked = new WeakSet(); let pictures = 0, empty = 0;
   const me = +(String(new Error().stack).match(/:(\d+):\d+\)?$/m) || [])[1];
   const line = () => [...String(new Error().stack).matchAll(/:(\d+):\d+\)?$/gm)].map(x => +x[1]).filter(n => n !== me).slice(0, 3);
-  const note = (kind, what) => { if (found.size > 200) return; const at = line(), key = kind + at[0]; const x = found.get(key); if (x) x.times++; else found.set(key, { kind, what, at, times: 1 }); };
+  const note = (kind, what) => { if (found.size > 200) return; const at = line(), key = kind + at[0]; const x = found.get(key); if (x) x.times++; else { found.set(key, { kind, what, at, times: 1 }); if (window.__tg_stop && (kind === 'number' || /NaN|undefined/.test(what))) debugger; } };
   const show = v => v === undefined ? 'undefined' : typeof v === 'number' || typeof v === 'string' ? JSON.stringify(v) ?? String(v) : v === null ? 'null' : Object.prototype.toString.call(v).slice(8, -1);
   const said = (name, a) => name + '(' + [...a].map(v => Number.isNaN(v) ? 'NaN' : show(v)).join(', ').slice(0, 120) + ')';
   for (const K of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) if (K) {

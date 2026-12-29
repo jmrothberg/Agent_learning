@@ -69,7 +69,7 @@ HINT = "It is often one helper whose parameters do not match the way it is calle
 PLACES = "Several things in the wrong place nearly always have one cause: two functions work out the same position in two different ways, or a panel takes room that the playfield also uses. Give every thing its own room: move the playfield or the panel as a whole, not one figure after the other."
 _SAID = {"bare": "The player sees no world", "view": "The player cannot see the world", "nan": "This text on the screen holds a value that is none", "words": "These words stand on top of each other", "cut": "This text is cut off at the edge",
          "window": "The page does not fit into the window, so part of it cannot be seen. Make everything fit without scrolling, and call preventDefault for the game keys", "small": "The playfield is far too small. Let it fill the window as far as its proportions and the panels allow (CSS size, sharp pixels), without changing the game", "loose": "Some things hang in the air",
-         "off": "A thing stands partly outside", "covered": "A thing is hidden under a panel",
+         "big": "One figure is drawn far too large and hides the game", "wide": "The canvas has the wrong size or shape", "far": "The 3D world that is drawn by hand is not seen as it should be", "off": "A thing stands partly outside", "over": "The player has lost before the game could begin: after the start nobody may be hurt for about 5 seconds, and one who only stands there must live for 20 seconds or longer. Put the first enemies out of sight, give the first shots a delay, lower the damage", "covered": "A thing is hidden under a panel",
          "number": "This draws nothing, because a number is missing", "colour": "This is no colour, so the color before it stays",
          "empty": "This picture has its place on the screen, but nothing was ever painted into it"}
 _PLACE = {"view", "bare", "words", "cut", "window", "small", "loose", "off", "covered"}
@@ -132,6 +132,9 @@ def cut(reply: str, attempt: int) -> str | None:
 
 
 async def mend(agent, reply: str) -> str:
+    at, page, closed = page_of(reply)
+    if at >= 0 and not closed and re.search(r"</script>\s*</body>\s*(</html>\s*)?$", page, re.I):     # she stopped one line early: nothing is missing but the end (Zelda 20261228)
+        reply = reply.rstrip() + ("" if "</html>" in page.lower() else "\n</html>") + "\n</html_file>"
     for attempt in range(len(BACK)):
         if _stop(agent, after_cut=attempt == 0):
             break
@@ -181,22 +184,22 @@ async def revive(agent, reply: str) -> str:
     return out
 
 
-async def _revived(agent, reply: str) -> str:
+async def _revived(agent, reply: str, seen: dict | None = None) -> str:
     at, first, closed = page_of(reply)
     if not closed or agent.browser is None or _stop(agent) or agent.has_pending_user_input():
         return reply
     probes = agent._extract_probes(reply) or None
-    page, before = first, await _look(agent, first, 0, probes)
+    page, before = first, seen or await _look(agent, first, 0, probes)
     agent._first_draft_test = first, before
     if _runs(before) or (before.get("quiet") and not before.get("page_errors")):
         new, after = await _seen(agent, first, before, probes)
         agent._first_draft_test = new, after
         return reply[:at] + new + reply[at + len(first):]
-    report, talk = before, Talk(first)
-    for attempt in range(4 if _open(agent) else 2):
-        if _runs(report) or report.get("test_skipped") or not report or _stop(agent):
+    report, talk, failed = before, Talk(first), 0
+    for attempt in range(7 if _open(agent) else 2):             # several causes one behind the other: each step forward earns a try
+        if failed == 4 or _runs(report) or report.get("test_skipped") or not report or _stop(agent):
             break
-        new, verdict = await _edited(agent, page, what_is_wrong(page, report), prefill="The cause: ", part=_open(agent), talk=talk)
+        new, verdict = await _edited(agent, page, what_is_wrong(page, report), prefill="The cause:", part=_open(agent), talk=talk)
         if "syntax error" in verdict and new != page and (wrong := browser_script_error(page)) and _place(verdict) > _place(wrong):
             agent._trace({"kind": "first_draft_revive", "attempt": attempt + 1, "kept": True, "reason": "the next slip is further on", "error": wrong[:240], "now": verdict[:240]})
             talk.result("")
@@ -206,14 +209,15 @@ async def _revived(agent, reply: str) -> str:
         verdict = verdict or worse(before, after, dead=True)
         agent._trace({"kind": "first_draft_revive", "attempt": attempt + 1, "kept": not verdict, "reason": verdict[:240],
                       "error": _fault(report)[:240], "now": _fault(after)[:240]})
-        talk.result(verdict, after)
+        forward = bool(verdict and after and not _runs(after) and _fault(after) != _fault(report))
+        failed += not forward
+        talk.result("" if forward else verdict, after)         # told "without success" she made the same right edit again on a page that had it (Mario 20261228)
         if not verdict:
             new, after = await _seen(agent, new, after, probes, talk)      # what the error had hidden (FIVEFLO2 20261227: no figures)
             agent._first_draft_test = new, after
             return reply[:at] + new + reply[at + len(first):]
-        if after and not _runs(after) and _fault(after) != _fault(report):
+        if forward:
             page, report = new, after                      # that cause is gone and the next one shows: go on from here
-            talk.result("")
         talk = talk.on(page)
     return reply
 
@@ -226,8 +230,8 @@ async def _seen(agent, page: str, report: dict, probes: list | None, talk: Talk 
         faults = report.get("quiet") or []
         if not faults or failed == 3 or time.monotonic() > until or _stop(agent) or agent.has_pending_user_input():
             break
-        new, verdict = await _edited(agent, page, unseen(page, faults, report.get("broken_values"), report.get("scene")),
-                                     prefill="The cause: ", part=_open(agent), talk=talk)        # edits first and reasons after: 1 of 4 right, this way 6 of 6
+        new, verdict = await _edited(agent, page, unseen(page, faults, report.get("broken_values"), report.get("scene"), report.get("values")),
+                                     prefill="The cause:", part=_open(agent), talk=talk)        # edits first and reasons after: 1 of 4 right, this way 6 of 6
         after = {} if verdict else await _look(agent, new, 3 + attempt, probes)
         left = glance.weight(after)
         verdict = verdict or worse(report, after, dead=True) or ("" if left < glance.weight(report) else "as much stays wrong")
@@ -241,7 +245,7 @@ async def _seen(agent, page: str, report: dict, probes: list | None, talk: Talk 
     return page, report
 
 
-def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene: str | None = None) -> str:
+def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene: str | None = None, values: str | None = None) -> str:
     """The first faults of each kind with the line, the line that called it and how often."""
     lines, rows, kinds = page.splitlines(), [], []
     for x in faults:
@@ -251,10 +255,12 @@ def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene
         at = [n for n in x.get("at") or [] if 0 < n <= len(lines)][:3]
         rows.append(f"{_SAID[x['kind']]}: {x['what']}" + (f"  ({x['times']} times)" if x.get("times", 1) > 1 else "") + "\n"
                     + "".join(f"  {'called from line' if i else 'line'} {n}: {lines[n - 1].strip()[:240]}\n" for i, n in enumerate(at)))
+    if values:
+        rows.append(f"Measured at the first call with a broken value. These are facts, your cause must agree with them:\n{values[:1500]}\n")
     if broken:
         rows.append("While the game runs, these hold a number that is none (NaN). Look at what stands beside it and at where it is made:\n"
                     + "".join(f"  {row[:300]}\n" for row in broken))
-    places = [k for k in kinds if k in _PLACE and k not in ("view", "bare")]
+    places = [k for k in kinds if k in _PLACE and k not in ("view", "bare", "window", "small")]      # those two are a matter of one size, not of places
     if (places or {"view", "bare"} & set(kinds)) and scene:
         rows.append(f"One frame of your game in numbers, function by function:\n{scene[:3500]}\n")
     return QUIET.format(faults="\n".join(rows), hint=" ".join([HINT] * (len(set(kinds) - _PLACE) > 0) + [PLACES] * bool(places)), form=FORM)
@@ -263,19 +269,26 @@ def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene
 SEE = """This is your running game, a few seconds after the start and after a few keys. Look at the picture next to what was asked for.
 Is something plainly wrong that a player sees at once? For example: a figure that must be there cannot be found, two sides that must differ look the same, figures are far too small or too dark to be seen, the camera looks at nothing, the world stands on its head, a text lies over the figures, a large part of the picture is empty.
 Judge only what this picture shows. What comes later in the play is not missing. A plain style is not wrong, and neither is a short effect such as a flash or a trail.
-Begin with one line that names the worst fault, so that a stranger can check it by looking at the picture: FAULT: and one sentence. If nothing is plainly wrong, answer only: FAULT: none.
+Begin with one line that names the worst fault, so that a stranger can check it by looking at the picture: FAULT: and one sentence, only what is seen, no cause and no code. If nothing is plainly wrong, answer only: FAULT: none.
 Then find the lines of your page that cause it and repair them. Change only how the game is shown: places, sizes, colors, light, camera. Leave its rules, numbers, levels and words alone. Score, lives, waves, money, speed and difficulty are never the fault here. """
 CLAIM = """This is a picture of a running browser game. Somebody says about it: "{claim}"
 
-Check this yourself. First describe in one or two sentences what the picture really shows at that point: count, colors, sizes, places. Then end with one line: CLAIM: TRUE or CLAIM: FALSE. Write nothing after it."""
+Check this yourself. First describe in one or two sentences what the picture really shows at that point: count, colors, sizes, places. A number that is a little off does not make it false. Then end with one line: CLAIM: TRUE or CLAIM: FALSE. Write nothing after it."""
 
 
 HEAD = "The world stands on its head: the ground or the land is above and the sky is below it, or figures are upside down."
+LOOSE = "Figures that should stand on the ground hang in the air, far above the floor they belong to, or a figure is cut off by the edge of the picture."
 TURN = ("Your last repair helped, but now the world stands on its head: the ground is above, the sky below. One sign is wrong where the world is turned into the picture: "
         "the up direction of the view, y in the projection, or a pitch with the wrong sign. Find it and turn that one sign, for the world and the figures alike. Change nothing else. ")
 
 
 _RULE = re.compile(r"\b(far too many|too many) (waves|lives|levels|points)|\bpoints? (are|is) (awarded|scored|given)|\btoo (hard|easy|difficult|slow|fast)\b|\bscore (jumps|already|should|reads)|\b(waves?|points) (is|are) (far )?too", re.I)
+
+
+def _shown(claim: str) -> str:
+    """What can be checked in the picture: the fault without its cause in the code, which nobody can see there."""
+    short = re.split(r"\s+(?:—|–|because|since|as the code|due to)\s+|\. ", claim, maxsplit=1)[0].strip()
+    return short if len(short) > 24 else claim
 
 
 async def eyes(agent, reply: str) -> str:
@@ -287,21 +300,26 @@ async def eyes(agent, reply: str) -> str:
     if not closed or not _open(agent) or _stop(agent) or agent.has_pending_user_input() or not await agent._detect_vlm("coder"):
         return reply
     before = await _look(agent, page, 0, None)
+    if before.get("page_errors"):                                        # it ran a moment ago: a crash that comes only now and then (Mr. Do 20261229)
+        return await _revived(agent, reply, before)
     talk, start, until = Talk(page), page, time.monotonic() + 60
-    turn, good = "", (page, before)
+    turn, good, told = "", (page, before), False
+    depth = [x for x in (before.get("scene") or "").splitlines() if " got in this frame" in x]     # a 3D world drawn by hand: the sizes explain what the picture shows
+    if depth:
+        talk.news += "Measured, the places in the world that go into the projection:\n" + "\n".join(depth[:4]) + "\n\n"
     for attempt in range(3):
         if time.monotonic() > until or not _runs(before) or not before.get("shot") or _stop(agent) or agent.has_pending_user_input():
             break
         agent._next_image_bytes = before["shot"]
         more = await _ask(agent, *talk.messages, {"role": "user", "content": talk.news + (turn or SEE) + FORM},
-                          prefill="FAULT: the world stands on its head. " if turn else "FAULT: ", stage="fix")
+                          prefill="FAULT: the world stands on its head." if turn else "FAULT:", stage="fix")
         talk.answered(SEE, more)
         seen = " ".join(more.partition("<patch>")[0].split())
         claim = more.removeprefix("FAULT:").strip().partition("\n")[0].partition("<patch>")[0].strip()[:320]
         if re.match(r"\W*(none|nothing)\b", claim, re.I) or "ALL RIGHT" in claim or "<patch>" not in more:
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "all right", "seen": seen[:400]})
             break
-        claim = HEAD if turn else claim
+        claim = HEAD if turn else _shown(claim)
         if not turn and _RULE.search(claim.partition(". ")[0]):
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "a rule, not a picture", "seen": seen[:400]})
             break
@@ -313,13 +331,20 @@ async def eyes(agent, reply: str) -> str:
         why = "no edit fits" if new == page else (error := browser_script_error(new)) and f"JavaScript syntax error at {error}" or ""
         after = {} if why else await _look(agent, new, 1 + attempt, None)
         why = why or worse(before, after, dead=True) or ("more is wrong than before" if glance.weight(after) > glance.weight(before) else "")
+        if not why and (lost := glance.gone(before.get("scene"), after.get("scene"))) and lost in new:
+            why = f"what {lost}() painted is no longer in the picture"
         if not why and glance.changed(before["shot"], after.get("shot")) < .001:
             why = "the picture is the same as before, the fault is still there"
         if not why and await _true(agent, after["shot"], claim) is not False:
             why = "the new picture still shows the fault"
         head = not why and not turn and await _true(agent, after["shot"], HEAD) and not await _true(agent, before["shot"], HEAD)
+        if not why and not head and await _true(agent, after["shot"], LOOSE) and not await _true(agent, before["shot"], LOOSE):
+            why = "now figures hang in the air or are cut off at the edge"       # fighters made larger, their floor not (Mortal Kombat 20261229)
         agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": not why, "reason": why[:240], "seen": seen[:400], "edits": done.applied, "head": bool(head)})
         talk.result(why, after)
+        if why.startswith(("the picture is the same", "the new picture still")) and not told:       # her guess was wrong: what the page really does (OutRun 20261228: a road that was never painted)
+            told = True
+            talk.news += await glance.skipped(agent.browser, agent._bon_candidate_path(0), _from(page)) + (f"One frame of your game in numbers, function by function:\n{before['scene'][:2500]}\n\n" if before.get("scene") else "")
         if not why:                                                      # a fresh look: with its old answer in sight it says the same again
             page, before, talk, turn = new, after, Talk(new), TURN if head else ""
             until += 40 * bool(head)
@@ -335,7 +360,7 @@ async def _true(agent, shot: bytes, claim: str) -> bool | None:
                           {"role": "user", "content": CLAIM.format(claim=claim.replace('"', "'"))}]
     agent._next_image_bytes, agent._reply_cap = shot, 250                 # with the answer given it would go on and write the whole game
     try:
-        answer = await agent._stream(agent._token_cb_wrapper, prefill="The picture shows ", prefill_force=True, stage="fix")
+        answer = await agent._stream(agent._token_cb_wrapper, prefill="The picture shows", prefill_force=True, stage="fix")
     finally:
         agent._messages[:], agent._reply_cap = kept, 0
     said = re.findall(r"CLAIM:\W*(TRUE|FALSE)", answer, re.I)
@@ -398,13 +423,19 @@ def what_is_wrong(page: str, report: dict) -> str:
     if twice:
         source = ("\nLook here first. These functions are written more than once. JavaScript keeps only the last one, also for the calls that mean the first. "
                   "Give one of them another name, with the calls that belong to it:\n" + "".join(twice) + source)
+    if report.get("values"):
+        source = f"\nMeasured at the moment of the crash. These values are facts, your cause must agree with them:\n{report['values'][:1500]}\n" + source
     path = [n for n in report.get("call_path") or [] if 0 < n <= len(lines)]
     if path:
         source += "\nHow the script came there:\n" + "".join(f"  {'called from line' if i else 'line'} {n}: {lines[n - 1].strip()[:200]}{_inside(lines, n)}\n" for i, n in enumerate(path))
+    own = next((n for n, line in enumerate(lines, 1) for e in report.get("page_errors") or [] if (text := str(e).partition("UNCAUGHT:")[2].strip()) and len(text) > 5 and re.search(r"\bthrow\b", line) and text in line), 0)
+    if own:
+        source = (f"\nThis is no fault that the browser found. Line {own} is a check that you wrote yourself, and it stops the whole game:\n  {lines[own - 1].strip()[:240]}\n"
+                  "Compare the measured numbers: the check asks for something the game does not need, or two sizes are a little off. A game for players has no such checks. Take the check out, and all others of this kind.\n") + source
     if report.get("broken_values"):
         source += "\nThese values of the game are broken (NaN) at that moment. Look at what stands beside them and at where they are made:\n" + "".join(f"  {row[:300]}\n" for row in report["broken_values"])
     return DEAD.format(errors="\n".join(e[:400] for e in errors), source=source, names="".join(names[:3]) + "\n" * bool(names) + CLOCK * bool(clock),
-                       look="" if clock else ORDER, form=FORM)
+                       look="" if clock or own else ORDER, form=FORM)
 
 
 class Talk:
@@ -528,6 +559,7 @@ def _stop(agent, after_cut: bool = False) -> bool:
                                                                                    else ("looped", "stalled", "crashed"))))
 
 
+# No beginning may end in a space: a word carries its own space, so after one only a digit or a sign fits, and she begins with an invented number (20261228).
 async def _ask(agent, *messages: dict, prefill: str, stage: str) -> str:
     """One more stream on the same conversation, which is put back afterwards."""
     before = list(agent._messages)
@@ -535,7 +567,10 @@ async def _ask(agent, *messages: dict, prefill: str, stage: str) -> str:
         agent._reply_cap = 9000                            # small edits: one that ran on without an end cost ten minutes (Quake 20261228)
     try:
         agent._messages.extend(messages)
-        return await agent._stream(agent._token_cb_wrapper, prefill=prefill, prefill_force=True, stage=stage)
+        more = await agent._stream(agent._token_cb_wrapper, prefill=prefill, prefill_force=True, stage=stage)
+        if stage == "fix" and not getattr(agent, "_last_stream_crashed", False):
+            agent._last_stream_looped = agent._last_stream_stalled = False      # one repair that went round in circles is one failed try, not the end of all (Asteroids 20261229)
+        return more
     finally:
         agent._messages[:], agent._reply_cap = before, 0
 
