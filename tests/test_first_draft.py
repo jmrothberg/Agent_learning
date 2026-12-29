@@ -138,6 +138,54 @@ def test_a_repair_that_loses_the_road_is_seen():
     assert not glance.gone(before, "") and not glance.gone(None, before)
 
 
+def test_one_who_only_stands_there_loses_no_life_at_once(tmp_path):
+    from tools import LiveBrowser
+    page = """<!DOCTYPE html><html><body><canvas id="c" width="900" height="600"></canvas><script>
+const c = document.getElementById("c"), g = c.getContext("2d"), G = {lives: 3, t: 0, enemy: 460};
+function loseLife() {
+  G.lives--;
+}
+function update() { G.enemy -= SPEED; if (Math.abs(G.enemy - 100) < 20) { G.enemy = 900; loseLife(); } }
+function frame() { G.t++; update(); g.fillStyle = "#235"; g.fillRect(0, 0, 900, 600); g.fillStyle = "#fc4"; g.fillRect(100, 400, 40, 60); g.fillRect(G.enemy, 420, 40, 40); requestAnimationFrame(frame); }
+frame();
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page.replace("SPEED", x)) for x in ("4", "0.1")]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    soon, calm = ([x for x in r["quiet"] if x["kind"] == "early"] for r in asyncio.run(look()))
+    assert soon and soon[0]["at"][:3] == [4, 6, 7] and "G.lives went down" in soon[0]["what"] and not calm, soon
+    note = first_draft.unseen(page, soon)
+    assert "line 4: G.lives--;" in note and "called from line 6" in note
+
+
+def test_a_figure_painted_beside_its_own_picture_is_named(tmp_path):
+    from tools import LiveBrowser
+    page = """<!DOCTYPE html><html><body><canvas id="c" width="900" height="600"></canvas><script>
+const c = document.getElementById("c"), g = c.getContext("2d"), s = document.createElement("canvas"); s.width = 80; s.height = 120;
+const p = s.getContext("2d"); MOVE
+p.fillStyle = "#e33"; p.fillRect(-15, -80, 30, 50); p.beginPath(); p.arc(0, -95, 14, 0, 7); p.fill(); p.fillRect(-12, -30, 8, 30); p.fillRect(4, -30, 8, 30);
+let t = 0;
+function frame() { t++; g.fillStyle = "#235"; g.fillRect(0, 0, 900, 600); g.fillStyle = "#484"; g.fillRect(0, 500, 900, 100); g.drawImage(s, 200 + t % 9, 385); requestAnimationFrame(frame); }
+frame();
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page.replace("MOVE", x)) for x in ("", "p.translate(40, 115);")]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    wrong, right = ([x for x in r["quiet"] if x["kind"] in ("beside", "empty")] for r in asyncio.run(look()))
+    assert [x["kind"] for x in wrong] == ["beside"] and "80 x 120 dots" in wrong[0]["what"] and "y -109..0" in wrong[0]["what"] and not right, (wrong, right)
+    assert "translate()" in first_draft.unseen(page, wrong)
+
+
 def test_her_own_check_is_told_as_such_and_a_repair_in_circles_is_one_failed_try(tmp_path, monkeypatch):
     text = '<script>\nconst c = 640, d = 618;\nif (!(c <= d)) throw new Error("playfield overlaps");\n</script>\n'
     note = first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: playfield overlaps"], "values": "line 3: c = 640; d = 618"})
@@ -206,6 +254,8 @@ def test_a_giant_car_a_black_world_and_a_bar_above_the_window_are_told(tmp_path)
             return " ".join(x["what"] for x in (await glance.glance(browser, tmp_path / "q.html", text))["quiet"])
         finally:
             await browser.close() if hasattr(browser, "close") else None
+    low = asyncio.run(one(fill(car="430, 970 + t % 3, 40, 60")))
+    assert "the player's own figure is outside the picture: drawPlayer" in low and "960 x 600" in low, low
     fine, giant, black, high = asyncio.run(look())
     assert not fine and [k for k, _ in giant] == ["big"] and "drawPlayer paints" in giant[0][1], (fine, giant)
     assert any(k == "bare" and "only signs and numbers" in w for k, w in black), black
@@ -749,8 +799,36 @@ const w = new THREE.Mesh(new THREE.BoxGeometry(30, 9, 1), new THREE.MeshLambertM
             await browser.close() if hasattr(browser, "close") else None
     said = [" ".join(x["what"] for x in r["quiet"] if x["kind"] == "view") for r in asyncio.run(look(
         wall, wall.replace("Math.sin(t) * .1", "Math.PI"), SPACE.replace("0x888888, 2)", "0xffffff, 60)").replace("0x55aa33", "0xffffff")))]
-    assert "face to a wall" in said[0] and "the free way is yaw" in said[0], said[0]
+    assert "face to a wall" in said[0] and "the free way is camera yaw" in said[0], said[0]
     assert "face to a wall" not in said[1] and "plain white" in said[2], said
+
+
+def test_a_shooter_that_starts_in_the_wrong_place_or_has_only_walls_is_told_why(tmp_path):
+    from tools import LiveBrowser
+    (tmp_path / "three-game-r160.min.js").write_bytes((ROOT / "game-helpers/three/three-game-r160.min.js").read_bytes())
+    head, tail = SPACE.partition("const m = ")[0], "\n" + SPACE[SPACE.index("let t = 0;"):].replace("Math.sin(t) * .1", "TURN")
+    level = head + """const solid = (x, z) => SOLID, tile = new THREE.BoxGeometry(2, .3, 2), block = new THREE.BoxGeometry(2, 3, 2), o = new THREE.Object3D();
+const M = c => new THREE.MeshLambertMaterial({ color: c }), F = new THREE.InstancedMesh(tile, M(0x55aa33), 400), W = new THREE.InstancedMesh(block, M(0x995533), 400); let f = 0, w = 0;
+for (let z = 0; z < 20; z++) for (let x = 0; x < 20; x++) { const s = solid(x, z); o.position.set(x * 2 + 1, s ? 1.5 : -.15, z * 2 + 1); o.updateMatrix(); if (s) W.setMatrixAt(w++, o.matrix); else { F.setMatrixAt(INDEX, o.matrix); f++; } }
+F.count = f && INDEX + 1; W.count = w; s.add(F, W); cam.position.set(PLACE);""" + tail
+
+    def page(solid="x < 1 || z < 1 || x > 18 || z > 18 || x === 9 && z !== 4", index="f", place="7, 1.6, 30", turn="0"):
+        return level.replace("SOLID", solid).replace("INDEX + 1", "f" if index == "f" else index + " + 1").replace("INDEX", index).replace("PLACE", place).replace("TURN", turn)
+
+    async def look(*pages):
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance._early(browser._page, tmp_path / "p.html", x, True) for x in pages]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    right, one, full, shut, beside = (" ".join(x["what"] for x in r) for r in asyncio.run(look(
+        page(), page(index="0"), page(solid="true"), page(solid="x < 12 && !(x === 3 && z === 15)"), page(place="-.6, 1.6, 30"))))
+    assert not right, right
+    assert "the index only went from 0 to 0" in one, one
+    assert "400 wall pieces fill the whole area" in full, full
+    assert "shut in" in shut, shut
+    assert "starts beside it" in beside and "this start is good: x " in beside, beside
 
 
 def test_a_page_that_went_round_in_a_circle_goes_on_from_before_it():

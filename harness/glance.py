@@ -49,6 +49,65 @@ def listening(page: str, every: bool = False) -> str:
     return f"{page[:at]}<script>{'window.__tg_all = true; ' * every}{script}</script>{page[at:]}"
 
 
+ME = r"(?:player|hero|ship|mario|me|pl|p|P|G|S|state|st|game|g|s|self)"
+LESS = r"(?=\s*(?:--|-=|=\s*(?:Math\.max\(\s*0\s*,\s*)?\1\.\2\s*-))"
+EARLY = 4.0
+FALLS = "He falls and nothing holds him. Compare his place with the ground: either there is no ground under his first place, or the test that lets him land does not see it. Repair that; a safe time or more lives do not help."
+HIT = ("Something reaches him too soon. Give him a safe time: most pages have a number for that after a hit (inv, invuln, safe, grace). Set it to 5 seconds where the game starts, also at the very first start, and to 3 after each lost life. "
+       "Where there is none, make one, count it down in update() and leave the function that takes the life away while it runs. If something begins beside him, let it begin far away. More lives are no repair. This has nothing to do with pictures, sizes or hit tests: leave them alone.")
+
+
+def watched(page: str) -> str:
+    """The page that tells when the player loses a life or health, and through which functions."""
+    page = re.sub(r"(?<![\w$.\]])((?:[\w$]+\.)*[\w$]+)\.(lives)" + LESS, r"__tg_hurt(\1,'\2','\1.\2').\2", page)
+    page = re.sub(r"--((?:[\w$]+\.)*[\w$]+)\.(lives)\b", r"--__tg_hurt(\1,'\2','\1.\2').\2", page)
+    page = re.sub(r"(?<![\w$.\]])((?:[\w$]+\.)*" + ME + r")\.(hp|health)" + LESS, r"__tg_hurt(\1,'\2','\1.\2').\2", page)
+    page = re.sub(r"(\bfunction\s+(?:update|step|tick|loop|frame|draw|render)\w*\s*\([\w\s,$=.]*\)\s*\{)", r"\1window.__tg_ev||(window.__tg_ev=s=>eval(s));", page) if "__tg_hurt" in page else page
+    return re.sub(r"(?<![\w$.\]])lives(?=\s*(?:--|-=\s*\d+)\s*[;}])", "__tg_hurt(0,'lives','lives'),lives", page)
+
+
+async def _early(tab, path: Path, page: str, world: bool = False) -> list[dict]:
+    """The start as a player gets it, no key touched. Does he lose a life or health although he only stands there? No picture tells it: a third of the first versions hurt within 5 seconds (20261229).
+    And world: does a 3D game begin in front of a wall or beside the floor?"""
+    text = page if re.search("breakout|pinball|paddle", page, re.I) else watched(page)          # a ball that is not caught is lost: that is the game
+    world, hurts, seen = world and "THREE." in page, text != page, []
+    if not world and not hurts:
+        return []
+    text = listening(text)
+    mine = text.partition("<script>")[0].count("\n") + 1
+    path.write_text(text, encoding="utf-8")
+    try:
+        await tab.goto(path.as_uri(), wait_until="commit", timeout=8000)
+        await tab.wait_for_timeout(500)
+        await _start(tab)
+        for key in ("Enter", "Space"):
+            await tab.keyboard.press(key, delay=60)
+        names = [n for row in re.findall(r"^\s{0,4}(?:const|let|var)\s+([^;\n]+)", page, re.M) for n in re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)\s*(?==|,|$)", row)]
+        begun, first = await tab.evaluate("names => { window.__tg_names = names; const t = performance.now(); return [t, window.__tg_row(t)]; }", list(dict.fromkeys(names))[:200])
+        rows = [(0.0, first)]
+        if world:
+            await tab.wait_for_timeout(800)
+            seen = (await tab.evaluate("window.__tg_space()") or {}).get("faults", [])
+        if not hurts:
+            return seen
+        for n in range(round(EARLY / .4)):
+            await tab.wait_for_timeout(400)
+            if hurt := await tab.evaluate("from => window.__tg_hurts(from)", begun):
+                if hurt["seconds"] > EARLY:
+                    return seen
+                rows = [f"  {s:.1f} s: {row}" for s, row in rows + [(hurt["seconds"], hurt["row"])] if row and s <= hurt["seconds"]]
+                high = [float(m[1]) for row in rows if (m := re.search(r"^[^;]*?\by (-?[\d.]+)", row))]
+                falls = len(high) > 2 and high[-1] - high[-2] > 150 and high[-2] > high[0]
+                measured = ". Measured, and the last line is the moment of it:\n" + "\n".join(rows) + "\n" if rows else ". "
+                return seen + [{"kind": "early", "what": f"the page was opened, Enter and Space started the game, and then no key was touched. {hurt['name']} went down {max(.1, hurt['seconds']):.1f} seconds after the start{measured}{FALLS if falls else HIT}",
+                         "at": [n for n in hurt["at"] if n != mine], "times": 1, "count": 2}]
+            if n in (0, 2, 4, 6) and (row := await tab.evaluate("window.__tg_row(performance.now())")):
+                rows.append(((n + 1) * .4, row))
+        return seen
+    except Exception:  # noqa: BLE001 - only one more look
+        return seen
+
+
 async def glance(browser, path: Path, page: str) -> dict:
     """The same keys as in the report of the browser test, as far as this look can fill them, and "quiet": the faults."""
     tab = browser._page
@@ -70,6 +129,13 @@ async def glance(browser, path: Path, page: str) -> dict:
             report = await asyncio.wait_for(_faults(tab, page), 15)
             if any(x["kind"] == "number" or x["kind"] == "colour" and re.search("NaN|undefined", x["what"]) or x["kind"] == "view" and x.get("at") for x in report["quiet"]):
                 report["values"] = await values(tab, path, page, swallowed=True)
+        if report and not browser._page_errors and weight(report) < 6:
+            seen = list(browser._page_errors)
+            try:
+                report["quiet"] += await asyncio.wait_for(_early(tab, path, page, not any(x["kind"] == "view" for x in report["quiet"])), 13)
+            except (asyncio.TimeoutError, TimeoutError):        # a big 3D world without a graphics card
+                pass
+            browser._page_errors[:] = seen
         errors = list(dict.fromkeys(browser._page_errors))[:4]
         if errors:
             report = {"broken_values": await asyncio.wait_for(_broken(tab, page), 5)}
@@ -109,7 +175,7 @@ async def glance(browser, path: Path, page: str) -> dict:
 
 
 async def _faults(tab, page: str) -> dict:
-    quiet = [x for x in await tab.evaluate("window.__quiet().found") if x["kind"] == "empty" or x["times"] >= 5]
+    quiet = [{**x, "count": 4} if x["kind"] == "beside" else x for x in await tab.evaluate("window.__quiet().found") if x["kind"] in ("empty", "beside") or x["times"] >= 5]
     layout = await tab.evaluate("window.__tg_layout()")
     later = await tab.screenshot()
     shot = await tab.screenshot()
@@ -203,7 +269,7 @@ async def values(tab, path: Path, page: str, swallowed: bool = False) -> str:
             parts = []
             for row in (lines[n - 1], *reversed(lines[max(0, n - 5):n - 1])):           # the line itself first, then what made its values
                 for found in PART.findall(re.sub(r"//.*|'[^']*'|\"[^\"]*\"", "", row)):
-                    pieces = [found[:m.start()] for m in re.finditer(r"[.\[]", found)] + [found]
+                    pieces = [found[:m.start()] for m in re.finditer(r"[.\[]", found)] + [found] + re.findall(r"\[([A-Za-z_$][\w$.]*)\]", found)
                     parts += [x for x in pieces if x not in parts and x not in WORDS and not x.startswith("Math.")]
             told = []
             for part in parts[:26]:
@@ -255,9 +321,7 @@ def weight(report: dict) -> int:
     return sum(int(x.get("count", 1)) for x in report.get("quiet") or [])
 
 
-async def moves(tab) -> bool:
-    """Does the picture change, in full size and after the usual start keys? A title may stand still and wait for
-    Enter, and small figures move unseen at the 32 x 32 dots of the browser test (FIVEFLO2 20261227)."""
+async def _start(tab) -> None:
     for button in (await tab.query_selector_all("button, a[role=button], [onclick]"))[:12]:
         if await button.is_visible() and START.match((await button.inner_text()).strip()):
             try:
@@ -265,6 +329,12 @@ async def moves(tab) -> bool:
             except Exception:  # noqa: BLE001 - covered by something: the keys may do it
                 pass
             break
+
+
+async def moves(tab) -> bool:
+    """Does the picture change, in full size and after the usual start keys? A title may stand still and wait for
+    Enter, and small figures move unseen at the 32 x 32 dots of the browser test (FIVEFLO2 20261227)."""
+    await _start(tab)
     changed = False
     for key in ("Enter", "Space", "ArrowRight"):
         before = await tab.screenshot()
@@ -277,6 +347,13 @@ async def moves(tab) -> bool:
         await tab.mouse.click(size["width"] / 2, size["height"] / 2)
         await tab.wait_for_timeout(300)
         changed = await tab.screenshot() != before
+        box = await tab.evaluate("(() => { const r = [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0]; return r && r.width > 100 ? [r.left, r.top, r.width, r.height] : null; })()")
+        for y in (15, 13, 11, 9, 5, 1) if box and not changed else ():     # a board game waits until a stone of one's own is clicked: middles of an 8 x 8 board, own side first
+            for x in (1, 3, 7, 11):
+                await tab.mouse.click(box[0] + box[2] * x / 16, box[1] + box[3] * y / 16)
+            await tab.wait_for_timeout(120)
+            if await tab.screenshot() != before:
+                return True
     return changed
 
 

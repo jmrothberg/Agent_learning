@@ -69,9 +69,11 @@ HINT = "It is often one helper whose parameters do not match the way it is calle
 PLACES = "Several things in the wrong place nearly always have one cause: two functions work out the same position in two different ways, or a panel takes room that the playfield also uses. Give every thing its own room: move the playfield or the panel as a whole, not one figure after the other."
 _SAID = {"bare": "The player sees no world", "view": "The player cannot see the world", "nan": "This text on the screen holds a value that is none", "words": "These words stand on top of each other", "cut": "This text is cut off at the edge",
          "window": "The page does not fit into the window, so part of it cannot be seen. Make everything fit without scrolling, and call preventDefault for the game keys", "small": "The playfield is far too small. Let it fill the window as far as its proportions and the panels allow (CSS size, sharp pixels), without changing the game", "loose": "Some things hang in the air",
-         "big": "One figure is drawn far too large and hides the game", "wide": "The canvas has the wrong size or shape", "far": "The 3D world that is drawn by hand is not seen as it should be", "off": "A thing stands partly outside", "over": "The player has lost before the game could begin: after the start nobody may be hurt for about 5 seconds, and one who only stands there must live for 20 seconds or longer. Put the first enemies out of sight, give the first shots a delay, lower the damage", "covered": "A thing is hidden under a panel",
+         "big": "One figure is drawn far too large and hides the game", "wide": "The canvas has the wrong size or shape", "far": "The 3D world that is drawn by hand is not seen as it should be", "off": "A thing stands partly outside", "over": "The player has lost before the game could begin: after the start nobody may be hurt for about 5 seconds, and one who only stands there must live for 20 seconds or longer. Put the first enemies out of sight, give the first shots a delay, lower the damage", "early": "One who only stands there loses a life at once, before he can do anything",
+         "covered": "A thing is hidden under a panel",
          "number": "This draws nothing, because a number is missing", "colour": "This is no colour, so the color before it stays",
-         "empty": "This picture has its place on the screen, but nothing was ever painted into it"}
+         "empty": "This picture has its place on the screen, but nothing was ever painted into it",
+         "beside": "This figure cannot be seen: it is painted beside its own picture. Where the picture is made, one translate() to the point that counts as 0, 0 in the drawing (often the feet) is missing. It must be the same point by which the picture is placed on the screen later"}
 _PLACE = {"view", "bare", "words", "cut", "window", "small", "loose", "off", "covered"}
 ORDER = "Look at the order in which the script runs: what is called or read before it exists. "
 CLOCK = """
@@ -286,7 +288,7 @@ def unseen(page: str, faults: list[dict], broken: list[str] | None = None, scene
     places = [k for k in kinds if k in _PLACE and k not in ("view", "bare", "window", "small")]      # those two are a matter of one size, not of places
     if (places or {"view", "bare"} & set(kinds)) and scene:
         rows.append(f"One frame of your game in numbers, function by function:\n{scene[:3500]}\n")
-    return QUIET.format(faults="\n".join(rows), hint=" ".join([HINT] * (len(set(kinds) - _PLACE) > 0) + [PLACES] * bool(places)), form=FORM)
+    return QUIET.format(faults="\n".join(rows), hint=" ".join([HINT] * (len(set(kinds) - _PLACE - {"early", "over"}) > 0 and "this start is good" not in rows[0]) + [PLACES] * bool(places)), form=FORM)
 
 
 SEE = """This is your running game, a few seconds after the start and after a few keys. Look at the picture next to what was asked for.
