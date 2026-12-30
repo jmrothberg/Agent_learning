@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 from tools import _STACK_FRAME_RE, extract_crash_source_slices
 
@@ -126,7 +125,7 @@ async def glance(browser, path: Path, page: str) -> dict:
             await tab.wait_for_timeout(220)
             await tab.keyboard.up(key)
         if not browser._page_errors:
-            report = await asyncio.wait_for(_faults(tab, page), 15)
+            report = await asyncio.wait_for(_faults(tab, path, page), 15)
             if any(x["kind"] == "number" or x["kind"] == "colour" and re.search("NaN|undefined", x["what"]) or x["kind"] == "view" and x.get("at") for x in report["quiet"]):
                 report["values"] = await values(tab, path, page, swallowed=True)
         if report and not browser._page_errors and weight(report) < 6:
@@ -174,7 +173,7 @@ async def glance(browser, path: Path, page: str) -> dict:
             "soft_warnings": ["The picture never moves, also not after Enter, Space and the arrow keys."] if still and not errors else []}
 
 
-async def _faults(tab, page: str) -> dict:
+async def _faults(tab, path: Path, page: str) -> dict:
     quiet = [{**x, "count": 4} if x["kind"] == "beside" else x for x in await tab.evaluate("window.__quiet().found") if x["kind"] in ("empty", "beside") or x["times"] >= 5]
     layout = await tab.evaluate("window.__tg_layout()")
     later = await tab.screenshot()
@@ -185,7 +184,9 @@ async def _faults(tab, page: str) -> dict:
     if any(x["kind"] == "bare" for x in out["quiet"]):
         out["scene"] = await _idle(tab, page) + out["scene"]
     for steep in (x for x in layout["faults"] if x.get("high") or x.get("dark")):         # the way of that number through the functions of the page
-        path = Path(unquote(urlparse(tab.url).path))
+        # A preview can navigate during measurement. Never use the tab URL as a write target.
+        if tab.url.partition("#")[0].partition("?")[0] != path.as_uri():
+            continue
         path.write_text(listening(page, every=True), encoding="utf-8")
         await tab.reload(wait_until="commit")
         await tab.wait_for_timeout(900)

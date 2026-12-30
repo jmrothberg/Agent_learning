@@ -108,6 +108,31 @@ def test_a_cut_page_goes_back_further_each_time_and_edits_that_do_not_help_are_d
     assert improve(agent, broken) == broken                    # an error further up is no progress
 
 
+@pytest.mark.parametrize("navigated", [True, False])
+@pytest.mark.parametrize("detail", [{"high": 1000}, {"dark": ["hud"]}])
+def test_glance_only_instruments_its_own_preview(tmp_path, monkeypatch, navigated, detail):
+    from unittest.mock import AsyncMock
+
+    preview = tmp_path / "preview #1.html"
+    other = tmp_path / "other.html"
+    other.write_bytes(b"unrelated document")
+    page = "<html><body>preview</body></html>"
+    fault = {"kind": "bare" if "dark" in detail else "far", "what": "observed", **detail}
+    tab = AsyncMock()
+    tab.url = (other if navigated else preview).as_uri() + "?mode=test#section"
+    tab.evaluate.side_effect = [[], {"faults": [fault], "text": ""}, [], None, "trace"]
+    browser = SimpleNamespace(_page=tab, _page_errors=[], _error_stacks=[])
+    monkeypatch.setattr(glance, "moves", AsyncMock(return_value=True))
+    monkeypatch.setattr(glance, "_idle", AsyncMock(return_value=""))
+
+    report = asyncio.run(glance.glance(browser, preview, page))
+
+    assert other.read_bytes() == b"unrelated document"
+    assert preview.read_text(encoding="utf-8") == page
+    assert tab.reload.await_count == (0 if navigated else 1)
+    assert ("trace" in report["quiet"][0]["what"]) == (not navigated)
+
+
 def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_path):
     from tools import LiveBrowser
     road = ("<!DOCTYPE html><html><body><canvas width=640 height=400></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;\n"
