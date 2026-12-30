@@ -222,7 +222,7 @@ async def _revived(agent, reply: str, seen: dict | None = None) -> str:
         return reply[:at] + new + reply[at + len(first):]
     report, talk, failed = before, Talk(first), 0
     for attempt in range(7 if _open(agent) else 2):             # several causes one behind the other: each step forward earns a try
-        if failed == 4 or _runs(report) or report.get("test_skipped") or not report or _stop(agent):
+        if failed == 4 or _runs(report) or report.get("test_skipped") or not report or _stop(agent) or agent.has_pending_user_input():
             break
         new, verdict = await _edited(agent, page, what_is_wrong(page, report), prefill="The cause:", part=_open(agent), talk=talk)
         if "syntax error" in verdict and new != page and (wrong := browser_script_error(page)) and _place(verdict) > _place(wrong):
@@ -514,8 +514,8 @@ async def grow(agent, reply: str) -> str:
     # build loop already runs the complete browser checks after mend.
     if tested != page or _open(agent):
         before = await _play(agent, page, 0, probes)
-    if not _runs(before):
-        return reply                                       # a repair comes first, in the normal way
+    if not _runs(before) or _stop(agent) or agent.has_pending_user_input():
+        return reply
     extra = ideas(agent._goal or "")
     new, verdict = await _edited(agent, page, FULLER.format(ideas=f"5. {extra}\n" if extra else ""))
     after = {} if verdict else await _play(agent, new, 3, probes)

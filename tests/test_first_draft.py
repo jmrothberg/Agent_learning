@@ -366,6 +366,41 @@ def full(old, new):
 LATE = "UNCAUGHT: Cannot access 'v7' before initialization"
 
 
+@pytest.mark.parametrize("step, report", [(first_draft._revived, dead(LATE)), (first_draft.grow, GOOD)])
+def test_feedback_during_preview_prevents_a_stale_edit(tmp_path, step, report):
+    agent = agent_with(tmp_path, "no edit", "no edit", reports=[report])
+    load = agent.browser.load_and_test
+
+    async def preview(*args, **kwargs):
+        asyncio.get_running_loop().call_soon(agent.add_user_feedback, "Change the controls")
+        await asyncio.sleep(0)
+        return await load(*args, **kwargs)
+
+    agent.browser.load_and_test = preview
+    first = page(ROWS)
+    assert asyncio.run(step(agent, first)) == first
+    assert len(agent.tested) == 1 and not agent._backend.asked
+    assert agent._pending_feedback == ["Change the controls"]
+
+
+@pytest.mark.parametrize("succeeds", [False, True])
+def test_answer_during_repair_keeps_a_verified_fix_but_stops_retries(tmp_path, succeeds):
+    first = page(ROWS)
+    agent = agent_with(tmp_path, full("let v7 = 7;", "let v7 = 70;"), "no edit",
+                       reports=[dead(LATE), GOOD if succeeds else dead(LATE)])
+    stream = agent._backend.stream_chat
+
+    async def reply(*args, **kwargs):
+        agent.add_user_answer("Arrow keys")
+        return await stream(*args, **kwargs)
+
+    agent._backend.stream_chat = reply
+    out = asyncio.run(first_draft._revived(agent, first))
+    assert out == (first.replace("let v7 = 7;", "let v7 = 70;") if succeeds else first)
+    assert len(agent.tested) == 2 and len(agent._backend.asked) == 1
+    assert agent._pending_answer == "Arrow keys"
+
+
 @pytest.mark.parametrize("how", ["mend", "grow"])
 def test_a_page_that_dies_in_the_browser_gets_one_repair_and_then_the_rest(tmp_path, monkeypatch, how):
     monkeypatch.setenv("AGENT_FIRST_DRAFT", how)
