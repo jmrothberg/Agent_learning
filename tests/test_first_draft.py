@@ -973,6 +973,33 @@ def test_continuation_preserves_repeated_data_and_closing_braces():
         assert first_draft.cut(prefix + "partial", 0) == prefix.rstrip()
 
 
+def test_crash_feedback_shows_the_original_page_without_browser_probes(tmp_path):
+    from tools import LiveBrowser
+
+    path = tmp_path / "preview.html"
+    html = """<!doctype html><html><body><script>
+function project(v) {
+  return v.x; // café
+}
+project(null);
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, path, html)
+        finally:
+            await browser.close()
+
+    report = asyncio.run(look())
+    assert path.read_text(encoding="utf-8") == html
+    assert report["call_path"] == [3, 5]
+    note = first_draft.what_is_wrong(html, report)
+    assert "> 3:   return v.x; // café" in note and "> 5: project(null);" in note
+    assert "__tg_" not in note
+
+
 def test_a_crash_shows_what_the_variables_held(tmp_path):
     from tools import LiveBrowser
     html = """<html><body><canvas id="c" width="960" height="600"></canvas><script>

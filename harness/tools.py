@@ -4431,11 +4431,13 @@ def extract_crash_source_slices(
     error_strs: list[str],
     *,
     file_filter: str | Path | None = None,
+    source_text: str | None = None,
     radius: int = 3,
     max_slices: int = 2,
 ) -> list[dict[str, Any]]:
     """Parse `file://...:LINE:COL` frames out of each error string and read the
-    surrounding source lines from disk. Returns a list of dicts with `path`,
+    surrounding source lines. Supply `source_text` for `file_filter` when the
+    file on disk contains browser probes. Returns a list of dicts with `path`,
     `line`, `col`, `snippet` (multi-line string with `>` on the offending line).
     Dedups by (path, line) so a 5-deep stack trace doesn't produce 5 copies of
     the same neighborhood. Cap at `max_slices` so a noisy multi-error report
@@ -4447,6 +4449,7 @@ def extract_crash_source_slices(
             filter_resolved = str(Path(file_filter).resolve())
         except Exception:
             filter_resolved = str(file_filter)
+    original = source_text.splitlines() if filter_resolved and source_text is not None else None
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     for err in error_strs:
@@ -4469,11 +4472,12 @@ def extract_crash_source_slices(
             key = (path_str, line_no)
             if key in seen:
                 continue
-            try:
-                src = Path(path_str).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            src_lines = src.splitlines()
+            src_lines = original
+            if src_lines is None:
+                try:
+                    src_lines = Path(path_str).read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
             if not src_lines or line_no < 1 or line_no > len(src_lines):
                 continue
             lo = max(1, line_no - radius)

@@ -154,7 +154,7 @@ async def glance(browser, path: Path, page: str) -> dict:
                     steps.append(line)
             if steps:
                 break
-        slices = extract_crash_source_slices(frames + errors, file_filter=path) if errors else []
+        slices = extract_crash_source_slices(frames + errors, file_filter=path, source_text=page) if errors else []
     except (asyncio.TimeoutError, TimeoutError):
         slices, errors = [], ["The page hangs: a loop in the script never ends."]
         try:                                               # a big 3D world without a graphics card draws 2 pictures a second: slow is not dead (Minecraft 20261228)
