@@ -42,7 +42,7 @@ DEAD = """Your page does not start in the browser.
 
 {errors}
 {source}{names}
-Find why this happens when the page loads. {look}Remove the cause and keep the whole game as it is.
+Find why this happens when the page loads. {look}Fix the cause. Keep validation in place and preserve gameplay.
 First name the cause in two or three sentences: which line runs, what it needs, and why that is not there. {form}"""
 UNREAD = """The browser cannot read your page, so nothing in it runs.
 
@@ -75,7 +75,7 @@ _SAID = {"bare": "The player sees no world", "view": "The player cannot see the 
          "empty": "This picture has its place on the screen, but nothing was ever painted into it",
          "beside": "This figure cannot be seen: it is painted beside its own picture. Where the picture is made, one translate() to the point that counts as 0, 0 in the drawing (often the feet) is missing. It must be the same point by which the picture is placed on the screen later"}
 _PLACE = {"view", "bare", "words", "cut", "window", "small", "loose", "off", "covered"}
-ORDER = "Look at the order in which the script runs: what is called or read before it exists. "
+ORDER = "Trace the failing inputs and check the order in which values are initialized. "
 CLOCK = """
 The time that requestAnimationFrame gives the first frame can lie a little before performance.now(). With `last = performance.now()` the first dt is then negative, and an index such as Math.floor(t * 3) % 2 is -1, which no list has. Keep dt at 0 or more.
 """
@@ -453,14 +453,10 @@ def what_is_wrong(page: str, report: dict) -> str:
     path = [n for n in report.get("call_path") or [] if 0 < n <= len(lines)]
     if path:
         source += "\nHow the script came there:\n" + "".join(f"  {'called from line' if i else 'line'} {n}: {lines[n - 1].strip()[:200]}{_inside(lines, n)}\n" for i, n in enumerate(path))
-    own = next((n for n, line in enumerate(lines, 1) for e in report.get("page_errors") or [] if (text := str(e).partition("UNCAUGHT:")[2].strip()) and len(text) > 5 and re.search(r"\bthrow\b", line) and text in line), 0)
-    if own:
-        source = (f"\nThis is no fault that the browser found. Line {own} is a check that you wrote yourself, and it stops the whole game:\n  {lines[own - 1].strip()[:240]}\n"
-                  "Compare the measured numbers: the check asks for something the game does not need, or two sizes are a little off. A game for players has no such checks. Take the check out, and all others of this kind.\n") + source
     if report.get("broken_values"):
         source += "\nThese values of the game are broken (NaN) at that moment. Look at what stands beside them and at where they are made:\n" + "".join(f"  {row[:300]}\n" for row in report["broken_values"])
     return DEAD.format(errors="\n".join(e[:400] for e in errors), source=source, names="".join(names[:3]) + "\n" * bool(names) + CLOCK * bool(clock),
-                       look="" if clock or own else ORDER, form=FORM)
+                       look="" if clock else ORDER, form=FORM)
 
 
 class Talk:

@@ -211,11 +211,29 @@ frame();
     assert "translate()" in first_draft.unseen(page, wrong)
 
 
-def test_her_own_check_is_told_as_such_and_a_repair_in_circles_is_one_failed_try(tmp_path, monkeypatch):
+def test_runtime_repair_preserves_validation_and_uses_reported_frames():
     text = '<script>\nconst c = 640, d = 618;\nif (!(c <= d)) throw new Error("playfield overlaps");\n</script>\n'
-    note = first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: playfield overlaps"], "values": "line 3: c = 640; d = 618"})
-    assert "Line 3 is a check that you wrote yourself" in note and "order in which" not in note
-    assert "wrote yourself" not in first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: x is not defined"]})
+    report = {"page_errors": ["UNCAUGHT: playfield overlaps"], "values": "line 3: c = 640; d = 618"}
+    note = first_draft.what_is_wrong(text, report)
+    assert report["values"] in note and "Keep validation" in note
+    assert "Take the check out" not in note and "check that you wrote yourself" not in note
+
+    # An error message can also occur in comments or dead code.
+    text = """<script>
+    // throw new Error("bad index 7")
+    function unused() { throw new Error("bad index 7"); }
+    function check(i) {
+        if (i >= 4) throw new RangeError("bad index " + i);
+    }
+    check(7);
+    </script>"""
+    note = first_draft.what_is_wrong(text, {"page_errors": ["UNCAUGHT: bad index 7"], "call_path": [5, 7]})
+    assert "line 5: if (i >= 4)" in note and "called from line 7: check(7)" in note
+    assert "Keep validation" in note and "Take the check out" not in note
+    assert "// throw" not in note and "unused()" not in note
+
+
+def test_a_repair_in_circles_is_one_failed_try(tmp_path, monkeypatch):
     agent = agent_with(tmp_path, "x")
 
     async def stream(*a, **k):
