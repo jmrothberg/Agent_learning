@@ -351,16 +351,19 @@ async def moves(tab) -> bool:
     await _start(tab)
     changed = False
     for key in ("Enter", "Space", "ArrowRight"):
-        before = await tab.screenshot()
+        # Later keys can still expose crashes even after we have seen movement.
+        before = None if changed else await tab.screenshot()
         await _hold(tab, key, 250)
-        changed = changed or await tab.screenshot() != before
+        if before is not None:
+            changed = await tab.screenshot() != before
     if not changed and (size := tab.viewport_size):                       # a game for the mouse
         before = await tab.screenshot()
         await tab.mouse.click(size["width"] / 2, size["height"] / 2)
         await tab.wait_for_timeout(300)
-        changed = await tab.screenshot() != before
+        if await tab.screenshot() != before:
+            return True
         box = await tab.evaluate("(() => { const r = [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0]; return r && r.width > 100 ? [r.left, r.top, r.width, r.height] : null; })()")
-        for y in (15, 13, 11, 9, 5, 1) if box and not changed else ():     # a board game waits until a stone of one's own is clicked: middles of an 8 x 8 board, own side first
+        for y in (15, 13, 11, 9, 5, 1) if box else ():     # a board game waits until a stone of one's own is clicked: middles of an 8 x 8 board, own side first
             for x in (1, 3, 7, 11):
                 await tab.mouse.click(box[0] + box[2] * x / 16, box[1] + box[3] * y / 16)
             await tab.wait_for_timeout(120)

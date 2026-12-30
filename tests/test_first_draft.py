@@ -618,6 +618,24 @@ def test_interrupted_play_releases_the_key_even_if_the_tab_closes(tmp_path, monk
     tab.keyboard.up.assert_awaited_once_with("Space")
 
 
+@pytest.mark.parametrize("frames", [2, 4, 6, 8], ids=["Enter", "Space", "ArrowRight", "center click"])
+def test_motion_stops_extra_screenshots_but_keeps_all_keys(frames):
+    from unittest.mock import AsyncMock, call
+
+    tab = AsyncMock()
+    tab.viewport_size = {"width": 640, "height": 400}
+    tab.query_selector_all.return_value = []
+    tab.screenshot.side_effect = [b"still"] * (frames - 1) + [b"moved"]
+
+    assert asyncio.run(glance.moves(tab))
+    assert tab.screenshot.await_count == frames
+    keys = [call("Enter"), call("Space"), call("ArrowRight")]
+    assert tab.keyboard.down.await_args_list == tab.keyboard.up.await_args_list == keys
+    assert tab.wait_for_timeout.await_args_list == [call(250)] * 3 + ([call(300)] if frames == 8 else [])
+    assert tab.mouse.click.await_args_list == ([call(320, 200)] if frames == 8 else [])
+    tab.evaluate.assert_not_awaited()
+
+
 def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
     """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
     class Tab:
