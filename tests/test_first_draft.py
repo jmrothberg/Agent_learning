@@ -636,6 +636,31 @@ def test_motion_stops_extra_screenshots_but_keeps_all_keys(frames):
     tab.evaluate.assert_not_awaited()
 
 
+@pytest.mark.parametrize("extra", ["", "visibility:hidden", "position:absolute;left:2000px"])
+def test_mouse_check_sees_a_selection_before_the_next_click_clears_it(extra):
+    from tools import LiveBrowser
+
+    async def look():
+        browser = LiveBrowser(viewport=(800, 600), headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content("""<body style="margin:0;overflow:hidden"><canvas width=480 height=320></canvas>
+                <script>
+                const c = document.querySelector("canvas"), ctx = c.getContext("2d");
+                c.onclick = e => {
+                    ctx.clearRect(0, 0, c.width, c.height);
+                    if (e.offsetX === 90 && e.offsetY === 300) ctx.fillRect(88, 298, 5, 5);
+                };
+                </script>""" + (f'<canvas style="{extra}" width=720 height=400></canvas>' if extra else ""))
+            moved = await glance.moves(tab)
+            return moved, await tab.evaluate("ctx.getImageData(90, 300, 1, 1).data[3]")
+        finally:
+            await browser.close()
+
+    assert asyncio.run(look()) == (True, 255)
+
+
 def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
     """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
     class Tab:
