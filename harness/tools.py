@@ -8080,14 +8080,23 @@ class LiveBrowser:
                     _dx0, _dy0 = _cl + _cw * 0.50, _ct + _ch * 0.50
                     before = await self._safe_eval(_CANVAS_HASH_JS)
                     before_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)
-                    await self._page.mouse.move(_dx0, _dy0)
-                    await self._page.mouse.down()
-                    await self._page.mouse.move(_dx0 + 120, _dy0 + 8, steps=6)
-                    await asyncio.sleep(0.12)
-                    await self._page.mouse.up()
+                    mouse = self._page.mouse
+                    await mouse.move(_dx0, _dy0)
+                    try:
+                        await mouse.down()
+                        await mouse.move(_dx0 + 120, _dy0 + 8, steps=6)
+                        await asyncio.sleep(0.12)
+                    except (asyncio.CancelledError, Exception):
+                        # The press may have reached Chromium before the interruption.
+                        try:
+                            await asyncio.wait_for(mouse.up(), 3)
+                        except Exception:  # Preserve cancellation even if the page closed.
+                            pass
+                        raise
+                    await mouse.up()
                     # Bare mousemove too (pointer-lock style handlers read
                     # movementX without a button held).
-                    await self._page.mouse.move(_dx0 + 40, _dy0 + 8, steps=4)
+                    await mouse.move(_dx0 + 40, _dy0 + 8, steps=4)
                     await asyncio.sleep(0.2)
                     after_held = await self._safe_eval(_CANVAS_HASH_JS)
                     after_gs = await self._safe_eval(_GAMESTATE_SNAPSHOT_JS)

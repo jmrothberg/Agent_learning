@@ -20,9 +20,13 @@ These tests assert:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -131,6 +135,45 @@ def test_smoke_test_runs_a_pointer_drag_and_always_names_its_verdict():
     # yaw/pitch style leaves are plausible input evidence (not array noise).
     assert tools._input_evidence_is_plausible("player.yaw") is True
     assert tools._input_evidence_is_plausible("camera.rotation.y") is True
+
+
+@pytest.mark.parametrize("failure", ["move", "cancel", "cancel_closed", "release", None])
+def test_smoke_drag_releases_mouse_and_only_counts_completed_input(monkeypatch, failure):
+    browser = tools.LiveBrowser()
+    tab = browser._page = AsyncMock()
+    tab.locator = Mock()
+    tab.locator.return_value.all = AsyncMock(return_value=[])
+
+    async def evaluate(js):
+        if js == tools._CANVAS_HASH_JS:
+            return "same"
+        if "window.__listenerTypes" in js:
+            return {"pointer": 1}
+        if "getBoundingClientRect" in js:
+            return {"w": 640, "h": 480}
+        if js == "!!document.querySelector('canvas')":
+            return True
+
+    async def wait(seconds):
+        if tab.mouse.down.await_count and not tab.mouse.up.await_count and failure in ("cancel", "cancel_closed"):
+            raise asyncio.CancelledError
+
+    tab.evaluate.side_effect = evaluate
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    if failure == "move":
+        tab.mouse.move.side_effect = [None, RuntimeError("drag failed")]
+    if failure in ("cancel_closed", "release"):
+        tab.mouse.up.side_effect = RuntimeError("page closed")
+
+    if failure in ("cancel", "cancel_closed"):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(browser._input_smoke_test())
+    else:
+        report = asyncio.run(browser._input_smoke_test())
+        assert ("Drag" in report["keys_tried"]) == (failure is None)
+        assert report["pointer_drag"] == ({"ran": True, "leaves": []} if failure is None else None)
+    tab.mouse.down.assert_awaited_once()
+    tab.mouse.up.assert_awaited_once()
 
 
 def test_parse_action_keys_expands_wasd_prose():
