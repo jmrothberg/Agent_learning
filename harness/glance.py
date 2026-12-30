@@ -121,9 +121,7 @@ async def glance(browser, path: Path, page: str) -> dict:
             alive = await asyncio.wait_for(moves(tab), 12)
             await tab.wait_for_timeout(400)
         for key in ("Space", "ArrowLeft", "Space", "ArrowUp") if not browser._page_errors else ():      # a little play: scores and shots show up
-            await tab.keyboard.down(key)
-            await tab.wait_for_timeout(220)
-            await tab.keyboard.up(key)
+            await _hold(tab, key, 220)
         if not browser._page_errors:
             report = await asyncio.wait_for(_faults(tab, path, page), 15)
             if any(x["kind"] == "number" or x["kind"] == "colour" and re.search("NaN|undefined", x["what"]) or x["kind"] == "view" and x.get("at") for x in report["quiet"]):
@@ -260,7 +258,7 @@ async def values(tab, path: Path, page: str, swallowed: bool = False) -> str:
             await asyncio.sleep(.6)
             await moves(tab)
             for key in ("Space", "ArrowRight", "Space", "ArrowLeft", "ArrowUp"):
-                await tab.keyboard.press(key, delay=150)
+                await _hold(tab, key, 150)
         keys, rows, first = asyncio.ensure_future(play()), [], path.read_text(encoding="utf-8").partition("<script>")[0].count("\n") + 1      # first: the line of the listeners
         keys.add_done_callback(lambda task: task.cancelled() or task.exception())
         for frame in (await asyncio.wait_for(asyncio.shield(stop), 7))["callFrames"]:
@@ -290,15 +288,16 @@ async def values(tab, path: Path, page: str, swallowed: bool = False) -> str:
     except Exception:  # noqa: BLE001 - only a help for the repair
         return ""
     finally:
-        for task in (keys,):
-            if task:
-                task.cancel()
-        for step in ("Debugger.disable",):
-            try:
-                await asyncio.wait_for(cdp.send(step), 3)
-                await asyncio.wait_for(cdp.detach(), 3)
-            except Exception:  # noqa: BLE001
-                pass
+        if keys:
+            keys.cancel()
+        try:
+            await asyncio.wait_for(cdp.send("Debugger.disable"), 3)
+            await asyncio.wait_for(cdp.detach(), 3)
+        except Exception:  # noqa: BLE001
+            pass
+        if keys:
+            # Resume the page before waiting for it to process the key release.
+            await asyncio.gather(keys, return_exceptions=True)
 
 
 async def skipped(browser, path: Path, page: str) -> str:
@@ -332,6 +331,20 @@ async def _start(tab) -> None:
             break
 
 
+async def _hold(tab, key: str, ms: int) -> None:
+    """A debugger pause can interrupt down itself, after the page received the key."""
+    try:
+        await tab.keyboard.down(key)
+        await tab.wait_for_timeout(ms)
+    except (asyncio.CancelledError, Exception):
+        try:
+            await asyncio.wait_for(tab.keyboard.up(key), 3)
+        except Exception:  # A closed or hung page must not mask the original interruption.
+            pass
+        raise
+    await tab.keyboard.up(key)
+
+
 async def moves(tab) -> bool:
     """Does the picture change, in full size and after the usual start keys? A title may stand still and wait for
     Enter, and small figures move unseen at the 32 x 32 dots of the browser test (FIVEFLO2 20261227)."""
@@ -339,9 +352,7 @@ async def moves(tab) -> bool:
     changed = False
     for key in ("Enter", "Space", "ArrowRight"):
         before = await tab.screenshot()
-        await tab.keyboard.down(key)
-        await tab.wait_for_timeout(250)
-        await tab.keyboard.up(key)
+        await _hold(tab, key, 250)
         changed = changed or await tab.screenshot() != before
     if not changed and (size := tab.viewport_size):                       # a game for the mouse
         before = await tab.screenshot()

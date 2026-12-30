@@ -576,6 +576,48 @@ def test_extra_controls_can_crash_even_after_drawing(tmp_path, monkeypatch, move
     assert not first_draft._runs(report) and first_draft.worse(GOOD, report)
 
 
+def test_debugger_releases_the_key_that_caused_the_crash(tmp_path):
+    from tools import LiveBrowser
+
+    path = tmp_path / "input.html"
+    html = """<!doctype html><html><body><script>
+window.eventsSeen = [];
+addEventListener("keyup", e => eventsSeen.push("up"));
+addEventListener("keydown", e => {
+  eventsSeen.push(e.repeat ? "repeat" : "down");
+  if (eventsSeen.length === 1) throw new Error("input failed");
+});
+</script></body></html>"""
+    path.write_text(html, encoding="utf-8")
+
+    async def replay():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.goto(path.as_uri())
+            await glance.values(tab, path, html)
+            await tab.keyboard.press("Enter")
+            return await tab.evaluate("window.eventsSeen")
+        finally:
+            await browser.close()
+
+    assert asyncio.run(replay()) == ["down", "up", "down", "up"]
+
+
+def test_interrupted_play_releases_the_key_even_if_the_tab_closes(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    tab = AsyncMock()
+    browser = SimpleNamespace(_page=tab, _page_errors=[], _error_stacks=[])
+    monkeypatch.setattr(glance, "moves", AsyncMock(return_value=True))
+    tab.wait_for_timeout.side_effect = [None, None, asyncio.CancelledError()]
+    tab.keyboard.up.side_effect = RuntimeError("tab closed")
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(glance.glance(browser, tmp_path / "p.html", "<html></html>"))
+    tab.keyboard.up.assert_awaited_once_with("Space")
+
+
 def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
     """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
     class Tab:
