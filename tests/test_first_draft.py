@@ -554,6 +554,28 @@ def test_quiet_js_finds_what_a_canvas_swallows_and_keeps_the_line_numbers(tmp_pa
     assert found == {"colour": 6, "number": 7, "empty": 8}
 
 
+@pytest.mark.parametrize("moved", [True, False])
+def test_extra_controls_can_crash_even_after_drawing(tmp_path, monkeypatch, moved):
+    frozen = {**GOOD, "frozen_canvas": True, "input_test": {"ran": True, "any_change": False},
+              "errors": ["earlier console error"], "page_errors": [], "soft_warnings": ["FROZEN-CANVAS: 32x32"]}
+    agent = agent_with(tmp_path, reports=[frozen])
+    agent.browser._page = object()
+    agent.browser._page_errors = ["old exception"]
+    error = "UNCAUGHT: input failed"
+
+    async def try_controls(tab):
+        agent.browser._page_errors.extend([error, error])
+        return moved
+
+    monkeypatch.setattr(glance, "moves", try_controls)
+    report = asyncio.run(first_draft._play(agent, "<html></html>", 0, None))
+    assert report["page_errors"] == [error]
+    assert report["errors"] == ["earlier console error", error]
+    assert not report["ok"] and report["frozen_canvas"]
+    assert first_draft._fault(report) == error
+    assert not first_draft._runs(report) and first_draft.worse(GOOD, report)
+
+
 def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
     """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
     class Tab:

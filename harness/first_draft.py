@@ -606,7 +606,17 @@ async def _play(agent, page: str, number: int, probes: list | None) -> dict:
     path = agent._bon_candidate_path(number)
     path.write_text(page := _from(page), encoding="utf-8")
     report = await agent.browser.load_and_test(path, probes=probes, goal=agent._goal or "") or {}
-    if report and _open(agent) and not report.get("page_errors") and not _runs(report) and await glance.moves(agent.browser._page):
+    if not report or not _open(agent) or report.get("page_errors") or _runs(report):
+        return report
+    # load_and_test took its snapshot before these controls. A handler can draw and then throw.
+    errors = getattr(agent.browser, "_page_errors", ())
+    start = len(errors)
+    moved = await glance.moves(agent.browser._page)
+    if failures := errors[start:]:
+        report["page_errors"] = list(dict.fromkeys(failures))
+        report["errors"] = [*(report.get("errors") or []), *report["page_errors"]]
+        report["ok"] = False
+    elif moved:
         report["alive"], report["frozen_canvas"] = True, False
         report["soft_warnings"] = [x for x in report.get("soft_warnings") or [] if not str(x).startswith(("FROZEN-CANVAS", "HEURISTIC: canvas drew"))]
     return report
