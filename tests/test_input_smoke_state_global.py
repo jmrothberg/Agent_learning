@@ -204,6 +204,50 @@ def test_smoke_drag_releases_mouse_and_only_counts_completed_input(pointer_brows
     tab.mouse.up.assert_awaited_once()
 
 
+@pytest.mark.parametrize("failure", [None, "cancel", "release"])
+def test_recovery_releases_only_pending_actions(pointer_browser, monkeypatch, failure):
+    tab = pointer_browser._page
+    original = tab.evaluate.side_effect
+    held, extra, taps = set(), [], []
+    x = 0
+
+    async def evaluate(js):
+        if js == tools._GAMESTATE_SNAPSHOT_JS:
+            return {"player.x": x, "player.y": 20}
+        return await original(js)
+
+    async def down(key):
+        nonlocal x
+        held.add(key)
+        if key == "ArrowRight":
+            x += 1
+        elif "ArrowRight" in held and key in ("KeyF", "KeyG"):
+            taps.append(key)
+            if failure == "cancel":
+                raise asyncio.CancelledError
+
+    async def up(key):
+        if failure == "release" and len(taps) == 6 and key == "KeyG" and "ArrowRight" in held:
+            raise RuntimeError("interrupted before release")
+        if key not in held:
+            extra.append(key)
+        held.discard(key)
+
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    tab.evaluate.side_effect = evaluate
+    tab.keyboard.down.side_effect = down
+    tab.keyboard.up.side_effect = up
+    check = pointer_browser._input_smoke_test(criteria="ArrowRight move, KeyF and KeyG actions")
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(check)
+        assert taps == ["KeyF"]
+    else:
+        assert asyncio.run(check)["control_not_recovered"] is None
+        assert taps == ["KeyF", "KeyG"] * 3
+    assert not held and not extra
+
+
 def test_parse_action_keys_expands_wasd_prose():
     from tools import _parse_action_keys
     keys = _parse_action_keys("Controls: WASD move, Space shoot")

@@ -8206,15 +8206,19 @@ class LiveBrowser:
                     if any(_is_position_leaf(leaf) and leaf.endswith(".x") for leaf in ev):
                         engage_key = k
                         break
+                pending: set[str] = set()
                 try:
                     await self._page.keyboard.down(engage_key)
                     # ~2.5s walk + attack taps while closing on the opponent.
                     for _ in range(6):
                         ak = action_keys[_ % len(action_keys)]
+                        # A keydown can reach the page before its await is cancelled.
+                        pending.add(ak)
                         await self._page.keyboard.down(ak)
                         await asyncio.sleep(0.12)
                         try:
                             await self._page.keyboard.up(ak)
+                            pending.discard(ak)
                         except Exception:
                             pass
                         await asyncio.sleep(0.3)
@@ -8225,6 +8229,8 @@ class LiveBrowser:
                     except Exception:
                         pass
                     for ak in action_keys:
+                        if ak not in pending:
+                            continue
                         try:
                             await self._page.keyboard.up(ak)
                         except Exception:
