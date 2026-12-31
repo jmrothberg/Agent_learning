@@ -1501,7 +1501,8 @@ _NON_COMBAT_KEY_CONTEXT_RE = re.compile(
 
 
 _PLAY_ENTRY_KEY_CONTEXT_RE = re.compile(
-    r"\b(?:launch(?:es)?|plunger|serve(?:s)?|begin play|start (?:the )?(?:game|round|race|wave))\b",
+    r"\b(?:launch(?:es)?|plunger|serves?|"
+    r"(?:starts?|begins?)\s+(?:(?:a|the)\s+)?(?:next\s+)?(?:play|game|round|race|wave))\b",
     re.I,
 )
 

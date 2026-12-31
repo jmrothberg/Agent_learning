@@ -250,6 +250,33 @@ def test_recovery_releases_only_pending_actions(pointer_browser, monkeypatch, fa
     assert not held and not extra
 
 
+@pytest.mark.parametrize("control, playing, expected", [
+    ("Space starts the game", False, ["Space"]),
+    ("KeyX begins a round", False, ["KeyX"]),
+    ("Space starts the next wave", False, ["Space"]),
+    ("Space to start the game", False, ["Space"]),
+    ("Space starts the game", True, []),
+    ("Space restarts the game", False, []),
+])
+def test_start_control_only_when_waiting(pointer_browser, monkeypatch, control, playing, expected):
+    tab = pointer_browser._page
+    original = tab.evaluate.side_effect
+    key = control.split()[0]
+    pressed = []
+
+    async def evaluate(js):
+        if js == tools._GAMESTATE_SNAPSHOT_JS:
+            return {"player.x": pressed.count("ArrowRight" if playing else key)}
+        return await original(js)
+
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    tab.evaluate.side_effect = evaluate
+    tab.keyboard.down.side_effect = pressed.append
+    result = asyncio.run(pointer_browser._input_smoke_test(criteria=f"KeyP pauses. {control}."))
+    assert [k for k in pressed if k in (key, "KeyP")] == expected
+    assert result["any_change"] == (playing or bool(expected))
+
+
 def test_parse_action_keys_expands_wasd_prose():
     from tools import _parse_action_keys
     keys = _parse_action_keys("Controls: WASD move, Space shoot")
