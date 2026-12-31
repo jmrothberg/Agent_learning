@@ -558,6 +558,36 @@ UNSEEN = {**GOOD, "quiet": [{"kind": "number", "what": "lineTo(NaN, NaN)", "at":
           "broken_values": ["state.rocks[0] = {size: 3, r: NaN}"]}
 
 
+@pytest.mark.parametrize("after", [GOOD, {**GOOD, "quiet": None}])
+def test_unverified_repair_keeps_the_last_measured_improvement(tmp_path, after):
+    initial = {**UNSEEN, "quiet": UNSEEN["quiet"] * 2}
+    agent = agent_with(tmp_path, full("let v7 = 7;", "let v7 = 70;"), full("let v8 = 8;", "let v8 = 80;"),
+                       reports=[initial, UNSEEN, after])
+    original = page(ROWS)
+    out = asyncio.run(first_draft._revived(agent, original))
+    assert out == original.replace("let v7 = 7;", "let v7 = 70;")
+    assert agent._first_draft_test[1] is UNSEEN
+    assert len(agent._backend.asked) == 2
+    event = [row for row in agent.said if row["kind"] == "first_draft_unseen"][-1]
+    assert not event["kept"] and event["left"] is None and "unavailable" in event["reason"]
+
+
+def test_unverified_picture_does_not_trigger_a_rewrite(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    agent = agent_with(tmp_path, full("let v7 = 7;", "let v7 = 70;"), "purple. CLAIM: TRUE", "none")
+    agent.browser._page = object()
+    agent._detect_vlm = AsyncMock(return_value=True)
+    monkeypatch.setattr(first_draft, "_look", AsyncMock(side_effect=[{**GOOD, "shot": b"before", "quiet": []}, GOOD]))
+    monkeypatch.setattr(glance, "skipped", AsyncMock(return_value=""))
+    original = page(ROWS)
+    assert asyncio.run(first_draft.eyes(agent, original)) == original
+    event = next(row for row in agent.said if row["kind"] == "first_draft_eyes")
+    assert not event["kept"] and "unavailable" in event["reason"]
+    assert len(agent._backend.asked) == 2
+    glance.skipped.assert_not_awaited()
+
+
 def test_a_page_that_draws_nothing_is_told_where_and_which_value(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
     agent = agent_with(tmp_path, "size 3 is not in the list.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;"), reports=[UNSEEN, {**GOOD, "quiet": []}])

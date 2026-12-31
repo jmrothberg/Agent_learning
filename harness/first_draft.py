@@ -280,10 +280,18 @@ async def _seen(agent, page: str, report: dict, probes: list | None, talk: Talk 
         new, verdict = await _edited(agent, page, unseen(page, faults, report.get("broken_values"), report.get("scene"), report.get("values")),
                                      prefill="The cause:", part=_open(agent), talk=talk)        # edits first and reasons after: 1 of 4 right, this way 6 of 6
         after = {} if verdict else await _look(agent, new, 3 + attempt, probes)
-        left = glance.weight(after)
-        verdict = verdict or worse(report, after, dead=True) or ("" if left < glance.weight(report) else "as much stays wrong")
+        verdict = verdict or worse(report, after, dead=True)
+        # A responsive tab can outlive a timed-out visual check.
+        left = glance.weight(after) if after.get("quiet") is not None else None
+        unverified = not verdict and left is None
+        if unverified:
+            verdict = "visual checks unavailable"
+        elif not verdict and left >= glance.weight(report):
+            verdict = "as much stays wrong"
         agent._trace({"kind": "first_draft_unseen", "attempt": attempt + 1, "kept": not verdict, "reason": verdict[:240],
                       "faults": [f"{x['kind']}: {x['what']}"[:120] for x in faults[:4]], "left": left})
+        if unverified:
+            break
         failed = failed + 1 if verdict else 0
         talk.result(verdict, after)
         if not verdict:
@@ -396,6 +404,9 @@ async def eyes(agent, reply: str) -> str:
         if agent.has_pending_user_input():
             break
         why = why or worse(before, after, dead=True) or ("more is wrong than before" if glance.weight(after) > glance.weight(before) else "")
+        unverified = not why and not after.get("shot")
+        if unverified:
+            why = "visual checks unavailable"
         if not why and (lost := glance.gone(before.get("scene"), after.get("scene"))) and lost in new:
             why = f"what {lost}() painted is no longer in the picture"
         if not why and glance.changed(before["shot"], after.get("shot")) < .001:
@@ -406,6 +417,8 @@ async def eyes(agent, reply: str) -> str:
         if not why and not head and await _true(agent, after["shot"], LOOSE) and not await _true(agent, before["shot"], LOOSE):
             why = "now figures hang in the air or are cut off at the edge"       # fighters made larger, their floor not (Mortal Kombat 20261229)
         agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": not why, "reason": why[:240], "seen": seen[:400], "edits": done.applied, "head": bool(head)})
+        if unverified:
+            break
         talk.result(why, after)
         if why.startswith(("the picture is the same", "the new picture still")) and not told:       # her guess was wrong: what the page really does (OutRun 20261228: a road that was never painted)
             told = True
