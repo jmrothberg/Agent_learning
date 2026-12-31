@@ -2089,29 +2089,28 @@ class CriticMixin:
             return None
 
         if check_kind == "any_progress":
-            # No new info in 10s of observation = the game is stuck.
-            base_hash = samples[0].get("canvas_hash")
-            base_state = samples[0].get("state") or {}
-            changed = False
-            for s in samples[1:]:
-                if s.get("canvas_hash") and s["canvas_hash"] != base_hash:
-                    changed = True
-                    break
-                s_state = s.get("state") or {}
-                # Any numeric leaf differing from baseline counts as progress.
-                for k, v in s_state.items():
-                    if isinstance(v, (int, float)) and base_state.get(k) != v:
-                        changed = True
-                        break
-                if changed:
-                    break
-            if not changed:
-                return {
-                    "check_kind": check_kind,
-                    "finding_label": label,
-                    "evidence": "no canvas/state delta across 10s of observation",
-                }
-            return None
+            if len(samples) < 2 or timeline.get("ok") is False or timeline.get("errors"):
+                return None
+
+            def measurements(sample: dict) -> dict:
+                values = {}
+                if sample.get("canvas_hash"):
+                    values["canvas hash"] = sample["canvas_hash"]
+                state = sample.get("state") or {}
+                numeric = {k: v for k, v in state.items() if isinstance(v, (int, float))}
+                if numeric:
+                    values["numeric state"] = numeric
+                return values
+
+            # A lost canvas or missing state cannot establish that the game froze.
+            baseline = measurements(samples[0])
+            if not baseline or any(measurements(s) != baseline for s in samples[1:]):
+                return None
+            return {
+                "check_kind": check_kind,
+                "finding_label": label,
+                "evidence": f"unchanged {' and '.join(baseline)} across {len(samples)} samples",
+            }
 
         if check_kind == "facing_matches_movement":
             import math

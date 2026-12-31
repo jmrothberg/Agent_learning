@@ -110,6 +110,31 @@ def _agent_stub(tmp_path: Path | None = None) -> GameAgent:
     return a
 
 
+def test_any_progress_requires_comparable_observations():
+    agent = _agent_stub()
+    recipe = {"check_kind": "any_progress"}
+    canvas = {"canvas_hash": "abc"}
+    state = {"state": {"score": 0}}
+    for timeline in (
+        {"samples": [canvas]},
+        {"samples": [{}, {"canvas_hash": None, "state": {}}]},
+        {"samples": [canvas, {}, canvas]},
+        {"samples": [state, {"state": {}}]},
+        {"samples": [canvas, state]},
+        {"samples": [canvas, {"canvas_hash": "def"}]},
+        {"samples": [canvas, canvas], "ok": False},
+        {"samples": [state, state], "errors": ["action keydown failed"]},
+    ):
+        assert agent._evaluate_behavior_playtest_check(recipe, timeline) is None, timeline
+
+
+def test_any_progress_reports_only_the_evidence_collected():
+    agent = _agent_stub()
+    for sample, channel in (({"canvas_hash": "abc"}, "canvas"), ({"state": {"score": 0}}, "state")):
+        finding = agent._evaluate_behavior_playtest_check({"check_kind": "any_progress"}, {"samples": [sample, sample]})
+        assert channel in finding["evidence"] and "2 samples" in finding["evidence"]
+
+
 def test_any_progress_check_passes_when_state_changed():
     a = _agent_stub()
     timeline = {
@@ -306,6 +331,21 @@ def test_autonomous_loop_queues_feedback_when_finding_fires():
         t.get("kind") == "autonomous_playtest_summary" and t.get("findings", 0) >= 1
         for t in a._trace_events
     )
+
+
+def test_canvas_disappearing_during_play_does_not_queue_frozen_feedback():
+    agent = _agent_stub()
+    agent.browser = _MockBrowser(True, {"ok": True, "samples": [
+        {"canvas_hash": "abc"}, {"canvas_hash": None}, {"canvas_hash": None},
+    ]})
+
+    async def drive():
+        async for _ in agent._run_autonomous_playtest(iteration=1, report={"ok": True}):
+            pass
+
+    asyncio.run(drive())
+    assert any(e["kind"] == "autonomous_recipe_ran" for e in agent._trace_events)
+    assert not agent._pending_feedback
 
 
 def test_runtime_error_in_additional_play_blocks_acceptance():
