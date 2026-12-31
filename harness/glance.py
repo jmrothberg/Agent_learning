@@ -70,7 +70,8 @@ def watched(page: str) -> str:
     page = re.sub(r"--((?:[\w$]+\.)*[\w$]+)\.(lives)\b", r"--__tg_hurt(\1,'\2','\1.\2').\2", page)
     page = re.sub(r"(?<![\w$.\]])((?:[\w$]+\.)*" + ME + r")\.(hp|health)" + LESS, r"__tg_hurt(\1,'\2','\1.\2').\2", page)
     page = re.sub(r"(\bfunction\s+(?:update|step|tick|loop|frame|draw|render)\w*\s*\([\w\s,$=.]*\)\s*\{)", r"\1window.__tg_ev||(window.__tg_ev=s=>eval(s));", page) if "__tg_hurt" in page else page
-    return re.sub(r"(?<![\w$.\]])lives(?=\s*(?:--|-=\s*\d+)\s*[;}])", "__tg_hurt(0,'lives','lives'),lives", page)
+    # A bare comma can move the decrement outside a conditional or change its result.
+    return re.sub(r"(?<![\w$.\]])lives\s*(?:--|-=\s*\d+)(?=\s*[;}])", r"__tg_hurt(0,'lives','lives',\g<0>)", page)
 
 
 async def _early(tab, path: Path, page: str, world: bool = False) -> list[dict]:

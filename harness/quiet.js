@@ -78,8 +78,8 @@
     for (const n of names) visit(get(n), n, 0);
     if (!me) return ''; const away = o => Math.hypot(o.x - me.x, (o.y || 0) - (me.y || 0), (o.z || 0) - (me.z || 0)); let near = held.filter(([, o]) => o !== me && !o.dead).sort((a, b) => away(a[1]) - away(b[1])).filter(([n]) => !/part|spark|star|cloud|deco|float|trail|dust|tile|smoke|tree|bush|hill|plat|ground|floor|rock|pad|wall|coin|ladder/i.test(n)).slice(0, 2);
     return `${mine}: ${plain(me)}` + near.map(([n, o]) => `; near him ${n}: ${plain(o)}`).join(''); } catch (e) { return ''; } };
-  // who hurts the player, and when: glance.py puts this in front of each place where lives or health go down
-  const hurts = []; window.__tg_hurt = (o, k, name) => { if (hurts.length < 40) hurts.push({ o, k, name, was: o ? o[k] : 1, t: performance.now(), at: (new Error().stack || '').split('\n').slice(2, 6).map(l => +(l.match(/:(\d+):\d+\)?$/) || [])[1]).filter(Boolean), row: __tg_row(performance.now()) }); return o; };
+  // Return the object for property updates, or the original expression result for a scalar counter.
+  const hurts = []; window.__tg_hurt = (o, k, name, result = o) => { if (hurts.length < 40) hurts.push({ o, k, name, was: o ? o[k] : 1, t: performance.now(), at: (new Error().stack || '').split('\n').slice(2, 6).map(l => +(l.match(/:(\d+):\d+\)?$/) || [])[1]).filter(Boolean), row: __tg_row(performance.now()) }); return result; };
   window.__tg_hurts = from => { const h = hurts.find(h => h.t >= from && (!h.o || h.k !== 'hp' && h.k !== 'health' || h.o[h.k] <= .9 * h.was)); return h ? { name: h.name, seconds: (h.t - from) / 1000, at: h.at, row: h.row } : null; };
   Object.defineProperty(window, '__quiet', { value: () => ({ pictures, empty, found: [...hidden(), ...none(), ...holes(), ...[...found.values()].sort((a, b) => b.times - a.times).slice(0, 40)] }) });
 })();

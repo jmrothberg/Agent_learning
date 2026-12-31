@@ -408,6 +408,34 @@ frame();
     assert "gave back" in right["scene"] and not [x for x in right["quiet"] if x["kind"] == "far"], right["quiet"]
 
 
+def test_scalar_lives_probe_preserves_control_flow_and_results():
+    from tools import LiveBrowser
+
+    async def check():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            for statement, expected in [
+                ("false && lives--;", [3, None, False]),
+                ("value = lives--;", [2, 3, True]),
+                ("const left = lives -= 2; value = left;", [1, 1, True]),
+                ("value = 1\nlives--;", [2, 1, True]),
+            ]:
+                await tab.goto("about:blank")
+                await tab.set_content(glance.listening("<html></html>"))
+                code = f"""() => {{
+                  let lives = 3, value = null;
+                  {statement}
+                  return [lives, value, !!window.__tg_hurts(0)];
+                }}"""
+                assert await tab.evaluate(glance.watched(code)) == expected, statement
+        finally:
+            await browser.close()
+
+    asyncio.run(check())
+
+
 def test_damage_clock_includes_the_world_check(tmp_path, monkeypatch):
     from tools import LiveBrowser
     # Use the same clock for the player position, the hit and the browser samples.
