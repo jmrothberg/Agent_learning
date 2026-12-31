@@ -34,9 +34,9 @@
   // which numbers go into a function, by the function that calls it. For all functions of the page only when __tg_all is set: the way of a value from one function to the next
   // Reading a getter can change the scene or throw during an otherwise valid call.
   const field = (o, k) => Object.getOwnPropertyDescriptor(o, k)?.value;
-  let key0 = ''; const into = new Map(); window.__tg_in = (n, names, a) => { if (!on && !window.__tg_all) return; try { const all = window.__tg_all, st = String(new Error().stack).split('\n').slice(3, 9).map(l => (l.match(/at (?:Object\.|Array\.)?([\w$]+) \(/) || [])[1]).filter(Boolean), by = all ? st.find(x => x !== n) : st.find(x => /^(draw|render|paint)/i.test(x)) || st.find(x => x !== n), key = all ? n : n + ' ' + by, g = into.get(key) || into.set(key, { n: 0, by: new Set(), at: new Map() }).get(key);
-    const put = (k, v) => { if (typeof v !== 'number' || g.at.size > 9 && !g.at.has(k)) return; const r = g.at.get(k) || g.at.set(k, [Infinity, -Infinity]).get(k); if (v < r[0]) r[0] = v; if (v > r[1]) r[1] = v; }; g.n++; key0 = key; if (by && by !== n && g.by.size < 6) g.by.add(by);
-    names.split(',').forEach((k, i) => { const v = a[i]; k = k.trim(); if (v && typeof v === 'object') { const point = field(v, 'world') || v; for (const f of ['x', 'y', 'z']) put(k + '.' + f, field(point, f)); } else put(k, v); }); } catch (e) {} };
+  const into = new Map(); window.__tg_in = (n, names, a) => { if (!on && !window.__tg_all) return; try { const all = window.__tg_all, st = String(new Error().stack).split('\n').slice(3, 9).map(l => (l.match(/at (?:Object\.|Array\.)?([\w$]+) \(/) || [])[1]).filter(Boolean), by = all ? st.find(x => x !== n) : st.find(x => /^(draw|render|paint)/i.test(x)) || st.find(x => x !== n), key = all ? n : n + ' ' + by, g = into.get(key) || into.set(key, { n: 0, by: new Set(), at: new Map() }).get(key);
+    const put = (k, v) => { if (typeof v !== 'number' || g.at.size > 9 && !g.at.has(k)) return; const r = g.at.get(k) || g.at.set(k, [Infinity, -Infinity]).get(k); if (v < r[0]) r[0] = v; if (v > r[1]) r[1] = v; }; g.n++; if (by && by !== n && g.by.size < 6) g.by.add(by);
+    names.split(',').forEach((k, i) => { const v = a[i]; k = k.trim(); if (v && typeof v === 'object') { const point = field(v, 'world') || v; for (const f of ['x', 'y', 'z']) put(k + '.' + f, field(point, f)); } else put(k, v); }); return g; } catch (e) {} };
   const span = g => [...g.at].map(([k, r]) => `${k} ${+r[0].toFixed(1)}..${+r[1].toFixed(1)}`).join(', ');
   const deep = () => [...into].filter(([, g]) => g.at.size).sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([n, g]) => `\n${n.split(' ')[0]}() got in this frame from ${n.split(' ')[1]}(), ${g.n} calls: ` + span(g) + (g.out ? '; and gave back ' + span({ at: g.out }) : '')).join('');
   const copy = () => new Map([...into].map(([n, g]) => [n, new Map([...g.at].map(([k, r]) => [k, [...r]]))]));
@@ -45,7 +45,7 @@
   const begun = new Set(), gave = new Map(); window.__tg_twice = n => begun.delete(n) ? false : !!begun.add(n);
   // what a projection gives back, by the function that asked for it: it calls itself once more while a frame is written down
   window.__tg_on = n => on && !window.__tg_all && (begun.delete(n) ? false : !!begun.add(n));
-  window.__tg_out = v => { try { const g = into.get(key0); if (g && v && typeof v === 'object') { g.out = g.out || new Map(); const at = Array.isArray(v) ? { x: field(v, 0), y: field(v, 1) } : v; let k = 0; for (const f in at) { if (++k > 8) break; const w = field(at, f); if (typeof w !== 'number' || !Number.isFinite(w)) continue; const o = g.out.get(f) || g.out.set(f, [Infinity, -Infinity]).get(f); o[0] = Math.min(o[0], w); o[1] = Math.max(o[1], w); } } } catch (e) {} return v; };
+  window.__tg_out = (g, v) => { try { if (g && v && typeof v === 'object') { g.out = g.out || new Map(); const at = Array.isArray(v) ? { x: field(v, 0), y: field(v, 1) } : v; let k = 0; for (const f in at) { if (++k > 8) break; const w = field(at, f); if (typeof w !== 'number' || !Number.isFinite(w)) continue; const o = g.out.get(f) || g.out.set(f, [Infinity, -Infinity]).get(f); o[0] = Math.min(o[0], w); o[1] = Math.max(o[1], w); } } } catch (e) {} return v; };
   window.__tg_back = (n, v) => {
     try {
       const g = gave.get(n) || gave.set(n, { n: 0, all: new Set(), flags: new Map() }).get(n);

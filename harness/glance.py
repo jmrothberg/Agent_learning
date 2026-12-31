@@ -42,14 +42,15 @@ def listening(page: str, every: bool = False) -> str:
     script = " ".join(line.strip() for name in ("quiet", "look", "scene", "space")
                       for line in Path(__file__).with_name(f"{name}.js").read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//"))
     # a 3D world drawn by hand: scene.js also tells which places in the world go into the projection
-    # Calling through apply() to observe the return value would erase new.target.
-    # Constructors can still report their arguments through __tg_in below.
-    once = (
-        r"if(!new.target&&window.__tg_twice&&__tg_twice('\2'))return __tg_back('\2',\2.apply(this,arguments));"
-        if every else
-        r"if(!new.target&&window.__tg_on&&__tg_on('\2'))return __tg_out(\2.apply(this,arguments));"
-    )
-    page = re.sub(r"(\bfunction\s+(" + (r"[\w$]+" if every else "proj(?:ect)?") + r")\s*\(([\w\s,$]*)\)\s*\{)", r"\1" + once + r"window.__tg_in&&__tg_in('\2','\3',arguments);", page, flags=re.I)
+    # Constructors can report their arguments, but calling through apply() would erase new.target.
+    inputs = r"window.__tg_in&&__tg_in('\2','\3',arguments)"
+    if every:
+        once = r"if(!new.target&&window.__tg_twice&&__tg_twice('\2'))return __tg_back('\2',\2.apply(this,arguments));" + inputs + ";"
+    else:
+        # Evaluate the input record before the call, so nested projections keep their own results.
+        once = (r"if(new.target){" + inputs + r";}else if(window.__tg_on&&__tg_on('\2'))"
+                r"return __tg_out(" + inputs + r",\2.apply(this,arguments));")
+    page = re.sub(r"(\bfunction\s+(" + (r"[\w$]+" if every else "proj(?:ect)?") + r")\s*\(([\w\s,$]*)\)\s*\{)", r"\1" + once, page, flags=re.I)
     head = re.search(r"<head[^>]*>|<html[^>]*>|<!doctype[^>]*>", page, re.I)
     at = head.end() if head else 0
     return f"{page[:at]}<script>{'window.__tg_all = true; ' * every}{script}</script>{page[at:]}"

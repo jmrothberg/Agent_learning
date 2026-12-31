@@ -233,6 +233,42 @@ throw Error("real crash");
     assert report["broken_values"] == ["state = {x: 2, y: NaN}"]
 
 
+def test_nested_projections_keep_their_own_return_values():
+    from tools import LiveBrowser
+    page = """<html><body><canvas width="800" height="600"></canvas><script>
+const ctx = document.querySelector('canvas').getContext('2d');
+function proj(z) {
+  if (z === 60) throw Error('outside');
+  return {u: z};
+}
+function project(x) {
+  try { return {sy: 100 + proj(x).u / 10}; }
+  catch (e) { return {sy: 110}; }
+}
+function drawRoad() {
+  for (let i = 0; i <= 60; i++) ctx.fillRect(i, project(i).sy, 1, 1);
+  requestAnimationFrame(drawRoad);
+}
+drawRoad();
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content(glance.listening(page))
+            return await tab.evaluate("window.__tg_layout()")
+        finally:
+            await browser.close()
+
+    report = asyncio.run(look())
+    lines = report["text"].splitlines()
+    assert "project() got in this frame from drawRoad(), 61 calls: x 0..60; and gave back sy 100..110" in lines
+    assert "proj() got in this frame from drawRoad(), 61 calls: z 0..60; and gave back u 0..59" in lines
+    assert any("drawRoad() asks project() for 61 points" in fault["what"] for fault in report["faults"])
+
+
 def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_path):
     from tools import LiveBrowser
     road = ("<!DOCTYPE html><html><body><canvas width=640 height=400></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;\n"
