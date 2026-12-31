@@ -10,6 +10,7 @@ space.js   the same for a Three.js world: where the camera is, what it sees, an 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def listening(page: str, every: bool = False) -> str:
     script = " ".join(line.strip() for name in ("quiet", "look", "scene", "space")
                       for line in Path(__file__).with_name(f"{name}.js").read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//"))
     # a 3D world drawn by hand: scene.js also tells which places in the world go into the projection
-    once = r"if(window.__tg_twice&&__tg_twice('\2'))return __tg_back('\2',\2.apply(this,arguments));" if every else ""      # each function calls itself once more, so that what it returns is seen, too
+    once = r"if(window.__tg_twice&&__tg_twice('\2'))return __tg_back('\2',\2.apply(this,arguments));" if every else r"if(window.__tg_on&&__tg_on('\2'))return __tg_out(\2.apply(this,arguments));"      # each function calls itself once more, so that what it returns is seen, too
     page = re.sub(r"(\bfunction\s+(" + (r"[\w$]+" if every else "proj(?:ect)?") + r")\s*\(([\w\s,$]*)\)\s*\{)", r"\1" + once + r"window.__tg_in&&__tg_in('\2','\3',arguments);", page, flags=re.I)
     head = re.search(r"<head[^>]*>|<html[^>]*>|<!doctype[^>]*>", page, re.I)
     at = head.end() if head else 0
@@ -159,11 +160,19 @@ async def glance(browser, path: Path, page: str) -> dict:
             if await asyncio.wait_for(tab.evaluate("1"), 9) and not browser._page_errors:
                 errors, alive = [], True
         except Exception:  # noqa: BLE001 - it answers nothing: a loop without an end
-            pass
+            path.write_text(listening(page), encoding="utf-8")
+            await fresh(browser)
+            told, steps = await loop_at(browser._page, path, page)
+            await fresh(browser)
+            if steps:
+                rows, n = page.splitlines(), steps[0]
+                report["values"], errors = told, [f"The page hangs: a loop never ends. It was stopped in the middle, at line {n}. The loop is there or in a line that called it."]
+                slices = [{"line": n, "snippet": "\n".join(f"  {'>' if k == n else ' '} {k}: {rows[k - 1][:200]}" for k in range(max(1, n - 5), min(len(rows), n + 5) + 1))}]
     except Exception as exc:  # noqa: BLE001
         errors, slices = ([f"The page cannot be opened: {exc}"[:200]] if "Timeout" in type(exc).__name__ else []), []
         if not errors:
             raise
+        await fresh(browser)
     finally:
         path.write_text(page, encoding="utf-8")
     still = not alive and "requestAnimationFrame" in page and "<canvas" in page.lower() and not re.search(r"<input|<textarea", page, re.I)
@@ -172,7 +181,7 @@ async def glance(browser, path: Path, page: str) -> dict:
 
 
 async def _faults(tab, path: Path, page: str) -> dict:
-    quiet = [{**x, "count": 4} if x["kind"] == "beside" else x for x in await tab.evaluate("window.__quiet().found") if x["kind"] in ("empty", "beside") or x["times"] >= 5]
+    quiet = [{**x, "count": 4} if x["kind"] == "beside" else x for x in await tab.evaluate("window.__quiet().found") if x["kind"] in ("empty", "beside", "hidden", "zero", "mixed") or x["times"] >= 5]
     layout = await tab.evaluate("window.__tg_layout()")
     # Sample across the existing visual check so a brief flash needn't fill both frames.
     shot = await tab.screenshot()
@@ -240,6 +249,93 @@ PART = re.compile(r"(?<![\w$.\"'])[A-Za-z_$][\w$]*(?:\.[\w$]+|\[[^\[\]\"']{1,30}
 WORDS = set("const let var function return if else for of in new while do switch case break continue typeof this null undefined true false Math document window Object Array THREE".split())
 
 
+# A name that a table does not hold, with the names that it does hold. After a dot only in a table of things (pictures, sounds), an unset field is no fault.
+ABSENT = ("(() => { const o = TABLE, k = KEY; if (!o || Object.getPrototypeOf(o) !== Object.prototype || k in o) return ''; const all = Object.keys(o); "
+          "if (all.length < 2 || !(ANY || all.length > 3 && Object.values(o).every(v => v && typeof v === 'object'))) return ''; "
+          "return JSON.stringify(String(k)) + '. It holds: ' + all.slice(0, 60).join(', '); })()")
+
+
+async def _rows(cdp, frames: list, mine: set, lines: list[str], first: int) -> tuple[list[str], list[int]]:
+    """The two inner functions of the game with their values, and the lines of the whole chain."""
+    rows, steps = [], []
+    for frame in frames:
+        n = frame["location"]["lineNumber"] + 1
+        if frame["location"]["scriptId"] not in mine or n > len(lines) or n == first:
+            continue
+        steps.append(n)
+        if len(rows) >= 2 and len(steps) > 2:
+            continue
+        parts = []
+        for row in (lines[n - 1], *reversed(lines[max(0, n - 5):n - 1])):           # the line itself first, then what made its values
+            for found in PART.findall(re.sub(r"//.*|'[^']*'|\"[^\"]*\"", "", row)):
+                pieces = [found[:m.start()] for m in re.finditer(r"[.\[]", found)] + [found] + re.findall(r"\[([A-Za-z_$][\w$.]*)\]", found)
+                parts += [x for x in pieces if x not in parts and x not in WORDS and not x.startswith("Math.")]
+        told = []
+        for part in parts[:26]:
+            got = await cdp.send("Debugger.evaluateOnCallFrame", {"callFrameId": frame["callFrameId"], "expression": part, "throwOnSideEffect": True, "silent": True, "generatePreview": True})
+            kind = got["result"].get("type")
+            if "exceptionDetails" in got or kind == "function":
+                continue
+            shown = repr(got["result"]["value"]) if kind == "string" else str(got["result"].get("description", got["result"].get("value", kind)))
+            if shown == "Object":
+                shown = "{" + ", ".join(f"{x['name']}: {x.get('value', '')[:16] or x['type']}" for x in (got["result"].get("preview") or {}).get("properties", [])[:7]) + "}"
+            told.append(f"{part} = {shown[:110]}")
+        missing = []
+        for table, key, name in re.findall(r"(?<![\w$.])([A-Za-z_$][\w$.]*)(?:\[([^\[\]]+)\]|\.([A-Za-z_$][\w$]*)(?![\w$(]))", re.sub(r"//.*", "", lines[n - 1])):
+            got = await cdp.send("Debugger.evaluateOnCallFrame", {"callFrameId": frame["callFrameId"], "throwOnSideEffect": True, "returnByValue": True, "expression": ABSENT
+                                 .replace("TABLE", table).replace("KEY", key or f"'{name}'").replace("ANY", "true" if key else "false")})
+            if "exceptionDetails" not in got and got["result"].get("value"):
+                missing.append(f"{table} has no {got['result']['value']}"[:700])
+        if missing:                                              # 'idle' was asked for, 'idle0' was there, and three repairs were guesses (Prince of Persia 20261230)
+            told = [x for x in told if not re.search(r"\[.* = undefined$", x)]
+            rows.append(f"  line {n} asks for something that is not there: " + ". ".join(dict.fromkeys(missing)))
+        if told:
+            rows.append(f"  line {n} in {frame['functionName'] or 'the script'}(): " + "; ".join(sorted(told, key=lambda x: not re.search(r"= (undefined|NaN|null|-?Infinity)$|: NaN", x))[:14]))
+    return rows, steps
+
+
+async def fresh(browser) -> None:
+    """A new browser after a page that hangs. The old tab answers nothing any more, and every later page "cannot be opened"
+    (five good games in a row, 20261230)."""
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(browser.close(), 10)
+    browser._browser = browser._pw = None
+    await browser.start(loopback=getattr(browser, "_loopback_preview", False))
+
+
+async def loop_at(tab, path: Path, page: str) -> tuple[str, list[int]]:
+    """Where a page hangs: open it again under the debugger, stop it in the middle of the loop, read the values. Needs a fresh tab and leaves a hanging one."""
+    cdp, lines, stop, mine = await tab.context.new_cdp_session(tab), page.splitlines(), asyncio.get_running_loop().create_future(), set()
+    cdp.on("Debugger.paused", lambda e: stop.done() or stop.set_result(e))
+    cdp.on("Debugger.scriptParsed", lambda e: mine.add(e["scriptId"]) if e["url"].endswith(path.name) else None)
+    jobs = []
+
+    async def play():
+        await asyncio.sleep(.6)
+        await moves(tab)
+        for key in ("Space", "ArrowRight", "Space", "ArrowLeft", "ArrowUp"):
+            await tab.keyboard.press(key, delay=150)
+    try:
+        await cdp.send("Debugger.enable")
+        jobs = [asyncio.ensure_future(tab.goto(path.as_uri(), wait_until="commit", timeout=20000)), asyncio.ensure_future(play())]
+        for _ in range(6):
+            await asyncio.sleep(1)
+            jobs.append(asyncio.ensure_future(tab.evaluate("1")))
+            done, _pending = await asyncio.wait({jobs[-1]}, timeout=2)
+            if not done:                                         # it answers nothing: it is in the loop now
+                jobs.append(asyncio.ensure_future(cdp.send("Debugger.pause")))
+                first = path.read_text(encoding="utf-8").partition("<script>")[0].count("\n") + 1
+                rows, steps = await asyncio.wait_for(_rows(cdp, (await asyncio.wait_for(asyncio.shield(stop), 6))["callFrames"], mine, lines, first), 8)
+                return "\n".join(rows), steps
+    except Exception:  # noqa: BLE001 - only a help for the repair
+        pass
+    finally:
+        for job in jobs:
+            job.add_done_callback(lambda task: task.cancelled() or task.exception())
+            job.cancel()
+    return "", []
+
+
 async def values(tab, path: Path, page: str, swallowed: bool = False) -> str:
     """What the variables hold at the moment of the crash, as a debugger shows it. From the code alone she blamed the
     length of a list six times; the index was -1 (Mario 20261228). swallowed: at the first drawing call with a broken number."""
@@ -261,31 +357,9 @@ async def values(tab, path: Path, page: str, swallowed: bool = False) -> str:
             await moves(tab)
             for key in ("Space", "ArrowRight", "Space", "ArrowLeft", "ArrowUp"):
                 await _hold(tab, key, 150)
-        keys, rows, first = asyncio.ensure_future(play()), [], path.read_text(encoding="utf-8").partition("<script>")[0].count("\n") + 1      # first: the line of the listeners
+        keys, first = asyncio.ensure_future(play()), path.read_text(encoding="utf-8").partition("<script>")[0].count("\n") + 1      # first: the line of the listeners
         keys.add_done_callback(lambda task: task.cancelled() or task.exception())
-        for frame in (await asyncio.wait_for(asyncio.shield(stop), 7))["callFrames"]:
-            n = frame["location"]["lineNumber"] + 1
-            if frame["location"]["scriptId"] not in mine or n > len(lines) or n == first:
-                continue
-            parts = []
-            for row in (lines[n - 1], *reversed(lines[max(0, n - 5):n - 1])):           # the line itself first, then what made its values
-                for found in PART.findall(re.sub(r"//.*|'[^']*'|\"[^\"]*\"", "", row)):
-                    pieces = [found[:m.start()] for m in re.finditer(r"[.\[]", found)] + [found] + re.findall(r"\[([A-Za-z_$][\w$.]*)\]", found)
-                    parts += [x for x in pieces if x not in parts and x not in WORDS and not x.startswith("Math.")]
-            told = []
-            for part in parts[:26]:
-                got = await cdp.send("Debugger.evaluateOnCallFrame", {"callFrameId": frame["callFrameId"], "expression": part, "throwOnSideEffect": True, "silent": True, "generatePreview": True})
-                kind = got["result"].get("type")
-                if "exceptionDetails" in got or kind == "function":
-                    continue
-                shown = repr(got["result"]["value"]) if kind == "string" else str(got["result"].get("description", got["result"].get("value", kind)))
-                if shown == "Object":
-                    shown = "{" + ", ".join(f"{x['name']}: {x.get('value', '')[:16] or x['type']}" for x in (got["result"].get("preview") or {}).get("properties", [])[:7]) + "}"
-                told.append(f"{part} = {shown[:110]}")
-            if told:
-                rows.append(f"  line {n} in {frame['functionName'] or 'the script'}(): " + "; ".join(sorted(told, key=lambda x: not re.search(r"= (undefined|NaN|null|-?Infinity)$|: NaN", x))[:14]))
-            if len(rows) == 2:
-                break
+        rows = (await _rows(cdp, (await asyncio.wait_for(asyncio.shield(stop), 7))["callFrames"], mine, lines, first))[0]
         return "\n".join(rows)
     except Exception:  # noqa: BLE001 - only a help for the repair
         return ""

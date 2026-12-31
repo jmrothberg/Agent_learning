@@ -42,8 +42,10 @@ DEAD = """Your page does not start in the browser.
 
 {errors}
 {source}{names}
-Find why this happens when the page loads. {look}Fix the cause. Keep validation in place and preserve gameplay.
+{why} {look}Fix the cause. Keep validation in place and preserve gameplay.
 First name the cause in two or three sentences: which line runs, what it needs, and why that is not there. {form}"""
+HANGS = ("Go through the loops in these functions, from the inside out. For each one: what has to change in every round so that it ends, and does it with the measured values? "
+         "A step of 0, a rest that never reaches 0 and a search that finds nothing are the usual causes.")
 UNREAD = """The browser cannot read your page, so nothing in it runs.
 
 {error}
@@ -72,7 +74,13 @@ _SAID = {"bare": "The player sees no world", "view": "The player cannot see the 
          "big": "One figure is drawn far too large and hides the game", "wide": "The canvas has the wrong size or shape", "far": "The 3D world that is drawn by hand is not seen as it should be", "off": "A thing stands partly outside", "over": "The player has lost before the game could begin: after the start nobody may be hurt for about 5 seconds, and one who only stands there must live for 20 seconds or longer. Put the first enemies out of sight, give the first shots a delay, lower the damage", "early": "One who only stands there loses a life at once, before he can do anything",
          "covered": "A thing is hidden under a panel",
          "number": "This draws nothing, because a number is missing", "colour": "This is no colour, so the color before it stays",
+         "zero": "These pictures are never seen, because they are painted with size 0",
+         "mixed": "A wrong thing goes into this calculation",
+         "full": "The board is full of pieces",
+         "speck": "These things are so small that nobody sees them",
+         "hidden": "The player sees an empty picture, because all the painting goes into a canvas that is never shown",
          "empty": "This picture has its place on the screen, but nothing was ever painted into it",
+         "hole": "Black squares stand around things in the middle of the world. Their pictures are see-through at the corners and no ground was painted under them. Paint the ground of the cells beside them into every such cell first, also where a tree, a stone or a sign stands, then the thing on top",
          "beside": "This figure cannot be seen: it is painted beside its own picture. Where the picture is made, one translate() to the point that counts as 0, 0 in the drawing (often the feet) is missing. It must be the same point by which the picture is placed on the screen later"}
 _PLACE = {"view", "bare", "words", "cut", "window", "small", "loose", "off", "covered"}
 ORDER = "Trace the failing inputs and check the order in which values are initialized. "
@@ -127,6 +135,19 @@ def ideas(request: str) -> str:
         return (find(request) or "").strip()
     except Exception:  # noqa: BLE001 - never needed for a build
         return ""
+
+
+def shape(agent, request: str) -> str:
+    """How the world of this kind of game is built, in formulas, from the outline that was found for it.
+    A direct build has no opening book in its prompt, and a small model drew the pyramid of cubes flat
+    in 12 of 12 games (20261230)."""
+    if not mode(agent):
+        return ""
+    for hit in getattr(agent, "_active_opening_book_recipes", None) or []:
+        recipe = hit.get("recipe") or {} if hit.get("kind") == "outline" else {}
+        if recipe.get("shape") and any(re.search(rf"\b{re.escape(word)}", request, re.I) for word in recipe.get("shape_words") or []):
+            return str(recipe["shape"])
+    return ""
 
 
 def page_of(reply: str) -> tuple[int, str, bool]:
@@ -234,7 +255,7 @@ async def _revived(agent, reply: str, seen: dict | None = None) -> str:
         verdict = verdict or worse(before, after, dead=True)
         agent._trace({"kind": "first_draft_revive", "attempt": attempt + 1, "kept": not verdict, "reason": verdict[:240],
                       "error": _fault(report)[:240], "now": _fault(after)[:240]})
-        forward = bool(verdict and after and not _runs(after) and _fault(after) != _fault(report))
+        forward = bool(verdict and after and not _runs(after) and (_fault(after) != _fault(report) or _stopped_in(after, new) != _stopped_in(report, page) or _further(page, report, new, after)))
         failed += not forward
         talk.result("" if forward else verdict, after)         # told "without success" she made the same right edit again on a page that had it (Mario 20261228)
         if not verdict:
@@ -249,8 +270,9 @@ async def _revived(agent, reply: str, seen: dict | None = None) -> str:
 
 async def _seen(agent, page: str, report: dict, probes: list | None, talk: Talk | None = None) -> tuple[str, dict]:
     """Edits for a page that runs but shows faults the program can count -> (the page, its test). Each try
-    that leaves fewer is the ground for the next; three without a gain or a minute end it."""
-    until, failed, talk = time.monotonic() + 60, 0, (talk or Talk(page)).on(page)
+    that leaves fewer is the ground for the next; three without a gain or a minute, two at most after gains, end it."""
+    start = time.monotonic()
+    until, failed, talk = start + 60, 0, (talk or Talk(page)).on(page)
     for attempt in range(8):
         faults = report.get("quiet") or []
         if not faults or failed == 3 or time.monotonic() > until or _stop(agent) or agent.has_pending_user_input():
@@ -266,6 +288,7 @@ async def _seen(agent, page: str, report: dict, probes: list | None, talk: Talk 
         talk.result(verdict, after)
         if not verdict:
             page, report = new, after
+            until = min(max(until, time.monotonic() + 30), start + 120)      # a step forward earns the time for the next one: a found hero, then no time for the black squares (Zelda 20261230)
         talk = talk.on(page)
     return page, report
 
@@ -328,7 +351,7 @@ async def eyes(agent, reply: str) -> str:
     if before.get("page_errors"):                                        # it ran a moment ago: a crash that comes only now and then (Mr. Do 20261229)
         return await _revived(agent, reply, before)
     talk, start, until = Talk(page), page, time.monotonic() + 60
-    turn, good, told = "", (page, before), False
+    turn, good, told, given, bare = "", (page, before), False, "", False
     depth = [x for x in (before.get("scene") or "").splitlines() if " got in this frame" in x]     # a 3D world drawn by hand: the sizes explain what the picture shows
     if depth:
         talk.news += "Measured, the places in the world that go into the projection:\n" + "\n".join(depth[:4]) + "\n\n"
@@ -337,22 +360,32 @@ async def eyes(agent, reply: str) -> str:
             break
         agent._next_image_bytes = before["shot"]
         more = await _ask(agent, *talk.messages, {"role": "user", "content": talk.news + (turn or SEE) + FORM},
-                          prefill="FAULT: the world stands on its head." if turn else "FAULT:", stage="fix")
+                          prefill="FAULT: the world stands on its head." if turn else f"FAULT: {given}" if given else "FAULT:", stage="fix")
         # Finish the current stage, then let queued input take priority.
         if agent.has_pending_user_input():
             break
         talk.answered(SEE, more)
         seen = " ".join(more.partition("<patch>")[0].split())
         claim = more.removeprefix("FAULT:").strip().partition("\n")[0].partition("<patch>")[0].strip()[:320]
-        if re.match(r"\W*(none|nothing)\b", claim, re.I) or "ALL RIGHT" in claim or "<patch>" not in more:
+        if re.match(r"\W*(none|nothing)\b", claim, re.I) or "ALL RIGHT" in claim or not claim:
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "all right", "seen": seen[:400]})
             break
-        claim = HEAD if turn else _shown(claim)
-        if not turn and _RULE.search(claim.partition(". ")[0]):
+        claim, sure = HEAD if turn else given or _shown(claim), bool(turn or given)
+        given = ""
+        if "<patch>" not in more:                                        # a fault, but talk to the end of the room and no edit: the hard ones (OutRun, Street Fighter 20261229)
+            agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "a fault named, no edit given", "seen": seen[:400]})
+            if bare or not sure and not await _confirmed(agent, before, claim):
+                break
+            bare, given, talk = True, claim, Talk(page)
+            talk.news += "You named this fault before and then thought so long that no edit came. Now the cause in one sentence, then the edits at once. " + (
+                f"One frame of your game in numbers, function by function:\n{before['scene'][:2500]}\n\n" if before.get("scene") else "")
+            until = max(until, time.monotonic() + 40)
+            continue
+        if not sure and _RULE.search(claim.partition(". ")[0]):
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "a rule, not a picture", "seen": seen[:400]})
             break
-        if not turn and not await _confirmed(agent, before, claim):
-            agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "it is not so", "seen": seen[:400]})
+        if not sure and not await _confirmed(agent, before, claim):
+            agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "it is not so", "seen": seen[:200] + " CHECK: " + getattr(agent, "_eye_said", "")})
             break
         if agent.has_pending_user_input():
             break
@@ -394,16 +427,21 @@ async def _confirmed(agent, before: dict, claim: str) -> bool:
 
 async def _true(agent, shot: bytes, claim: str) -> bool | None:
     """Does the picture show this? None = no clear answer."""
-    kept = list(agent._messages)
-    agent._messages[:] = [{"role": "system", "content": "You describe pictures of games exactly and believe only what you see."},
-                          {"role": "user", "content": CLAIM.format(claim=claim.replace('"', "'"))}]
-    agent._next_image_bytes, agent._reply_cap = shot, 250                 # with the answer given it would go on and write the whole game
-    try:
-        answer = await agent._stream(agent._token_cb_wrapper, prefill="The picture shows", prefill_force=True, stage="fix")
-    finally:
-        agent._messages[:], agent._reply_cap = kept, 0
+    answer = await _about(agent, shot, CLAIM.format(claim=claim.replace('"', "'")))
+    agent._eye_said = answer[:260]
     said = re.findall(r"CLAIM:\W*(TRUE|FALSE)", answer, re.I)
     return said[0].upper() == "TRUE" if said else None
+
+
+async def _about(agent, shot: bytes, question: str) -> str:
+    kept = list(agent._messages)
+    agent._messages[:] = [{"role": "system", "content": "You describe pictures of games exactly and believe only what you see."},
+                          {"role": "user", "content": question}]
+    agent._next_image_bytes, agent._reply_cap = shot, 250                 # with the answer given it would go on and write the whole game
+    try:
+        return await agent._stream(agent._token_cb_wrapper, prefill="The picture shows", prefill_force=True, stage="fix")
+    finally:
+        agent._messages[:], agent._reply_cap = kept, 0
 
 
 def _inside(lines: list[str], n: int) -> str:
@@ -420,6 +458,27 @@ def _inside(lines: list[str], n: int) -> str:
 def _fault(report: dict) -> str:
     """The first thing that keeps the page from running."""
     return str(next(iter(report.get("page_errors") or report.get("soft_warnings") or []), ""))
+
+
+def _stopped_in(report: dict, page: str = "") -> list[str]:
+    """The functions it stopped in, all the way out. The same words in another function are the next fault: one of two pairs of
+    functions was repaired, and eight right edits were thrown away (Metal Slug 20261230). The two inner ones are not
+    enough: rr() and fillRR() were called by the next picture with the same mistake (Mario 20261230)."""
+    lines, names = page.splitlines(), re.findall(r"^\s*line \d+ in ([^:]+):", str(report.get("values") or ""), re.M)
+    for n in report.get("call_path") or []:
+        if 0 < n <= len(lines) and (lines[n - 1][:1].isspace() or re.match(r"(async )?function\b", lines[n - 1])):
+            names.append(next((m[1] or m[2] for row in reversed(lines[:n]) if (m := re.match(r"\s{0,4}(?:async )?function\*? ([\w$]+)|\s{0,2}(?:const|let|var) ([\w$]+) = [^;]*=>", row))), ""))
+    return names
+
+
+def _further(page: str, report: dict, new: str, after: dict) -> bool:
+    """The same error in the same functions, but at a later line that stood in the page before the edit: the guard's picture was
+    found and the hero's, two lines below, had the same mistake. Nine right edits were thrown away (Prince of Persia 20261230)."""
+    old, now = page.splitlines(), new.splitlines()
+    one, two = ([rows[n - 1].strip() for n in reversed(r.get("call_path") or []) if 0 < n <= len(rows)] for r, rows in ((report, old), (after, now)))
+    before, behind = next(((a, b) for a, b in zip(one, two) if a != b), ("", ""))
+    old = [x.strip() for x in old]
+    return bool(before and behind in old and old.count(before) == old.count(behind) == 1 and old.index(behind) > old.index(before))
 
 
 def what_is_wrong(page: str, report: dict) -> str:
@@ -459,9 +518,11 @@ def what_is_wrong(page: str, report: dict) -> str:
             made.setdefault(found[1], []).append(n)
     near = "\n".join(x["snippet"] for x in slices)
     twice = [f"  {name}: lines {', '.join(map(str, at))}\n" for name, at in made.items() if len(at) > 1 and re.search(rf"(?<![\w$.]){re.escape(name)}\s*\(", near)]
-    if twice:
+    if twice:              # the others would stop the page next
+        twice += [f"  {name}: lines {', '.join(map(str, at))}\n" for name, at in made.items()
+                  if len([n for n in at if lines[n - 1][:1] in ("f", "a")]) > 1 and f"  {name}: lines {', '.join(map(str, at))}\n" not in twice]
         source = ("\nLook here first. These functions are written more than once. JavaScript keeps only the last one, also for the calls that mean the first. "
-                  "Give one of them another name, with the calls that belong to it:\n" + "".join(twice) + source)
+                  "Give one of each pair another name, with the calls that belong to it, all of them now:\n" + "".join(twice) + source)
     if report.get("values"):
         source = f"\nMeasured at the moment of the crash. These values are facts, your cause must agree with them:\n{report['values'][:1500]}\n" + source
     path = [n for n in report.get("call_path") or [] if 0 < n <= len(lines)]
@@ -469,8 +530,20 @@ def what_is_wrong(page: str, report: dict) -> str:
         source += "\nHow the script came there:\n" + "".join(f"  {'called from line' if i else 'line'} {n}: {lines[n - 1].strip()[:200]}{_inside(lines, n)}\n" for i, n in enumerate(path))
     if report.get("broken_values"):
         source += "\nThese values of the game are broken (NaN) at that moment. Look at what stands beside them and at where they are made:\n" + "".join(f"  {row[:300]}\n" for row in report["broken_values"])
+    hangs = any("a loop never ends" in str(e) or "a loop in the script never ends" in str(e) for e in errors)
     return DEAD.format(errors="\n".join(e[:400] for e in errors), source=source, names="".join(names[:3]) + "\n" * bool(names) + CLOCK * bool(clock),
-                       look="" if clock else ORDER, form=FORM)
+                       why=HANGS if hangs else "Find why this happens when the page loads.", look="" if clock or hangs else ORDER, form=FORM)
+
+
+def _again(page: str, more: str) -> str:
+    """The function that an edit made a second time above the old one, which wins (Zelda 20261230: right code that never ran)."""
+    make = r"^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("
+    new = apply_patches(page, extract_patches(more)).text
+    for name in dict.fromkeys(re.findall(make, "\n".join(re.findall(r"^=======\n(.*?)^>>>>>>>", more, re.M | re.S)), re.M)):
+        one = re.compile(rf"^function\s+{re.escape(name)}\s*\(", re.M)
+        if len(one.findall(page)) == 1 and len(one.findall(new)) == 2 and [*one.finditer(new)][1].start() - len(new) == one.search(page).start() - len(page):
+            return f"{name}()"
+    return ""
 
 
 class Talk:
@@ -480,7 +553,7 @@ class Talk:
     (20261227: 334, 334 and 334 tokens)."""
     def __init__(self, page: str) -> None:
         self.messages = [{"role": "assistant", "content": f"<html_file>\n{page}</html_file>"}]
-        self.news, self.failed, self.last, self.room = "", [], ("", ""), 2 * len(page) + 20000
+        self.news, self.failed, self.last, self.room, self.page = "", [], ("", ""), 2 * len(page) + 20000, page
 
     def answered(self, note: str, more: str) -> None:
         self.last = note, more
@@ -494,6 +567,8 @@ class Talk:
         if (report or {}).get("page_errors"):                            # "it does not run" helps nobody
             why_not = f"with it the page stops with {str(report['page_errors'][0])[:240]}" + "".join(
                 f"\n{x['snippet']}" for x in (report.get("crash_source_slices") or [])[:1])
+        if not why_not.startswith(("no edit", "JavaScript")) and (again := _again(self.page, more)):
+            why_not += f". Your edit wrote {again} a second time and left the old one further down in the page. The last one counts, so your new one never ran: put it in the place of the old one"
         idea = " ".join(more.partition("<patch>")[0].removeprefix("The cause:").split())[:400]
         self.failed = [*self.failed, f"- {idea or 'small edits'}\n  Result: {why_not[:700]}"][-3:]
         self.news = (self.news.partition("Tried without success")[0] + "Tried without success, so the cause is another one or the repair was wrong. Your page is as it was before:\n"
@@ -501,6 +576,7 @@ class Talk:
 
     def on(self, page: str) -> "Talk":
         """The same conversation, or a new one when it has grown longer than reading the page again."""
+        self.page = page
         return self if sum(len(m["content"]) for m in self.messages) < self.room else Talk(page)
 
 

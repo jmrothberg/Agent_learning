@@ -6107,7 +6107,8 @@ class GameAgent(
                         goal, stage="plan",
                     )
                     self._active_skeleton = None
-                    build_msg = self._player_build_instruction(goal, getattr(self, "_supplied_runtime", ""))
+                    import first_draft
+                    build_msg = self._player_build_instruction(goal, getattr(self, "_supplied_runtime", ""), first_draft.shape(self, goal))
                     self._trace({"kind": "player_build", "chars": len(build_msg)})
                 else:
                     if self._skeleton_mode == "default":

@@ -37,7 +37,7 @@ class PromptBuildingMixin:
     """Prompt building for GameAgent (see module docstring)."""
 
     @staticmethod
-    def _player_build_instruction(goal: str, runtime: str = "") -> str:
+    def _player_build_instruction(goal: str, runtime: str = "", shape: str = "") -> str:
         """The original brief is already in the system message."""
         from modality import camera_brief
         from scene_review import scene_brief
@@ -48,7 +48,7 @@ class PromptBuildingMixin:
             "of each original control on the scene. Keep labels legible and clear of the action.",
             "Let the player reach every tested outcome through normal play. Keep live state accurate. "
             "The player must see the same progress the checks measure.",
-            camera_brief(goal), scene_brief(goal),
+            camera_brief(goal), scene_brief(goal), shape,
             runtime and f'Three.js r160 lies beside the page. Load it with <script src="{runtime}"></script> before your own '
             "script; it gives the global THREE. Let it do the camera, depth and light instead of a 3D projection of your own. "
             "Repeat equal things with THREE.InstancedMesh and setMatrixAt, not with a geometry of your own; make it with room for the largest number that can come. "

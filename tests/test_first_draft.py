@@ -183,6 +183,30 @@ def test_a_repair_that_loses_the_road_is_seen():
     assert not glance.gone(before, "") and not glance.gone(None, before)
 
 
+def test_a_road_that_comes_out_above_the_horizon_is_told_with_what_the_projection_gave_back(tmp_path):
+    from tools import LiveBrowser
+    page = """<!DOCTYPE html><html><body><canvas id="c" width="960" height="600"></canvas><script>
+const c = document.getElementById("c"), g = c.getContext("2d"); let t = 0;
+function project(z, camY) { const s = 300 / z; return { sx: 480, sy: 230 SIGN s * camY, sw: s * 400 }; }
+function drawRoad() { for (let i = 1; i < 90; i++) { const a = project(i * 40, 60), b = project(i * 40 + 40, 60); g.fillStyle = i & 1 ? "#666" : "#777"; g.beginPath(); g.moveTo(a.sx - a.sw, a.sy); g.lineTo(a.sx + a.sw, a.sy); g.lineTo(b.sx + b.sw, b.sy); g.lineTo(b.sx - b.sw, b.sy); g.fill(); } }
+function drawCar() { g.fillStyle = "#d22"; g.fillRect(440 + t % 5, 500, 80, 50); }
+function frame() { t++; g.fillStyle = "#024"; g.fillRect(0, 0, 960, 600); drawRoad(); drawCar(); requestAnimationFrame(frame); }
+frame();
+</script></body></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "p.html", page.replace("SIGN", x)) for x in "-+"]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    wrong, right = asyncio.run(look())
+    said = [x["what"] for x in wrong["quiet"] if x["kind"] == "far"]
+    assert said and "drawRoad() asks project() for 178 points" in said[0] and "above the horizon" in said[0], wrong["quiet"]
+    assert "gave back" in right["scene"] and not [x for x in right["quiet"] if x["kind"] == "far"], right["quiet"]
+
+
 def test_one_who_only_stands_there_loses_no_life_at_once(tmp_path):
     from tools import LiveBrowser
     page = """<!DOCTYPE html><html><body><canvas id="c" width="900" height="600"></canvas><script>
@@ -836,16 +860,186 @@ def test_the_picture_of_the_running_game_leads_to_a_repair_that_must_show(tmp_pa
                                        ("gold", ["sky. CLAIM: TRUE", "land. CLAIM: FALSE", "sky below. CLAIM: TRUE", "upright. CLAIM: FALSE", "no idea", "none"], False, ""),
                                        ("gold", ["24 purple. CLAIM: TRUE", "24 purple. CLAIM: TRUE", "none"], False, "still shows"),
                                        ("purple", ["24 purple. CLAIM: TRUE", "none"], False, "same as before"),
-                                       ("gold", ["both. CLAIM: FALSE"], False, "it is not so")):
-        agent = agent_with(tmp_path, fix, *answers)
+                                       ("gold", ["both. CLAIM: FALSE"], False, "it is not so"),
+                                       ("gold", ["!both sides are purple.", "24 purple. CLAIM: TRUE", fix, "12 gold. CLAIM: FALSE", "upright. CLAIM: FALSE", "on the floor. CLAIM: FALSE", "none", ""], True, "")):
+        agent = agent_with(tmp_path, *(([answers[0][1:]] if answers[0][0] == "!" else [fix, answers[0]]) + answers[1:]))
         agent.browser._page = object()
         async def yes(*_): return True
         async def seen(_agent, text, *_): return {**GOOD, "alive": True, "quiet": [], "shot": png(new if "let v7 = 70;" in text else "purple")}
         agent._detect_vlm = yes
         monkeypatch.setattr(first_draft, "_look", seen)
         out = asyncio.run(first_draft.eyes(agent, page(ROWS)))
-        said = [r for r in agent.said if r["kind"] == "first_draft_eyes"][0]
+        looks = [r for r in agent.said if r["kind"] == "first_draft_eyes"]
+        said = looks[len(answers) == 8]                   # only talk and no edit at first
         assert ("let v7 = 70;" in out) is kept and said["kept"] is (kept or said.get("head", False)) and reason in said["reason"]
+
+
+TREES = """<html><body style="margin:0"><canvas id="c" width="960" height="600"></canvas><script>
+const x = c.getContext("2d"), tree = document.createElement("canvas"); tree.width = 40; tree.height = 56;
+const g = tree.getContext("2d"); g.fillStyle = "#2a7a2a"; g.beginPath(); g.arc(20, 18, 16, 0, 7); g.fill(); g.fillRect(16, 30, 8, 24);
+const here = (i, j) => (i * 7 + j * 5) % 9 === 0;
+function loop() { x.fillStyle = "#0a0a14"; x.fillRect(0, 0, 960, 600);
+  for (let j = 0; j < 15; j++) for (let i = 0; i < 24; i++) { if (GROUND) { x.fillStyle = "#4a9a3a"; x.fillRect(i * 40, j * 40, 40, 40); } }
+  for (let j = 0; j < 15; j++) for (let i = 0; i < 24; i++) if (here(i, j)) x.drawImage(tree, i * 40, j * 40 - 16);
+  requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>
+"""
+
+
+def test_trees_on_black_squares_are_found_and_trees_on_grass_are_not(tmp_path):
+    """Zelda 20261230: the ground was skipped in every cell that holds a tree or a stone."""
+    from tools import LiveBrowser
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [(await glance.glance(browser, tmp_path / f"t{n}.html", TREES.replace("GROUND", rule)))["quiet"] for n, rule in enumerate(("!here(i, j)", "true"))]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    bad, good = asyncio.run(run())
+    hole = [x for x in bad if x["kind"] == "hole"]
+    assert hole and "stand on a black square" in hole[0]["what"] and "rgb(74, 154, 58)" in hole[0]["what"] and hole[0]["count"] == 2
+    assert "Paint the ground" in first_draft.unseen(TREES, bad)
+    assert not [x for x in good if x["kind"] == "hole"]
+
+
+def test_a_figure_many_screens_away_from_all_the_rest_is_told(tmp_path):
+    """Zelda 20261230: makeHero(tx, ty) took cells and got pixels, so nobody saw the hero."""
+    from tools import LiveBrowser
+    page = TREES.replace("GROUND", "true").replace("  requestAnimationFrame(loop); }", '  x.fillStyle = "#e04040"; x.fillRect(PLACE, 300, 30, 40);\n  requestAnimationFrame(loop); }')
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [(await glance.glance(browser, tmp_path / f"h{n}.html", page.replace("PLACE", x)))["quiet"] for n, x in enumerate(("14864", "464", "-9999"))]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    far, near, parked = asyncio.run(run())
+    lost = [x for x in far if x.get("low")]
+    assert lost and "x 14864" in lost[0]["what"] and "twice" in lost[0]["what"]
+    assert not [x for x in near + parked if x.get("low")]
+
+
+def test_a_game_painted_into_a_canvas_that_nobody_sees_is_told(tmp_path):
+    """Donkey Kong 20261230: the one drawImage of the hidden canvas was missing, and "it does not run" was all she heard."""
+    from tools import LiveBrowser
+    page = """<html><body><canvas id="cv" width="480" height="320"></canvas><script>
+const ctx = document.getElementById("cv").getContext("2d"), off = document.createElement("canvas"); off.width = 480; off.height = 320;
+const g = off.getContext("2d"); let t = 0;
+function loop() { t++; g.fillStyle = "#123"; g.fillRect(0, 0, 480, 320); g.fillStyle = "#fa3"; for (let i = 0; i < 12; i++) g.fillRect(i * 40 + t % 20, 100, 20, 30); SHOW requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>"""
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [(await glance.glance(browser, tmp_path / f"o{n}.html", page.replace("SHOW", x)))["quiet"] for n, x in enumerate(("", "ctx.drawImage(off, 0, 0);"))]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    lost, shown = asyncio.run(run())
+    hidden = [x for x in lost if x["kind"] == "hidden"]
+    assert hidden and "(#cv) is 480 x 320 and got 0" in hidden[0]["what"]
+    assert "never shown" in first_draft.unseen(page, lost)
+    assert not [x for x in shown if x["kind"] == "hidden"]
+
+
+def test_a_figure_that_glides_out_of_a_world_that_fits_is_not_told_to_shrink_the_world(tmp_path):
+    """Pac-Man 20261230: the advice to scale the whole maze cost four tries; his step never ended."""
+    from tools import LiveBrowser
+    page = """<html><body><canvas id="cv" width="800" height="560"></canvas><script>
+const c = document.getElementById("cv").getContext("2d"); let t = 0;
+function drawMaze() { c.strokeStyle = "#48f"; for (let j = 0; j < 9; j++) for (let i = 0; i < 12; i++) if ((i + j) % 2) c.strokeRect(20 + i * 62, 20 + j * 56, 40, 36); }
+function drawPac() { c.fillStyle = "#fd3"; c.fillRect(PLACE, 300, 30, 30); }
+function loop() { t++; c.fillStyle = "#000"; c.fillRect(0, 0, 800, 560); drawMaze(); drawPac(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>"""
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [" ".join(x["what"] for x in (await glance.glance(browser, tmp_path / f"p{n}.html", page.replace("PLACE", x)))["quiet"]) for n, x in enumerate(("900 + 4 * t", "1200", "400"))]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    glides, stands, right = asyncio.run(run())
+    assert "leave the view" in glides and "glides on without end" in glides and "setTransform" not in glides
+    assert "leave the view" in stands and "It stands still there" in stands
+    assert "outside the picture" not in right
+
+
+def test_the_listener_files_have_no_comment_behind_code():
+    """They are joined into one line, so such a comment swallows all that follows (20261230: every check was silent)."""
+    for name in ("quiet.js", "look.js", "scene.js", "space.js"):
+        for n, line in enumerate((ROOT / "harness" / name).read_text(encoding="utf-8").splitlines(), 1):
+            assert line.lstrip().startswith("//") or not re.search(r"[;{})\]]\s+// ", line), f"{name}:{n}"
+
+
+BOARD = """<html><body><canvas id="cv" width="640" height="640"></canvas><script>
+const ctx = document.getElementById("cv").getContext("2d"), pic = document.createElement("canvas"); pic.width = pic.height = 70;
+const g = pic.getContext("2d"); g.fillStyle = "#e33"; g.arc(35, 35, 30, 0, 7); g.fill();
+const cells = [...Array(64)].map((_, i) => ({ p: (i + (i >> 3)) % 2 && (i < 24 || i > 39) ? 1 : 0 }));
+function dark(r, k) { return ((r + k) & 1) === 1; }
+function drawPiece(x, y, s) { ctx.drawImage(pic, x + 5, y + 5, 70 * s, 70 * s); }
+function loop() { const c = ctx.canvas;
+  for (let r = 0; r < 8; r++) for (let k = 0; k < 8; k++) { ctx.fillStyle = dark(r, COLUMN) ? "#864" : "#fec"; ctx.fillRect(k * 80, r * 80, 80, 80); const p = cells[r * 8 + k]; if (!EMPTY) drawPiece(k * 80, r * 80, SIZE); }
+  requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script></body></html>"""
+
+
+def test_a_board_without_pieces_and_a_board_full_of_them_are_told(tmp_path):
+    """Checkers 20261230: size 0 handed over, the canvas c taken for the column, {p: 0} taken for a piece. All three passed as clean."""
+    from tools import LiveBrowser
+    pages = [BOARD.replace("COLUMN", c).replace("EMPTY", e).replace("SIZE", s) for c, e, s in (("k", "p.p", "1"), ("c", "p.p", "1"), ("k", "p.p", "0"), ("k", "p", "1"))]
+    pages = [p.replace("if (!p) drawPiece", "if (p) drawPiece").replace("if (!p.p) drawPiece", "if (p.p) drawPiece") for p in pages]
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [(await glance.glance(browser, tmp_path / f"b{n}.html", page))["quiet"] for n, page in enumerate(pages)]
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    right, mixed, nought, full = ({x["kind"]: x for x in found} for found in asyncio.run(run()))
+    new = {"mixed", "zero", "full"}
+    assert not new & set(right)
+    assert new & set(mixed) == {"mixed"} and "holds a canvas instead of a number" in mixed["mixed"]["what"]
+    assert new & set(nought) == {"zero"} and "0 wide and 0 high" in nought["zero"]["what"]
+    assert new & set(full) == {"full"} and "paints 64 pieces" in full["full"]["what"]
+    assert "function dark" in first_draft.unseen(pages[1], [mixed["mixed"]])
+
+
+def test_the_same_error_in_another_function_is_a_step_forward():
+    """Metal Slug 20261230: drawEnemy and drawTank were both written twice. Eight right edits for the first were thrown away."""
+    page = ("<script>\nfunction drawEnemy(g) {\n  g.fill();\n}\nfunction drawTank(g) {\n  g.fill();\n}\ndrawEnemy(pen);\ndrawTank(pen);\n"
+            "const cam = { x: 0 };\nfunction drawEnemy(e) {\n  use(e.x - cam.x);\n}\nfunction drawTank(e) {\n  use(e.x - cam.x);\n}\nfunction once() {}\n</script>\n")
+    said = "UNCAUGHT: Cannot access 'cam' before initialization"
+    slices = [{"line": 12, "snippet": "  > 12:   use(e.x - cam.x);"}, {"line": 8, "snippet": "  > 8: drawEnemy(pen);"}]
+    one = {"page_errors": [said], "crash_source_slices": slices, "values": "  line 12 in drawEnemy(): e.x = undefined\n  line 8 in the script(): pen = 1"}
+    two = {**one, "values": "  line 15 in drawTank(): e.x = undefined\n  line 9 in the script(): pen = 1"}
+    assert first_draft._fault(one) == first_draft._fault(two) and first_draft._stopped_in(one) != first_draft._stopped_in(two)
+    assert first_draft._stopped_in({}) == []
+    deep = "<script>\nfunction rr(g) {\n  g.fill();\n}\nfunction picA(g) {\n  rr(g);\n}\nfunction picB(g) {\n  rr(g);\n}\nbake(picA(false));\nbake(picB(true));\n</script>\n"
+    assert first_draft._stopped_in({"call_path": [3, 6, 11]}, deep) == ["rr", "picA"] and first_draft._stopped_in({"call_path": [3, 9, 12]}, deep) == ["rr", "picB"]
+    note = first_draft.what_is_wrong(page, one)
+    assert "drawEnemy: lines 2, 11" in note and "drawTank: lines 5, 14" in note and "once: lines" not in note
+
+
+def test_an_edit_that_writes_a_function_again_above_the_old_one_is_told():
+    page = "<script>\nfunction tile() {\n  one();\n}\nfunction room() {\n  old();\n}\nroom();\n</script>\n"
+    tile = "function tile() {\n  one();\n}\n"
+    talk = first_draft.Talk(page)
+    talk.answered("note", "<patch>\n<<<<<<< SEARCH\n" + tile + "=======\n" + tile + "function room() {\n  ground();\n}\n>>>>>>> REPLACE\n</patch>")
+    talk.result("as much stays wrong")
+    assert "Your edit wrote room() a second time" in talk.news
+    talk = first_draft.Talk(page)
+    talk.answered("note", "<patch>\n<<<<<<< SEARCH\n" + tile + "=======\n" + tile.replace("one", "two") + ">>>>>>> REPLACE\n</patch>")
+    talk.result("as much stays wrong")
+    assert "second time" not in talk.news
 
 
 def test_a_side_question_is_capped_and_not_coached(tmp_path):
@@ -902,6 +1096,159 @@ def test_of_several_slips_each_repair_goes_on_from_the_last(tmp_path, monkeypatc
     agent.browser = SimpleNamespace()
     out = improve(agent, page(ROWS).replace("let v7 = 7;", "let v7 = = 7;").replace("let v9 = 9;", "let v9 = = 9;"))
     assert "let v7 = 7;" in out and "let v9 = 9;" in out
+
+
+def test_a_pyramid_of_cubes_comes_with_its_shape_and_other_games_and_models_get_nothing(tmp_path, monkeypatch):
+    """Q*bert: a flat slab in 12 of 12 games. The outline knew "not flat", but its own formula was the flat one, and a direct build never saw it."""
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+    ask = "Build a Q*bert game. A character hops diagonally across a pyramid of cubes; recolor every cube."
+    for request, wanted, asked in ((ask, True, "mend"), ("Build a checkers game.", False, "mend"), ("Build an isometric city builder with tiles.", False, "mend"), (ask, False, "")):
+        monkeypatch.setattr(first_draft, "mode", lambda _agent, word=asked: word)
+        _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(request, stage="plan")
+        told = agent._player_build_instruction(request, "", first_draft.shape(agent, request))
+        assert ("i * (W / 4 + H)" in told) is wanted, request
+    W, H = 64, 35
+    at = lambda i, j: ((j - i / 2) * W, i * (W / 4 + H))
+    assert at(1, 0)[0] == -W / 2 and at(1, 1)[0] == W / 2 and at(1, 0)[1] == at(1, 1)[1] == W / 4 + H        # the two cubes under the top one stand left and right of it
+
+
+def test_the_road_helper_that_goes_into_the_prompt_draws_a_road(tmp_path, monkeypatch):
+    """OutRun 20261230: the same formulas in sentences gave 0 of 3 roads, as tested functions 3 of 3."""
+    from tools import LiveBrowser
+    monkeypatch.setattr(first_draft, "mode", lambda _agent: "mend")
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+    ask = "Build an OutRun arcade racer. Drive a red car along a coastal road with bends toward the horizon."
+    _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(ask, stage="plan")
+    told = first_draft.shape(agent, ask)
+    helper = told[told.index("const L = 200"):told.index("\nEach frame:")]
+    ask = "Build a Battlezone game. 2D wireframe vector tank game."
+    _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(ask, stage="plan")
+    assert "Never divide a point with depth" in first_draft.shape(agent, ask)
+    page = ("<canvas id=c width=960 height=600></canvas><script>\n" + helper + "\nconst g = document.getElementById('c').getContext('2d');"
+            "g.fillStyle = '#0000ff'; g.fillRect(0, 0, 960, 600); let trees = 0; drawRoad(g, 960, 600, roadRows(9100, 0, 960, 600, i => i > 60 ? 3 : 0), r => trees++);"
+            "window.seen = [[480, 200], [300, 590], [20, 330]].map(([x, y]) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3)).concat(trees);</script>")
+    (tmp_path / "road.html").write_text(page)
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            await browser._page.goto((tmp_path / "road.html").as_uri())
+            return await browser._page.evaluate("window.seen")
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    sky, road, grass, trees = asyncio.run(run())
+    assert sky == [0, 0, 255] and max(road) - min(road) < 9 and grass[1] > grass[0] and trees == 299
+
+
+def test_the_block_world_helper_puts_the_right_picture_on_each_face_and_finds_the_aimed_block(tmp_path, monkeypatch):
+    """Minecraft 20261230: the side picture lay on top of the blocks, or faces were missing, in about half of the games."""
+    from tools import LiveBrowser
+    monkeypatch.setattr(first_draft, "mode", lambda _agent: "mend")
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+    ask = "Build a Minecraft game. First-person voxel sandbox: The player explores a 3D world of cube blocks."
+    _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(ask, stage="plan")
+    told = first_draft.shape(agent, ask)
+    helper = told[told.index("const FACES"):told.index("\nOne texture for")]
+    three = (ROOT / "game-helpers" / "three" / "three-game-r160.min.js").as_uri()
+    page = (f"<script src='{three}'></script><script>\n" + helper + """
+const one = (x, y, z) => x === 0 && y === 0 && z === 0 ? 1 : 0, two = (x, y, z) => (x === 0 || x === 1) && y === 0 && z === 0 ? 1 : 0;
+const g = voxelGeometry([0, 0, 0, 2, 1, 1], one, () => false, (id, side) => ({ top: 0, side: 1, bottom: 2 })[side], 4), p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv, faces = [];
+for (let f = 0; f < g.index.count; f += 6) { const [a, b, c] = [0, 1, 2].map(i => new THREE.Vector3().fromBufferAttribute(p, g.index.getX(f + i))), out = b.sub(a).cross(c.sub(a)).normalize(), k = g.index.getX(f);
+  faces.push([[n.getX(k), n.getY(k), n.getZ(k)].join() === out.toArray().map(v => v + 0).join(), n.getY(k), Math.floor(u.getX(k) * 4)]); }
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+window.seen = { faces, two: voxelGeometry([[0, 0, 0], [2, 1, 1]], two, () => false, () => 0, 1).index.count / 6, down: pickVoxel(V(.5, 4, .5), V(0, -1, 0), 6, one), left: pickVoxel(V(3.5, .5, .5), V(-1, 0, 0), 6, one), none: pickVoxel(V(.5, 4, .5), V(0, 1, 0), 6, one) };
+</script>""")
+    (tmp_path / "blocks.html").write_text(page)
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            await browser._page.goto((tmp_path / "blocks.html").as_uri())
+            return await browser._page.evaluate("window.seen")
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    seen = asyncio.run(run())
+    assert len(seen["faces"]) == 6 and all(out for out, _, _ in seen["faces"])
+    assert all(picture == {1: 0, 0: 1, -1: 2}[up] for _, up, picture in seen["faces"])
+    assert seen["two"] == 10 and seen["down"]["place"] == [0, 1, 0] and seen["left"]["place"] == [1, 0, 0] and seen["none"] is None
+
+
+def test_the_fighter_helper_keeps_feet_on_the_ground_and_reaches_forward(tmp_path, monkeypatch):
+    """Street Fighter and Mortal Kombat: legs up to the ceiling, bodies sitting or twisted in about half of the games (20261230)."""
+    from tools import LiveBrowser
+    monkeypatch.setattr(first_draft, "mode", lambda _agent: "mend")
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+    ask = "Build a Mortal Kombat fighting game. Two fighters face each other on a single stage, one on the left and one on the right."
+    _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(ask, stage="plan")
+    told = first_draft.shape(agent, ask)
+    helper = told[told.index("// A jointed figure"):told.index("\nlook = {")]
+    page = ("<canvas id=c width=600 height=400></canvas><script>\n" + helper + """
+const g = document.getElementById('c').getContext('2d'), look = { skin: '#fc9', suit: '#fff', dark: '#ccc', belt: '#c00', hair: '#000' };
+const box = (dir, pose) => { g.clearRect(0, 0, 600, 400); const at = paintFigure(g, 300, 350, 200, dir, pose, look), d = g.getImageData(0, 0, 600, 400).data; let x0 = 999, x1 = 0, y0 = 999, y1 = 0; for (let i = 0; i < 240000; i++) if (d[i * 4 + 3] > 200) { const x = i % 600, y = i / 600 | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1, hand: at.hand[0] }; };
+window.seen = { poses: Object.fromEntries(Object.keys(POSES).map(k => [k, box(1, POSES[k])])), left: box(-1, POSES.punch), jump: paintFigure(g, 300, 350, 200, 1, POSES.jump, look, 60).body[1] - paintFigure(g, 300, 350, 200, 1, POSES.jump, look).body[1], walk: [0, 1, 2, 3, 4, 5, 6].map(p => box(1, walkPose(p))) };
+</script>""")
+    (tmp_path / "fight.html").write_text(page)
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            await browser._page.goto((tmp_path / "fight.html").as_uri())
+            return await browser._page.evaluate("window.seen")
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    seen = asyncio.run(run())
+    poses = seen["poses"]
+    for name in ("idle", "punch", "kick", "crouch", "block", "throw", "hit"):
+        assert 344 <= poses[name]["y1"] <= 358, (name, poses[name])          # the ground is at 350
+    assert all(344 <= step["y1"] <= 358 and step["y0"] < 170 for step in seen["walk"])
+    assert poses["crouch"]["y0"] > poses["idle"]["y0"] + 25 and poses["down"]["y0"] > 280
+    assert round(seen["jump"]) == -60
+    assert poses["punch"]["hand"] > 390 and seen["left"]["hand"] < 210
+
+
+def test_the_platform_and_girder_helpers_jump_land_fall_and_roll(tmp_path, monkeypatch):
+    """Mario crashed at first in 6 of 8 games, mostly a first frame time below 0, one name for two functions, or a bare picture (20261230)."""
+    from tools import LiveBrowser
+    monkeypatch.setattr(first_draft, "mode", lambda _agent: "mend")
+    agent = GameAgent(model="fixture", backend=Backend(), out_path=tmp_path / "game.html", max_iters=1)
+
+    def helper(ask, first, end):
+        _, agent._active_opening_book_recipes = agent._retrieve_opening_book_block(ask, stage="plan")
+        told = first_draft.shape(agent, ask)
+        return told[told.index(first):told.index(end)]
+    plat = helper("Build a Super Mario game. Side-scrolling platformer: A hero runs and jumps through a scrolling level with floating brick and question blocks.", "// a picture painted once", "\nT is about")
+    gird = helper("Build a Donkey Kong arcade game. Guide Mario up five connected sloping girders while Donkey Kong rolls barrels from the top.", "// floors[0]", "\nconst floors =")
+    (tmp_path / "a.html").write_text("<canvas id=c width=720 height=780></canvas><script>\n" + plat + "\n" + gird + """
+const T = 48, L = newLevel(60, 12, 10), solid = (k, r) => cellAt(L, k, r) !== '.'; L[6][9] = '?'; L[9][14] = '#'; for (const r of [10, 11]) L[r][17] = L[r][18] = '.';
+const p = { x: 96, y: 300, w: 34, h: 46, vx: 0, vy: 0 }, go = (secs, each) => { let top = 9999, head = null; for (let i = 0; i < secs * 60; i++) { each(i); p.vy += 50 * T / 60; moveBox(p, 1 / 60, T, solid); top = Math.min(top, p.y); head = head || p.hitHead; } return { x: p.x, y: p.y, ground: p.onGround, wall: p.hitWall, top, head }; }, jump = i => { if (!i) p.vy = -18.5 * T; };
+const seen = { land: go(1, () => {}), jump: go(1, jump) }; p.x = 9 * T + 7; seen.head = go(1, jump); p.x = 11 * T; seen.wall = go(1.5, () => { p.vx = 7 * T; }); p.x = 17.2 * T; seen.pit = go(1, () => {}); Object.assign(p, { x: 200, y: 10, vx: 0, vy: 9000 }); moveBox(p, 0.033, T, solid); seen.fast = p.y; Object.assign(p, { x: 200, y: 300, vy: 9000 }); moveBox(p, 0.033, T, solid); seen.floor = p.y;
+seen.cam = [cameraX({ x: 0, w: 30 }, 960, 2880), cameraX({ x: 2800, w: 30 }, 960, 2880)];
+const g = document.getElementById('c').getContext('2d'); putSprite(g, bakeSprite(20, 20, q => { q.fillStyle = '#f00'; q.fillRect(0, 0, 10, 20); }), 100, 100, -1); seen.pixels = [95, 105].map(x => g.getImageData(x, 90, 1, 1).data[0]);
+seen.anchor = [[0, 0], [-10, -10], [-10, -20]].map(([x, y], i) => { putSprite(g, bakeSprite(20, 20, q => { q.fillStyle = '#0f0'; q.fillRect(x, y, 20, 20); }), 200 + 60 * i, 100); return [[191, 81], [209, 99], [188, 90], [200, 103]].map(([a, b]) => g.getImageData(a + 60 * i, b, 1, 1).data[1]).join(); });
+const tall = bakeSprite(20, 20, q => { q.fillStyle = '#0f0'; q.fillRect(-10, -30, 20, 30); }); seen.tall = [tall.w, tall.h];
+seen.floors = newFloors(5, 720, 780, 170).map(f => f.down); seen.flat = newFloors(5, 720, 780, 170, 1, true).map(f => f.down);
+const F = newFloors(5, 720, 780, 170), l = newLadder(F, 1, 300), b = { x: 200, y: floorY(F[4], 200) - 12, vy: 0, floor: 4, r: 12, turn: 0 }; seen.ladder = [l.bottom - floorY(F[1], 300), l.top - floorY(F[2], 300)]; seen.way = [4]; let n = 0; while (rollBarrel(b, 1 / 60, F, 170, 1400) && n++ < 3000) if (seen.way.at(-1) !== b.floor) seen.way.push(b.floor); seen.n = n;
+let low = 9; startLoop(dt => { low = Math.min(low, dt); seen.low = low; }, () => {}); window.seen = seen;
+</script>""")
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            await browser._page.goto((tmp_path / "a.html").as_uri())
+            await browser._page.wait_for_timeout(300)
+            return await browser._page.evaluate("window.seen")
+        finally:
+            await browser.close() if hasattr(browser, "close") else None
+    seen = asyncio.run(run())
+    assert seen["land"]["y"] == 434 and seen["land"]["ground"] and 3 * 48 < 434 - seen["jump"]["top"] < 3.5 * 48
+    assert seen["head"]["head"] == [9, 6] and seen["wall"]["wall"] and seen["wall"]["x"] == 14 * 48 - 34 and seen["pit"]["y"] > 576
+    assert seen["floor"] == 434 and seen["cam"] == [0, 1920] and seen["pixels"] == [0, 255] and seen["anchor"] == ["255,255,0,0"] * 3 and seen["tall"] == [20, 30] and seen["low"] >= 0
+    assert seen["floors"] == [1, -1, 1, -1, 1] and seen["flat"] == [0, -1, 1, -1, 1]
+    assert seen["ladder"] == [0, 0] and seen["way"] == [4, 3, 2, 1, 0] and seen["n"] < 3000
 
 
 def test_a_direct_3d_build_is_told_of_the_library_beside_it_and_the_look_finds_it(tmp_path):
@@ -1262,3 +1609,67 @@ loop();
     assert [x["kind"] for x in report["quiet"]] == ["window"], report["quiet"]
     note = first_draft.unseen(html, report["quiet"], None, report["scene"])
     assert "Leave the canvas' own width and height" in note and "One frame of your game in numbers" not in note
+
+
+def test_a_page_that_hangs_does_not_take_the_next_pages_with_it(tmp_path):
+    """Pac-Man 20261230: a ghost moved by steps of 0. The tab never came back and five good games after it counted as dead."""
+    from tools import LiveBrowser
+    page = """<!DOCTYPE html><html><body><canvas id="c" width="300" height="200"></canvas><script>
+const x = document.getElementById('c').getContext('2d');
+let t = 0;
+function walk(rest) {
+  while (rest > 0) {
+    const step = Math.min(rest, STEP);
+    rest -= step;
+  }
+}
+function loop() { t++; if (t > 20) walk(5); x.fillStyle = '#123'; x.fillRect(0, 0, 300, 200); x.fillStyle = '#fc0'; x.fillRect(t % 250, 80, 40, 40); requestAnimationFrame(loop); }
+loop();
+</script></body></html>"""
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return [await glance.glance(browser, tmp_path / "game.html", page.replace("STEP", x)) for x in ("0", "1")]
+        finally:
+            await browser.close()
+    stuck, good = asyncio.run(run())
+    assert "never ends" in stuck["page_errors"][0] and not stuck["alive"]
+    told = first_draft.what_is_wrong(page.replace("STEP", "0"), stuck)
+    assert "in walk()" in told and "rest = 5" in told and "has to change in every round" in told
+    assert good["alive"] and not good["page_errors"]
+
+
+def test_a_name_that_is_not_in_the_table_is_told_with_the_names_that_are(tmp_path):
+    """Prince of Persia 20261230: 'idle' was asked for, 'idle0' was there. Three repairs guessed at the prefix."""
+    from tools import LiveBrowser
+    page = """<!DOCTYPE html><html><body><canvas id="c"></canvas><script>
+const PICS = { g_idle0: { w: 4 }, g_walk0: { w: 5 } };
+function pick() { return 'idle'; }
+function paint(p) { return p.w; }
+function draw() {
+  paint(PICS['g_' + pick()]);
+}
+draw();
+</script></body></html>"""
+
+    async def run():
+        browser = LiveBrowser()
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "game.html", page)
+        finally:
+            await browser.close()
+    told = first_draft.what_is_wrong(page, asyncio.run(run()))
+    assert 'PICS has no "g_idle". It holds: g_idle0, g_walk0' in told
+
+
+def test_a_stop_further_down_in_the_same_function_is_a_step_forward():
+    page = "function draw() {\n  put(PICS['g_' + a()]);\n  put(PICS['h_' + b()]);\n}\nfunction a() { return 'idle'; }\nfunction put(p) { return p.w; }\n"
+    first, second = {"call_path": [6, 2]}, {"call_path": [6, 3]}
+    fixed = page.replace("'idle'", "'idle0'")
+    assert first_draft._further(page, first, fixed, second)
+    assert not first_draft._further(page, first, fixed, first) and not first_draft._further(page, second, fixed, first)      # the same line, an earlier line
+    own = page.replace("put(PICS['g_' + a()])", "put(PICS['x' + a()])")
+    assert not first_draft._further(page, first, own, first)                       # the edit only wrote the line in another way
