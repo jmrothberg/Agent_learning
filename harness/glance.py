@@ -92,7 +92,12 @@ async def _early(tab, path: Path, page: str, world: bool = False) -> list[dict]:
             return seen
         for n in range(round(EARLY / .4)):
             await tab.wait_for_timeout(400)
-            if hurt := await tab.evaluate("from => window.__tg_hurts(from)", begun):
+            # The world check and slow frames also consume the observation window.
+            elapsed, hurt, row = await tab.evaluate("""([from, sample]) => {
+                const now = performance.now(), hit = window.__tg_hurts(from);
+                return [(now - from) / 1000, hit, sample && !hit ? window.__tg_row(now) : ''];
+            }""", [begun, n in (0, 2, 4, 6)])
+            if hurt:
                 if hurt["seconds"] > EARLY:
                     return seen
                 rows = [f"  {s:.1f} s: {row}" for s, row in rows + [(hurt["seconds"], hurt["row"])] if row and s <= hurt["seconds"]]
@@ -101,8 +106,10 @@ async def _early(tab, path: Path, page: str, world: bool = False) -> list[dict]:
                 measured = ". Measured, and the last line is the moment of it:\n" + "\n".join(rows) + "\n" if rows else ". "
                 return seen + [{"kind": "early", "what": f"the page was opened, Enter and Space started the game, and then no key was touched. {hurt['name']} went down {max(.1, hurt['seconds']):.1f} seconds after the start{measured}{FALLS if falls else HIT}",
                          "at": [n for n in hurt["at"] if n != mine], "times": 1, "count": 2}]
-            if n in (0, 2, 4, 6) and (row := await tab.evaluate("window.__tg_row(performance.now())")):
-                rows.append(((n + 1) * .4, row))
+            if elapsed >= EARLY:
+                break
+            if row:
+                rows.append((elapsed, row))
         return seen
     except Exception:  # noqa: BLE001 - only one more look
         return seen

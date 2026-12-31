@@ -292,6 +292,43 @@ frame();
     assert "gave back" in right["scene"] and not [x for x in right["quiet"] if x["kind"] == "far"], right["quiet"]
 
 
+def test_damage_clock_includes_the_world_check(tmp_path, monkeypatch):
+    from tools import LiveBrowser
+    # Use the same clock for the player position, the hit and the browser samples.
+    html = """<html><script>
+const player = {x: 0, y: 0, lives: 3};
+performance.now = () => player.x;
+onkeyup = () => { player.x = 0; };
+function update(ms) {
+  player.x += ms;
+  if (player.x === HIT) player.lives--;
+}
+// THREE.js world check runs before the first poll.
+</script></html>"""
+
+    async def look():
+        browser = LiveBrowser()
+        await browser.start()
+        tab = browser._page
+
+        async def advance(ms):
+            await tab.wait_for_load_state()
+            await tab.evaluate("ms => update(ms)", ms)
+
+        monkeypatch.setattr(tab, "wait_for_timeout", advance)
+        try:
+            hit = await glance._early(tab, tmp_path / "p.html", html.replace("HIT", "4000"), True)
+            calm = await glance._early(tab, tmp_path / "p.html", html.replace("HIT", "4400"), True)
+            return hit, calm, await tab.evaluate("performance.now()")
+        finally:
+            await browser.close()
+
+    hit, calm, elapsed = asyncio.run(look())
+    assert "1.2 s: player: x 1200" in hit[0]["what"]
+    assert "4.0 s: player: x 4000" in hit[0]["what"]
+    assert not calm and elapsed == 4000
+
+
 def test_one_who_only_stands_there_loses_no_life_at_once(tmp_path):
     from tools import LiveBrowser
     page = """<!DOCTYPE html><html><body><canvas id="c" width="900" height="600"></canvas><script>
