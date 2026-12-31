@@ -177,6 +177,50 @@ def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_p
     assert [x["kind"] for x in dead["quiet"] if x["kind"] == "over"] == ["over"] and not any(x["kind"] == "over" for x in flat["quiet"])
 
 
+def test_layout_does_not_reuse_geometry_for_unobserved_frames():
+    from tools import LiveBrowser
+
+    # putImageData paints pixels without giving the layout listener any boxes.
+    html = """<!DOCTYPE html><html><body><canvas id="c" width="500" height="300"></canvas><script>
+const ctx = document.querySelector("canvas").getContext("2d"), pixels = ctx.createImageData(500, 300);
+function project(z) { return z; }
+function drawRoad(step, mode) {
+  for (let i = 0; i < 24; i++) project(100 + i + step);
+  if (mode === "pixels") ctx.putImageData(pixels, 0, 0);
+  else ctx.fillRect(20, 30, 32, 20);
+}
+function drawHero() { ctx.fillRect(590, 20, 20, 20); }
+async function sample(first, second) {
+  let id, step = 0;
+  function draw() {
+    const mode = step ? second : first;
+    drawRoad(step++, mode);
+    if (mode !== "pixels") drawHero();
+    id = requestAnimationFrame(draw);
+  }
+  const result = window.__tg_layout();
+  id = requestAnimationFrame(draw);
+  try { return await result; } finally { cancelAnimationFrame(id); }
+}
+</script></body></html>"""
+
+    async def check():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content(glance.listening(html))
+            for pair in (["pixels", "pixels"], ["shapes", "shapes"], ["shapes", "pixels"], ["pixels", "shapes"]):
+                report = await tab.evaluate("([a, b]) => sample(a, b)", pair)
+                assert "24 calls" in report["text"]
+                kinds = {x["kind"] for x in report["faults"]} & {"off", "far"}
+                assert kinds == ({"off", "far"} if "pixels" not in pair else set()), pair
+        finally:
+            await browser.close()
+
+    asyncio.run(check())
+
+
 def test_a_repair_that_loses_the_road_is_seen():
     before = "canvas 960 wide, 600 high; x grows to the right, y grows down\ndrawRoad: x -618..1578 y 250..632 (partly off the canvas)\ndrawCar: x 424..536 y 526..600"
     assert glance.gone(before, before.replace("y 250..632", "y 280..300")) == "drawRoad" and not glance.gone(before, before.replace("y 250..632", "y 300..600"))
