@@ -153,6 +153,33 @@ def test_glance_only_instruments_its_own_preview(tmp_path, monkeypatch, navigate
     assert ("trace" in report["quiet"][0]["what"]) == (not navigated)
 
 
+@pytest.mark.parametrize("every", [False, True])
+def test_tracing_preserves_constructor_calls(every):
+    from tools import LiveBrowser
+    page = """<html><script>
+window.targets = [];
+function Project(x) { targets.push(new.target?.name); this.x = x; }
+class Camera extends Project {}
+function draw() { new Project(1); new Camera(2); requestAnimationFrame(draw); }
+draw();
+</script></html>"""
+
+    async def look():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content(glance.listening(page, every=every))
+            await tab.evaluate("window.__tg_layout()")
+            return await tab.evaluate("targets")
+        finally:
+            await browser.close()
+
+    targets = asyncio.run(look())
+    assert len(targets) > 2
+    assert targets == ["Project", "Camera"] * (len(targets) // 2)
+
+
 def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_path):
     from tools import LiveBrowser
     road = ("<!DOCTYPE html><html><body><canvas width=640 height=400></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;\n"
