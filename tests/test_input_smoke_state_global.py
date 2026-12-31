@@ -137,8 +137,8 @@ def test_smoke_test_runs_a_pointer_drag_and_always_names_its_verdict():
     assert tools._input_evidence_is_plausible("camera.rotation.y") is True
 
 
-@pytest.mark.parametrize("failure", ["move", "cancel", "cancel_closed", "release", None])
-def test_smoke_drag_releases_mouse_and_only_counts_completed_input(monkeypatch, failure):
+@pytest.fixture
+def pointer_browser():
     browser = tools.LiveBrowser()
     tab = browser._page = AsyncMock()
     tab.locator = Mock()
@@ -154,11 +154,39 @@ def test_smoke_drag_releases_mouse_and_only_counts_completed_input(monkeypatch, 
         if js == "!!document.querySelector('canvas')":
             return True
 
+    tab.evaluate.side_effect = evaluate
+    return browser
+
+
+@pytest.mark.parametrize("failure", [None, "click", "snapshot"])
+def test_click_sweep_needs_an_observation_at_each_point(pointer_browser, monkeypatch, failure):
+    tab = pointer_browser._page
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    if failure == "click":
+        tab.mouse.click.side_effect = [None] * 4 + [RuntimeError("last click failed")]
+    if failure == "snapshot":
+        evaluate = tab.evaluate.side_effect
+
+        async def missing(js):
+            if js == tools._CANVAS_HASH_JS and tab.mouse.click.await_count == 5:
+                return None
+            return await evaluate(js)
+
+        tab.evaluate.side_effect = missing
+    report = asyncio.run(pointer_browser._input_smoke_test())
+    assert report["click_sweep_complete"] is (failure is None)
+    assert "Click0" in report["keys_tried"]
+
+
+@pytest.mark.parametrize("failure", ["move", "cancel", "cancel_closed", "release", None])
+def test_smoke_drag_releases_mouse_and_only_counts_completed_input(pointer_browser, monkeypatch, failure):
+    browser = pointer_browser
+    tab = browser._page
+
     async def wait(seconds):
         if tab.mouse.down.await_count and not tab.mouse.up.await_count and failure in ("cancel", "cancel_closed"):
             raise asyncio.CancelledError
 
-    tab.evaluate.side_effect = evaluate
     monkeypatch.setattr(asyncio, "sleep", wait)
     if failure == "move":
         tab.mouse.move.side_effect = [None, RuntimeError("drag failed")]

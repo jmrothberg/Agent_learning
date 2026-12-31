@@ -543,7 +543,15 @@ def worse(before: dict, after: dict, dead: bool = False) -> str:
     prior = (before.get("input_test") or {}).get("responsive_evidence") or {}
     check = after.get("input_test") or {}
     if prior and check.get("ran") and isinstance(check.get("responsive_evidence"), dict):
-        lost = set(prior).intersection(check.get("keys_tried") or []) - check["responsive_evidence"].keys()
+        # Click numbers are positions in a search that stops on the first hit.
+        # Only a complete search can establish that clicks no longer work.
+        def controls(labels):
+            return {"Click" if re.fullmatch(r"Click[0-9]+", label) else label for label in labels}
+
+        tried = controls(check.get("keys_tried") or [])
+        if not check.get("click_sweep_complete"):
+            tried.discard("Click")
+        lost = (controls(prior) & tried) - controls(check["responsive_evidence"])
         if lost:
             return "controls stopped responding: " + ", ".join(sorted(lost))
     return "it no longer answers the keys" if _answers(before) and not _answers(after) else ""

@@ -7954,6 +7954,7 @@ class LiveBrowser:
         # Pointer-drag verdict ({"ran", "leaves"}); None when the game has no
         # pointer/mouse listeners so the drag smoke never ran.
         pointer_drag: dict[str, Any] | None = None
+        click_sweep_complete = False
 
         # run_13: Elite Trader / SimCity are click-primary (starmap / place
         # tiles). Keyboard-only smoke reported FAIL despite working mouse
@@ -8011,6 +8012,7 @@ class LiveBrowser:
                         (_cl + _cw * x, _ct + _ch * y)
                         for x, y in ((0.27, 0.68), (0.37, 0.68), (0.63, 0.68), (0.63, 0.32))
                     )
+                measured_clicks = 0
                 for _i, (_cx, _cy) in enumerate(_click_pts):
                     _label = f"Click{_i}"
                     try:
@@ -8030,24 +8032,22 @@ class LiveBrowser:
                             leaf for leaf in (held_changes - ambient_gs_changes)
                             if _input_evidence_is_plausible(leaf)
                         }
-                    canvas_input_changed = (
-                        after_held is not None
-                        and before is not None
-                        and after_held != before
-                        and not ambient_canvas_changed
-                    )
+                    stable_canvas = before is not None and after_held is not None and not ambient_canvas_changed
+                    if stable_canvas or (has_gamestate and before_gs and after_gs):
+                        measured_clicks += 1
                     if input_only_leaves:
                         responsive_evidence[_label] = sorted(input_only_leaves)[:5]
                         any_change = True
                         if first_responsive_key is None:
                             first_responsive_key = _label
                         break  # one successful click is enough evidence
-                    if canvas_input_changed:
+                    if stable_canvas and after_held != before:
                         responsive_evidence[_label] = ["<canvas-pixel-change>"]
                         any_change = True
                         if first_responsive_key is None:
                             first_responsive_key = _label
                         break
+                click_sweep_complete = measured_clicks == len(_click_pts)
                 # Exercise visible tool choices on the playfield. A click with
                 # the default tool alone cannot reveal the other tools' art.
                 try:
@@ -8398,6 +8398,7 @@ class LiveBrowser:
             # game has no pointer listeners. Recipes / feedback coaching read
             # `leaves == []` as "mouse input changes nothing".
             "pointer_drag": pointer_drag,
+            "click_sweep_complete": click_sweep_complete,
         }
 
     async def resume_live_preview(self, path: str | Path) -> bool:

@@ -1053,6 +1053,27 @@ loop();
     assert not any(x["kind"] == "bare" for x in full_["quiet"])
 
 
+def test_click_samples_can_move_between_previews():
+    def preview(hit, count, complete=None):
+        samples = [f"Click{i}" for i in range(count)]
+        responses = {"ArrowLeft": ["x"]}
+        if hit is not None:
+            responses[f"Click{hit}"] = ["selected"]
+        check = dict(ran=True, any_change=True, keys_tried=["ArrowLeft", *samples], responsive_evidence=responses)
+        if complete is not None:
+            check["click_sweep_complete"] = complete
+        return dict(GOOD, input_test=check)
+
+    center, corner = preview(0, 1), preview(5, 6)
+    assert not first_draft.worse(center, corner)
+    assert not first_draft.worse(corner, center)
+    assert "Click" in first_draft.worse(corner, preview(None, 5, True))
+    assert not first_draft.worse(center, preview(None, 4, False))
+    assert not first_draft.worse(center, preview(None, 4))  # older report, unknown coverage
+    assert not first_draft.worse(center, preview(None, 0))
+    assert "Click5" in corner["input_test"]["responsive_evidence"]
+
+
 def test_improvement_preserves_each_retested_control(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_FIRST_DRAFT", "grow")
 
