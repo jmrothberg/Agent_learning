@@ -351,7 +351,7 @@ async def eyes(agent, reply: str) -> str:
         if not turn and _RULE.search(claim.partition(". ")[0]):
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "a rule, not a picture", "seen": seen[:400]})
             break
-        if not turn and not all([await _true(agent, before[k], claim) for k in ("shot", "later") if before.get(k)]):     # and still so a second later
+        if not turn and not await _confirmed(agent, before, claim):
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "it is not so", "seen": seen[:400]})
             break
         if agent.has_pending_user_input():
@@ -383,6 +383,13 @@ async def eyes(agent, reply: str) -> str:
             good = good if head else (page, before)
     page = good[0]                                                       # still on its head: back to the last sound one
     return reply if page == start else reply[:at] + page + reply[at + len(start):]
+
+
+async def _confirmed(agent, before: dict, claim: str) -> bool:
+    """Only check a second frame if the first confirms the fault."""
+    if not await _true(agent, before["shot"], claim):
+        return False
+    return not before.get("later") or await _true(agent, before["later"], claim) is True
 
 
 async def _true(agent, shot: bytes, claim: str) -> bool | None:

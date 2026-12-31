@@ -774,6 +774,31 @@ def test_visual_review_yields_to_queued_input(tmp_path, monkeypatch, when, calls
         assert agent._pending_feedback == ["Change the controls"]
 
 
+@pytest.mark.parametrize("first,second,checks", [
+    ("CLAIM: FALSE", "CLAIM: TRUE", 1),
+    ("unclear", "CLAIM: TRUE", 1),
+    ("CLAIM: TRUE", "CLAIM: FALSE", 2),
+    ("CLAIM: TRUE", "unclear", 2),
+])
+def test_visual_claim_needs_every_available_frame(tmp_path, monkeypatch, first, second, checks):
+    fix = "both sides are purple.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;")
+    agent = agent_with(tmp_path, fix, first, second)
+    agent.browser._page = object()
+
+    async def seen(_agent, text, *_):
+        agent.tested.append(text)
+        return {**GOOD, "quiet": [], "shot": b"first", "later": b"second"}
+
+    agent._detect_vlm = lambda *_: asyncio.sleep(0, True)
+    monkeypatch.setattr(first_draft, "_look", seen)
+    original = page(ROWS)
+    assert asyncio.run(first_draft.eyes(agent, original)) == original
+    assert len(agent.tested) == 1
+    queries = agent._backend.asked[1:]
+    assert len(queries) == checks
+    assert [image for q in queries for m in q for image in m.get("images", [])] == [b"first", b"second"][:checks]
+
+
 def test_the_picture_of_the_running_game_leads_to_a_repair_that_must_show(tmp_path, monkeypatch):
     """Checkers with one color for both sides (20261227): no counter sees it, the model does."""
     monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")
