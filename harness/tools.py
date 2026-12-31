@@ -1514,15 +1514,18 @@ def _non_combat_action_keys(
     excluded from the ACTION_DRAWN_NOT_SPRITED gate — pressing them is not an
     attack/ability that needs a sprite frame.
 
-    Window-based: a key code counts as non-combat when a control verb/noun
-    appears within ~32 chars after it (or ~16 before). Genre-free."""
+    Look up to 32 characters ahead and 16 behind within the same control description."""
     if not criteria:
         return set()
     out: set[str] = set()
-    for m in _KEY_CODE_RE.finditer(criteria):
-        window = criteria[max(0, m.start() - 16): m.end() + 32]
-        if context.search(window):
-            out.add(m.group(0))
+    # Keep grouped keys together, but separate adjacent controls such as
+    # "KeyF fires, KeyP pauses" before looking for nearby menu words.
+    code = _KEY_CODE_RE.pattern
+    grouped = re.sub(rf"({code})(?:\s*,\s*|\s+and\s+)(?={code})", r"\1/", criteria)
+    for clause in re.split(r"[,;.!?\n]|\b(?:and|but)\b", grouped):
+        for m in _KEY_CODE_RE.finditer(clause):
+            if context.search(clause[max(0, m.start() - 16): m.end() + 32]):
+                out.add(m.group(0))
     return out
 
 
@@ -8194,7 +8197,7 @@ class LiveBrowser:
                 projectiles / melee to resolve. Genre-free."""
                 action_keys = [
                     k for k in _parse_action_keys(criteria or "")
-                    if k not in _MOVEMENT_KEYS and k not in _RESTART_KEYS
+                    if k not in _MOVEMENT_KEYS and k not in _RESTART_KEYS and k not in _non_combat
                 ][:4]
                 if not action_keys:
                     return

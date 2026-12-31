@@ -58,6 +58,13 @@ def test_genuine_attack_key_not_excluded():
     assert "KeyK" not in non_combat
 
 
+def test_menu_labels_do_not_hide_neighboring_actions():
+    assert _non_combat_action_keys("KeyF fires. KeyP pauses.") == {"KeyP"}
+    assert _non_combat_action_keys("KeyP pauses, KeyF fires and KeyG jumps; KeyH opens the menu.") == {"KeyP", "KeyH"}
+    assert _non_combat_action_keys("KeyF fires and KeyP pauses") == {"KeyP"}
+    assert _non_combat_action_keys("Digit1, Digit2 and Digit3 select tools.") == {"Digit1", "Digit2", "Digit3"}
+
+
 def test_empty_criteria_safe():
     assert _non_combat_action_keys("") == set()
     assert _non_combat_action_keys(None or "") == set()

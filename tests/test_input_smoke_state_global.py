@@ -221,7 +221,7 @@ def test_recovery_releases_only_pending_actions(pointer_browser, monkeypatch, fa
         held.add(key)
         if key == "ArrowRight":
             x += 1
-        elif "ArrowRight" in held and key in ("KeyF", "KeyG"):
+        elif "ArrowRight" in held:
             taps.append(key)
             if failure == "cancel":
                 raise asyncio.CancelledError
@@ -237,7 +237,9 @@ def test_recovery_releases_only_pending_actions(pointer_browser, monkeypatch, fa
     tab.evaluate.side_effect = evaluate
     tab.keyboard.down.side_effect = down
     tab.keyboard.up.side_effect = up
-    check = pointer_browser._input_smoke_test(criteria="ArrowRight move, KeyF and KeyG actions")
+    check = pointer_browser._input_smoke_test(
+        criteria="ArrowRight moves. KeyP pauses, KeyF fires and KeyG jumps. KeyH opens the menu."
+    )
     if failure == "cancel":
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(check)
