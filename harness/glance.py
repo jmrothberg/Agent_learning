@@ -174,9 +174,11 @@ async def glance(browser, path: Path, page: str) -> dict:
 async def _faults(tab, path: Path, page: str) -> dict:
     quiet = [{**x, "count": 4} if x["kind"] == "beside" else x for x in await tab.evaluate("window.__quiet().found") if x["kind"] in ("empty", "beside") or x["times"] >= 5]
     layout = await tab.evaluate("window.__tg_layout()")
-    later = await tab.screenshot()
+    # Sample across the existing visual check so a brief flash needn't fill both frames.
     shot = await tab.screenshot()
-    out = {"shot": shot, "later": later, "quiet": quiet + await tab.evaluate("window.__tg_look()") + layout["faults"], "scene": layout["text"]}
+    visible = await tab.evaluate("window.__tg_look()")
+    later = await tab.screenshot()
+    out = {"shot": shot, "later": later, "quiet": quiet + visible + layout["faults"], "scene": layout["text"]}
     if space := await tab.evaluate("window.__tg_space()"):
         out["quiet"], out["scene"] = space["faults"] + out["quiet"], space["text"] + ("\n" + out["scene"] if out["scene"] else "")
     if any(x["kind"] == "bare" for x in out["quiet"]):

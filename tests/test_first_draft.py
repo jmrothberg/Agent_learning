@@ -108,6 +108,26 @@ def test_a_cut_page_goes_back_further_each_time_and_edits_that_do_not_help_are_d
     assert improve(agent, broken) == broken                    # an error further up is no progress
 
 
+def test_glance_samples_both_sides_of_the_visual_check(tmp_path):
+    from unittest.mock import AsyncMock
+
+    tab = AsyncMock()
+    tab.screenshot.return_value = b"flash"
+
+    async def observe(script):
+        if script == "window.__tg_look()":
+            tab.screenshot.return_value = b"settled"
+            return []
+        if script == "window.__tg_layout()":
+            return {"faults": [], "text": ""}
+        return []
+
+    tab.evaluate.side_effect = observe
+    report = asyncio.run(glance._faults(tab, tmp_path / "preview.html", ""))
+    assert (report["shot"], report["later"]) == (b"flash", b"settled")
+    assert tab.screenshot.await_count == 2
+
+
 @pytest.mark.parametrize("navigated", [True, False])
 @pytest.mark.parametrize("detail", [{"high": 1000}, {"dark": ["hud"]}])
 def test_glance_only_instruments_its_own_preview(tmp_path, monkeypatch, navigated, detail):
