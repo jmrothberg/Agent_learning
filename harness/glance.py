@@ -405,13 +405,17 @@ def weight(report: dict) -> int:
 
 
 async def _start(tab) -> None:
-    for button in (await tab.query_selector_all("button, a[role=button], [onclick]"))[:12]:
-        if await button.is_visible() and START.match((await button.inner_text()).strip()):
-            try:
-                await button.click(timeout=600)
-            except Exception:  # noqa: BLE001 - covered by something: the keys may do it
-                pass
-            break
+    controls = tab.get_by_role("button", name=START).or_(
+        tab.locator('[onclick]:not(button, [role=button]):visible', has_text=START)
+    )
+    if not await controls.count():
+        return
+    # Keep looking while a menu loads. A disabled Continue must not hide New Game.
+    ready = tab.locator(':visible:not(:disabled, [aria-disabled="true" i], [aria-disabled="true" i] *)')
+    try:
+        await controls.and_(ready).first.click(timeout=600)
+    except Exception:  # noqa: BLE001 - covered by something: the keys may do it
+        pass
 
 
 async def _hold(tab, key: str, ms: int) -> None:

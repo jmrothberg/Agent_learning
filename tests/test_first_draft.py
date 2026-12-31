@@ -814,13 +814,44 @@ def test_interrupted_play_releases_the_key_even_if_the_tab_closes(tmp_path, monk
     tab.keyboard.up.assert_awaited_once_with("Space")
 
 
+def test_start_controls_in_the_short_browser_check():
+    from tools import LiveBrowser
+
+    async def look():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        tab = browser._page
+
+        async def clicks(controls):
+            await tab.set_content(f"""<body>{controls}<script>
+                window.clicked = [];
+                document.onclick = e => clicked.push(e.target.closest('[id]')?.id || 'other');
+            </script>""")
+            await glance._start(tab)
+            return await tab.evaluate("clicked")
+
+        try:
+            assert await clicks('<button disabled>Continue</button><button id="new">New Game</button>') == ["new"]
+            assert await clicks('<button>Help</button>' * 15 + '<button id="go"><b>Begin</b></button>') == ["go"]
+            assert await clicks('<button hidden>Play</button><div id="go" onclick="">Start</div>') == ["go"]
+            assert await clicks('<div aria-disabled="true"><button>Continue</button></div>'
+                                '<button id="go" aria-label="Play">▶</button>') == ["go"]
+            assert await clicks('<button disabled>Continue</button><button id="go" disabled>Start</button>'
+                                '<script>setTimeout(() => go.disabled = false, 100)</script>') == ["go"]
+            assert await clicks('<button id="help">Help</button>') == []
+        finally:
+            await browser.close()
+
+    asyncio.run(look())
+
+
 @pytest.mark.parametrize("frames", [2, 4, 6, 8], ids=["Enter", "Space", "ArrowRight", "center click"])
-def test_motion_stops_extra_screenshots_but_keeps_all_keys(frames):
+def test_motion_stops_extra_screenshots_but_keeps_all_keys(frames, monkeypatch):
     from unittest.mock import AsyncMock, call
 
     tab = AsyncMock()
     tab.viewport_size = {"width": 640, "height": 400}
-    tab.query_selector_all.return_value = []
+    monkeypatch.setattr(glance, "_start", AsyncMock())
     tab.screenshot.side_effect = [b"still"] * (frames - 1) + [b"moved"]
 
     assert asyncio.run(glance.moves(tab))
@@ -857,8 +888,10 @@ def test_mouse_check_sees_a_selection_before_the_next_click_clears_it(extra):
     assert asyncio.run(look()) == (True, 255)
 
 
-def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
+def test_small_figures_that_move_are_not_a_frozen_game(tmp_path, monkeypatch):
     """The usual look has 32 x 32 dots. A second one in full size finds what moves; a picture that stands still stays dead."""
+    from unittest.mock import AsyncMock
+
     class Tab:
         viewport_size = None
         def __init__(self, *shots): self.shots, self.keyboard = list(shots), SimpleNamespace(down=self.wait, up=self.wait)
@@ -866,7 +899,7 @@ def test_small_figures_that_move_are_not_a_frozen_game(tmp_path):
         wait_for_timeout = wait
         async def screenshot(self): return self.shots.pop(0) if len(self.shots) > 1 else self.shots[0]
         async def evaluate(self, *_): return []
-        async def query_selector_all(self, *_): return []
+    monkeypatch.setattr(glance, "_start", AsyncMock())
     frozen = {**GOOD, "frozen_canvas": True, "input_test": {"ran": True, "any_change": False}, "soft_warnings": ["FROZEN-CANVAS: 32x32", "other"]}
     for shots, runs in ((("a", "b"), True), (("a",), False)):
         agent = agent_with(tmp_path, reports=[dict(frozen)])
