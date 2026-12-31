@@ -1,4 +1,4 @@
-# Ergo
+# Ergo on two Macs
 
 Select Ergo with `/models`. Both Macs load the same checkpoint from `~/MLX_Models/Ergo-mlx-mxfp4` and split the layers across the two GPUs.
 

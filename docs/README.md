@@ -1,9 +1,10 @@
-# Project guides
+# Guides
 
-- [User guide](USER_GUIDE.md) covers models, shared tools, playtesting and recovery.
-- [Development](DEV.md) explains how to work on the Python harness.
-- [Tests](TEST.md) lists automated checks and their scope.
-- [Debugging](HARNESS_DEBUG.md) explains how to interpret a run.
-- [Tuning](HARNESS_TUNING.md) covers model behavior and evaluation.
-- [FPGA compiler](FPGA_COMPILER.md) covers the board runtime.
-- [Local Claude](claude-local.md) describes the optional client setup.
+| For | Read |
+|---|---|
+| Making and sharing games | [User guide](USER_GUIDE.md), [Publishing](PUBLISHING.md) |
+| Changing the program | [Development](DEV.md), [Tests](TEST.md) |
+| Finding out why a game failed | [Debugging](HARNESS_DEBUG.md) |
+| Improving results | [Tuning](HARNESS_TUNING.md) |
+| The P800 board compiler | [FPGA compiler](FPGA_COMPILER.md) with its patch. `KU5P_COMPACT.patch` belongs to the [HoloChess test build](../games/p800/source/holochess/README.md) |
+| Claude Code on a local model | [Local Claude](claude-local.md) |

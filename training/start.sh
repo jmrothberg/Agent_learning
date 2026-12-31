@@ -275,7 +275,7 @@ if [[ "$what" == small* ]]; then
       # Games -> sets/synth/{original,train,tokens}. A Mac that does not run
       # synth_html.py has no generator file, so it reads the copy in git.
       if [[ -z "$SYNTH_JSONL" && ! -f "$LORA_ROOT/jsonl/synth.jsonl" ]]; then
-        export SYNTH_JSONL="$HERE/small/synth_games/synth.jsonl"
+        export SYNTH_JSONL="$HERE/small/synth_games.jsonl"
       fi
       echo "SYNTH_JSONL=${SYNTH_JSONL:-$LORA_ROOT/jsonl/synth.jsonl}"
       "$LORA_PY" -u "$HERE/small/data.py" --source synth
@@ -284,7 +284,7 @@ if [[ "$what" == small* ]]; then
       # Generator Mac only: tokenize here, copy the kept games into git, push
       # that one file. Other Macs then run: git pull && ./start.sh small-synth
       src="${SYNTH_JSONL:-$LORA_ROOT/jsonl/synth.jsonl}"
-      dest="$HERE/small/synth_games/synth.jsonl"
+      dest="$HERE/small/synth_games.jsonl"
       [[ -f "$src" ]] || { echo "no games at $src"; exit 1; }
       SYNTH_JSONL="$src" "$LORA_PY" -u "$HERE/small/data.py" --source synth
       mkdir -p "${dest:h}"

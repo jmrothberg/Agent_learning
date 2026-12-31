@@ -85,6 +85,10 @@ On a configured Mac, double-click **Start Agent.command**. On macOS or Ubuntu, r
 
 **Fast Qwen on Mac.** Select a local Qwen model configured with `fast_engine.json`. Regular builds, `/games` and feedback use its fast engine automatically. Use `/quick <idea>` only for a small first draft with the loaded engine’s game studio. The studio, draft model and engine must be installed locally. The regular workflow uses standard MLX if the fast engine fails to load.
 
+**Plan first, if you like.** New Chrome projects go straight to code and browser checks. Type `/plan on` before starting a project to add a separate planning turn, `/plan` to see the setting and `/plan off` to go back. It lasts until you change it or exit chat and leaves an active project alone. For a single run from a script use `coder.py --plan` or `plan_first=True` on `GameAgent`.
+
+**Switching models.** Chat waits for the current request to finish and releases the previous idle local model where supported. Models shared with another slot stay loaded. Remote and unmanaged servers keep running.
+
 **Repair the first version.** Type `/mend` in the chat. A local model then looks at the first version of its Chrome game and repairs a crash, a black world or things in the wrong place before you see it. The setting stays on after a restart. `/mend off` switches it off, `/mend auto` leaves it to the model. `/help mend` explains it.
 
 Browser and P800 builds share one gameplay brief. Each target adds its own rendering and delivery instructions. Use `/help commands` for the complete command list.

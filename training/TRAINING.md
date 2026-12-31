@@ -17,7 +17,7 @@ sqlite3 "$SMALL_ROOT/quality.sqlite" ".timeout 60000" "BEGIN IMMEDIATE; \
 rm -f "$SMALL_ROOT/logs/data_vulcan.json"
 ```
 
-> **Synthetic games are in git.** `small/synth_games/synth.jsonl` is the whole set, not a patch: 3,299 games on Oct 4, 2026 (1,520 already shared, plus 1,779 new). Git carries the games, not tokens. After `git pull`, `small-synth` tokenizes with `SMALL_BASE`'s `tokenizer.json` into `sets/synth/original`, `train`, and `tokens`. It adds only games whose `sha` is not already in `tokens/`. The 1B and the 2B share one tokenizer. Training can keep running; the next 30-minute save draws the new games. Weight 2000 made those games most of a pass and the 2B memorized them. The weights in §9b keep synthetic games in the mix and let own games lead. Details in §9b, "Synthetic games from git".
+> **Synthetic games are in git.** `small/synth_games.jsonl` is the whole set, not a patch: 3,299 games on Oct 4, 2026 (1,520 already shared, plus 1,779 new). Git carries the games, not tokens. After `git pull`, `small-synth` tokenizes with `SMALL_BASE`'s `tokenizer.json` into `sets/synth/original`, `train`, and `tokens`. It adds only games whose `sha` is not already in `tokens/`. The 1B and the 2B share one tokenizer. Training can keep running; the next 30-minute save draws the new games. Weight 2000 made those games most of a pass and the 2B memorized them. The weights in §9b keep synthetic games in the mix and let own games lead. Details in §9b, "Synthetic games from git".
 
 ```bash
 cd ~/Agent_learning/training
@@ -526,7 +526,7 @@ SMALL_ROOT=/Volumes/DRIVE/html_js_small ./start.sh small
 | `./start.sh small-quality`                 | file check (stays up), code quality, and browser. Starts only the ones that are down.                        |
 | `./start.sh small-stack`                   | The Stack v2 download. Resumes `logs/stack_state.json`. 32 workers, stop after 8B new tokens                 |
 | `./start.sh small-synth`                   | Refresh the synthetic-game set (original, train text, tokens). Safe to run again as `synth.jsonl` grows. |
-| `./start.sh small-synth-share`             | Generator Mac only: `small-synth`, then copy the games to `small/synth_games/synth.jsonl`, commit that one file, and push. |
+| `./start.sh small-synth-share`             | Generator Mac only: `small-synth`, then copy the games to `small/synth_games.jsonl`, commit that one file, and push. |
 | `./start.sh small-export`                  | Rebuild `train/` text for own, GitHub, and Stack from `tokens/`. Skips shards already exported.         |
 
 
@@ -548,7 +548,7 @@ cd ~/Agent_learning/training
 ./start.sh small-synth
 ```
 
-**Synthetic games from git.** The kept games travel in git as one file, `training/small/synth_games/synth.jsonl` (51 MB, 3,299 games on Oct 4, 2026). That file is the whole set each time it is shared. Token files do not go in git: each Mac tokenizes for its own base, and skips a game whose `sha` is already in `tokens/`.
+**Synthetic games from git.** The kept games travel in git as one file, `training/small/synth_games.jsonl` (51 MB, 3,299 games on Oct 4, 2026). That file is the whole set each time it is shared. Token files do not go in git: each Mac tokenizes for its own base, and skips a game whose `sha` is already in `tokens/`.
 
 On the Mac that runs `synth_html.py`, after more games land:
 
@@ -561,7 +561,7 @@ On any other Mac:
 
 ```bash
 cd ~/Agent_learning && git pull && cd training
-./start.sh small-synth          # reads small/synth_games/synth.jsonl when there is no local generator file
+./start.sh small-synth          # reads small/synth_games.jsonl when there is no local generator file
 ```
 
 `small-synth` reads `$LORA_ROOT/jsonl/synth.jsonl` when that file exists (the generator Mac), else the git copy. `SYNTH_JSONL=path` overrides both. It writes the three folders:

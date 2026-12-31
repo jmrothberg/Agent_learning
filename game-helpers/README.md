@@ -1,3 +1,3 @@
-# Game helpers
+# Libraries copied into games
 
-Shared browser libraries available to the agent. Category selection lives in memory/browser_tools.json.
+[three](three/) is Three.js r160 for 3D games. [browser_tools.json](../memory/browser_tools.json) decides which kinds of game get it.

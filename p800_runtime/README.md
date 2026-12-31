@@ -12,7 +12,7 @@ Target Rev C bitstream `0365efa5…` and Toolbox `8e0e8657`. Use one 800 × 600 
 
 ## Run a game
 
-From the top of Agent_learning, run `./scripts/setup.sh` for a fresh install. On an existing install, run `.venv/bin/python -m pip install -r requirements.txt` to pick up the JavaScript parser. Then start `.venv/bin/python chat.py`.
+From the top of Agent_learning, run `./setup.sh` once. Then start `.venv/bin/python chat.py`.
 
 1. Enter `/800png` (alias `/png800`), then `/new <game description>`.
 2. The agent compiles the game, runs its first frames on the hardware model and opens the playable `.p800.html` preview. Gameplay probes use Google Chrome when installed or the Chromium browser installed by setup. Use `/open` or double-click `games/<title>.p800.html` to reopen the preview.

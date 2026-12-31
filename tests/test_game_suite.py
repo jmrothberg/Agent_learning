@@ -72,7 +72,7 @@ def test_browser_only_suite_requires_a_supported_target(tmp_path):
 
 
 def test_batch_mode_shared_across_clients_and_released_on_exit(tmp_path, monkeypatch):
-    from scripts.ergo import ergo_batch
+    from scripts.two_mac_ergo import ergo_batch
     monkeypatch.setenv("MLX_ERGO_CLUSTER_STARTUP_LOG", str(tmp_path / "cluster.log"))
     monkeypatch.setenv("MLX_ERGO_CLUSTER_MODEL", "Ergo")
     monkeypatch.setattr(ergo_batch, "__file__", str(tmp_path / "ergo_batch.py"))
@@ -99,7 +99,7 @@ def test_suite_uses_the_shared_server_for_standard_local_models(monkeypatch):
 
 
 def test_ergo_served_path_and_aborted_batch(tmp_path, monkeypatch):
-    from scripts.ergo import ergo_batch
+    from scripts.two_mac_ergo import ergo_batch
     endpoint = "http://127.0.0.1:8083"
     monkeypatch.setenv("MLX_ERGO_CLUSTER_URL", endpoint)
     monkeypatch.setenv("MLX_ERGO_CLUSTER_CHECKPOINT", "/weights/Ergo")
@@ -135,7 +135,7 @@ def test_ergo_full_attention_offsets_release_lazy_history():
     from types import SimpleNamespace
     mx = pytest.importorskip("mlx.core")
     cache = pytest.importorskip("mlx_lm.models.cache")
-    from scripts.ergo.ergo_batch import flush_offsets
+    from scripts.two_mac_ergo.ergo_batch import flush_offsets
 
     # One token per row. Ordinary attention consumes keys and values only.
     kv = cache.BatchKVCache([0, 0])

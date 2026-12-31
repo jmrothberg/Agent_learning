@@ -1,3 +1,3 @@
-# Small HTML/JS model
+# Small HTML and JavaScript model
 
-The data reader, trainer, review worker, and monitoring script for the small-model workflow. Run it from the parent training directory.
+Started by `../start.sh small`. `data.py` reads the text, `train_small.py` trains, `quality_worker.py` rates the text and `watch_train.sh` keeps the training running. `synth_games.jsonl` holds the 3,299 synthetic games, one per line.

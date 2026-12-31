@@ -162,8 +162,8 @@ Slow canaries only. Battery: `memory/system_battery.jsonl`.
 | `_smoke_doom.py`, `_smoke_audio.py`, `_smoke_img2img.py` | Diffuser smoke | optional |
 | **`_smoke_asset_decode_settle.py`** | **Chromium asset-decode settle + undrawn smoke** (dojo fixture) | **Playwright** |
 | **`smoke_vlm_facing_sanity.py`** | **VLM must say NO on seed facing bug** (preflight before facing eval) | **MLX VLM + Playwright** |
-| `asset_studio.py`, `draw_game_art.py`, `build_stock_sounds.py` | Asset tooling | as needed |
-| `oneshot_game.py`, `play_folder.py` | Ad-hoc runs | optional |
+| `asset_studio.py`, `build_stock_sounds.py` | Asset tooling | as needed |
+| `play_folder.py` | Preview a folder of pictures or sounds | optional |
 | `smoke_cloud_backends.py` | Cloud API smoke | optional |
 
 ## Eval (`eval/`)
