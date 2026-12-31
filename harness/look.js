@@ -11,7 +11,24 @@
         words.push({ s: s.slice(0, 40), c: this.canvas, b: [m.a * x0 + m.e, m.d * y0 + m.f, m.a * x1 + m.e, m.d * y1 + m.f], at: line() }); } } } catch (e) {}
     return old.apply(this, a); }; }
   const over = (p, q) => { const w = Math.min(p[2], q[2]) - Math.max(p[0], q[0]), h = Math.min(p[3], q[3]) - Math.max(p[1], q[1]); return w > 2 && h > 2 ? w * h / Math.max(1, Math.min((p[2] - p[0]) * (p[3] - p[1]), (q[2] - q[0]) * (q[3] - q[1]))) : 0; };
-  const frame = () => new Promise(done => { const end = setTimeout(() => done([]), 1500); requestAnimationFrame(() => { words = []; on = true; requestAnimationFrame(() => { on = false; clearTimeout(end); done(words); }); }); });
+  const frame = () => new Promise(done => {
+    let id, expired = false;
+    const end = setTimeout(() => {
+      expired = true;
+      on = false; words = [];
+      done(words);
+      // A page may supply its own animation scheduler. Ignore late callbacks even if cancellation fails.
+      try { if (id != null) window.cancelAnimationFrame(id); } catch {}
+    }, 1500);
+    id = requestAnimationFrame(() => {
+      if (expired) return;
+      words = []; on = true;
+      id = requestAnimationFrame(() => {
+        if (expired) return;
+        on = false; clearTimeout(end); done(words);
+      });
+    });
+  });
   const box = b => b.map(Math.round), say = b => { const q = box(b); return `x ${q[0]}..${q[2]} y ${q[1]}..${q[3]}`; };
   const canvas = w => { const out = new Map(); w.forEach((p, i) => { const W = p.c.width, H = p.c.height, a = (p.b[2] - p.b[0]) * (p.b[3] - p.b[1]), inside = Math.max(0, Math.min(W, p.b[2]) - Math.max(0, p.b[0])) * Math.max(0, Math.min(H, p.b[3]) - Math.max(0, p.b[1]));
       if (a > 0 && inside > 0 && inside < .85 * a) out.set('cut' + p.s, { kind: 'cut', what: `"${p.s}" at ${say(p.b)}, the canvas is ${W} x ${H}`, at: p.at, times: 1 });

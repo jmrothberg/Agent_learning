@@ -13,7 +13,24 @@
   wrap('ellipse', (c, a) => { const s = Math.sin(a[4] || 0), k = Math.cos(a[4] || 0), w = Math.hypot(a[2] * k, a[3] * s), h = Math.hypot(a[2] * s, a[3] * k); grow(c, a[0] - w, a[1] - h, true); grow(c, a[0] + w, a[1] + h, true); }); if (P.roundRect) wrap('roundRect', (c, a) => { grow(c, a[0], a[1]); grow(c, a[0] + a[2], a[1] + a[3]); });
   for (const n of ['fill', 'stroke']) wrap(n, c => { const b = path.get(c); if (b && b[2] > b[0] - 1) add(c, ...b, undefined, undefined, round.get(c)); });
   wrap('fillText', (c, a) => { const w = c.measureText(a[0]).width, h = parseFloat((c.font.match(/([\d.]+)px/) || [0, 10])[1]), x = a[1] - ({ center: w / 2, right: w, end: w }[c.textAlign] || 0), y = a[2] - ({ top: 0, middle: h / 2 }[c.textBaseline] ?? h); add(c, x, y, x + w, y + h, String(a[0]).slice(0, 30)); });
-  const frame = () => new Promise(done => { const end = setTimeout(() => done([]), 1500); requestAnimationFrame(() => { rows = []; into.clear(); on = true; requestAnimationFrame(() => { on = false; clearTimeout(end); done(rows); }); }); });
+  const frame = () => new Promise(done => {
+    let id, expired = false;
+    const end = setTimeout(() => {
+      expired = true;
+      on = false; rows = []; into.clear();
+      done(rows);
+      // A page may supply its own animation scheduler. Ignore late callbacks even if cancellation fails.
+      try { if (id != null) window.cancelAnimationFrame(id); } catch {}
+    }, 1500);
+    id = requestAnimationFrame(() => {
+      if (expired) return;
+      rows = []; into.clear(); on = true;
+      id = requestAnimationFrame(() => {
+        if (expired) return;
+        on = false; clearTimeout(end); done(rows);
+      });
+    });
+  });
   // which numbers go into a function, by the function that calls it. For all functions of the page only when __tg_all is set: the way of a value from one function to the next
   let key0 = ''; const into = new Map(); window.__tg_in = (n, names, a) => { if (!on && !window.__tg_all) return; try { const all = window.__tg_all, st = String(new Error().stack).split('\n').slice(3, 9).map(l => (l.match(/at (?:Object\.|Array\.)?([\w$]+) \(/) || [])[1]).filter(Boolean), by = all ? st.find(x => x !== n) : st.find(x => /^(draw|render|paint)/i.test(x)) || st.find(x => x !== n), key = all ? n : n + ' ' + by, g = into.get(key) || into.set(key, { n: 0, by: new Set(), at: new Map() }).get(key);
     const put = (k, v) => { if (typeof v !== 'number' || g.at.size > 9 && !g.at.has(k)) return; const r = g.at.get(k) || g.at.set(k, [Infinity, -Infinity]).get(k); if (v < r[0]) r[0] = v; if (v > r[1]) r[1] = v; }; g.n++; key0 = key; if (by && by !== n && g.by.size < 6) g.by.add(by);

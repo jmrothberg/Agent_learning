@@ -177,6 +177,47 @@ def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_p
     assert [x["kind"] for x in dead["quiet"] if x["kind"] == "over"] == ["over"] and not any(x["kind"] == "over" for x in flat["quiet"])
 
 
+@pytest.mark.parametrize("check,kind", [("layout", "far"), ("look", "over")])
+@pytest.mark.parametrize("stall", [3, 4])
+def test_timed_out_frame_discards_old_and_partial_observations(check, kind, stall):
+    from tools import LiveBrowser
+
+    html = """<!doctype html><html><body><canvas width="900" height="600"></canvas><script>
+const ctx = document.querySelector("canvas").getContext("2d");
+function project(z, y) { return z; }
+function draw() {
+  project(30, 500);
+  ctx.fillText("Lives 3", 10, 25);
+  ctx.fillText("Game Over", 10, 60);
+}
+</script></body></html>"""
+
+    async def run():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content(glance.listening(html))
+            # Hold the opening or closing callback of the second observation.
+            return await tab.evaluate("""async ([check, stall]) => {
+              const raf = requestAnimationFrame.bind(window);
+              let calls = 0, pending = false;
+              window.requestAnimationFrame = callback => {
+                if (++calls === stall) { pending = true; return 0; }
+                return raf(t => { callback(t); draw(); });
+              };
+              window.cancelAnimationFrame = id => { if (id === 0) pending = false; };
+              const result = await window["__tg_" + check]();
+              return [calls, pending, (result.faults || result).map(f => f.kind)];
+            }""", [check, stall])
+        finally:
+            await browser.close()
+
+    calls, pending, faults = asyncio.run(run())
+    assert calls == stall and not pending
+    assert kind not in faults
+
+
 def test_layout_does_not_reuse_geometry_for_unobserved_frames():
     from tools import LiveBrowser
 
