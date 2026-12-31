@@ -355,6 +355,21 @@ def _looks_like_ship(text: str) -> bool:
     return s in _SHIP_PHRASES
 
 
+def _verification_question(text: str) -> bool:
+    """Keep status checks read-only. Requests such as 'can you fix' are edits."""
+    question = " ".join(text.casefold().replace("’", "'").split())
+    if re.search(r"(?:[,;.!?]|\b(?:and|but|then|also|if not)\b)\s*"
+                 r"(?:please\s+)?(?:can you|could you|fix|change|make|add|remove|try|update|repair|redo)\b",
+                 question):
+        return False
+    return bool(re.match(
+        r"^(?:(?:did you|have you) (?:already |actually |just )?"
+        r"(?:fix(?:ed)?|repair(?:ed)?|verify|verified|check(?:ed)?|test(?:ed)?|confirm(?:ed)?)\b"
+        r"|(?:is|are|was|were|has|have) .+\b(?:fixed|working|verified|tested|resolved|passed)\b"
+        r"|(?:does|do|did) .+\b(?:work|pass|succeed)\b)", question
+    ))
+
+
 def _pick_file_native(
     *,
     prompt: str,
@@ -3115,6 +3130,20 @@ class CodingBoxApp(App):
         if text and not text.startswith("/") and self._awaiting_kind != "goal" and not (
                 self._next_seed is not None and self._session_done):
             self._use_documents()
+
+        # Route before step handling so a question cannot release the pause.
+        if (self.agent is not None and self._awaiting_kind in ("feedback", "step")
+                and not (self._next_seed is not None and self._session_done)
+                and _verification_question(text)):
+            if self._session_done or self._awaiting_kind == "step":
+                await self._cmd_ask(text)
+            else:
+                # Avoid starting a second model turn while the build is in flight.
+                summary = getattr(self.agent, "_last_report_summary", "")
+                self._log_info("Build in progress. " + (
+                    "Last completed check\n" + _esc(summary) if summary else "No completed check yet."
+                ))
+            return
 
         # Help, status and other commands leave the current pause intact.
         if self._awaiting_kind == "step" and not text.startswith("/"):

@@ -8803,8 +8803,9 @@ class GameAgent(
                     probes_all_passed=(
                         probes_total > 0 and probes_passed >= probes_total
                     ),
-                    has_page_errors=bool(page_errors),
+                    has_page_errors=bool(page_errors or console_errors or report.get("errors")),
                     has_soft_warnings=bool(soft_warnings),
+                    progression=report.get("progression"),
                     launch_playfield_probe_failed=_launch_pf_fail,
                 )
                 self._last_failure_class = _failure_class

@@ -870,7 +870,7 @@ class CriticMixin:
         return out.strip(), stripped
 
     def _ask_html_excerpt(self, html: str, report: dict | None) -> str:
-        """Bounded best.html slice for /ask grounding."""
+        """Bounded HTML slice for /ask grounding."""
         max_chars = 10_000
         if not html:
             return "(no file)"
@@ -895,7 +895,7 @@ class CriticMixin:
         """One read-only Q&A turn for `/ask` — no harness, no code changes.
 
         Two modes (auto):
-          - Game: best.html exists → grounded in goal / report / HTML.
+          - Game: ground the answer in the current draft or saved build.
           - Advice: no build yet → freeform design advice (pre-/new OK).
         """
         question = (question or "").strip()
@@ -908,24 +908,33 @@ class CriticMixin:
 
         has_game = False
         html = ""
-        if self.best_path.exists():
+        path = self.out_path if self.out_path.is_file() else self.best_path
+        if path.is_file():
             try:
-                html = self.best_path.read_text(encoding="utf-8")
+                source = path.read_bytes()
+                html = source.decode("utf-8")
                 # Scratch / empty stubs do not count as a built game.
                 has_game = bool(html) and (
                     "<canvas" in html.lower() or "<script" in html.lower()
                 ) and len(html) >= 200
             except Exception as e:
                 yield self._record(AgentEvent(
-                    "error", f"could not read {self.best_path.name}: {e}",
+                    "error", f"could not read {path.name}: {e}",
                 ))
                 return
 
         if has_game:
+            import hashlib
             report = self._last_test_report or {}
-            report_text = (
-                self._format_report_for_model(report) if report else ""
-            )
+            if (report.get("html_changed_during_check") or report.get("test_skipped")
+                    or report.get("html_sha256") != hashlib.sha256(source).hexdigest()):
+                report = {}
+            report_text = "No matching browser check for this revision."
+            if report:
+                report_text = self._format_report_for_model(report)
+                progress = report.get("progression") or {}
+                if progress.get("route"):
+                    report_text += f"\nReplay inputs: {progress['route']}"
             html_excerpt = self._ask_html_excerpt(html, report)
             ask_prompt = self._p.ask_instruction(
                 question=question,
@@ -961,7 +970,7 @@ class CriticMixin:
         try:
 
             # Lean context: ask_instruction already embeds goal, report, and
-            # best.html excerpt — replaying the full iter history only bloats
+            # HTML excerpt — replaying the full iter history only bloats
             # prefill (torch-dungeon 20260701: 78k history + 13k ask prompt).
             system_msgs = [
                 m for m in saved_messages if m.get("role") == "system"

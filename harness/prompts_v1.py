@@ -3471,14 +3471,14 @@ def ask_instruction(
         "READ-ONLY ASK TURN — answer the user's question about the CURRENT "
         "game. Do NOT change code, do NOT emit <patch>, <html_file>, "
         "<assets>, <sounds>, <videos>, <done/>, or <confirm_done/>. "
-        "Plain prose only. Cite function names or logic from the snippet "
-        "when you can. If the snippet does not contain enough information, "
-        "say what is missing instead of guessing.\n\n"
+        "Answer in plain prose. For verification, lead with what the browser "
+        "actually observed. Say what remains unverified. Code alone cannot "
+        "prove a behavior worked.\n\n"
         f"GOAL: {goal.strip() or '(not set)'}\n\n"
         f"ACCEPTANCE CRITERIA (Phase A):\n{crit_block}\n\n"
         f"LAST TEST REPORT:\n{report_block}\n\n"
         f"SESSION ASSET NAMES: {assets}\n\n"
-        f"CURRENT best.html EXCERPT:\n{html_block}\n\n"
+        f"CURRENT HTML EXCERPT:\n{html_block}\n\n"
         f"USER QUESTION: {question.strip()}"
     )
 

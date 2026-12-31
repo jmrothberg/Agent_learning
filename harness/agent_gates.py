@@ -141,6 +141,7 @@ class GateProcessingMixin:
         probes_all_passed: bool = False,
         has_page_errors: bool = False,
         has_soft_warnings: bool = False,
+        progression: dict | None = None,
         launch_playfield_probe_failed: bool = False,
     ) -> tuple[str, str]:
         """Phase 4 (4D.2): bucket an iter into the layer that needs the fix.
@@ -152,6 +153,8 @@ class GateProcessingMixin:
         reading the .jsonl (an LLM-only artifact) is to decide WHERE a fix goes:
 
 
+
+          - progression_unverified -> replay did not establish advancement
 
           - harness_bug     -> fix agent/harness CODE
 
@@ -185,6 +188,11 @@ class GateProcessingMixin:
                 "harness_bug",
                 "standing art request cleared by router on vague retry",
             )
+        # Ordinary probes cannot establish that a player reached the next level.
+        if (not ok and materialized and probes_all_passed and not has_page_errors
+                and progression and progression.get("verified") is False):
+            return ("progression_unverified",
+                    progression.get("reason") or "No verified transition to the next level.")
         # 1c (run_04 T-1): "model right, harness wrong." A structural
         # soft_warning gate flipped ok=False even though EVERY model probe
         # passed and there were no page errors — the build then typically ships
