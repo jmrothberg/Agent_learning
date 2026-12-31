@@ -480,12 +480,31 @@ async def moves(tab) -> bool:
 
 # Where the live game holds numbers that are none, with what stands beside them: the cause is seldom at the line that draws.
 BROKEN = """names => { const out = [], seen = new Set(); let steps = 0;
-  const near = o => Object.entries(o).filter(([, v]) => v === undefined || ["number", "string", "boolean"].includes(typeof v)).slice(0, 12).map(([k, v]) => k + ": " + (typeof v === "string" ? JSON.stringify(v.slice(0, 20)) : typeof v === "number" && !Number.isInteger(v) && v === v ? v.toFixed(2) : v)).join(", ");
+  const near = fields => fields.filter(([, v]) => v === undefined || ["number", "string", "boolean"].includes(typeof v)).slice(0, 12).map(([k, v]) => k + ": " + (typeof v === "string" ? JSON.stringify(v.slice(0, 20)) : typeof v === "number" && !Number.isInteger(v) && v === v ? v.toFixed(2) : v)).join(", ");
   const walk = (o, path, deep) => { if (!o || typeof o !== "object" || seen.has(o) || deep > 5 || ++steps > 20000 || out.length > 5 || o instanceof Node || ArrayBuffer.isView(o)) return; seen.add(o);
-    const bad = Object.keys(o).filter(k => typeof o[k] === "number" && o[k] !== o[k]);
-    if (bad.length) out.push(path + " = {" + near(o) + "}");
-    let n = 0; for (const k of Object.keys(o)) { if (Array.isArray(o) && ++n > 3) break; try { walk(o[k], Array.isArray(o) ? path + "[" + k + "]" : path + "." + k, deep + 1); } catch (e) {} } };
-  for (const name of names) { let v; try { v = (0, eval)(name); } catch (e) { continue; } if (typeof v === "number" && v !== v) out.push(name + " = NaN"); else walk(v, name, 0); }
+    // Skip accessors so an unused getter cannot mask the original page error.
+    const keys = Object.keys(o), list = Array.isArray(o);
+    const read = k => Object.getOwnPropertyDescriptor(o, k);
+    if (keys.some(k => Number.isNaN(read(k)?.value))) {
+      const fields = [];
+      for (const k of keys) {
+        const d = read(k);
+        if (d && "value" in d) fields.push([k, d.value]);
+      }
+      out.push(path + " = {" + near(fields) + "}");
+    }
+    let n = 0;
+    for (const k of keys) {
+      if (list && ++n > 3) break;
+      try { walk(read(k)?.value, list ? path + "[" + k + "]" : path + "." + k, deep + 1); } catch (e) {}
+    }
+  };
+  for (const name of names) {
+    try {
+      const v = (0, eval)(name);
+      if (Number.isNaN(v)) out.push(name + " = NaN"); else walk(v, name, 0);
+    } catch (e) {}
+  }
   return out.slice(0, 5); }"""
 
 

@@ -180,6 +180,59 @@ draw();
     assert targets == ["Project", "Camera"] * (len(targets) // 2)
 
 
+@pytest.mark.parametrize("every", [False, True])
+def test_trace_skips_getters_and_keeps_plain_fields(every):
+    from tools import LiveBrowser
+    page = """<html><script>
+window.reads = 0;
+const point = {get world() { reads++; }, x: 5};
+const result = {get hidden() { reads++; throw Error('unused getter'); }, sx: 7, vis: false};
+function project(p) { return result; }
+function draw() {
+  for (let i = 0; i < 6; i++) if (project(point) !== result) throw Error('changed result');
+  requestAnimationFrame(draw);
+}
+draw();
+</script></html>"""
+
+    async def look():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            tab = browser._page
+            await tab.set_content(glance.listening(page, every=every))
+            layout = await tab.evaluate("window.__tg_layout()")
+            detail = await tab.evaluate("window.__tg_ran([])") if every else layout["text"]
+            assert not browser._page_errors
+            assert await tab.evaluate("reads") == 0
+            assert "p.x 5..5" in detail
+            assert ("always had vis = false" if every else "gave back sx 7..7") in detail
+        finally:
+            await browser.close()
+
+    asyncio.run(look())
+
+
+def test_unused_getter_cannot_mask_the_original_crash(tmp_path):
+    from tools import LiveBrowser
+    page = """<html><script>
+const state = {get unused() { throw Error("diagnostic read"); }, x: 2, y: NaN};
+throw Error("real crash");
+</script></html>"""
+
+    async def look():
+        browser = LiveBrowser(headless=True)
+        await browser.start()
+        try:
+            return await glance.glance(browser, tmp_path / "p.html", page)
+        finally:
+            await browser.close()
+
+    report = asyncio.run(look())
+    assert "real crash" in report["page_errors"][0]
+    assert report["broken_values"] == ["state = {x: 2, y: NaN}"]
+
+
 def test_a_road_that_climbs_into_the_sky_and_a_fight_lost_at_once_are_told(tmp_path):
     from tools import LiveBrowser
     road = ("<!DOCTYPE html><html><body><canvas width=640 height=400></canvas><script>const c = document.querySelector('canvas').getContext('2d'); let t = 0;\n"

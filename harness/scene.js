@@ -32,9 +32,11 @@
     });
   });
   // which numbers go into a function, by the function that calls it. For all functions of the page only when __tg_all is set: the way of a value from one function to the next
+  // Reading a getter can change the scene or throw during an otherwise valid call.
+  const field = (o, k) => Object.getOwnPropertyDescriptor(o, k)?.value;
   let key0 = ''; const into = new Map(); window.__tg_in = (n, names, a) => { if (!on && !window.__tg_all) return; try { const all = window.__tg_all, st = String(new Error().stack).split('\n').slice(3, 9).map(l => (l.match(/at (?:Object\.|Array\.)?([\w$]+) \(/) || [])[1]).filter(Boolean), by = all ? st.find(x => x !== n) : st.find(x => /^(draw|render|paint)/i.test(x)) || st.find(x => x !== n), key = all ? n : n + ' ' + by, g = into.get(key) || into.set(key, { n: 0, by: new Set(), at: new Map() }).get(key);
     const put = (k, v) => { if (typeof v !== 'number' || g.at.size > 9 && !g.at.has(k)) return; const r = g.at.get(k) || g.at.set(k, [Infinity, -Infinity]).get(k); if (v < r[0]) r[0] = v; if (v > r[1]) r[1] = v; }; g.n++; key0 = key; if (by && by !== n && g.by.size < 6) g.by.add(by);
-    names.split(',').forEach((k, i) => { const v = a[i]; k = k.trim(); if (v && typeof v === 'object') { for (const f of ['x', 'y', 'z']) put(k + '.' + f, (v.world || v)[f]); } else put(k, v); }); } catch (e) {} };
+    names.split(',').forEach((k, i) => { const v = a[i]; k = k.trim(); if (v && typeof v === 'object') { const point = field(v, 'world') || v; for (const f of ['x', 'y', 'z']) put(k + '.' + f, field(point, f)); } else put(k, v); }); } catch (e) {} };
   const span = g => [...g.at].map(([k, r]) => `${k} ${+r[0].toFixed(1)}..${+r[1].toFixed(1)}`).join(', ');
   const deep = () => [...into].filter(([, g]) => g.at.size).sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([n, g]) => `\n${n.split(' ')[0]}() got in this frame from ${n.split(' ')[1]}(), ${g.n} calls: ` + span(g) + (g.out ? '; and gave back ' + span({ at: g.out }) : '')).join('');
   const copy = () => new Map([...into].map(([n, g]) => [n, new Map([...g.at].map(([k, r]) => [k, [...r]]))]));
@@ -43,8 +45,24 @@
   const begun = new Set(), gave = new Map(); window.__tg_twice = n => begun.delete(n) ? false : !!begun.add(n);
   // what a projection gives back, by the function that asked for it: it calls itself once more while a frame is written down
   window.__tg_on = n => on && !window.__tg_all && (begun.delete(n) ? false : !!begun.add(n));
-  window.__tg_out = v => { try { const g = into.get(key0); if (g && v && typeof v === 'object') { g.out = g.out || new Map(); const at = Array.isArray(v) ? { x: v[0], y: v[1] } : v; let k = 0; for (const f in at) { const w = at[f]; if (++k > 8) break; if (typeof w !== 'number' || !Number.isFinite(w)) continue; const o = g.out.get(f) || g.out.set(f, [Infinity, -Infinity]).get(f); o[0] = Math.min(o[0], w); o[1] = Math.max(o[1], w); } } } catch (e) {} return v; };
-  window.__tg_back = (n, v) => { const g = gave.get(n) || gave.set(n, { n: 0, all: new Set(), flags: new Map() }).get(n); g.n++; if (g.all.size < 3) g.all.add(v === false || v === null || v !== v ? String(v) : Array.isArray(v) && !v.length ? 'an empty list' : '?'); if (v && typeof v === 'object' && !Array.isArray(v)) { let k = 0; for (const f in v) { if (++k > 12) break; if (typeof v[f] === 'boolean') (g.flags.get(f) || g.flags.set(f, new Set()).get(f)).add(v[f]); } } return v; };
+  window.__tg_out = v => { try { const g = into.get(key0); if (g && v && typeof v === 'object') { g.out = g.out || new Map(); const at = Array.isArray(v) ? { x: field(v, 0), y: field(v, 1) } : v; let k = 0; for (const f in at) { if (++k > 8) break; const w = field(at, f); if (typeof w !== 'number' || !Number.isFinite(w)) continue; const o = g.out.get(f) || g.out.set(f, [Infinity, -Infinity]).get(f); o[0] = Math.min(o[0], w); o[1] = Math.max(o[1], w); } } } catch (e) {} return v; };
+  window.__tg_back = (n, v) => {
+    try {
+      const g = gave.get(n) || gave.set(n, { n: 0, all: new Set(), flags: new Map() }).get(n);
+      const list = Array.isArray(v);
+      g.n++;
+      if (g.all.size < 3) g.all.add(v === false || v === null || v !== v ? String(v) : list && field(v, 'length') === 0 ? 'an empty list' : '?');
+      if (v && typeof v === 'object' && !list) {
+        let k = 0;
+        for (const f in v) {
+          if (++k > 12) break;
+          const flag = field(v, f);
+          if (typeof flag === 'boolean') (g.flags.get(f) || g.flags.set(f, new Set()).get(f)).add(flag);
+        }
+      }
+    } catch (e) { /* A proxy can reject inspection. Preserve the original return value. */ }
+    return v;
+  };
   const back = n => { const g = gave.get(n); if (!g || g.n < 6) return ''; const one = g.all.size === 1 && [...g.all][0]; const never = [...g.flags].filter(([, s]) => s.size === 1 && s.has(false)).map(([f]) => f); return one && one !== '?' ? `; ALWAYS returned ${one} (${g.n} calls)` : never.length ? `; what it returned always had ${never.join(' and ')} = false (${g.n} calls)` : ''; };
   // every function that ran, without those that painted: who should have painted, and with which numbers
   window.__tg_ran = seen => [...into].filter(([n, g]) => !seen.includes(n) && (g.at.size || back(n)) && g.n > 3).slice(0, 60).sort((a, b) => !!back(b[0]) - !!back(a[0]) || /draw|render|paint|proj|view|clip|seg|line|poly/i.test(b[0]) - /draw|render|paint|proj|view|clip|seg|line|poly/i.test(a[0])).slice(0, 14).map(([n, g]) => `  ${n}(): ${span(g)}; called from ${[...g.by].slice(0, 3).join(', ')}${back(n)}`).join('\n');
