@@ -735,6 +735,45 @@ def test_the_next_try_hears_why_the_last_one_was_not_used():
     assert talk.on("new").messages == [{"role": "assistant", "content": "<html_file>\nnew</html_file>"}]
 
 
+@pytest.mark.parametrize("when,calls,previews", [
+    ("proposal", 1, 1), ("original_checked", 3, 1), ("preview", 3, 2), ("last_check", 6, 2),
+])
+def test_visual_review_yields_to_queued_input(tmp_path, monkeypatch, when, calls, previews):
+    fix = "both sides are purple.\n<patch>\n<<<<<<< SEARCH\n" + edit("let v7 = 7;", "let v7 = 70;")
+    agent = agent_with(tmp_path, fix, *["purple. CLAIM: TRUE"] * 2, *["gold. CLAIM: FALSE"] * 3, "none")
+    agent.browser._page = object()
+    stream = agent._backend.stream_chat
+
+    async def yes(*args):
+        return True
+
+    async def seen(_agent, text, *_):
+        agent.tested.append(text)
+        if when == "preview" and len(agent.tested) == 2:
+            agent.add_user_answer("Arrow keys")
+        return {**GOOD, "quiet": [], "shot": b"first", "later": b"second"}
+
+    async def respond(*args, **kwargs):
+        result = await stream(*args, **kwargs)
+        if when != "preview" and len(agent._backend.asked) == calls:
+            asyncio.get_running_loop().call_soon(agent.add_user_feedback, "Change the controls")
+            await asyncio.sleep(0)
+        return result
+
+    agent._detect_vlm = yes
+    agent._backend.stream_chat = respond
+    monkeypatch.setattr(first_draft, "_look", seen)
+    monkeypatch.setattr(glance, "changed", lambda *_: 1)
+    original = page(ROWS)
+    out = asyncio.run(first_draft.eyes(agent, original))
+    assert len(agent._backend.asked) == calls and len(agent.tested) == previews
+    assert out == (original.replace("let v7 = 7;", "let v7 = 70;") if when == "last_check" else original)
+    if when == "preview":
+        assert agent._pending_answer == "Arrow keys"
+    else:
+        assert agent._pending_feedback == ["Change the controls"]
+
+
 def test_the_picture_of_the_running_game_leads_to_a_repair_that_must_show(tmp_path, monkeypatch):
     """Checkers with one color for both sides (20261227): no counter sees it, the model does."""
     monkeypatch.setenv("AGENT_FIRST_DRAFT", "mend")

@@ -338,6 +338,9 @@ async def eyes(agent, reply: str) -> str:
         agent._next_image_bytes = before["shot"]
         more = await _ask(agent, *talk.messages, {"role": "user", "content": talk.news + (turn or SEE) + FORM},
                           prefill="FAULT: the world stands on its head." if turn else "FAULT:", stage="fix")
+        # Finish the current stage, then let queued input take priority.
+        if agent.has_pending_user_input():
+            break
         talk.answered(SEE, more)
         seen = " ".join(more.partition("<patch>")[0].split())
         claim = more.removeprefix("FAULT:").strip().partition("\n")[0].partition("<patch>")[0].strip()[:320]
@@ -351,10 +354,14 @@ async def eyes(agent, reply: str) -> str:
         if not turn and not all([await _true(agent, before[k], claim) for k in ("shot", "later") if before.get(k)]):     # and still so a second later
             agent._trace({"kind": "first_draft_eyes", "attempt": attempt + 1, "kept": False, "reason": "it is not so", "seen": seen[:400]})
             break
+        if agent.has_pending_user_input():
+            break
         done = apply_patches(page, extract_patches(more))
         new = done.text
         why = "no edit fits" if new == page else (error := browser_script_error(new)) and f"JavaScript syntax error at {error}" or ""
         after = {} if why else await _look(agent, new, 1 + attempt, None)
+        if agent.has_pending_user_input():
+            break
         why = why or worse(before, after, dead=True) or ("more is wrong than before" if glance.weight(after) > glance.weight(before) else "")
         if not why and (lost := glance.gone(before.get("scene"), after.get("scene"))) and lost in new:
             why = f"what {lost}() painted is no longer in the picture"
